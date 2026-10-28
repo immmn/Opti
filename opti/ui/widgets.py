@@ -128,6 +128,38 @@ def S(n):
     return int(round(n * SCALE))
 
 
+# ---------------------------------------------------------------- дизайн-токени (Stage 1)
+# Базові одиниці (несмасштабовані); застосовуються через S(). Щільність «comfortable».
+DENSITY = "comfortable"
+
+# Відступи
+SPACE_XS = 4
+SPACE_SM = 8
+SPACE_MD = 12
+SPACE_LG = 16
+SPACE_XL = 24
+SPACE_2XL = 32
+
+# Типографіка (розміри шрифту)
+TEXT_XS = 8
+TEXT_SM = 9
+TEXT_MD = 10
+TEXT_LG = 12
+TEXT_XL = 14
+TEXT_2XL = 16
+TEXT_3XL = 18
+TEXT_4XL = 26
+
+# Радіуси кутів
+RADIUS_SM = 6
+RADIUS_MD = 10
+RADIUS_LG = 12
+RADIUS_XL = 16
+
+# Товщина рамок
+BORDER_W = 1
+
+
 def apply_theme(theme, accent="brand"):
     """Вмикає палітру. theme — «dark» або «light» (вже розв'язаний «system»)."""
     global THEME, ACCENT, VIOLET, CYAN, GREEN, AMBER, RED
@@ -372,7 +404,7 @@ def _descendants(widget):
 
 # ---------------------------------------------------------------- прості елементи
 
-def label(parent, text="", size=10, color=None, bold=False, wrap=False, font=None, **kw):
+def label(parent, text="", size=TEXT_MD, color=None, bold=False, wrap=False, font=None, **kw):
     options = {"anchor": "w", "justify": "left"}
     options.update(kw)
     lbl = tk.Label(parent, text=text, bg=bg_of(parent), fg=color or TEXT,
@@ -461,7 +493,7 @@ class Chip(tk.Canvas):
         if not text:
             self.configure(width=1, height=1)
             return
-        w = tkfont.Font(font=font).measure(text) + S(16)
+        w = tkfont.Font(font=font).measure(text) + S(SPACE_LG)
         h = S(self.size * 2 + 6)
         self.configure(width=w, height=h)
         self.img = gfx.rounded(w, h, h // 2, fill)
@@ -494,7 +526,7 @@ class Card(tk.Canvas):
             self.head = tk.Frame(self.body, bg=self.fill)
             self.head.pack(fill="x")
             if icon:
-                Tile(self.head, icon, grad, 32).pack(side="left", padx=(0, S(12)))
+                Tile(self.head, icon, grad, 32).pack(side="left", padx=(0, S(SPACE_MD)))
             text = tk.Frame(self.head, bg=self.fill)
             text.pack(side="left", fill="x", expand=True)
             label(text, title, 12, bold=True).pack(anchor="w")
@@ -504,7 +536,7 @@ class Card(tk.Canvas):
             self.actions = tk.Frame(self.head, bg=self.fill)
             self.actions.pack(side="right")
             self.content = tk.Frame(self.body, bg=self.fill)
-            self.content.pack(fill="x", pady=(S(12), 0))
+            self.content.pack(fill="x", pady=(S(SPACE_MD), 0))
             if collapsible:
                 self.chevron = glyph(self.actions, "up", 10, MUTED)
                 self.chevron.pack(side="right", padx=(S(10), 0))
@@ -547,7 +579,7 @@ class Card(tk.Canvas):
         head_h = self.head.winfo_reqheight() + 2 * self.pad
         self._animating = True
         if self.collapsed:
-            self.content.pack(fill="x", pady=(S(12), 0))
+            self.content.pack(fill="x", pady=(S(SPACE_MD), 0))
             self.update_idletasks()
             target = self.body.winfo_reqheight() + 2 * self.pad
         else:
@@ -655,7 +687,7 @@ class Button(tk.Canvas):
         x = self.w / 2
         if self.icon:
             tw = tkfont.Font(font=self.font).measure(self.text)
-            gx = (self.w - tw - S(22)) / 2 + S(8)
+            gx = (self.w - tw - S(22)) / 2 + S(SPACE_SM)
             self.create_text(gx, self.h / 2 + dy, text=G.get(self.icon, ""), fill=fg, font=(ICON_FONT, 10))
             x = gx + S(14) + tw / 2
         self.create_text(x, self.h / 2 + dy, text=self.text, fill=fg, font=self.font)
@@ -945,7 +977,7 @@ class BarChart(tk.Canvas):
             return
         top = max([v for _, v in self.data] + [1e-9])
         n = len(self.data)
-        gap = S(8)
+        gap = S(SPACE_SM)
         bw = max(S(6), (w - gap * (n - 1)) / n)
         base = h - S(20)
         self.imgs = []
@@ -953,14 +985,14 @@ class BarChart(tk.Canvas):
             x = i * (bw + gap)
             # невелика затримка між стовпчиками — «хвиля»
             local = max(0.0, min(1.0, self.t * 1.4 - i * 0.4 / n))
-            bh = max(S(4), (base - S(18)) * v / top * local) if v else S(4)
+            bh = max(S(SPACE_XS), (base - S(18)) * v / top * local) if v else S(SPACE_XS)
             colors = self.colors or GRAD["brand"]
             img = gfx.rounded(int(bw), int(bh), min(S(6), int(bw) // 2), colors if v else TRACK)
             self.imgs.append(img)
             self.create_image(x, base - bh, image=img, anchor="nw")
             self.create_text(x + bw / 2, base + S(10), text=lab, fill=FAINT, font=(FONT, 7))
             if v and local > 0.95:
-                self.create_text(x + bw / 2, base - bh - S(8), text=self.fmt(v), fill=MUTED, font=(FONT, 7))
+                self.create_text(x + bw / 2, base - bh - S(SPACE_SM), text=self.fmt(v), fill=MUTED, font=(FONT, 7))
 
 
 class Skeleton(tk.Canvas):
@@ -1108,7 +1140,7 @@ class Segmented(tk.Canvas):
         f = tkfont.Font(font=self.font)
         self.widths = [f.measure(t) + S(28) for _, t in options]
         self.h = S(32)
-        self.w = sum(self.widths) + S(8)
+        self.w = sum(self.widths) + S(SPACE_SM)
         self.configure(width=self.w, height=self.h)
         self.value = value if value is not None else options[0][0]
         self.x = self._x_of(self.value)
@@ -1123,22 +1155,22 @@ class Segmented(tk.Canvas):
         return [k for k, _ in self.options].index(key)
 
     def _x_of(self, key):
-        return S(4) + sum(self.widths[:self._index(key)])
+        return S(SPACE_XS) + sum(self.widths[:self._index(key)])
 
     def _draw(self):
         self.delete("all")
         self.track = gfx.rounded(self.w, self.h, S(10), SEG_BG, BORDER)
         self.create_image(0, 0, image=self.track, anchor="nw")
-        self.pill = gfx.rounded(int(self.pw), self.h - S(8), S(8), SEG_PILL, None if IS_DARK else BORDER)
-        self.create_image(self.x, S(4), image=self.pill, anchor="nw")
-        x = S(4)
+        self.pill = gfx.rounded(int(self.pw), self.h - S(SPACE_SM), S(SPACE_SM), SEG_PILL, None if IS_DARK else BORDER)
+        self.create_image(self.x, S(SPACE_XS), image=self.pill, anchor="nw")
+        x = S(SPACE_XS)
         for (key, text), w in zip(self.options, self.widths):
             self.create_text(x + w / 2, self.h / 2, text=text, font=self.font,
                              fill=TEXT if key == self.value else MUTED)
             x += w
 
     def _click(self, e):
-        x = S(4)
+        x = S(SPACE_XS)
         for (key, _), w in zip(self.options, self.widths):
             if x <= e.x < x + w:
                 self.select(key)
@@ -1286,9 +1318,9 @@ def page_header(parent, title, subtitle, icon, grad, page=None):
         title = tr(f"page.{page}.title", title)
         subtitle = tr(f"page.{page}.sub", subtitle)
     head = tk.Frame(parent, bg=BG)
-    head.pack(fill="x", padx=S(28), pady=(S(22), S(16)))
+    head.pack(fill="x", padx=S(28), pady=(S(22), S(SPACE_LG)))
     parent.header_tile = Tile(head, icon, grad, 48)
-    parent.header_tile.pack(side="left", padx=(0, S(16)))
+    parent.header_tile.pack(side="left", padx=(0, S(SPACE_LG)))
     text = tk.Frame(head, bg=BG)
     text.pack(side="left", fill="x", expand=True)
     label(text, title, 20, bold=True).pack(anchor="w")
@@ -1301,7 +1333,7 @@ def page_header(parent, title, subtitle, icon, grad, page=None):
 def admin_note(parent, app, text):
     """Рядок «потрібні права адміністратора» з кнопкою перезапуску."""
     row = tk.Frame(parent, bg=bg_of(parent))
-    glyph(row, "shield", 10, WARN_FG).pack(side="left", padx=(0, S(8)))
+    glyph(row, "shield", 10, WARN_FG).pack(side="left", padx=(0, S(SPACE_SM)))
     label(row, text, 9, MUTED).pack(side="left")
     Button(row, "Перезапустити як адмін", app.elevate, small=True, icon="admin").pack(side="right")
     return row
@@ -1346,8 +1378,8 @@ class Toaster:
         card.update_idletasks()
         card.configure(width=card.body.winfo_reqwidth() + 2 * card.pad)
         self.current = card
-        hidden, shown = S(90), -S(24)
-        card.place(relx=1, rely=1, x=-S(24), y=hidden, anchor="se")
+        hidden, shown = S(90), -S(SPACE_XL)
+        card.place(relx=1, rely=1, x=-S(SPACE_XL), y=hidden, anchor="se")
         card.tk.call("raise", card._w)  # Canvas.lift() піднімає елементи малюнка, а не сам віджет
         animate(card, "slide", DUR_TOAST, lambda t: card.place_configure(y=hidden + (shown - hidden) * t), ease=ease_back)
 
@@ -1383,7 +1415,7 @@ def dialog(root, title, message, kind="info", buttons=(("Гаразд", True, "p
     body = tk.Frame(top, bg=CARD, padx=S(26), pady=S(22))
     body.pack(fill="both", expand=True)
     icon, grad = KIND_STYLE.get(kind, KIND_STYLE["info"])
-    Tile(body, icon, grad, 44).grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, S(16)))
+    Tile(body, icon, grad, 44).grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, S(SPACE_LG)))
     label(body, title, 14, bold=True).grid(row=0, column=1, sticky="w")
     label(body, message, 10, MUTED, wraplength=S(420)).grid(row=1, column=1, sticky="w", pady=(S(6), 0))
     if details:
@@ -1409,7 +1441,7 @@ def dialog(root, title, message, kind="info", buttons=(("Гаразд", True, "p
         top.destroy()
 
     for text, value, kind_btn in reversed(buttons):
-        Button(row, text, lambda v=value: close(v), kind=kind_btn).pack(side="right", padx=(S(8), 0))
+        Button(row, text, lambda v=value: close(v), kind=kind_btn).pack(side="right", padx=(S(SPACE_SM), 0))
     top.bind("<Escape>", lambda e: close(buttons[-1][1]))
     top.bind("<Return>", lambda e: close(buttons[0][1]))
 
