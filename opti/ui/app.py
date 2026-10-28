@@ -148,17 +148,17 @@ class Sidebar(tk.Frame):
         self.menu = c = tk.Canvas(self, bg=w.SIDEBAR, highlightthickness=0, bd=0)
         c.pack(side="top", fill="both", expand=True)
         pill_w, pill_h = self.width - S(24), S(self.ITEM_H - 4)
-        self.pill_img = gfx.rounded(pill_w, pill_h, S(10), w.PILL)
-        self.hover_img = gfx.rounded(pill_w, pill_h, S(10), w.PILL_HOVER)
+        self.pill_img = gfx.rounded(pill_w, pill_h, S(w.RADIUS_MD), w.PILL)
+        self.hover_img = gfx.rounded(pill_w, pill_h, S(w.RADIUS_MD), w.PILL_HOVER)
         self.marker_img = gfx.rounded(S(4), S(18), S(2), w.GRAD["brand"])
         self.hover_item = c.create_image(S(12), 0, image=self.hover_img, anchor="nw", state="hidden")
         self.pill = c.create_image(S(12), 0, image=self.pill_img, anchor="nw", state="hidden")
         self.marker = c.create_image(S(14), 0, image=self.marker_img, anchor="nw", state="hidden")
 
-        y = S(8)
+        y = S(w.SPACE_SM)
         self.sections = []  # (елемент полотна, ключ групи) — щоб перемалювати назви новою мовою
         for section, keys in SECTIONS:
-            item = c.create_text(S(26), y + S(8), text=section_title(section), fill=w.FAINT,
+            item = c.create_text(S(26), y + S(w.SPACE_SM), text=section_title(section), fill=w.FAINT,
                                  font=(w.DISPLAY, 7), anchor="w")
             self.sections.append((item, section))
             y += S(20)
@@ -166,11 +166,11 @@ class Sidebar(tk.Frame):
                 icon = TITLES[key][1]
                 cy = y + S(self.ITEM_H - 4) / 2
                 ic = c.create_text(S(40), cy, text=w.G[icon], fill=w.MUTED, font=(w.ICON_FONT, 12))
-                tx = c.create_text(S(64), cy, text=page_title(key), fill=w.MUTED, font=(w.FONT, 10), anchor="w")
+                tx = c.create_text(S(64), cy, text=page_title(key), fill=w.MUTED, font=(w.FONT, w.TEXT_MD), anchor="w")
                 self.texts[key] = (ic, tx)
                 self.rows.append((key, y))
                 y += S(self.ITEM_H)
-            y += S(6)
+            y += S(w.RADIUS_SM)
         self.content_h = y
         c.configure(scrollregion=(0, 0, self.width, y))
 
