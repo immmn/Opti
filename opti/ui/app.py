@@ -32,17 +32,19 @@ PAGES = [
     ("startup", "Автозапуск", "power"), ("processes", "Процеси", "diag"), ("disk", "Аналіз диска", "hdd"),
     ("network", "Мережа", "globe"), ("system", "Система", "chip"),
     ("tools", "Інструменти", "repair"),
-    ("history", "Історія", "history"), ("settings", "Налаштування", "settings"),
+    ("settings", "Налаштування", "settings"),
 ]
 SECTIONS = [("main", ["overview", "cleaner", "tweaks", "startup"]),
-            ("pc", ["drivers", "apps", "display", "look"]),
+            ("pc", ["apps", "display"]),
             ("analysis", ["processes", "disk", "network", "system"]),
-            ("other", ["tools", "history", "settings"])]
+            ("other", ["tools", "settings"])]
 TITLES = {k: (t, i) for k, t, i in PAGES}
 
 
 def page_title(key):
     """Назва розділу поточною мовою (ключ «nav.<key>»). Для невідомого ключа — сам ключ."""
+    aliases = {"history": "settings", "look": "settings", "drivers": "system"}
+    key = aliases.get(key, key)
     uk = TITLES[key][0] if key in TITLES else key
     return i18n.t("nav." + key, uk)
 
@@ -59,17 +61,17 @@ PREWARM_BATCH = 2
 
 
 def page_class(key):
-    from . import (page_apps, page_cleaner, page_disk, page_display, page_drivers, page_history, page_look,
-                   page_network, page_overview, page_processes, page_settings, page_startup, page_system, page_tools,
-                   page_tweaks)
+    from . import (page_apps, page_cleaner, page_disk, page_display, page_network, page_overview, page_processes,
+                   page_settings, page_startup, page_system, page_tools, page_tweaks)
+    aliases = {"history": "settings", "look": "settings", "drivers": "system"}
+    key = aliases.get(key, key)
     return {
         "overview": page_overview.OverviewPage, "cleaner": page_cleaner.CleanerPage,
-        "drivers": page_drivers.DriversPage, "apps": page_apps.AppsPage, "display": page_display.DisplayPage,
-        "look": page_look.LookPage,
+        "apps": page_apps.AppsPage, "display": page_display.DisplayPage,
         "tweaks": page_tweaks.TweaksPage, "startup": page_startup.StartupPage,
         "processes": page_processes.ProcessesPage, "disk": page_disk.DiskPage,
         "network": page_network.NetworkPage, "system": page_system.SystemPage, "tools": page_tools.ToolsPage,
-        "history": page_history.HistoryPage, "settings": page_settings.SettingsPage,
+        "settings": page_settings.SettingsPage,
     }[key]
 
 
@@ -351,7 +353,8 @@ class App:
         root.bind_all("<F5>", lambda e: self.refresh_current())
 
         self.build()
-        self.show(start_page if start_page in TITLES else "overview")
+        aliases = {"history", "look", "drivers"}
+        self.show(start_page if (start_page in TITLES or start_page in aliases) else "overview")
 
         # Решта сторінок готується порціями в Idle: вікно зʼявляється одразу,
         # а кожен розділ устигає створитися до того, як до нього дійдуть руки.
@@ -519,6 +522,13 @@ class App:
             pass
 
     def show(self, key):
+        # Аліаси об'єднаних сторінок: старий ключ відкриває хост-сторінку на потрібній вкладці.
+        _aliases = {"history": ("settings", "history"), "look": ("settings", "look"),
+                    "drivers": ("system", "drivers")}
+        _pending_tab = None
+        if key in _aliases:
+            host, _pending_tab = _aliases[key]
+            key = host
         if key not in self.pages:
             self.pages[key] = page_class(key)(self.host, self)
             # сторінку вже створили — прибираємо її з черги попереднього рендерингу
@@ -526,6 +536,8 @@ class App:
             if queue and key in queue:
                 queue.remove(key)
         new_page = self.pages[key]
+        if _pending_tab is not None and hasattr(new_page, "activate_tab"):
+            new_page.activate_tab(_pending_tab)
         old_key = self.current
         old_page = self.pages.get(old_key) if old_key else None
 

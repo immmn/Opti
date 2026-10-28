@@ -86,13 +86,17 @@ class UiTests(unittest.TestCase):
             self.assertFalse(page.install_btn.enabled)
 
     def test_drivers_display_look_pages_load(self):
-        for key, box in (("drivers", "box"), ("display", "mon_box")):
-            self.app.show(key)
-            page = self.app.pages[key]
-            self.assertTrue(pump(self.app, 60, lambda: not page.spinner.running), f"{key} не завантажилась")
-            self.assertTrue(getattr(page, box).winfo_children())
-        self.app.show("look")  # лише відкриваємо — курсори не змінюються
-        self.assertIn(self.app.pages["look"].cur_chip.text, ("стандартні",) + tuple(
+        self.app.show("drivers")
+        page = self.app.pages["system"]._tab_pages["drivers"]
+        self.assertTrue(pump(self.app, 60, lambda: not page.spinner.running), "drivers не завантажилась")
+        self.assertTrue(page.box.winfo_children())
+        self.app.show("display")
+        page = self.app.pages["display"]
+        self.assertTrue(pump(self.app, 60, lambda: not page.spinner.running), "display не завантажилась")
+        self.assertTrue(page.mon_box.winfo_children())
+        self.app.show("look")
+        # look тепер вкладка settings
+        self.assertIn(self.app.pages["settings"]._tab_pages["look"].cur_chip.text, ("стандартні",) + tuple(
             f"✓ {name}" for name, *_ in __import__("opti.cursors", fromlist=["SCHEMES"]).SCHEMES.values()))
 
     def test_speed_test_card_present(self):
