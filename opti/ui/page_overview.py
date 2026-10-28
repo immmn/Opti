@@ -382,17 +382,22 @@ class OverviewPage(tk.Frame):
                 tile.img = gfx.tile(S(30), w.G[icon], w.GRAD[grad])
                 tile.configure(image=tile.img)
                 # Оновлюємо текст
-                row.winfo_children()[-1].configure(text=text)
-                # Оновлюємо кнопку
+                text_lbl = next((c for c in row.winfo_children()
+                                 if isinstance(c, tk.Label) and not isinstance(c, w.Tile)), None)
+                if text_lbl is not None:
+                    text_lbl.configure(text=text)
+                # Оновлюємо кнопку (шукаємо за типом, а не за позицією — інакше
+                # при додаванні кнопки до вже існуючого рядка індекси зсуваються)
+                btn = next((c for c in row.winfo_children() if isinstance(c, w.Button)), None)
                 if page:
-                    if len(row.winfo_children()) < 3:  # немає кнопки
-                        w.Button(row, tr("ov.go"), lambda p=page: self.app.show(p), small=True,
-                                 icon="open").pack(side="right", padx=(S(12), 0))
-                    else:
-                        row.winfo_children()[1].configure(command=lambda p=page: self.app.show(p))
+                    if btn is None:
+                        btn = w.Button(row, tr("ov.go"), lambda p=page: self.app.show(p), small=True,
+                                       icon="open")
+                        btn.pack(side="right", padx=(S(12), 0))
+                    btn.command = lambda p=page: self.app.show(p)
                 else:
-                    if len(row.winfo_children()) >= 3:  # є кнопка, треба прибрати
-                        row.winfo_children()[1].pack_forget()
+                    if btn is not None:
+                        btn.pack_forget()
             else:
                 # Створюємо новий рядок
                 self._create_recommendation_row(level, text, page, i)
