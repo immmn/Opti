@@ -44,6 +44,28 @@ class OverviewRecsUkTests(unittest.TestCase):
         bad = [t for t in self.app.toasts if "unknown option" in str(t) or "command" in str(t).lower()]
         self.assertFalse(bad, f"З'явився toast про помилку: {bad}")
 
+    def test_recommendation_page_language_independent(self):
+        from unittest.mock import patch, MagicMock
+        for lang in ("uk", "en"):
+            self.addCleanup(i18n.set_language, "uk")
+            i18n.set_language(lang)
+            page = None
+            from opti.ui import page_overview
+            p = page_overview.OverviewPage(self.root, self.app)
+            self.addCleanup(p.destroy)
+            with patch("opti.ui.page_overview.sysinfo.collect", return_value=MagicMock()), \
+                 patch("opti.ui.page_overview.startup.list_items", return_value=[]), \
+                 patch("opti.ui.page_overview.TWEAKS", []), \
+                 patch("opti.ui.page_overview.network.adapters", return_value=[]), \
+                 patch("opti.ui.page_overview.network.link_warnings", return_value=["tip"]), \
+                 patch("opti.ui.page_overview.systools.reboot_pending", return_value=False), \
+                 patch("opti.ui.page_overview.security.check", return_value=[]), \
+                 patch("opti.ui.page_overview.systools.windows_old_exists", return_value=False):
+                p._extra_cache = None
+                extras = p._collect()[-1]
+            self.assertTrue(any(isinstance(x, tuple) and x[1] == "network" for x in extras),
+                            f"lang={lang}: network-рекомендація має page='network'")
+
 
 if __name__ == "__main__":
     unittest.main()

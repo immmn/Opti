@@ -944,19 +944,21 @@ class AppIntegrationTests(unittest.TestCase):
              patch("opti.ui.page_overview.security.check", return_value=[]):
             page._extra_cache = None
             extras = page._collect()[-1]
-        self.assertTrue(any("перезавантаження" in str(text) for text in extras),
+        self.assertTrue(any("перезавантаження" in str(item[0] if isinstance(item, tuple) else item)
+                            for item in extras),
                         "Windows, що чекає перезавантаження, має попередити користувача")
 
     def test_overview_collect_uses_cache_within_window(self):
         page = self._overview_page()
-        page._extra_cache = ["застаріле попередження"]
+        page._extra_cache = [("застаріле попередження", None)]
         page._extra_time = time.time()
         with patch("opti.ui.page_overview.sysinfo.collect", return_value=MagicMock()), \
              patch("opti.ui.page_overview.startup.list_items", return_value=[]), \
              patch("opti.ui.page_overview.network.link_warnings") as warnings:
             extras = page._collect()[-1]
         warnings.assert_not_called()  # свіжий кеш — не смикаємо мережу зайво
-        self.assertIn("застаріле попередження", extras)
+        self.assertTrue(any((isinstance(x, tuple) and x[0] == "застаріле попередження") or x == "застаріле попередження"
+                            for x in extras))
 
 
 # ---------------------------------------------------------------- діалоги та підвищення прав

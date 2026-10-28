@@ -270,7 +270,7 @@ class OverviewPage(tk.Frame):
 
         # Оновлюємо рекомендації на місці
         pending = rec_total - rec_applied
-        recs = [("warn", t, "network" if "Мбіт" in t else None) for t in extra]
+        recs = [("warn", text, page) for text, page in extra]
         recs += sysinfo.recommendations(info, enabled, pending)
         if len(recs) > 1:
             recs = [r for r in recs if r[0] != "ok"]
@@ -503,14 +503,14 @@ class OverviewPage(tk.Frame):
         if extra_cache is not None and (now - extra_time) < 90:
             extra = list(extra_cache)
         else:
-            extra = list(network.link_warnings(network.adapters()))
+            extra = [(tip, "network") for tip in network.link_warnings(network.adapters())]
             if systools.reboot_pending(reg):
-                extra.append(tr("ov.warn_reboot"))
+                extra.append((tr("ov.warn_reboot"), None))
             for c in security.check() or []:
                 if c.severe:
-                    extra.append(tr("ov.warn_security", title=c.title, text=c.text))
+                    extra.append((tr("ov.warn_security", title=c.title, text=c.text), None))
             if systools.windows_old_exists():
-                extra.append(tr("ov.warn_old_windows"))
+                extra.append((tr("ov.warn_old_windows"), None))
             self._extra_cache = list(extra)
             self._extra_time = now
 
@@ -547,7 +547,7 @@ class OverviewPage(tk.Frame):
         self._update_disks(info.drives)
 
         pending = rec_total - rec_applied
-        recs = [("warn", t, "network" if "Мбіт" in t else None) for t in extra]
+        recs = [("warn", text, page) for text, page in extra]
         recs += sysinfo.recommendations(info, enabled, pending)
         if len(recs) > 1:
             recs = [r for r in recs if r[0] != "ok"]
