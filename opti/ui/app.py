@@ -411,13 +411,14 @@ class App:
         bar.pack(side="top", fill="x", padx=S(28), pady=(S(14), 0))
         bar.pack_propagate(False)
         self.crumb_title = tk.StringVar(value=page_title(self.current or "overview"))
-        w.label(bar, textvariable=self.crumb_title, size=15, bold=True).pack(side="left")
-        w.label(bar, i18n.t("set.language"), 9, w.FAINT).pack(side="right", padx=(0, S(10)))
+        # Назва сторінки вже є у великому заголовку самої сторінки — у верхній панелі
+        # залишаємо лише підказку глобального пошуку (Ctrl+K).
+        w.label(bar, "Ctrl+K", 9, w.FAINT).pack(side="left")
+        # Компактний кластер налаштувань: мова + тема, без окремого підпису.
+        w.Button(bar, "", self.toggle_theme, small=True, icon="color").pack(side="right", padx=(0, S(8)))
         self.lang_seg = w.Segmented(bar, [("uk", "UA"), ("en", "EN")], self._set_language,
                                     i18n.get_language())
         self.lang_seg.pack(side="right")
-        w.Button(bar, "", self.toggle_theme, small=True, icon="color").pack(side="right", padx=(0, S(8)))
-        return bar
 
     def _stored_language(self):
         """Мова з налаштувань; у старих файлах і в тестових словниках ключа може не бути."""
