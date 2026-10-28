@@ -675,10 +675,10 @@ class Button(tk.Canvas):
         if self.wave and self.enabled:
             x, y, t = self.wave
             glow = "#ffffff" if self.kind == "primary" or IS_DARK else ACCENT
-            self.img = gfx.ripple(self.w, self.h, S(10), fill, border, x, y, max(self.w, self.h) * 1.2 * t,
+            self.img = gfx.ripple(self.w, self.h, S(RADIUS_MD), fill, border, x, y, max(self.w, self.h) * 1.2 * t,
                                   0.28 * (1 - t), glow)
         else:
-            self.img = gfx.rounded(self.w, self.h, S(10), fill, border)
+            self.img = gfx.rounded(self.w, self.h, S(RADIUS_MD), fill, border)
         self.create_image(0, 0, image=self.img, anchor="nw")
         dy = 1 if self.pressed else 0
         if self.icon and not self.text:
@@ -1159,7 +1159,7 @@ class Segmented(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        self.track = gfx.rounded(self.w, self.h, S(10), SEG_BG, BORDER)
+        self.track = gfx.rounded(self.w, self.h, S(RADIUS_MD), SEG_BG, BORDER)
         self.create_image(0, 0, image=self.track, anchor="nw")
         self.pill = gfx.rounded(int(self.pw), self.h - S(SPACE_SM), S(SPACE_SM), SEG_PILL, None if IS_DARK else BORDER)
         self.create_image(self.x, S(SPACE_XS), image=self.pill, anchor="nw")
