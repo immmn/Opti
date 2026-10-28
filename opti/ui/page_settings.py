@@ -21,9 +21,18 @@ class SettingsPage(tk.Frame):
         self.app = app
         s = app.settings
         w.page_header(self, "Налаштування", "Оформлення, трей, автоматизація, встановлення та звіти", "settings", "slate", page="settings")
-        scroll = w.ScrollFrame(self)
+        self._tabs = w.Segmented(self, [("main", tr("nav.settings")), ("history", tr("nav.history")),
+                                        ("look", tr("nav.look"))], self._switch_tab, "main")
+        self._tabs.pack(fill="x", padx=S(28), pady=(S(8), 0))
+        self._tab_host = tk.Frame(self, bg=w.BG)
+        self._tab_host.pack(fill="both", expand=True)
+        self._main_frame = tk.Frame(self._tab_host, bg=w.BG)
+        self._main_frame.pack(fill="both", expand=True)
+        scroll = w.ScrollFrame(self._main_frame)
         scroll.pack(fill="both", expand=True)
         body = scroll.inner
+        self._tab_pages = {}
+        self._current_tab = "main"
 
         look = w.Card(body, tr("set.appearance"), "color", "pink")
         look.pack(fill="x", pady=(0, S(16)))
@@ -101,6 +110,34 @@ class SettingsPage(tk.Frame):
             w.label(row, what, 9, w.MUTED).pack(side="left", padx=S(10))
         w.label(about.content, tr("set.data_path", path=DATA_DIR), 9, w.FAINT).pack(
             anchor="w", pady=(S(10), 0))
+
+    def _switch_tab(self, value):
+        if value == self._current_tab:
+            return
+        for child in self._tab_host.winfo_children():
+            child.pack_forget()
+        if value == "main":
+            self._main_frame.pack(fill="both", expand=True)
+        else:
+            if value not in self._tab_pages:
+                if value == "history":
+                    from . import page_history
+                    self._tab_pages[value] = page_history.HistoryPage(self._tab_host, self.app)
+                elif value == "look":
+                    from . import page_look
+                    self._tab_pages[value] = page_look.LookPage(self._tab_host, self.app)
+                if hasattr(self._tab_pages[value], "on_show"):
+                    self._tab_pages[value].on_show()
+            self._tab_pages[value].pack(fill="both", expand=True)
+        self._current_tab = value
+
+    def activate_tab(self, tab):
+        if tab in ("history", "look"):
+            self._tabs.value = tab
+            self._tabs.x = self._tabs._x_of(tab)
+            self._tabs.pw = self._tabs.widths[self._tabs._index(tab)]
+            self._tabs._draw()
+            self._switch_tab(tab)
 
     def _row(self, parent, title, hint, make_control):
         """Рядок «назва + підказка | елемент керування»; повертає створений елемент."""
