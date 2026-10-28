@@ -22,9 +22,18 @@ class SystemPage(tk.Frame):
         self.spinner.pack(side="left", padx=(0, S(10)))
         w.Button(actions, tr("ov.refresh"), self.refresh, icon="refresh").pack(side="left")
 
-        scroll = w.ScrollFrame(self)
+        self._tabs = w.Segmented(self, [("main", tr("nav.system")), ("drivers", tr("nav.drivers"))],
+                                 self._switch_tab, "main")
+        self._tabs.pack(fill="x", padx=S(28), pady=(S(8), 0))
+        self._tab_host = tk.Frame(self, bg=w.BG)
+        self._tab_host.pack(fill="both", expand=True)
+        self._main_frame = tk.Frame(self._tab_host, bg=w.BG)
+        self._main_frame.pack(fill="both", expand=True)
+        scroll = w.ScrollFrame(self._main_frame)
         scroll.pack(fill="both", expand=True)
         body = scroll.inner
+        self._tab_pages = {}
+        self._current_tab = "main"
 
         self.license = w.Card(body, tr("sys.license"), "shield", "brand", subtitle=tr("sys.license_sub"))
         self.license.pack(fill="x", pady=(0, S(16)))
@@ -112,6 +121,30 @@ class SystemPage(tk.Frame):
             self.gpu_stats["mem"].configure(
                 text=f"{(g['mem_used'] or 0) / 1024:.1f}/{g['mem_total'] / 1024:.0f} {tr('unit.gb')}")
         self.gpu_stats["fan"].configure(text=f"{g['fan']:.0f}%" if g["fan"] is not None else "—")
+
+    def _switch_tab(self, value):
+        if value == self._current_tab:
+            return
+        for child in self._tab_host.winfo_children():
+            child.pack_forget()
+        if value == "main":
+            self._main_frame.pack(fill="both", expand=True)
+        else:
+            if value not in self._tab_pages:
+                from . import page_drivers
+                self._tab_pages[value] = page_drivers.DriversPage(self._tab_host, self.app)
+                if hasattr(self._tab_pages[value], "on_show"):
+                    self._tab_pages[value].on_show()
+            self._tab_pages[value].pack(fill="both", expand=True)
+        self._current_tab = value
+
+    def activate_tab(self, tab):
+        if tab == "drivers":
+            self._tabs.value = tab
+            self._tabs.x = self._tabs._x_of(tab)
+            self._tabs.pw = self._tabs.widths[self._tabs._index(tab)]
+            self._tabs._draw()
+            self._switch_tab(tab)
 
     def refresh(self):
         self.loaded = True
