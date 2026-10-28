@@ -411,9 +411,8 @@ class App:
         bar.pack(side="top", fill="x", padx=S(28), pady=(S(14), 0))
         bar.pack_propagate(False)
         self.crumb_title = tk.StringVar(value=page_title(self.current or "overview"))
-        # Назва сторінки вже є у великому заголовку самої сторінки — у верхній панелі
-        # залишаємо лише підказку глобального пошуку (Ctrl+K).
-        w.label(bar, "Ctrl+K", 9, w.FAINT).pack(side="left")
+        # Компактна кнопка глобального пошуку (та сама дія, що й Ctrl+K).
+        w.Button(bar, "Ctrl+K", self.open_palette, small=True, kind="secondary").pack(side="left")
         # Компактний кластер налаштувань: мова + тема, без окремого підпису.
         w.Button(bar, "", self.toggle_theme, small=True, icon="color").pack(side="right", padx=(0, S(8)))
         self.lang_seg = w.Segmented(bar, [("uk", "UA"), ("en", "EN")], self._set_language,
