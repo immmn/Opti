@@ -63,13 +63,15 @@ class DriversPage(tk.Frame):
 
     def refresh(self):
         self.loaded = True
-        self.spinner.start()
+        if self.spinner is not None:
+            self.spinner.start()
         reg = self.app.reg
         self.app.bg(lambda: (drivers.scan(), systools.reboot_pending(reg)), self._render)
 
     def _render(self, data):
         report, reboot = data
-        self.spinner.stop()
+        if self.spinner is not None:
+            self.spinner.stop()
         for child in self.upd_status.winfo_children():
             child.destroy()
         if reboot:
