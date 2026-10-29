@@ -47,6 +47,8 @@ class TweaksPage(tk.Frame):
         self.summary = tk.StringVar(value=tr("tw.checking_state"))
         tk.Label(left, textvariable=self.summary, bg=w.CARD, fg=w.TEXT, font=(w.DISPLAY, 14),
                  anchor="w").pack(anchor="w")
+        self.summary_bar = w.Bar(left, 4)
+        self.summary_bar.pack(fill="x", pady=(S(4), 0))
         buttons = tk.Frame(top, bg=w.CARD)
         buttons.pack(side="right", anchor="n")
         self.reset_btn = w.Button(buttons, tr("tw.cancel"), self.reset_choice)
@@ -235,6 +237,8 @@ class TweaksPage(tk.Frame):
         on = sum(1 for _, enable in changes if enable)
         off = len(changes) - on
         active = sum(1 for v in self.applied.values() if v)
+        if self.applied:
+            self.summary_bar.set(100 * active / len(TWEAKS) if TWEAKS else 0, duration=200)
         if changes:
             parts = ([tr("tw.part_enable", n=on)] if on else []) + ([tr("tw.part_revert", n=off)] if off else [])
             self.summary.set(tr("tw.summary_change", parts=", ".join(parts)))
