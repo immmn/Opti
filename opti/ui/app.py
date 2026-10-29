@@ -27,8 +27,7 @@ from .widgets import S
 
 PAGES = [
     ("overview", "Огляд", "home"), ("cleaner", "Очищення", "broom"), ("tweaks", "Оптимізація", "bolt"),
-    ("drivers", "Драйвери", "chip"), ("apps", "Програми", "download"), ("display", "Екран і звук", "monitor"),
-    ("look", "Вигляд", "color"),
+    ("apps", "Програми", "download"), ("display", "Екран і звук", "monitor"),
     ("startup", "Автозапуск", "power"), ("processes", "Процеси", "diag"), ("disk", "Аналіз диска", "hdd"),
     ("network", "Мережа", "globe"), ("system", "Система", "chip"),
     ("tools", "Інструменти", "repair"),

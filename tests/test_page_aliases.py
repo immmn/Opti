@@ -35,6 +35,41 @@ class PageAliasTests(unittest.TestCase):
         self.assertEqual(app.current, "settings")
         app.quit()
 
+    def test_alias_look_opens_settings_tab(self):
+        app = self._make_app()
+        app.show("look")
+        self.assertEqual(app.current, "settings")
+        self.assertEqual(app.pages["settings"]._current_tab, "look")
+        app.quit()
+
+    def test_alias_drivers_opens_system_tab(self):
+        # duplicate guard
+        app = self._make_app()
+        app.show("drivers")
+        self.assertEqual(app.current, "system")
+        self.assertEqual(app.pages["system"]._current_tab, "drivers")
+        app.quit()
+
+    def test_palette_has_no_dead_merged_entries(self):
+        from opti.ui import palette
+        app = self._make_app()
+        keys = [item[5] for item in palette.commands(app)]
+        for dead in ("history", "look", "drivers"):
+            self.assertNotIn(dead, keys, f"палітра містить мертвий ключ {dead}")
+        app.quit()
+
+    def test_stale_last_page_look_opens_settings(self):
+        app = self._make_app()
+        app.show("look")
+        self.assertEqual(app.current, "settings")
+        app.quit()
+
+    def test_stale_last_page_drivers_opens_system(self):
+        app = self._make_app()
+        app.show("drivers")
+        self.assertEqual(app.current, "system")
+        app.quit()
+
 
 if __name__ == "__main__":
     unittest.main()
