@@ -11,16 +11,20 @@ from .widgets import S
 
 
 class DriversPage(tk.Frame):
-    def __init__(self, parent, app):
+    def __init__(self, parent, app, embedded=False):
         super().__init__(parent, bg=w.BG)
         self.app = app
         self.loaded = False
+        self.embedded = embedded
 
-        actions = w.page_header(self, "Драйвери", "Що встановити й звідки — лише офіційні сайти виробників",
-                                "chip", "teal", page="drivers")
-        self.spinner = w.Spinner(actions)
-        self.spinner.pack(side="left", padx=(0, S(10)))
-        w.Button(actions, tr("dp.rescan"), self.refresh, icon="refresh").pack(side="left")
+        if not embedded:
+                    actions = w.page_header(self, "Драйвери", "Що встановити й звідки — лише офіційні сайти виробників",
+                                            "chip", "teal", page="drivers")
+                    self.spinner = w.Spinner(actions)
+                    self.spinner.pack(side="left", padx=(0, S(10)))
+                    w.Button(actions, tr("dp.rescan"), self.refresh, icon="refresh").pack(side="left")
+        else:
+            self.spinner = None
 
         scroll = w.ScrollFrame(self)
         scroll.pack(fill="both", expand=True)

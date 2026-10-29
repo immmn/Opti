@@ -20,7 +20,7 @@ class SystemPage(tk.Frame):
                                 "chip", "blue", page="system")
         self.spinner = w.Spinner(actions)
         self.spinner.pack(side="left", padx=(0, S(10)))
-        w.Button(actions, tr("ov.refresh"), self.refresh, icon="refresh").pack(side="left")
+        w.Button(actions, tr("ov.refresh"), self._refresh_active, icon="refresh").pack(side="left")
 
         self._tabs = w.Segmented(self, [("main", tr("nav.system")), ("drivers", tr("nav.drivers"))],
                                  self._switch_tab, "main")
@@ -122,6 +122,12 @@ class SystemPage(tk.Frame):
                 text=f"{(g['mem_used'] or 0) / 1024:.1f}/{g['mem_total'] / 1024:.0f} {tr('unit.gb')}")
         self.gpu_stats["fan"].configure(text=f"{g['fan']:.0f}%" if g["fan"] is not None else "—")
 
+    def _refresh_active(self):
+        if self._current_tab == "drivers" and "drivers" in self._tab_pages:
+            self._tab_pages["drivers"].refresh()
+        else:
+            self.refresh()
+
     def _switch_tab(self, value):
         if value == self._current_tab:
             return
@@ -132,7 +138,7 @@ class SystemPage(tk.Frame):
         else:
             if value not in self._tab_pages:
                 from . import page_drivers
-                self._tab_pages[value] = page_drivers.DriversPage(self._tab_host, self.app)
+                self._tab_pages[value] = page_drivers.DriversPage(self._tab_host, self.app, embedded=True)
                 if hasattr(self._tab_pages[value], "on_show"):
                     self._tab_pages[value].on_show()
             self._tab_pages[value].pack(fill="both", expand=True)

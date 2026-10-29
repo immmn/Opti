@@ -18,10 +18,12 @@ def scheme_name(key):
 
 
 class LookPage(tk.Frame):
-    def __init__(self, parent, app):
+    def __init__(self, parent, app, embedded=False):
         super().__init__(parent, bg=w.BG)
         self.app = app
-        w.page_header(self, "Вигляд", "Курсори, темна тема та інші дрібниці оформлення Windows", "color", "violet", page="look")
+        self.embedded = embedded
+        if not embedded:
+            w.page_header(self, "Вигляд", "Теми, акценти, курсори та вигляд Windows", "color", "violet", page="look")
 
         scroll = w.ScrollFrame(self)
         scroll.pack(fill="both", expand=True)

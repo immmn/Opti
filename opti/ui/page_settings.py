@@ -122,10 +122,10 @@ class SettingsPage(tk.Frame):
             if value not in self._tab_pages:
                 if value == "history":
                     from . import page_history
-                    self._tab_pages[value] = page_history.HistoryPage(self._tab_host, self.app)
+                    self._tab_pages[value] = page_history.HistoryPage(self._tab_host, self.app, embedded=True)
                 elif value == "look":
                     from . import page_look
-                    self._tab_pages[value] = page_look.LookPage(self._tab_host, self.app)
+                    self._tab_pages[value] = page_look.LookPage(self._tab_host, self.app, embedded=True)
                 if hasattr(self._tab_pages[value], "on_show"):
                     self._tab_pages[value].on_show()
             self._tab_pages[value].pack(fill="both", expand=True)

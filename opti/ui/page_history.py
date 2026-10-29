@@ -23,10 +23,12 @@ def day_title(ts):
 
 
 class HistoryPage(tk.Frame):
-    def __init__(self, parent, app):
+    def __init__(self, parent, app, embedded=False):
         super().__init__(parent, bg=w.BG)
         self.app = app
-        w.page_header(self, "Історія", "Усе, що зробив Opti, — з можливістю відкотити окремі зміни", "history", "slate", page="history")
+        self.embedded = embedded
+        if not embedded:
+            w.page_header(self, "Історія", "Усе, що зробив Opti, — з можливістю відкотити окремі зміни", "history", "slate", page="history")
         scroll = w.ScrollFrame(self)
         scroll.pack(fill="both", expand=True)
         body = scroll.inner
