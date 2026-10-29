@@ -89,7 +89,7 @@ class CleanerPage(tk.Frame):
             if cat.admin:
                 w.Chip(name_row, tr("cl.admin_badge"), "warn", size=7).pack(side="left", padx=(S(6), 0))
             w.label(text, cat.localized_desc, 9, w.MUTED).pack(anchor="w")
-            self.bars[cat.key] = w.Bar(row, 3)
+            self.bars[cat.key] = w.Bar(text, 3)
             self.bars[cat.key].pack(fill="x", pady=(S(4), 0))
             w.hoverable(row)
         if not app.admin:
