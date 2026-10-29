@@ -23,7 +23,7 @@ class SettingsPage(tk.Frame):
         w.page_header(self, "Налаштування", "Оформлення, трей, автоматизація, встановлення та звіти", "settings", "slate", page="settings")
         self._tabs = w.Segmented(self, [("main", tr("nav.settings")), ("history", tr("nav.history")),
                                         ("look", tr("nav.look"))], self._switch_tab, "main")
-        self._tabs.pack(fill="x", padx=S(28), pady=(S(8), 0))
+        self._tabs.pack(fill="x", padx=S(28), pady=(S(8), S(w.SPACE_LG)))
         self._tab_host = tk.Frame(self, bg=w.BG)
         self._tab_host.pack(fill="both", expand=True)
         self._main_frame = tk.Frame(self._tab_host, bg=w.BG)

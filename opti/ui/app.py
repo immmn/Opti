@@ -416,7 +416,7 @@ class App:
         # Компактна кнопка глобального пошуку (та сама дія, що й Ctrl+K).
         w.Button(bar, "Ctrl+K", self.open_palette, small=True, kind="secondary").pack(side="left")
         # Компактний кластер налаштувань: мова + тема, без окремого підпису.
-        w.Button(bar, "", self.toggle_theme, small=True, icon="color").pack(side="right", padx=(0, S(8)))
+        w.Button(bar, "", self.toggle_theme, small=True, icon="color").pack(side="right", padx=(0, S(w.SPACE_MD)))
         self.lang_seg = w.Segmented(bar, [("uk", "UA"), ("en", "EN")], self._set_language,
                                     i18n.get_language())
         self.lang_seg.pack(side="right")
