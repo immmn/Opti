@@ -87,7 +87,7 @@ class CleanerPage(tk.Frame):
             name_row.pack(anchor="w")
             w.label(name_row, cat.localized_name, 10, bold=True).pack(side="left")
             if cat.admin:
-                w.Chip(name_row, tr("cl.admin_badge"), "warn", size=7).pack(side="left", padx=(S(6), 0))
+                w.admin_badge(name_row).pack(side="left", padx=(S(6), 0))
             w.label(text, cat.localized_desc, 9, w.MUTED).pack(anchor="w")
             self.bars[cat.key] = w.Bar(text, 3)
             self.bars[cat.key].pack(fill="x", pady=(S(4), 0))

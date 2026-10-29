@@ -105,7 +105,9 @@ class TweaksPage(tk.Frame):
                 text.pack(side="left", fill="x", expand=True)
                 head = tk.Frame(text, bg=w.CARD)
                 head.pack(fill="x")
-                w.label(head, t.localized_name + (" *" if t.admin else ""), 10, bold=True).pack(side="left")
+                w.label(head, t.localized_name, 10, bold=True).pack(side="left")
+                if t.admin:
+                    w.admin_badge(head).pack(side="left", padx=(S(6), 0))
                 self.rec_chips[t.id] = w.Chip(head, "", "info", size=7)
                 self.rec_chips[t.id].pack(side="left", padx=S(8))
                 self.desc_labels[t.id] = w.label(text, t.localized_desc, 9, w.MUTED, wrap=True)

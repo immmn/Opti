@@ -10,6 +10,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from . import gfx
+from ..i18n import t as tr
 
 def _main_thread_only(cls):
     """Об'єкти Tk (змінні, зображення) можна знищувати лише в головному потоці. Збирач сміття Python
@@ -469,6 +470,11 @@ CHIP_KINDS = {
 def chip_colors(kind):
     fg, bg = CHIP_KINDS.get(kind, CHIP_KINDS["neutral"])
     return globals()[fg], globals()[bg]
+
+
+def admin_badge(parent):
+    """Невеликий бейдж для категорій/твіків, що потребують прав адміністратора."""
+    return Chip(parent, tr("cl.admin_badge"), "warn", size=7)
 
 
 class Chip(tk.Canvas):
