@@ -88,7 +88,7 @@ class UiTests(unittest.TestCase):
     def test_drivers_display_look_pages_load(self):
         self.app.show("drivers")
         page = self.app.pages["system"]._tab_pages["drivers"]
-        self.assertTrue(pump(self.app, 60, lambda: not page.spinner.running), "drivers не завантажилась")
+        self.assertTrue(pump(self.app, 60, lambda: page.loaded), "drivers не завантажилась")
         self.assertTrue(page.box.winfo_children())
         self.app.show("display")
         page = self.app.pages["display"]
