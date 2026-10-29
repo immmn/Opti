@@ -203,7 +203,7 @@ class TweaksPage(tk.Frame):
         finally:
             self._batch_updating = False
         self._rec = {t.id for t, *_, rec in states if rec}
-        self._highlight_profile(None)
+        self._highlight_profile(self._derive_selected_profile())
         self.update_summary()
 
     def changes(self):
@@ -248,6 +248,20 @@ class TweaksPage(tk.Frame):
         self.reset_btn.set_enabled(bool(changes) and not self.busy)
 
     # ---------------------------------------------------------------- профілі й кнопки
+
+    def _derive_selected_profile(self):
+        if not self.applied:
+            return None
+        current = {tid: var.get() for tid, var in self.vars.items()}
+        for pid in PROFILES:
+            try:
+                targets = dict(self.applied)
+                targets.update(profile_targets(pid, self.app.ctx))
+            except Exception:
+                continue
+            if all(current.get(tid) == want for tid, want in targets.items() if tid in current):
+                return pid
+        return None
 
     def _highlight_profile(self, selected):
         self.selected_profile = selected
