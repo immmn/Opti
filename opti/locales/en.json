@@ -1190,5 +1190,6 @@
   "pal.report": "System report",
   "pal.report_hint": "Save an HTML report to the desktop",
   "pal.placeholder": "Find a section or an action…",
-  "pal.empty": "Nothing found"
+  "pal.empty": "Nothing found",
+  "cl.admin_badge": "admin"
 }

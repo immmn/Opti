@@ -83,7 +83,11 @@ class CleanerPage(tk.Frame):
             self.info_labels[cat.key].pack(anchor="e")
             text = tk.Frame(row, bg=w.CARD)
             text.pack(side="left", fill="x", expand=True)
-            w.label(text, cat.localized_name + (" *" if cat.admin else ""), 10, bold=True).pack(anchor="w")
+            name_row = tk.Frame(text, bg=w.CARD)
+            name_row.pack(anchor="w")
+            w.label(name_row, cat.localized_name, 10, bold=True).pack(side="left")
+            if cat.admin:
+                w.Chip(name_row, tr("cl.admin_badge"), "warn", size=7).pack(side="left", padx=(S(6), 0))
             w.label(text, cat.localized_desc, 9, w.MUTED).pack(anchor="w")
             w.hoverable(row)
         if not app.admin:
