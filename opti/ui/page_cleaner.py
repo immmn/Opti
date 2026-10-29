@@ -63,7 +63,7 @@ class CleanerPage(tk.Frame):
         card = w.Card(scroll.inner, pad=8)
         card.pack(fill="x", pady=(0, S(10)))
 
-        self.checks, self.size_labels, self.info_labels = {}, {}, {}
+        self.checks, self.size_labels, self.info_labels, self.bars = {}, {}, {}, {}
         for i, cat in enumerate(cleaner.CATEGORIES):
             if i:
                 w.separator(card.body, padx=S(10))
@@ -89,6 +89,8 @@ class CleanerPage(tk.Frame):
             if cat.admin:
                 w.Chip(name_row, tr("cl.admin_badge"), "warn", size=7).pack(side="left", padx=(S(6), 0))
             w.label(text, cat.localized_desc, 9, w.MUTED).pack(anchor="w")
+            self.bars[cat.key] = w.Bar(row, 3)
+            self.bars[cat.key].pack(fill="x", pady=(S(4), 0))
             w.hoverable(row)
         if not app.admin:
             w.label(scroll.inner, tr("cl.admin_note"), 9, w.FAINT).pack(anchor="w", pady=(0, S(10)))
@@ -193,6 +195,11 @@ class CleanerPage(tk.Frame):
         else:
             word = items_word(count) if key == "recycle" else files_word(count)
             self.info_labels[key].configure(text=f"{count} {word}" if count else tr("cl.empty"), fg=w.MUTED)
+        # Пропорційна смужка: частка від найбільшої категорії (0 Б — без смужки).
+        max_size = max((v[0] for v in self.found.values()), default=0)
+        for k, (sz, _) in self.found.items():
+            if k in self.bars:
+                self.bars[k].set(100 * sz / max_size if max_size > 0 else 0, duration=200)
         self.update_selected()
 
     def _done(self, result):
