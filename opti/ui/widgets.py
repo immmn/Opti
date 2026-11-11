@@ -175,6 +175,9 @@ def apply_theme(theme, accent="brand"):
     GREEN = OK_FG
     AMBER = WARN_FG
     RED = ERR_FG
+    # зміна теми не змінює самих шрифтів, але кеш скидаємо явно —
+    # щоб у ньому не лишалися записи, які вже ні для чого не вживаються
+    clear_font_cache()
 
 
 def setup(root):
@@ -183,6 +186,7 @@ def setup(root):
     DISPLAY = next((f for f in ("Segoe UI Variable Display Semib", "Segoe UI Semibold") if f in families), FONT)
     ICON_FONT = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in families), FONT)
     SCALE = root.winfo_fpixels("1i") / 96
+    clear_font_cache()
     style_root(root)
 
 
@@ -403,6 +407,61 @@ def _descendants(widget):
         yield from _descendants(child)
 
 
+# ---------------------------------------------------------------- кеш шрифтів
+
+# Вимірювання тексту (measure) потрібне кожному написуванні кнопки й кожному
+# кадру анімації. Створювати для цього новий об'єкт tkfont.Font щоразу дорого:
+# об'єкт реєструє шрифт у Tcl, а вимірювання через нього — у два рази повільніше,
+# ніж через уже наявний. Кеш це прибирає: об'єкт створюється один раз на пару
+# (сімейство, розмір, вага, нахил) і перевикористовується.
+_font_cache = {}
+_font_tk = None            # Tcl-інтерпретатор, для якого створені кешовані шрифти
+
+
+def clear_font_cache():
+    """Скидає кеш шрифтів.
+
+    Потрібно, коли змінюється масштаб, тема чи мова (вони змінюють сімейство й
+    розмір шрифту) і коли змінюється кореневе вікно: об'єкти Font живуть у
+    Tcl-інтерпретаторі конкретного вікна, тож для нового вікна потрібні нові.
+    """
+    global _font_tk
+    _font_cache.clear()
+    _font_tk = None
+
+
+def _font(font, master=None):
+    """Готовий об'єкт tkfont.Font для ключа (сімейство, розмір, вага, нахил).
+
+    master — вікно, для якого створюється шрифт. Якщо не заданий, береться
+    кореневе вікно Tkinter.
+    """
+    global _font_tk
+    if not isinstance(font, (tuple, list)):
+        font = (font,)
+    # ключ має вміщувати все, що впливає на метрики шрифту
+    key = tuple(font)
+    root = master if master is not None else getattr(tk, "_default_root", None)
+    if root is None:
+        return tkfont.Font(font=font)   # ще немає вікна — створюємо без кешу
+    interp = getattr(root, "tk", None)
+    if _font_tk is not interp:
+        # інше вікно (або інший інтерпретатор) — попередні шрифти тут недійсні
+        _font_cache.clear()
+        _font_tk = interp
+    cached = _font_cache.get(key)
+    if cached is not None:
+        return cached
+    obj = tkfont.Font(root=root, font=font)
+    _font_cache[key] = obj
+    return obj
+
+
+def _measure(text, font, master=None):
+    """Ширина тексту в пікселях для шрифту (сімейство, розмір, вага, нахил)."""
+    return _font(font, master).measure(text)
+
+
 # ---------------------------------------------------------------- прості елементи
 
 def label(parent, text="", size=TEXT_MD, color=None, bold=False, wrap=False, font=None, **kw):
@@ -499,7 +558,7 @@ class Chip(tk.Canvas):
         if not text:
             self.configure(width=1, height=1)
             return
-        w = tkfont.Font(font=font).measure(text) + S(SPACE_LG)
+        w = _measure(text, font, self.winfo_toplevel()) + S(SPACE_LG)
         h = S(self.size * 2 + 6)
         self.configure(width=w, height=h)
         self.img = gfx.rounded(w, h, h // 2, fill)
@@ -653,7 +712,7 @@ class Button(tk.Canvas):
 
     def set_text(self, text):
         self.text = text
-        width = tkfont.Font(font=self.font).measure(text) + S(36 if not self.small else 26)
+        width = _measure(text, self.font, self.winfo_toplevel()) + S(36 if not self.small else 26)
         if self.icon:
             width += S(22)
         if self.icon and not text:
@@ -692,7 +751,7 @@ class Button(tk.Canvas):
             return
         x = self.w / 2
         if self.icon:
-            tw = tkfont.Font(font=self.font).measure(self.text)
+            tw = _measure(self.text, self.font, self.winfo_toplevel())
             gx = (self.w - tw - S(22)) / 2 + S(SPACE_SM)
             self.create_text(gx, self.h / 2 + dy, text=G.get(self.icon, ""), fill=fg, font=(ICON_FONT, 10))
             x = gx + S(14) + tw / 2
@@ -1143,8 +1202,7 @@ class Segmented(tk.Canvas):
         self.options = options  # [(ключ, підпис)]
         self.command = command
         self.font = (DISPLAY, 9)
-        f = tkfont.Font(font=self.font)
-        self.widths = [f.measure(t) + S(28) for _, t in options]
+        self.widths = [_measure(t, self.font, self.winfo_toplevel()) + S(28) for _, t in options]
         self.h = S(32)
         self.w = sum(self.widths) + S(SPACE_SM)
         self.configure(width=self.w, height=self.h)
