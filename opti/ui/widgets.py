@@ -1194,9 +1194,9 @@ class Segmented(tk.Canvas):
             self.x = sx + (tx - sx) * t
             self.pw = sw + (tw - sw) * t
             self._draw()
-        animate(self, "pill", DUR_SEGMENT, step, ease=ease_back)
         if notify and self.command:
             self.command(key)
+        animate(self, "pill", DUR_SEGMENT, step, ease=ease_back)
 
 
 # ---------------------------------------------------------------- прокрутка і заголовки

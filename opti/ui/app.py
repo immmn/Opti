@@ -460,7 +460,6 @@ class App:
         self.pages = {}          # сторінки кешували текст старою мовою — перебудовуємо
         self.current = None
         self.build()
-        gc.collect()
         self.show(current)
         self.sidebar.set_language()
         if hasattr(self, "crumb_title"):

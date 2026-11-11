@@ -114,6 +114,10 @@ def apply(folder, key, admin, staging):
             except OSError:
                 files[BACKUP_FILE] = ""
         files[CONFIG_FILE] = config_text()
+    else:
+        # Перезаписуємо config.txt, щоб Equalizer APO перечитав змінений пресет
+        # (інакше він може не помітити зміну включеного файлу і профілі накладаються).
+        files[CONFIG_FILE] = config_text()
     ok = _write(folder, files, admin, staging)
     log(f"Еквалайзер: профіль «{PRESET_BY_KEY[key][1]}» — {'так' if ok else 'помилка'}")
     return ok
