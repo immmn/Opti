@@ -7,6 +7,8 @@
 import ctypes
 import os
 import re
+import shutil
+import tempfile
 import winreg
 from typing import NamedTuple
 
@@ -150,16 +152,47 @@ class RegTweak(Tweak):
                 return False
         return True
 
+    def _save_values(self, ctx):
+        """Початковий стан усіх значень твіка (для backup і відкату при збої)."""
+        saved = []
+        for v in self.values:
+            cur = ctx.reg.read(v.hive, v.key, v.name)
+            saved.append({"hive": v.hive, "key": v.key, "name": v.name, "exists": cur is not None,
+                          "type": cur[0] if cur else None, "value": encode(cur[1]) if cur else None})
+        return saved
+
+    def _restore_entry(self, ctx, e):
+        if e["exists"]:
+            ctx.reg.write(e["hive"], e["key"], e["name"], e["type"], decode(e["value"]))
+        else:
+            ctx.reg.delete(e["hive"], e["key"], e["name"])
+
+    def _rollback(self, ctx, saved):
+        """Найкраще з можливого: повертає значення до стану saved після збою apply."""
+        for e in reversed(saved):
+            try:
+                self._restore_entry(ctx, e)
+            except Exception as ex:
+                log(f"не вдалося повернути {e['key']}\\{e['name']}: {ex}")
+
+    def _write_values(self, ctx, saved, pairs):
+        """Пише (значення, нове значення); при збої повертає вже записані й кидає далі."""
+        done = 0
+        try:
+            for v, value in pairs:
+                ctx.reg.write(v.hive, v.key, v.name, v.typ, value)
+                done += 1
+        except Exception:
+            self._rollback(ctx, saved[:done])
+            raise
+
     def apply(self, ctx):
         if not ctx.backup.has(self.id):
-            saved = []
-            for v in self.values:
-                cur = ctx.reg.read(v.hive, v.key, v.name)
-                saved.append({"hive": v.hive, "key": v.key, "name": v.name, "exists": cur is not None,
-                              "type": cur[0] if cur else None, "value": encode(cur[1]) if cur else None})
+            saved = self._save_values(ctx)
+            # backup зберігаємо лише після успішного запису: якщо твік не застосувався,
+            # осиротілий запис змусив би «відкат» відновлювати те, що ніколи не змінювалося
+            self._write_values(ctx, saved, [(v, v.on) for v in self.values])
             ctx.backup.set(self.id, saved)
-        for v in self.values:
-            ctx.reg.write(v.hive, v.key, v.name, v.typ, v.on)
 
     def _write_defaults(self, ctx):
         for v in self.values:
@@ -172,14 +205,61 @@ class RegTweak(Tweak):
         saved = ctx.backup.get(self.id)
         if saved:
             for e in saved:
-                if e["exists"]:
-                    ctx.reg.write(e["hive"], e["key"], e["name"], e["type"], decode(e["value"]))
-                else:
-                    ctx.reg.delete(e["hive"], e["key"], e["name"])
+                self._restore_entry(ctx, e)
         # якщо backup немає або він уже містив «оптимізовані» значення — ставимо стандарт Windows
         if not saved or self.is_applied(ctx):
             self._write_defaults(ctx)
         ctx.backup.remove(self.id)
+
+
+# ---------------------------------------------------------------- драйвер UCPD
+
+SECEDIT_TYPES = {DWORD: 4, SZ: 1}
+
+
+def secedit_write(ctx, hive, key, name, typ, value):
+    """Записує значення HKLM через шаблон безпеки (secedit.exe).
+
+    Драйвер UCPD («User Choice Protection Driver», Windows 11 24H2+) блокує прямий
+    запис певних значень — наприклад AllowNewsAndInterests (віджети) — навіть
+    адміністратору ([WinError 5] Access is denied). secedit.exe підписаний Microsoft
+    і відсутній у його списку заборонених процесів, тому цей шлях працює тоді,
+    коли прямий запис реєстру відмовлено. Видалення значень UCPD не блокує.
+    """
+    if hive != "HKLM" or typ not in SECEDIT_TYPES:
+        raise RuntimeError("через secedit можна записувати лише значення HKLM (DWORD/SZ)")
+    kind = SECEDIT_TYPES[typ]
+    data = str(int(value)) if typ == DWORD else '"%s"' % str(value).replace('"', '\\"')
+    d = tempfile.mkdtemp(prefix="opti-secedit-")
+    try:
+        inf = os.path.join(d, "opti.inf")
+        with open(inf, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("[Version]\nsignature=\"$CHICAGO$\"\n\n[Registry Values]\n"
+                    "MACHINE\\%s\\%s=%d,%s\n" % (key, name, kind, data))
+        code, out = ctx.run(["secedit", "/configure", "/db", os.path.join(d, "opti.sdb"),
+                             "/cfg", inf, "/quiet"])
+        if code != 0:
+            raise RuntimeError("secedit: код виходу %s %s" % (code, (out or "").strip()))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+class UcpdRegTweak(RegTweak):
+    """RegTweak для значень, які блокує драйвер UCPD: прямий запис дає «Access is denied»
+    навіть адміністратору, тому при відмові значення пишеться через secedit."""
+
+    def _write_values(self, ctx, saved, pairs):
+        done = 0
+        try:
+            for v, value in pairs:
+                try:
+                    ctx.reg.write(v.hive, v.key, v.name, v.typ, value)
+                except PermissionError:
+                    secedit_write(ctx, v.hive, v.key, v.name, v.typ, value)
+                done += 1
+        except Exception:
+            self._rollback(ctx, saved[:done])
+            raise
 
 
 # ---------------------------------------------------------------- схема живлення
@@ -588,7 +668,7 @@ TWEAKS = [
         "менше фонового навантаження.",
         CLEAN, [V("HKCU", rf"{POLICIES}\WindowsAI", "DisableAIDataAnalysis", DWORD, 1, None)],
         recommended=True, min_build=26100),
-    RegTweak(
+    UcpdRegTweak(
         "widgets", "Вимкнути віджети",
         "Панель новин і погоди на панелі завдань більше не завантажується у фоні.",
         CLEAN, [V("HKLM", r"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", DWORD, 0, None)],
@@ -760,12 +840,17 @@ def apply_changes(ctx, changes, progress=None):
 
 def create_restore_point():
     """Створює точку відновлення Windows. Повертає (успіх, повідомлення)."""
-    code, out = run_ps('Checkpoint-Computer -Description "Opti" -RestorePointType "MODIFY_SETTINGS" '
-                       '-WarningVariable w; if ($w) { Write-Output "WARN: $w" }', timeout=600)
-    if code == 0 and "WARN" not in out:
-        log("Створено точку відновлення")
-        return True, "Точку відновлення створено"
+    # Checkpoint-Computer навіть при помилці («Access denied» тощо) лишає код виходу 0:
+    # це не-термінуюча помилка. Піднімаємо її через -ErrorAction Stop і читаємо результат
+    # зі виводу, а не з коду виходу.
+    code, out = run_ps('try { Checkpoint-Computer -Description "Opti" -RestorePointType '
+                       '"MODIFY_SETTINGS" -ErrorAction Stop } catch { Write-Output ("ERR: " '
+                       '+ $_.Exception.Message) }', timeout=600)
+    out = out.strip()
     if "1440" in out:  # «точку вже створено протягом останніх 1440 хвилин»
         return True, "Windows дозволяє одну точку відновлення на добу — сьогоднішня вже є"
-    log(f"Точка відновлення не створена: {out.strip()}")
+    if code == 0 and "ERR" not in out and "WARN" not in out:
+        log("Створено точку відновлення")
+        return True, "Точку відновлення створено"
+    log(f"Точка відновлення не створена: {out or 'код виходу ' + str(code)}")
     return False, "Не вдалося створити точку відновлення (можливо, захист системи вимкнено)"

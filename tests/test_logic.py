@@ -112,6 +112,81 @@ class RegTweakTests(unittest.TestCase):
         self.assertTrue(tweaks.TWEAK_BY_ID["menu_delay"].available(ctx)[0])
 
 
+class UcpdRegTweakTests(unittest.TestCase):
+    """Драйвер UCPD (Windows 11 24H2+) блокує прямий запис деяких значень навіть
+    адміністратору — твік має переходити на secedit і не плодити фантомні backup-записи."""
+
+    @staticmethod
+    def _blocked_registry():
+        """Реєстр, у якому запис AllowNewsAndInterests відмовляє (як робить UCPD)."""
+        reg = FakeRegistry()
+        real_write = reg.write
+
+        def write(hive, key, name, typ, value):
+            if hive == "HKLM" and name.lower() == "allownewsandinterests":
+                raise PermissionError(5, "Access is denied")
+            real_write(hive, key, name, typ, value)
+
+        reg.write = write
+        return reg
+
+    def test_widgets_apply_falls_back_to_secedit(self):
+        reg = self._blocked_registry()
+        runner = FakeRunner()
+        ctx = make_ctx(reg, runner=runner)
+        tweaks.TWEAK_BY_ID["widgets"].apply(ctx)
+        secedit = [c for c in runner.calls if c[0].lower() == "secedit"]
+        self.assertEqual(len(secedit), 1, "запис має піти через secedit")
+        self.assertIn("/configure", secedit[0])
+        self.assertTrue(ctx.backup.has("widgets"), "backup потрібен для відкату")
+
+    def test_widgets_revert_deletes_value(self):
+        reg = self._blocked_registry()
+        runner = FakeRunner()
+        ctx = make_ctx(reg, runner=runner)
+        t = tweaks.TWEAK_BY_ID["widgets"]
+        t.apply(ctx)
+        t.revert(ctx)
+        self.assertFalse(ctx.backup.has(t.id))
+
+    def test_failed_apply_leaves_no_backup_entry(self):
+        """Осиротілий backup-запис змусив би «відкат» відновлювати значення, яке
+        ніколи не змінювалося — тому backup пишуть лише після успішного apply."""
+        reg = self._blocked_registry()
+        runner = FakeRunner()
+
+        def failing_run(args, timeout=120):
+            if args[0].lower() == "secedit":
+                return 1, "access denied"
+            return runner(args, timeout)
+
+        ctx = tweaks.Context(reg, MemoryBackup(), failing_run, admin=True, battery=False,
+                             hardware=hardware.Hardware())
+        with self.assertRaises(RuntimeError):
+            tweaks.TWEAK_BY_ID["widgets"].apply(ctx)
+        self.assertFalse(ctx.backup.has("widgets"))
+
+    def test_partial_failure_rolls_back_written_values(self):
+        reg = FakeRegistry({("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                             "AppsUseLightTheme"): (winreg.REG_DWORD, 1)})
+        real_write = reg.write
+
+        def write(hive, key, name, typ, value):
+            if name == "SystemUsesLightTheme":
+                raise PermissionError(5, "Access is denied")
+            real_write(hive, key, name, typ, value)
+
+        reg.write = write
+        ctx = make_ctx(reg)
+        with self.assertRaises(PermissionError):
+            tweaks.TWEAK_BY_ID["dark_mode"].apply(ctx)
+        self.assertFalse(ctx.backup.has("dark_mode"))
+        self.assertEqual(
+            reg.read("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                     "AppsUseLightTheme"), (winreg.REG_DWORD, 1),
+            "перше значення має бути повернуте після збою другого")
+
+
 class PowerPlanTests(unittest.TestCase):
     def test_apply_and_revert(self):
         runner = FakeRunner()

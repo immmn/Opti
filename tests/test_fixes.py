@@ -871,6 +871,13 @@ class RestorePointTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(text)
 
+    def test_powershell_caught_error_is_reported(self):
+        # Checkpoint-Computer лишає код виходу 0 навіть при «Access is denied» —
+        # помилку тепер ловлять у catch і читають зі виводу
+        with self._ps(0, "ERR: Access is denied"):
+            ok, _ = tweaks.create_restore_point()
+        self.assertFalse(ok)
+
 
 # ---------------------------------------------------------------- ізоляція від справжніх даних
 
