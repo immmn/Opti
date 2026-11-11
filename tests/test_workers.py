@@ -25,6 +25,19 @@ class PickWorkersTests(unittest.TestCase):
         self.assertEqual(workers_pick, workers.MIN_WORKERS)
         self.assertGreaterEqual(workers_pick, 1)
 
+    def test_weak_pc_ram_alone_limits_to_one(self):
+        # Багато ядер, але вільної RAM ледь-ледь вистачає на резерв:
+        # обмеження має спрацювати від пам'яті, а не від числа ядер.
+        workers_pick = workers.pick_workers(cores=16, free_mb=2300)
+        self.assertEqual(workers_pick, 1)
+
+    def test_weak_pc_ram_alone_limits_to_two(self):
+        # 8 ядер, але RAM вистачає на два процеси — маємо дати саме два.
+        workers_pick = workers.pick_workers(cores=8, free_mb=2400)
+        self.assertEqual(workers_pick, 2)
+        self.assertEqual(workers_pick,
+                         min(8, (2400 - workers.RAM_RESERVE_MB) // workers.POWERSHELL_COST_MB))
+
     def test_medium_pc(self):
         # 4 ядра, 8 ГБ вільної RAM: вистачає на кілька процесів, але ядра обмежують.
         workers_pick = workers.pick_workers(cores=4, free_mb=8 * 1024)
@@ -32,7 +45,7 @@ class PickWorkersTests(unittest.TestCase):
         self.assertLessEqual(workers_pick, 4)
 
     def test_powerful_pc_capped_at_max(self):
-        # 32 ядра, 64 ГБ вільної RAM: без стелі було б 300+ потоків — має бути 4.
+        # 32 ядра, 64 ГБ вільної RAM: без стелі було б 300+ потоків — має бути стеля.
         workers_pick = workers.pick_workers(cores=32, free_mb=64 * 1024)
         self.assertEqual(workers_pick, workers.MAX_WORKERS)
         self.assertLessEqual(workers_pick, 4)
@@ -44,10 +57,21 @@ class PickWorkersTests(unittest.TestCase):
         self.assertEqual(workers_pick, workers.MIN_WORKERS)
 
     def test_ram_gives_fewer_than_cores(self):
-        # 16 ядер, 4 ГБ вільної RAM: (4096 - 2048) / 200 = 10 процесів,
-        # але й ядер лише 4 — беремо мінімум, стеля 4.
+        # 16 ядер, 4 ГБ вільної RAM: (4096 - 2048) / 150 = 13 процесів,
+        # але й ядер лише 16 — беремо мінімум, стеля.
         workers_pick = workers.pick_workers(cores=16, free_mb=4 * 1024)
         self.assertEqual(workers_pick, workers.MAX_WORKERS)
+
+    def test_cost_constant_is_measured_marginal_cost(self):
+        # Константа вартості має бути саме маргінальною вартістю додаткового
+        # процесу (виміряно: +78, +82, +147 МБ за 2-й, 3-й, 4-й потік),
+        # а не максимальним розміром одного процесу.
+        self.assertGreaterEqual(workers.POWERSHELL_COST_MB, 140)
+        self.assertLessEqual(workers.POWERSHELL_COST_MB, 160)
+
+    def test_ceiling_is_three(self):
+        # Виміряно: 4-й потік економить лише 0,28 с ціною +147 МБ пам'яті.
+        self.assertEqual(workers.MAX_WORKERS, 3)
 
     def test_memory_detection_failure_returns_fallback(self):
         # free_ram_mb() повернула None — визначити RAM не вдалося.
