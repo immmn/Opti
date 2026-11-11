@@ -157,8 +157,21 @@ def fixed_drives():
     return drives
 
 
-def drive_media():
-    """{літера: «NVMe SSD»/«SSD»/«HDD»} через PowerShell (займає ~1–2 с)."""
+_MEDIA_CACHE = {}  # (літери...) -> {літера: тип носія}; тип диска не змінюється під час роботи
+
+
+def drive_media(letters=()):
+    """{літера: «NVMe SSD»/«SSD»/«HDD»} через PowerShell (займає ~1–2 с).
+
+    Результат кешується на весь сеанс: тип носія не змінюється без перезавантаження
+    або під'єднання нового диска, а свіжий powershell.exe на кожен виклик навантажує
+    систему (сторінка «Огляд» викликає це кожні 2,5 с). Ключ — набір літер дисків,
+    тому з під'єднанням нового диска дані оновляться самі.
+    """
+    key = tuple(letters) or tuple(d.letter for d in fixed_drives())
+    cached = _MEDIA_CACHE.get(key)
+    if cached is not None:
+        return cached
     script = ("$pd = Get-PhysicalDisk; Get-Partition | Where-Object DriveLetter | ForEach-Object { "
               "$n = [string]$_.DiskNumber; $d = $pd | Where-Object DeviceId -eq $n | Select-Object -First 1; "
               "[pscustomobject]@{L=[string]$_.DriveLetter; M=[string]$d.MediaType; B=[string]$d.BusType} } "
@@ -167,25 +180,41 @@ def drive_media():
     try:
         data = json.loads(out[out.index("["):] if "[" in out else out[out.index("{"):])
     except ValueError:
-        return {}
+        data = None  # помилка запуску/парсингу — теж кешуємо порожній результат, щоб не ретраїти щотіка
     if isinstance(data, dict):
         data = [data]
     result = {}
-    for d in data:
+    for d in (data or []):
         media, bus = d.get("M", ""), d.get("B", "")
         if media == "SSD" or bus == "NVMe":
             result[d["L"]] = "NVMe SSD" if bus == "NVMe" else "SSD"
         elif media == "HDD":
             result[d["L"]] = "HDD"
+    _MEDIA_CACHE[key] = result
     return result
 
 
+_POWER_TTL = 60  # с; схему живлення змінюють рідко (твік, ігровий режим)
+_POWER_CACHE = (0.0, ("", ""))
+
+
 def power_plan():
-    """(guid, назва) активної схеми живлення."""
+    """(guid, назва) активної схеми живлення; кеш 60 с.
+
+    powercfg — легкий процес, але сторінка «Огляд» збирає показники кожні 2,5 с,
+    і без кешу це був би новий процес на кожен тік.
+    """
+    global _POWER_CACHE
+    stamp, cached = _POWER_CACHE
+    now = time.time()
+    if now - stamp < _POWER_TTL:
+        return cached
     _, out = run(["powercfg", "/getactivescheme"])
     guid = re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", out, re.I)
     name = re.search(r"\((.+)\)", out)
-    return (guid.group(0).lower() if guid else ""), (name.group(1).strip() if name else "")
+    plan = (guid.group(0).lower() if guid else ""), (name.group(1).strip() if name else "")
+    _POWER_CACHE = (now, plan)
+    return plan
 
 
 def collect(reg=None, with_media=True):
@@ -199,7 +228,7 @@ def collect(reg=None, with_media=True):
     info.uptime = uptime_seconds()
     info.drives = fixed_drives()
     if with_media:
-        media = drive_media()
+        media = drive_media([d.letter for d in info.drives])
         for d in info.drives:
             d.media = media.get(d.letter, "")
     info.power_guid, info.power_plan = power_plan()
