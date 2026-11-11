@@ -25,7 +25,7 @@ MODULES = [
     "tests.test_cli", "tests.test_pages", "tests.test_ui_more", "tests.test_ui_app",
     "tests.test_ui_infra", "tests.test_deep_coverage", "tests.test_ui", "tests.test_audit_fixes",
     "tests.test_fixes", "tests.test_topmost", "tests.test_widgets", "tests.test_setup",
-    "tests.test_ui_perf_fixes", "tests.test_design", "tests.test_i18n",
+    "tests.test_ui_perf_fixes", "tests.test_design", "tests.test_i18n", "tests.test_workers",
 ]
 
 THREAD_STACK = 128 * 1024 * 1024  # має вистачити з трекером покриття
