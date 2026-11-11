@@ -284,17 +284,6 @@ def display_names_detailed(reg):
     return apps
 
 
-def get_filesystem_paths():
-    """Типові директорії для перевірки наявності програм на диску."""
-    paths = set()
-    for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"):
-        val = os.environ.get(env)
-        if val:
-            paths.add(val)
-    paths.add(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"))
-    return [p for p in paths if os.path.isdir(p)]
-
-
 def winget_list_ids(runner=run):
     """Отримати список встановлених пакетів через `winget list` (id та назва).
 
@@ -363,23 +352,30 @@ def match(names=(), store=(), windows_dir=None, detailed_apps=(), winget_list=()
             # Перевірка InstallLocation (якщо там є підрядок id)
             if install_loc and pid.lower() in install_loc.lower():
                 found.add(pid.lower())
-    # 5. Перевірка шляхів на диску (InstallLocation з реєстру + типових папок)
+    # 5. Перевірка шляхів на диску (InstallLocation з реєстру)
+    # Обходимо кожен каталог ОДИН раз, а не по разу на кожен id каталогу:
+    # раніше дерево каталогу переглядалося десятки разів (258 програм × 60 id),
+    # через що сканування тривало понад хвилину.
     if detailed_apps:
-        disk_paths = get_filesystem_paths()
         for app in detailed_apps:
             loc = app.get("install_location", "")
-            if loc and os.path.isdir(loc):
-                for pid in APP_BY_ID:
-                    pid_lower = pid.lower()
-                    # Перевірка наявності бінарника в InstallLocation
-                    try:
-                        for root, dirs, files in os.walk(loc):
-                            for f in files:
-                                if f.lower().endswith(".exe") and pid.lower() in f.lower():
-                                    found.add(pid_lower)
-                                    break
-                    except OSError:
-                        pass
+            if not loc or not os.path.isdir(loc):
+                continue
+            exe_names = set()
+            try:
+                for root, dirs, files in os.walk(loc):
+                    for f in files:
+                        if f.lower().endswith(".exe"):
+                            exe_names.add(f.lower())
+            except OSError:
+                continue
+            if not exe_names:
+                continue
+            for pid in APP_BY_ID:
+                pid_lower = pid.lower()
+                # Перевірка наявності бінарника в InstallLocation
+                if any(pid_lower in name for name in exe_names):
+                    found.add(pid_lower)
     # 6. winget list
     if winget_list:
         found |= {pid for pid in winget_list if pid in APP_BY_ID}
