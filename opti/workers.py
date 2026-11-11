@@ -106,14 +106,17 @@ def _safe(job):
         return e
 
 
-def run_parallel(jobs, workers=None):
+def run_parallel(jobs, workers=None, fallbacks=None):
     """Виконує незалежні завдання паралельно, повертає результати в тому самому порядку.
 
     jobs — список функцій без аргументів. Кожна має повертати свій результат
     або None, якщо їй не вдалося нічого дізнатися (як це вже роблять
     security.check(), drivers.scan() та інші модулі програми).
 
-    Помилка одного завдання не ламає решту: на місці впавшого буде сам виняток.
+    fallbacks — значення, які підставляються замість результату завдання, що
+    впало. Якщо не задано, на місці впавшого буде сам виняток.
+
+    Помилка одного завдання не ламає решту.
     """
     jobs = list(jobs)
     if not jobs:
@@ -121,6 +124,10 @@ def run_parallel(jobs, workers=None):
     limit = workers if workers is not None else pick_workers()
     limit = max(MIN_WORKERS, min(limit, len(jobs)))
     if limit == 1:
-        return [_safe(job) for job in jobs]
-    with ThreadPoolExecutor(max_workers=limit) as pool:
-        return list(pool.map(_safe, jobs))
+        results = [_safe(job) for job in jobs]
+    else:
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            results = list(pool.map(_safe, jobs))
+    if fallbacks is None:
+        return results
+    return [fb if isinstance(r, Exception) else r for r, fb in zip(results, fallbacks)]

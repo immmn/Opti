@@ -174,9 +174,9 @@ class SystemPage(tk.Frame):
                 (drivers.scan, None),
                 (security.check, None),
             ]
-            results = run_parallel([job for job, _ in jobs])
-            return tuple(fallback if isinstance(r, Exception) else r
-                         for r, (_, fallback) in zip(results, jobs))
+            results = run_parallel([job for job, _ in jobs],
+                                   fallbacks=[fallback for _, fallback in jobs])
+            return tuple(results)
 
         self.app.bg(work, self._render)
 

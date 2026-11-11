@@ -8,6 +8,7 @@ from .. import network, score, security, startup, sysinfo, systools
 from ..common import SYSTEM_ROOT, duration, human, plural
 from ..i18n import t as tr
 from ..tweaks import TWEAKS
+from ..workers import run_parallel
 from . import gfx
 from . import widgets as w
 from .widgets import S
@@ -503,10 +504,14 @@ class OverviewPage(tk.Frame):
         if extra_cache is not None and (now - extra_time) < 90:
             extra = list(extra_cache)
         else:
-            extra = [(tip, "network") for tip in network.link_warnings(network.adapters())]
+            # Адаптери мережі та перевірка безпеки — два незалежні виклики PowerShell
+            # (2,2 с і 1,0 с); виконшуємо їх паралельно. Порядок попереджень
+            # і склад даних лишаються такими самими.
+            nics, checks = run_parallel([network.adapters, security.check], fallbacks=[[], None])
+            extra = [(tip, "network") for tip in network.link_warnings(nics)]
             if systools.reboot_pending(reg):
                 extra.append((tr("ov.warn_reboot"), None))
-            for c in security.check() or []:
+            for c in checks or []:
                 if c.severe:
                     extra.append((tr("ov.warn_security", title=c.title, text=c.text), None))
             if systools.windows_old_exists():
