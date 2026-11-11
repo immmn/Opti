@@ -1064,6 +1064,7 @@ class Skeleton(tk.Canvas):
     """Мерехтливі заглушки на місці даних, які ще завантажуються."""
 
     _STEPS = 24  # кількість градацій кольору (попередньо обчислюваних)
+    _SLEEP_MS = 50  # як часто перевіряти, коли сторінка стала видимою
 
     def __init__(self, parent, rows=3, height=14, gap=12, widths=(1.0, 0.82, 0.64)):
         super().__init__(parent, bg=bg_of(parent), highlightthickness=0, bd=0,
@@ -1075,8 +1076,34 @@ class Skeleton(tk.Canvas):
         self._last_indices = None
         self._palette = None  # буде заповнено при першому _draw
         self._palette_key = None
+        self._page = None  # сторінка-власник (знаходиться лінише)
         self.bind("<Configure>", lambda e: self._invalidate())
         self._tick()
+
+    def _owner_page(self):
+        """Сторінка, у якій лежить цей Skeleton (перший предок з атрибутом 'app').
+
+        Н потрібна, щоб Skeleton знав, чи видно його: сам він лишається
+        mapped усередині ScrollFrame, тож про власний ismapped судити не можна.
+        """
+        if self._page is None:
+            node = self
+            while node is not None:
+                if hasattr(node, "app"):
+                    self._page = node
+                    break
+                node = getattr(node, "master", None)
+        return self._page
+
+    def _is_visible(self):
+        """Чи видно сторінку-власника. Без сторінки вважаємо, що видно."""
+        page = self._owner_page()
+        if page is None:
+            return True
+        try:
+            return bool(page.winfo_ismapped())
+        except tk.TclError:
+            return False
 
     def on_bg(self, color):
         self._palette = None  # скинути палітру при зміні фону
@@ -1132,6 +1159,12 @@ class Skeleton(tk.Canvas):
     def _tick(self):
         try:
             if not self.winfo_exists():
+                return
+            if not self._is_visible():
+                # сторінка прихована — не малюємо. Перевіряємо рідше, щоб не
+                # спалити процес на порожньому малюванні. Як только сторінку
+                # покажуть, Skeleton прокинеться і продовжить анімацію.
+                self.after(self._SLEEP_MS, self._tick)
                 return
             self._draw()
             if ANIMATIONS:
