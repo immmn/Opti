@@ -99,8 +99,11 @@ class SetupTests(unittest.TestCase):
         mock_conn.side_effect = OSError("Connection refused")
         self.assertFalse(opti_setup.opti_running())
 
+    @patch("opti_setup.payload")
     @patch("opti.installer.install")
-    def test_main_silent(self, mock_install):
+    def test_main_silent(self, mock_install, mock_payload):
+        # інсталятор перевіряє наявність вбудованого Opti.exe — у вихідниках його немає
+        mock_payload.return_value = __file__
         mock_install.return_value = (True, "OK")
         self.assertEqual(opti_setup.main(["--silent"]), 0)
 

@@ -613,12 +613,14 @@ class TestOptiSetupModule(unittest.TestCase):
     def test_main_cli_and_silent(self):
         import opti_setup
 
-        # --silent success
-        with patch("opti.installer.install", return_value=(True, "OK")):
+        # --silent success (payload — вбудований Opti.exe, у вихідниках його немає)
+        with patch("opti_setup.payload", return_value=__file__), \
+             patch("opti.installer.install", return_value=(True, "OK")):
             self.assertEqual(opti_setup.main(["--silent"]), 0)
 
         # --silent failure
-        with patch("opti.installer.install", return_value=(False, "Fail")):
+        with patch("opti_setup.payload", return_value=__file__), \
+             patch("opti.installer.install", return_value=(False, "Fail")):
             self.assertEqual(opti_setup.main(["--silent"]), 1)
 
         # Payload missing

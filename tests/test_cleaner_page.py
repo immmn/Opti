@@ -28,11 +28,15 @@ class CleanerPageTests(unittest.TestCase):
         from opti.ui import app as app_module
         with patch("tkinter.Tk", return_value=self.root):
             app = app_module.App(start_page="overview", hidden=True)
-        # mock cleaner
+        # mock cleaner — підміна лише на час тесту: інакше змінені CATEGORIES/scan/clean
+        # лишаються в модулі й ламають усі наступні тести (чистарник, перевірка перекладів)
         import opti.cleaner as cleaner_mod
-        cleaner_mod.CATEGORIES = cats
-        cleaner_mod.scan = lambda cat: (100 if cat.key == "a" else 50, 3)
-        cleaner_mod.clean = lambda cat: (10, [], 0)
+        for attr, value in (("CATEGORIES", cats),
+                            ("scan", lambda cat: (100 if cat.key == "a" else 50, 3)),
+                            ("clean", lambda cat: (10, [], 0))):
+            p = patch.object(cleaner_mod, attr, value)
+            p.start()
+            self.addCleanup(p.stop)
         with patch("opti.ui.page_cleaner.cleaner", cleaner_mod):
             from opti.ui import page_cleaner
             page = page_cleaner.CleanerPage(self.root, app)
