@@ -184,6 +184,40 @@ def _capture_series(app, out_dir, prefix, count=12, interval_ms=60):
         time.sleep(interval_ms / 1000.0)
 
 
+def measure_startup_shots(out_dir, count=14, interval_ms=40):
+    """Знімки в перші секунди після появи вікна.
+
+    Знімки робляться ВСЕРЕДИНІ циклу подій, щоб вікно встигло намалюватися
+    так, як його бачить користувач. Знімок окремо (поза циклом) показує
+    недопмальоване вікно — такий кадр однаковий у всіх станах і нічого не
+    доводить.
+    """
+    from opti.ui.app import App
+    from tools.ui_snapshot import capture_window
+
+    os.makedirs(out_dir, exist_ok=True)
+    app = App("overview")
+    raw = app.root.winfo_id()
+    hwnd = int(raw, 16) if isinstance(raw, str) else int(raw)
+
+    state = {"n": 0}
+
+    def grab():
+        if state["n"] >= count:
+            app.root.quit()
+            return
+        img = capture_window(hwnd)
+        if img is not None:
+            img.save(os.path.join(out_dir, "startup_%02d.png" % state["n"]))
+        state["n"] += 1
+        app.root.after(interval_ms, grab)
+
+    app.root.after(10, grab)
+    app.root.mainloop()
+    app.quit()
+    return {"shots": state["n"], "interval_ms": interval_ms, "dir": out_dir}
+
+
 # ---------------------------------------------------------------- перемикання
 
 def bind_configure(widget, sink, depth=0):
@@ -331,7 +365,7 @@ def print_switch(rows):
 
 def main():
     ap = argparse.ArgumentParser(description="Хронологія того, що бачить користувач")
-    ap.add_argument("mode", choices=["startup", "switch", "all"])
+    ap.add_argument("mode", choices=["startup", "switch", "startup_shots", "all"])
     ap.add_argument("--seconds", type=float, default=4.0)
     ap.add_argument("--json", default="")
     ap.add_argument("--shots", default="")
@@ -340,6 +374,10 @@ def main():
     args = ap.parse_args()
 
     out = {}
+    if args.mode == "startup_shots":
+        res = measure_startup_shots(args.shots)
+        print("знімки перших секунд: %d кадрів у %s" % (res["shots"], res["dir"]))
+        return 0
     if args.mode in ("startup", "all"):
         out["startup"] = measure_startup(args.seconds, args.shots)
         print_startup(out["startup"])
