@@ -359,9 +359,15 @@ class App:
         aliases = {"history", "look", "drivers"}
         self.show(start_page if (start_page in TITLES or start_page in aliases) else "overview")
 
-        # Решта сторінок готується порціями в Idle: вікно зʼявляється одразу,
-        # а кожен розділ устигає створитися до того, як до нього дійдуть руки.
-        self._prewarm_schedule()
+        # Усі сторінки готуємо ДО показу вікна. Поки вікно приховане, роботу
+        # не видно, а перший відкритий розділ не зʼявляється шматками: раніше
+        # черга прогріву виконувалася вже на очах у користувача (ba8b0e3) —
+        # вікно показувалось, а потім під ним доганяла геометрія всіх сторінок.
+        # У режимі трея вікна немає — там прогрів робимо у фоні, у вільний час.
+        if not hidden:
+            self._prewarm_pages(flush=False)
+        else:
+            self._prewarm_schedule()
 
         self.watchdog = Watchdog(root)
         self._poll()
@@ -377,12 +383,13 @@ class App:
                 log("«Поверх усіх»: не вдалося захопити комбінацію при старті")
             self.refresh_current()  # показати справжній стан одразу, не «вмикання…»
 
-        close_splash()  # вікно зібрано й усе відрендерено — екран завантаження більше не потрібен
         if not hidden:
             self.show_window(fade=True)
+            close_splash()  # вікно готове й показане — екран завантаження більше не потрібен
             if not self.settings["first_run_done"]:
                 root.after(900, self.first_run)
         else:
+            close_splash()
             root.after(1000, self._prewarm_schedule)
 
     # ---------------------------------------------------------------- побудова
@@ -482,10 +489,22 @@ class App:
             return None
         return self.pages[key]
 
-    def _prewarm_pages(self):
-        """Створює всі сторінки одразу — лише для тестів і швидких перевірок."""
+    def _prewarm_pages(self, flush=True):
+        """Створює всі сторінки одразу — до показу вікна.
+
+        Поки вікно приховане, це непомітно: користувач бачить лише екран
+        завантаження. Збита сторінка не зупиняє розрахунок — її пропускаємо
+        (див. _ensure_page).
+
+        flush=False — не рахувати геометрію одразу. Поки вікно приховане,
+        розміри ще не ті, і картинки довелося б малювати двічі: спершу для
+        прихованого вікна, потім для справжнього. Геометрія і так
+        рахується одразу після показу вікна (show_window -> dark_titlebar).
+        """
         for key in TITLES:
             self._ensure_page(key)
+        if not flush:
+            return
         try:
             self.root.update_idletasks()
         except tk.TclError:
