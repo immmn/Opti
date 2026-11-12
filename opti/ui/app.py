@@ -384,8 +384,9 @@ class App:
             self.refresh_current()  # показати справжній стан одразу, не «вмикання…»
 
         if not hidden:
+            # Вікно показуємо невидимим: спершу намалюється за заставкою,
+            # потім заставка зникає і вікно плавно зʼявляється вже готове.
             self.show_window(fade=True)
-            close_splash()  # вікно готове й показане — екран завантаження більше не потрібен
             if not self.settings["first_run_done"]:
                 root.after(900, self.first_run)
         else:
@@ -745,15 +746,46 @@ class App:
     # ---------------------------------------------------------------- вікно, трей
 
     def show_window(self, fade=False):
+        """Показує вікно.
+
+        З fade вікно спершу невидиме (alpha 0) і зʼявляється вже
+        намальованим: екран завантаження ховається лише тоді, коли перший
+        малюнок готовий. Інакше заставка й головне вікно видно одночасно,
+        а користувач бачить ще й недомальований макет.
+        """
         root = self.root
+        if fade:
+            root.attributes("-alpha", 0.0)
         root.deiconify()
         root.state("normal")
         root.lift()
         root.focus_force()
         w.dark_titlebar(root)
         if fade:
-            root.attributes("-alpha", 0.0)
-            w.animate(root, "appear", 280, lambda t: root.attributes("-alpha", t))
+            self._await_paint()
+
+    def _await_paint(self):
+        """Чекаємо першого малюнка вікна, щоб показати його вже готовим."""
+        self._revealed = False
+        root = self.root
+        root.bind("<Expose>", self._on_painted, add="+")
+        root.after(2000, self._on_painted)  # страховка, якщо Expose не прийде
+
+    def _on_painted(self, event=None):
+        """Перший малюнок готовий: ховаємо заставку й плавно показуємо вікно."""
+        if getattr(self, "_revealed", False):
+            return
+        self._revealed = True
+        try:
+            self.root.unbind("<Expose>", self._on_painted)
+        except Exception:
+            pass
+        close_splash()
+        self.fade_in()
+
+    def fade_in(self, ms=280):
+        """Плавна поява вікна."""
+        w.animate(self.root, "appear", ms, lambda t: self.root.attributes("-alpha", t))
 
     def start_tray(self):
         if self.tray:

@@ -235,6 +235,49 @@ def shell_open(target, params=None):
     return ctypes.windll.shell32.ShellExecuteW(None, "open", target, params, None, 1) > 32
 
 
+def splash_windows():
+    """HWND видимих заставок PyInstaller (вікна Tk із типовим заголовком 'tk')."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    found = []
+
+    def cb(hwnd, _):
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        if cls.value != "TkTopLevel":
+            return True
+        title = ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(hwnd, title, 64)
+        if title.value == "tk" and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(enum_proc(cb), 0)
+    return found
+
+
+def wait_for_new_splash(before, timeout=1.2, poll=0.02):
+    """Чекає, поки зʼявиться нова заставка — такої, якої не було в списку before.
+
+    Коли програма перезапускається з правами адміністратора, показуються
+    дві заставки: спершу в поточній копії, потім у копії з правами. Якщо
+    перша зникне раніше, ніж зʼявиться друга, користувач на мить побачить
+    порожній стіл — заставка зʼявляється «ривками». Тому першу затримуємо,
+    поки друга не встане (вона того самого розміру й у тому самому місці,
+    тож перекриття не видно).
+    """
+    known = set(before)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if set(splash_windows()) - known:
+            return True
+        time.sleep(poll)
+    return False
+
+
 def close_splash():
     """Прибирає екран завантаження (його показує завантажувач Opti.exe, поки розпаковує програму)."""
     try:

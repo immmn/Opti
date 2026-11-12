@@ -120,15 +120,23 @@ def main(argv):
     if instance.activate_existing(instance.UNINSTALL if uninstall else instance.MESSAGE):
         close_splash()
         return 0  # Opti вже запущено — показали його вікно (або попросили почати видалення)
-    from opti.common import is_admin, relaunch_as_admin
+    from opti.common import is_admin, relaunch_as_admin, splash_windows, wait_for_new_splash
     from opti.settings import Settings
     if Settings()["run_as_admin"] and not is_admin() and "--no-elevate" not in argv:
+        before = splash_windows()
         if relaunch_as_admin([*argv, "--no-elevate"]):  # копія з правами адміністратора стартує замість цієї
+            # Копія з правами покаже свою заставку — нехай вона зʼявиться
+            # раніше, ніж зникне наша, щоб між ними не було порожнього столу.
+            wait_for_new_splash(before)
             close_splash()
             return 0
     _remove_old_build()
     page = argv[argv.index("--page") + 1] if "--page" in argv[:-1] else "overview"
-    app = App("settings" if uninstall else page, hidden="--tray" in argv and not uninstall)
+    try:
+        app = App("settings" if uninstall else page, hidden="--tray" in argv and not uninstall)
+    except Exception:
+        close_splash()  # запуск впав — не залишаємо заставку на екрані
+        raise
     try:
         app.server = instance.Server(lambda: app.post(app.show_window), lambda: app.post(app.start_uninstall))
     except OSError:
