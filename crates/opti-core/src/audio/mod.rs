@@ -1,0 +1,11 @@
+//! Звукові пресети: фільтри, бібліотека, формат Equalizer APO, запис конфігу.
+
+pub mod apo;
+pub mod engine;
+pub mod filter;
+pub mod library;
+pub mod switch;
+
+pub use engine::Engine;
+pub use filter::{auto_preamp, response_db, Filter, FilterKind};
+pub use library::{Category, Library, Preset, FLAT};

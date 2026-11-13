@@ -1,0 +1,22 @@
+[package]
+name = "opti-app"
+description = "Opti.exe: інтерфейс на Slint, трей, командний рядок"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "Opti"
+path = "src/main.rs"
+
+[dependencies]
+opti-core = { path = "../opti-core" }
+opti-win = { path = "../opti-win" }
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+png = "0.17"
+
+[build-dependencies]
+slint-build = "1.18"
+
+[lints]
+workspace = true

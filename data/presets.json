@@ -1,0 +1,112 @@
+[
+  { "id": "flat", "category": "music", "filters": [] },
+
+  { "id": "balanced", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 90, "gain": 2.5, "q": 0.7 },
+    { "kind": "peak", "fc": 400, "gain": -1, "q": 1 },
+    { "kind": "high_shelf", "fc": 9000, "gain": 2, "q": 0.7 } ] },
+
+  { "id": "bass", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 100, "gain": 5, "q": 0.7 },
+    { "kind": "peak", "fc": 250, "gain": -1.5, "q": 1.2 } ] },
+
+  { "id": "deep_bass", "category": "music", "filters": [
+    { "kind": "peak", "fc": 45, "gain": 6, "q": 0.9 },
+    { "kind": "low_shelf", "fc": 80, "gain": 3, "q": 0.7 },
+    { "kind": "peak", "fc": 200, "gain": -2, "q": 1 } ] },
+
+  { "id": "vshape", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 105, "gain": 4, "q": 0.71 },
+    { "kind": "peak", "fc": 1000, "gain": -2, "q": 0.8 },
+    { "kind": "high_shelf", "fc": 8000, "gain": 3, "q": 0.71 } ] },
+
+  { "id": "vocal", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 100, "gain": -2, "q": 0.7 },
+    { "kind": "peak", "fc": 300, "gain": -1.5, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": 3, "q": 1 },
+    { "kind": "peak", "fc": 6000, "gain": 1.5, "q": 2 } ] },
+
+  { "id": "warm", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 150, "gain": 2.5, "q": 0.7 },
+    { "kind": "peak", "fc": 3500, "gain": -2, "q": 1 },
+    { "kind": "high_shelf", "fc": 9000, "gain": -2.5, "q": 0.7 } ] },
+
+  { "id": "detail", "category": "music", "filters": [
+    { "kind": "peak", "fc": 250, "gain": -1, "q": 1 },
+    { "kind": "peak", "fc": 5000, "gain": 2, "q": 1.5 },
+    { "kind": "high_shelf", "fc": 8000, "gain": 3.5, "q": 0.7 } ] },
+
+  { "id": "rock", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 90, "gain": 4, "q": 0.7 },
+    { "kind": "peak", "fc": 500, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": 2.5, "q": 1.2 },
+    { "kind": "high_shelf", "fc": 9000, "gain": 2.5, "q": 0.7 } ] },
+
+  { "id": "electronic", "category": "music", "filters": [
+    { "kind": "peak", "fc": 50, "gain": 5, "q": 1 },
+    { "kind": "peak", "fc": 300, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 4000, "gain": 1.5, "q": 1.5 },
+    { "kind": "high_shelf", "fc": 10000, "gain": 3, "q": 0.7 } ] },
+
+  { "id": "hiphop", "category": "music", "filters": [
+    { "kind": "peak", "fc": 60, "gain": 5, "q": 0.9 },
+    { "kind": "peak", "fc": 150, "gain": 1.5, "q": 1 },
+    { "kind": "peak", "fc": 400, "gain": -2, "q": 1.2 },
+    { "kind": "peak", "fc": 3000, "gain": 1.5, "q": 1.2 } ] },
+
+  { "id": "acoustic", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 80, "gain": 1.5, "q": 0.7 },
+    { "kind": "peak", "fc": 2500, "gain": 1.5, "q": 1 },
+    { "kind": "high_shelf", "fc": 10000, "gain": 2, "q": 0.7 } ] },
+
+  { "id": "quiet", "category": "music", "filters": [
+    { "kind": "low_shelf", "fc": 100, "gain": 6, "q": 0.7 },
+    { "kind": "peak", "fc": 1000, "gain": -1, "q": 0.7 },
+    { "kind": "high_shelf", "fc": 8000, "gain": 4, "q": 0.7 } ] },
+
+  { "id": "steps", "category": "games", "filters": [
+    { "kind": "low_shelf", "fc": 100, "gain": -3, "q": 0.71 },
+    { "kind": "peak", "fc": 200, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 2500, "gain": 4, "q": 1.2 },
+    { "kind": "peak", "fc": 4500, "gain": 3, "q": 1.5 },
+    { "kind": "high_shelf", "fc": 10000, "gain": 1, "q": 0.71 } ] },
+
+  { "id": "immersive", "category": "games", "filters": [
+    { "kind": "low_shelf", "fc": 80, "gain": 4, "q": 0.7 },
+    { "kind": "peak", "fc": 400, "gain": -1.5, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": 2, "q": 1 },
+    { "kind": "high_shelf", "fc": 9000, "gain": 2, "q": 0.7 } ] },
+
+  { "id": "voice", "category": "voice", "filters": [
+    { "kind": "low_shelf", "fc": 120, "gain": -4, "q": 0.71 },
+    { "kind": "peak", "fc": 250, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 1000, "gain": 1, "q": 1 },
+    { "kind": "peak", "fc": 2500, "gain": 3, "q": 1 } ] },
+
+  { "id": "movie", "category": "voice", "filters": [
+    { "kind": "low_shelf", "fc": 70, "gain": 4.5, "q": 0.7 },
+    { "kind": "peak", "fc": 300, "gain": -1.5, "q": 1 },
+    { "kind": "peak", "fc": 2500, "gain": 2.5, "q": 1 },
+    { "kind": "high_shelf", "fc": 10000, "gain": 1.5, "q": 0.7 } ] },
+
+  { "id": "calls", "category": "voice", "filters": [
+    { "kind": "high_pass", "fc": 80, "q": 0.71 },
+    { "kind": "peak", "fc": 200, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": 3.5, "q": 1 },
+    { "kind": "high_shelf", "fc": 9000, "gain": -2, "q": 0.7 } ] },
+
+  { "id": "night", "category": "voice", "filters": [
+    { "kind": "low_shelf", "fc": 120, "gain": -6, "q": 0.7 },
+    { "kind": "peak", "fc": 2500, "gain": 2, "q": 1 },
+    { "kind": "high_shelf", "fc": 9000, "gain": -1, "q": 0.7 } ] },
+
+  { "id": "laptop", "category": "fix", "filters": [
+    { "kind": "high_pass", "fc": 90, "q": 0.71 },
+    { "kind": "peak", "fc": 180, "gain": 3, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": -2, "q": 1.5 },
+    { "kind": "high_shelf", "fc": 9000, "gain": 2, "q": 0.7 } ] },
+
+  { "id": "soft_highs", "category": "fix", "filters": [
+    { "kind": "peak", "fc": 3200, "gain": -3, "q": 1.4 },
+    { "kind": "peak", "fc": 6500, "gain": -3, "q": 2.5 } ] }
+]

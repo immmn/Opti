@@ -1,0 +1,129 @@
+//! Opti 3.
+//!
+//!     Opti.exe                  — вікно програми
+//!     Opti.exe --tray           — запуск у треї, без вікна (для автозапуску)
+//!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
+//!                                 пресета або next / prev / bypass / off
+//!     Opti.exe --quit           — завершити запущену копію
+//!
+//! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod curve;
+mod state;
+mod ui;
+
+/// Код, який Slint генерує з розмітки. Правила clippy для нього не наші.
+#[allow(clippy::unwrap_used)]
+mod generated {
+    slint::include_modules!();
+}
+pub use generated::*;
+
+use opti_win::bg::{self, Event};
+use opti_win::system;
+use state::Action;
+
+const ICON: &[u8] = include_bytes!("../../../icon.ico");
+const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+
+    system::init_dpi();
+    let app = state::init();
+
+    if let Some(target) = value_of("--preset") {
+        let action = match target.as_str() {
+            "next" => Action::Step(1),
+            "prev" => Action::Step(-1),
+            "bypass" => Action::Bypass,
+            "off" => Action::Detach,
+            id => Action::Apply(id.to_string()),
+        };
+        let outcome = app.perform(action);
+        // Запущена копія покаже підказку й оновить вікно.
+        bg::post_to_running(bg::EXTERNAL_REFRESH);
+        std::process::exit(if outcome.is_ok() { 0 } else { 1 });
+    }
+
+    if args.iter().any(|a| a == "--quit") {
+        bg::post_to_running(bg::EXTERNAL_QUIT);
+        return Ok(());
+    }
+
+    let screenshot = value_of("--screenshot");
+    if screenshot.is_none() && !system::single_instance(INSTANCE_NAME) {
+        bg::post_to_running(bg::EXTERNAL_SHOW);
+        return Ok(());
+    }
+
+    // Лише програмний рендерер, свідомо. Заміри на цьому інтерфейсі (13.11.2026):
+    // програмний — вікно за 59 мс, 7,6 МБ, 4 МБ у треї, 0 % CPU у спокої;
+    // GPU (femtovg) — 302 мс, 82 МБ, не звільняє пам'ять у треї й падав після
+    // вивантаження вікна. До того ж програмний не залежить від відеодрайвера.
+    slint::BackendSelector::new().renderer_name("software".into()).select()?;
+
+    if let Some(path) = screenshot {
+        return ui::screenshot(&path);
+    }
+
+    let service = bg::spawn(ICON, "Opti", on_event, || state::app().tray_menu());
+    state::log(&format!(
+        "start: service={} engine={:?}",
+        service.is_some(),
+        app.engine().map(|e| e.dir().to_path_buf())
+    ));
+    if let Some(handle) = service.clone() {
+        app.attach_bg(handle);
+        app.register_hotkeys();
+        let current = app.engine().and_then(|e| e.current());
+        app.announce(&Ok(current), false);
+    }
+
+    if args.iter().any(|a| a == "--tray") {
+        // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
+        slint::Timer::single_shot(std::time::Duration::from_secs(2), system::trim_memory);
+    } else {
+        ui::show();
+    }
+    slint::run_event_loop_until_quit()?;
+
+    if let Some(handle) = service {
+        handle.shutdown();
+    }
+    Ok(())
+}
+
+/// Події трея й гарячих клавіш. Викликається в потоці фонової служби.
+fn on_event(event: Event) {
+    let app = state::app();
+    let act = |action: Action| {
+        let outcome = app.perform(action);
+        app.announce(&outcome, true);
+        ui::request_refresh();
+    };
+    match event {
+        Event::Open | Event::External(bg::EXTERNAL_SHOW) | Event::Menu(state::MENU_OPEN) => ui::request_show(),
+        Event::Hotkey(state::HOTKEY_NEXT) | Event::Menu(state::MENU_NEXT) => act(Action::Step(1)),
+        Event::Hotkey(state::HOTKEY_PREV) | Event::Menu(state::MENU_PREV) => act(Action::Step(-1)),
+        Event::Hotkey(state::HOTKEY_BYPASS) | Event::Menu(state::MENU_BYPASS) => act(Action::Bypass),
+        Event::Menu(state::MENU_QUIT) | Event::External(bg::EXTERNAL_QUIT) => {
+            let _ = slint::quit_event_loop();
+        }
+        Event::Menu(id) if id >= state::MENU_FAVORITE => {
+            if let Some(preset) = app.favorites().get((id - state::MENU_FAVORITE) as usize) {
+                act(Action::Apply(preset.clone()));
+            }
+        }
+        Event::External(bg::EXTERNAL_REFRESH) => {
+            app.reload_settings();
+            let current = app.engine().and_then(|e| e.current());
+            app.announce(&Ok(current), true);
+            ui::request_refresh();
+        }
+        _ => {}
+    }
+}

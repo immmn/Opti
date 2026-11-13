@@ -1,0 +1,557 @@
+//! Фонова служба Opti: значок у треї, глобальні гарячі клавіші й підказка на екрані.
+//!
+//! Усе живе в одному окремому потоці з власним циклом повідомлень і не залежить від
+//! вікна програми: клавіші й трей працюють і тоді, коли інтерфейс вивантажено.
+//! Підказка — вікно без активації (`WS_EX_NOACTIVATE`): вона не забирає фокус у гри.
+
+use crate::wide;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+use std::sync::{mpsc, Arc, Mutex};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
+    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CENTER, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT, PAINTSTRUCT,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const SERVICE_CLASS: &str = "OptiService3";
+const OSD_CLASS: &str = "OptiOsd3";
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_OSD: u32 = WM_APP + 2;
+const WM_REG_HOTKEY: u32 = WM_APP + 3;
+const WM_UNREG_HOTKEY: u32 = WM_APP + 4;
+const WM_SET_TIP: u32 = WM_APP + 5;
+const WM_EXTERNAL: u32 = WM_APP + 20;
+
+/// Друга копія програми просить першу показати вікно.
+pub const EXTERNAL_SHOW: usize = 1;
+/// Стан змінили ззовні (командним рядком) — перечитати й показати підказку.
+pub const EXTERNAL_REFRESH: usize = 2;
+/// Команда завершити роботу (`Opti.exe --quit`).
+pub const EXTERNAL_QUIT: usize = 3;
+
+const MOD_NOREPEAT: u32 = 0x4000;
+const OSD_TIMER: usize = 1;
+const OSD_MILLIS: u32 = 1600;
+
+const fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    r | (g << 8) | (b << 16)
+}
+const OSD_BG: u32 = rgb(0x14, 0x14, 0x15);
+const OSD_BORDER: u32 = rgb(0x3a, 0x3a, 0x3d);
+const OSD_MUTED: u32 = rgb(0xa1, 0xa1, 0xa6);
+const OSD_TEXT: u32 = rgb(0xff, 0xff, 0xff);
+
+/// Що сталося у фоновій службі. Обробник викликається в потоці служби.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// Клік по значку в треї.
+    Open,
+    /// Обрано пункт меню трея.
+    Menu(u32),
+    /// Натиснуто зареєстровану комбінацію.
+    Hotkey(i32),
+    /// Повідомлення від іншої копії програми (`EXTERNAL_*`).
+    External(usize),
+}
+
+/// Пункт меню трея. `id == 0` — роздільник.
+#[derive(Debug, Clone, Default)]
+pub struct MenuItem {
+    pub id: u32,
+    pub label: String,
+    pub checked: bool,
+    pub disabled: bool,
+}
+
+impl MenuItem {
+    pub fn new(id: u32, label: impl Into<String>) -> Self {
+        MenuItem { id, label: label.into(), ..Default::default() }
+    }
+    pub fn separator() -> Self {
+        MenuItem::default()
+    }
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    tip: String,
+    osd_title: String,
+    osd_text: String,
+}
+
+struct Ctx {
+    on_event: Box<dyn Fn(Event)>,
+    menu: Box<dyn Fn() -> Vec<MenuItem>>,
+    shared: Arc<Mutex<Shared>>,
+    icon: HICON,
+    osd: HWND,
+    font_small: HFONT,
+    font_big: HFONT,
+    taskbar_created: u32,
+    scale: f64,
+}
+
+impl Ctx {
+    fn px(&self, value: f64) -> i32 {
+        (value * self.scale).round() as i32
+    }
+}
+
+/// Зв'язок із фоновою службою з будь-якого потоку.
+#[derive(Clone)]
+pub struct Handle {
+    hwnd: isize,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Handle {
+    fn hwnd(&self) -> HWND {
+        self.hwnd as HWND
+    }
+
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Показує підказку внизу екрана на півтори секунди. Фокус не забирає.
+    pub fn show_osd(&self, title: &str, text: &str) {
+        {
+            let mut shared = self.shared();
+            shared.osd_title = title.to_string();
+            shared.osd_text = text.to_string();
+        }
+        // SAFETY: повідомлення без вказівників; зникле вікно просто дає помилку.
+        unsafe {
+            PostMessageW(self.hwnd(), WM_OSD, 0, 0);
+        }
+    }
+
+    /// Змінює підказку значка в треї.
+    pub fn set_tooltip(&self, tip: &str) {
+        self.shared().tip = tip.to_string();
+        // SAFETY: як вище.
+        unsafe {
+            PostMessageW(self.hwnd(), WM_SET_TIP, 0, 0);
+        }
+    }
+
+    /// Реєструє глобальну комбінацію. `false` — її вже зайняла інша програма.
+    pub fn register_hotkey(&self, id: i32, modifiers: u32, vk: u32) -> bool {
+        let packed = ((modifiers & 0xffff) << 16 | (vk & 0xffff)) as LPARAM;
+        // SAFETY: SendMessage чекає, поки потік служби виконає реєстрацію у своєму вікні.
+        unsafe { SendMessageW(self.hwnd(), WM_REG_HOTKEY, id as WPARAM, packed) != 0 }
+    }
+
+    pub fn unregister_hotkey(&self, id: i32) {
+        // SAFETY: як вище.
+        unsafe {
+            SendMessageW(self.hwnd(), WM_UNREG_HOTKEY, id as WPARAM, 0);
+        }
+    }
+
+    /// Прибирає значок із трея й зупиняє службу.
+    pub fn shutdown(&self) {
+        // SAFETY: як вище.
+        unsafe {
+            SendMessageW(self.hwnd(), WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+/// Надсилає повідомлення вже запущеній копії Opti. `false` — її немає.
+pub fn post_to_running(code: usize) -> bool {
+    let class = wide(SERVICE_CLASS);
+    // SAFETY: рядок класу живий до завершення виклику.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), null());
+        !hwnd.is_null() && PostMessageW(hwnd, WM_EXTERNAL, code, 0) != 0
+    }
+}
+
+/// Запускає фонову службу. `icon` — вміст `.ico`-файла.
+///
+/// `on_event` і `menu` викликаються в потоці служби; довгу роботу в них робити не можна.
+pub fn spawn<E, M>(icon: &'static [u8], tooltip: &str, on_event: E, menu: M) -> Option<Handle>
+where
+    E: Fn(Event) + Send + 'static,
+    M: Fn() -> Vec<MenuItem> + Send + 'static,
+{
+    let shared = Arc::new(Mutex::new(Shared { tip: tooltip.to_string(), ..Default::default() }));
+    let (tx, rx) = mpsc::channel::<isize>();
+    let thread_shared = shared.clone();
+    std::thread::Builder::new()
+        .name("opti-service".into())
+        .spawn(move || run(icon, thread_shared, Box::new(on_event), Box::new(menu), tx))
+        .ok()?;
+    let hwnd = rx.recv().ok()?;
+    (hwnd != 0).then_some(Handle { hwnd, shared })
+}
+
+fn run(
+    icon: &'static [u8],
+    shared: Arc<Mutex<Shared>>,
+    on_event: Box<dyn Fn(Event)>,
+    menu: Box<dyn Fn() -> Vec<MenuItem>>,
+    ready: mpsc::Sender<isize>,
+) {
+    // SAFETY: класи й вікна створюються та знищуються в цьому ж потоці; вказівник на Ctx
+    // лежить у даних вікна лише доти, доки триває цикл повідомлень нижче.
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let (service_class, osd_class) = (wide(SERVICE_CLASS), wide(OSD_CLASS));
+
+        let mut wc: WNDCLASSW = zeroed();
+        wc.lpfnWndProc = Some(service_proc);
+        wc.hInstance = instance;
+        wc.lpszClassName = service_class.as_ptr();
+        RegisterClassW(&wc);
+        wc.lpfnWndProc = Some(osd_proc);
+        wc.lpszClassName = osd_class.as_ptr();
+        RegisterClassW(&wc);
+
+        // Звичайне приховане вікно, а не message-only: лише такі отримують «TaskbarCreated»
+        // і знаходяться через FindWindow.
+        let hwnd = CreateWindowExW(
+            0,
+            service_class.as_ptr(),
+            service_class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            let _ = ready.send(0);
+            return;
+        }
+        let osd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            osd_class.as_ptr(),
+            osd_class.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        SetLayeredWindowAttributes(osd, 0, 244, LWA_ALPHA);
+
+        let scale = f64::from(GetDpiForSystem().max(96)) / 96.0;
+        let face = wide("Segoe UI");
+        let font = |size: f64, weight: i32| {
+            CreateFontW(-((size * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+        };
+        let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        let ctx = Box::into_raw(Box::new(Ctx {
+            on_event,
+            menu,
+            shared,
+            icon: icon_from_ico(icon, GetSystemMetrics(SM_CXSMICON)),
+            osd,
+            font_small: font(12.0, 400),
+            font_big: font(19.0, 600),
+            taskbar_created,
+            scale,
+        }));
+        set_user_data(hwnd, ctx as isize);
+        set_user_data(osd, ctx as isize);
+        tray_icon(hwnd, &*ctx, NIM_ADD);
+        let _ = ready.send(hwnd as isize);
+
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let ctx = Box::from_raw(ctx);
+        DeleteObject(ctx.font_small);
+        DeleteObject(ctx.font_big);
+        DestroyIcon(ctx.icon);
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn set_user_data(hwnd: HWND, value: isize) {
+    // SAFETY: викликач гарантує, що вікно існує й належить цьому потоку.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, value);
+    }
+}
+
+#[cfg(target_pointer_width = "32")]
+unsafe fn set_user_data(hwnd: HWND, value: isize) {
+    // SAFETY: як вище; на 32-бітній системі вказівник уміщається в i32.
+    unsafe {
+        SetWindowLongW(hwnd, GWLP_USERDATA, value as i32);
+    }
+}
+
+/// Контекст служби, збережений у даних вікна, або `None` до його встановлення.
+unsafe fn ctx_of<'a>(hwnd: HWND) -> Option<&'a Ctx> {
+    // SAFETY: у даних вікна лежить або нуль, або вказівник на Ctx, живий до кінця циклу повідомлень.
+    unsafe {
+        #[cfg(target_pointer_width = "64")]
+        let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        #[cfg(target_pointer_width = "32")]
+        let raw = GetWindowLongW(hwnd, GWLP_USERDATA) as isize;
+        (raw as *const Ctx).as_ref()
+    }
+}
+
+/// Значок із вмісту `.ico`: найближчий за розміром до потрібного.
+fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
+    let u16_at = |pos: usize| bytes.get(pos..pos + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |pos: usize| bytes.get(pos..pos + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut best: Option<(i32, usize, usize)> = None; // (оцінка, зсув, розмір)
+    for i in 0..u16_at(4).unwrap_or(0) {
+        let entry = 6 + i * 16;
+        let (Some(&w), Some(size), Some(offset)) = (bytes.get(entry), u32_at(entry + 8), u32_at(entry + 12)) else {
+            break;
+        };
+        if offset.checked_add(size).is_none_or(|end| end > bytes.len()) {
+            continue;
+        }
+        let width = if w == 0 { 256 } else { i32::from(w) };
+        // Найкраще — точний або трохи більший розмір; менший розтягувався б і мутнів.
+        let score = if width >= want { width - want } else { 10_000 + want - width };
+        if best.is_none_or(|(s, _, _)| score < s) {
+            best = Some((score, offset, size));
+        }
+    }
+    // SAFETY: зсув і розмір перевірено проти довжини буфера вище.
+    unsafe {
+        let icon = match best {
+            Some((_, offset, size)) => {
+                CreateIconFromResourceEx(bytes[offset..].as_ptr(), size as u32, 1, 0x0003_0000, want, want, 0)
+            }
+            None => null_mut(),
+        };
+        if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+}
+
+fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
+    // SAFETY: структура повністю ініціалізована; підказку обрізаємо під розмір поля.
+    unsafe {
+        let mut data: NOTIFYICONDATAW = zeroed();
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = hwnd;
+        data.uID = 1;
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = ctx.icon;
+        let tip = wide(&ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).tip);
+        let len = tip.len().min(data.szTip.len() - 1);
+        data.szTip[..len].copy_from_slice(&tip[..len]);
+        Shell_NotifyIconW(action, &data);
+    }
+}
+
+fn show_menu(hwnd: HWND, ctx: &Ctx) {
+    let items = (ctx.menu)();
+    // SAFETY: меню створюється й знищується тут; рядки пунктів живі під час AppendMenuW.
+    let chosen = unsafe {
+        let menu = CreatePopupMenu();
+        for item in &items {
+            if item.id == 0 {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                continue;
+            }
+            let mut flags = MF_STRING;
+            if item.checked {
+                flags |= MF_CHECKED;
+            }
+            if item.disabled {
+                flags |= MF_GRAYED;
+            }
+            let label = wide(&item.label);
+            AppendMenuW(menu, flags, item.id as usize, label.as_ptr());
+        }
+        let mut point: POINT = zeroed();
+        GetCursorPos(&mut point);
+        // Без цього меню не закривається кліком повз нього.
+        SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        );
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        chosen
+    };
+    if chosen > 0 {
+        (ctx.on_event)(Event::Menu(chosen as u32));
+    }
+}
+
+fn show_osd(ctx: &Ctx) {
+    let (width, height, radius) = (ctx.px(300.0), ctx.px(72.0), ctx.px(22.0));
+    // SAFETY: вікно підказки належить цьому потоку; область передається у власність вікну.
+    unsafe {
+        let mut work: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let x = work.left + (work.right - work.left - width) / 2;
+        let y = work.bottom - height - ctx.px(64.0);
+        SetWindowRgn(ctx.osd, CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius), 0);
+        SetWindowPos(ctx.osd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(ctx.osd, null(), 1);
+        SetTimer(ctx.osd, OSD_TIMER, OSD_MILLIS, None);
+    }
+}
+
+fn paint_osd(hwnd: HWND, ctx: &Ctx) {
+    let (title, text) = {
+        let shared = ctx.shared.lock().unwrap_or_else(|e| e.into_inner());
+        (wide(&shared.osd_title), wide(&shared.osd_text))
+    };
+    // SAFETY: контекст малювання живе між BeginPaint і EndPaint; створені об'єкти GDI видаляються.
+    unsafe {
+        let mut paint: PAINTSTRUCT = zeroed();
+        let dc = BeginPaint(hwnd, &mut paint);
+        let mut rect: RECT = zeroed();
+        GetClientRect(hwnd, &mut rect);
+
+        let (brush, pen) = (CreateSolidBrush(OSD_BG), CreatePen(0, 1, OSD_BORDER));
+        let (old_brush, old_pen) = (SelectObject(dc, brush), SelectObject(dc, pen));
+        let radius = ctx.px(22.0);
+        RoundRect(dc, 0, 0, rect.right, rect.bottom, radius, radius);
+
+        SetBkMode(dc, 1);
+        let split = rect.bottom * 2 / 5;
+        let format = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let old_font = SelectObject(dc, ctx.font_small);
+        SetTextColor(dc, OSD_MUTED);
+        let mut top = RECT { left: ctx.px(16.0), top: ctx.px(8.0), right: rect.right - ctx.px(16.0), bottom: split };
+        DrawTextW(dc, title.as_ptr(), -1, &mut top, format);
+        SelectObject(dc, ctx.font_big);
+        SetTextColor(dc, OSD_TEXT);
+        let mut bottom = RECT {
+            left: ctx.px(16.0),
+            top: split - ctx.px(2.0),
+            right: rect.right - ctx.px(16.0),
+            bottom: rect.bottom - ctx.px(10.0),
+        };
+        DrawTextW(dc, text.as_ptr(), -1, &mut bottom, format);
+
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+        EndPaint(hwnd, &paint);
+    }
+}
+
+unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: Windows викликає процедуру в потоці вікна з чинними параметрами.
+    unsafe {
+        let Some(ctx) = ctx_of(hwnd) else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        match msg {
+            WM_TRAY => {
+                match (lparam as u32) & 0xffff {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => (ctx.on_event)(Event::Open),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, ctx),
+                    _ => {}
+                }
+                0
+            }
+            WM_HOTKEY => {
+                (ctx.on_event)(Event::Hotkey(wparam as i32));
+                0
+            }
+            WM_OSD => {
+                show_osd(ctx);
+                0
+            }
+            WM_SET_TIP => {
+                tray_icon(hwnd, ctx, NIM_MODIFY);
+                0
+            }
+            WM_REG_HOTKEY => {
+                let (modifiers, vk) = ((lparam as u32) >> 16, (lparam as u32) & 0xffff);
+                RegisterHotKey(hwnd, wparam as i32, modifiers | MOD_NOREPEAT, vk) as LRESULT
+            }
+            WM_UNREG_HOTKEY => {
+                UnregisterHotKey(hwnd, wparam as i32);
+                0
+            }
+            WM_EXTERNAL => {
+                (ctx.on_event)(Event::External(wparam));
+                0
+            }
+            WM_DESTROY => {
+                tray_icon(hwnd, ctx, NIM_DELETE);
+                DestroyWindow(ctx.osd);
+                PostQuitMessage(0);
+                0
+            }
+            // Провідник перезапустився — значок треба додати знову.
+            other if other == ctx.taskbar_created && other != 0 => {
+                tray_icon(hwnd, ctx, NIM_ADD);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+unsafe extern "system" fn osd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: як у service_proc.
+    unsafe {
+        let Some(ctx) = ctx_of(hwnd) else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        match msg {
+            WM_PAINT => {
+                paint_osd(hwnd, ctx);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_TIMER if wparam == OSD_TIMER => {
+                KillTimer(hwnd, OSD_TIMER);
+                ShowWindow(hwnd, SW_HIDE);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}

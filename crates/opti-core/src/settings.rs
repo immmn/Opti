@@ -1,0 +1,166 @@
+//! Налаштування Opti 3 (`%LOCALAPPDATA%\Opti\v3\settings.json`).
+//!
+//! Файл окремий від `settings.json` Python-версії: та під час збереження викидає
+//! невідомі їй ключі, тож спільний файл втрачав би нові налаштування.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::{fs, io};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    /// `dark` або `light`.
+    pub theme: String,
+    pub sound: SoundSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    /// Обрані пресети в порядку гортання гарячими клавішами.
+    pub favorites: Vec<String>,
+    /// Останній увімкнений пресет — до нього повертає вимкнення обходу.
+    pub last_preset: Option<String>,
+    pub hotkeys_enabled: bool,
+    pub hotkey_next: String,
+    pub hotkey_prev: String,
+    pub hotkey_bypass: String,
+    /// Підказка на екрані під час перемикання клавішами.
+    pub osd: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { language: "uk".into(), theme: "dark".into(), sound: SoundSettings::default() }
+    }
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        SoundSettings {
+            favorites: ["balanced", "bass", "steps", "voice", "movie"].map(String::from).to_vec(),
+            last_preset: None,
+            hotkeys_enabled: true,
+            // Кома й крапка — це «<» і «>»: назад і вперед. Стрілки не беремо:
+            // Ctrl+Alt+стрілки на старих драйверах Intel повертають екран.
+            hotkey_next: "ctrl+alt+.".into(),
+            hotkey_prev: "ctrl+alt+,".into(),
+            hotkey_bypass: "ctrl+alt+/".into(),
+            osd: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Читає налаштування; відсутній або зіпсований файл дає типові значення.
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Зберігає файл цілком або ніяк (тимчасовий файл + перейменування).
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, path)
+    }
+}
+
+impl SoundSettings {
+    pub fn is_favorite(&self, id: &str) -> bool {
+        self.favorites.iter().any(|f| f == id)
+    }
+
+    /// Додає пресет до обраних або прибирає його. Повертає новий стан.
+    pub fn toggle_favorite(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.favorites.iter().position(|f| f == id) {
+            self.favorites.remove(pos);
+            false
+        } else {
+            self.favorites.push(id.to_string());
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("opti-settings-{}-{name}", std::process::id())).join("settings.json")
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let settings = Settings::load(Path::new("Z:/no/such/settings.json"));
+        assert_eq!(settings, Settings::default());
+        assert!(settings.sound.hotkeys_enabled);
+    }
+
+    #[test]
+    fn default_hotkeys_are_valid_and_distinct() {
+        let s = SoundSettings::default();
+        let combos: Vec<_> = [&s.hotkey_next, &s.hotkey_prev, &s.hotkey_bypass]
+            .iter()
+            .map(|c| crate::hotkey::parse(c).expect("типова комбінація коректна"))
+            .collect();
+        assert_ne!(combos[0], combos[1]);
+        assert_ne!(combos[1], combos[2]);
+        assert_ne!(combos[0], combos[2]);
+    }
+
+    #[test]
+    fn default_favorites_exist_in_the_library() {
+        let lib = crate::audio::Library::builtin();
+        for id in SoundSettings::default().favorites {
+            assert!(lib.get(&id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn settings_survive_a_save_and_load() {
+        let path = temp_file("roundtrip");
+        let mut settings = Settings { language: "en".into(), ..Default::default() };
+        settings.sound.last_preset = Some("rock".into());
+        settings.sound.toggle_favorite("rock");
+        settings.save(&path).expect("запис");
+        assert_eq!(Settings::load(&path), settings);
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn partial_file_keeps_defaults_for_missing_fields() {
+        let path = temp_file("partial");
+        fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+        fs::write(&path, r#"{"theme":"light","sound":{"osd":false}}"#).expect("запис");
+        let settings = Settings::load(&path);
+        assert_eq!(settings.theme, "light");
+        assert!(!settings.sound.osd);
+        assert_eq!(settings.sound.hotkey_next, "ctrl+alt+.");
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn broken_file_gives_defaults() {
+        let path = temp_file("broken");
+        fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+        fs::write(&path, "{ not json").expect("запис");
+        assert_eq!(Settings::load(&path), Settings::default());
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn toggling_a_favorite_adds_then_removes_it() {
+        let mut s = SoundSettings::default();
+        assert!(s.toggle_favorite("rock"));
+        assert!(s.is_favorite("rock"));
+        assert!(!s.toggle_favorite("rock"));
+        assert!(!s.is_favorite("rock"));
+    }
+}

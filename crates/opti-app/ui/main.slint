@@ -1,0 +1,101 @@
+// Головне вікно Opti: вузька бічна панель і сторінка.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, IconButton } from "widgets.slint";
+import { Sound, SoundPage, PresetRow, HotkeyRow } from "sound.slint";
+
+export { Theme, Tr, Sound, PresetRow, HotkeyRow }
+
+export global Shell {
+    callback toggle-theme();
+    callback toggle-language();
+}
+
+component Rail inherits Card {
+    width: 60px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            height: 40px;
+            border-radius: 12px;
+            background: Theme.invert;
+            Image {
+                source: @image-url("icons/zap.svg");
+                width: 18px;
+                height: 18px;
+                colorize: Theme.invert-text;
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+        // Поки що один розділ; інші з'являться тут у міру готовності.
+        Rectangle {
+            height: 40px;
+            border-radius: 12px;
+            background: Theme.raised;
+            Image {
+                source: @image-url("icons/sliders.svg");
+                width: 18px;
+                height: 18px;
+                colorize: Theme.text;
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        Rectangle {
+            height: 40px;
+            border-radius: 20px;
+            background: lang-touch.has-hover ? Theme.raised : transparent;
+            lang-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Shell.toggle-language(); }
+            }
+            Text {
+                text: Tr.lang == "uk" ? "UA" : "EN";
+                color: Theme.text-2;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+        IconButton {
+            diameter: 40px;
+            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+            clicked => { Shell.toggle-theme(); }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Opti";
+    preferred-width: 1120px;
+    preferred-height: 720px;
+    min-width: 980px;
+    min-height: 640px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    forward-focus: keys;
+
+    // Цифри 1–9 вмикають обраний пресет за номером, 0 — обхід.
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text.is-float() && !event.modifiers.control && !event.modifiers.alt) {
+                Sound.apply-index(event.text.to-float());
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: Theme.gap;
+            Rail { }
+            SoundPage { }
+        }
+    }
+}

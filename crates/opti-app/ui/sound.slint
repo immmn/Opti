@@ -1,0 +1,640 @@
+// Сторінка «Звук»: крива активного пресета, список пресетів, швидке перемикання,
+// гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
+
+import { Theme, Tr } from "theme.slint";
+import { Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot } from "widgets.slint";
+
+export struct PresetRow {
+    id: string,
+    name: string,
+    desc: string,
+    letter: string,
+    favorite: bool,
+    active: bool,
+    viewed: bool,
+}
+
+export struct HotkeyRow {
+    label: string,
+    keys: [string],
+    ok: bool,
+}
+
+// Стан сторінки наповнює Rust; інтерфейс лише показує його й передає дії назад.
+export global Sound {
+    in property <[PresetRow]> presets;
+    in property <[PresetRow]> favorites;
+
+    in property <string> view-name;
+    in property <string> view-desc;
+    in property <string> view-id;
+    in property <string> view-category;
+    in property <bool> view-active;
+    in property <string> preamp;
+    in property <string> filters-label;
+    in property <string> curve-line;
+    in property <string> curve-area;
+    // Розмір області кривої в пікселях: шлях будується точно під нього.
+    in-out property <length> chart-width;
+    in-out property <length> chart-height;
+    in property <string> status;
+
+    in property <bool> engine-found;
+    in property <bool> engine-writable;
+    in property <bool> managed;
+    in property <bool> bypassed;
+
+    in property <[HotkeyRow]> hotkeys;
+    in property <bool> hotkeys-enabled;
+
+    in property <string> prev-name;
+    in property <string> current-name;
+    in property <string> next-name;
+    in property <string> fav-label;
+    in property <int> fav-index;
+    in property <int> fav-count;
+
+    in-out property <string> category: "all";
+    in-out property <string> query;
+
+    callback apply(string);
+    callback apply-index(int);
+    callback toggle-favorite(string);
+    callback step(int);
+    callback bypass();
+    callback detach();
+    callback filter-changed();
+    callback install-engine();
+    callback grant-access();
+    callback set-hotkeys-enabled(bool);
+    callback chart-resized();
+}
+
+component CardTitle inherits Text {
+    font-size: 15px;
+    font-weight: 600;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+// ---------------------------------------------------------------- крива пресета
+
+component Hero inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 28px;
+                horizontal-stretch: 0;
+                border-radius: 14px;
+                background: Theme.raised;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot { background: Sound.view-active ? Theme.ok : Theme.text-3; }
+                    }
+                    Text {
+                        text: Sound.view-active ? Tr.t("sound.active") : Tr.t("sound.preview");
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { }
+            // Обрані пресети — перемикання одним кліком.
+            for fav in Sound.favorites : Chip {
+                text: fav.name;
+                selected: fav.active;
+                clicked => { Sound.apply(fav.id); }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: Sound.view-name;
+                color: Theme.text;
+                font-size: 30px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: Sound.view-desc;
+                color: Theme.text-2;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+
+        // Частотна характеристика: ±12 дБ по вертикалі, 20 Гц – 20 кГц по горизонталі.
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 110px;
+            init => {
+                Sound.chart-width = self.width;
+                Sound.chart-height = self.height;
+            }
+            changed width => {
+                Sound.chart-width = self.width;
+                Sound.chart-resized();
+            }
+            changed height => {
+                Sound.chart-height = self.height;
+                Sound.chart-resized();
+            }
+            for line in [0.25, 0.5, 0.75] : Rectangle {
+                x: 0;
+                y: parent.height * line;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+            for mark in [{ at: 0.25, label: "+6" }, { at: 0.5, label: "0" }, { at: 0.75, label: "−6" }] : Text {
+                x: 0;
+                y: parent.height * mark.at - self.height - 3px;
+                text: mark.label;
+                color: Theme.text-3;
+                font-size: 10px;
+            }
+            Path {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: Sound.curve-area;
+                // Суцільна напівпрозора заливка: програмний рендерер не малює градієнт у Path.
+                fill: Theme.text.with-alpha(0.08);
+                stroke-width: 0px;
+            }
+            Path {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: Sound.curve-line;
+                stroke: Theme.text;
+                stroke-width: 2px;
+            }
+        }
+        Rectangle {
+            height: 14px;
+            for mark in [
+                { at: 0.0, label: "20" },
+                { at: 0.233, label: "100" },
+                { at: 0.566, label: "1k" },
+                { at: 0.9, label: "10k" },
+                { at: 1.0, label: "20k" }
+            ] : Text {
+                x: clamp(parent.width * mark.at - self.width / 2, 0px, parent.width - self.width);
+                y: 0;
+                text: mark.label;
+                color: Theme.text-3;
+                font-size: 10px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 36px;
+            Keycap { text: Sound.view-category; }
+            Keycap { text: Sound.preamp; }
+            Keycap { text: Sound.filters-label; }
+            if Sound.status != "" : Text {
+                text: Sound.status;
+                color: Theme.warn;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Rectangle { }
+            if !Sound.view-active : PillButton {
+                horizontal-stretch: 0;
+                primary: true;
+                text: Tr.t("sound.apply");
+                clicked => { Sound.apply(Sound.view-id); }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- список пресетів
+
+component PresetItem inherits Rectangle {
+    in property <PresetRow> item;
+    callback activate();
+    callback star();
+
+    height: 54px;
+    border-radius: 14px;
+    border-width: root.item.viewed && !root.item.active ? 1px : 0px;
+    border-color: Theme.text-3;
+    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activate(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: root.item.active ? Theme.invert-text.with-alpha(0.1) : Theme.raised;
+                Text {
+                    text: root.item.letter;
+                    color: root.item.active ? Theme.invert-text : Theme.text-2;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: root.item.active ? Theme.invert-text : Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.desc;
+                color: root.item.active ? Theme.invert-text.with-alpha(0.62) : Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                diameter: 32px;
+                glyph: 15px;
+                icon: root.item.favorite ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
+                tint: root.item.active ? Theme.invert-text : root.item.favorite ? Theme.text : Theme.text-3;
+                clicked => { root.star(); }
+            }
+        }
+    }
+}
+
+component PresetList inherits Card {
+    property <[{ id: string, key: string }]> categories: [
+        { id: "all", key: "cat.all" },
+        { id: "music", key: "cat.music" },
+        { id: "games", key: "cat.games" },
+        { id: "voice", key: "cat.voice" },
+        { id: "fix", key: "cat.fix" }
+    ];
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            height: 24px;
+            CardTitle { text: Tr.t("sound.presets"); }
+            Rectangle { }
+            Text {
+                text: "\{Sound.presets.length}";
+                color: Theme.text-3;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            height: 36px;
+            border-radius: 18px;
+            background: Theme.raised;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/search.svg");
+                        width: 15px;
+                        height: 15px;
+                        colorize: Theme.text-3;
+                    }
+                }
+                input := TextInput {
+                    text <=> Sound.query;
+                    color: Theme.text;
+                    font-size: 13px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    edited => { Sound.filter-changed(); }
+                }
+            }
+            if input.text == "" : Text {
+                x: 35px;
+                y: 0;
+                height: parent.height;
+                text: Tr.t("sound.search");
+                color: Theme.text-3;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            for item in root.categories : Chip {
+                height: 26px;
+                text: Tr.t(item.key);
+                selected: Sound.category == item.id;
+                clicked => {
+                    Sound.category = item.id;
+                    Sound.filter-changed();
+                }
+            }
+            Rectangle { }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+            content-width: self.width;
+            content-height: max(self.height, items.preferred-height);
+            items := VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for row in Sound.presets : PresetItem {
+                    item: row;
+                    activate => { Sound.apply(row.id); }
+                    star => { Sound.toggle-favorite(row.id); }
+                }
+                if Sound.presets.length == 0 : Text {
+                    height: 60px;
+                    text: Tr.t("sound.empty");
+                    color: Theme.text-3;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            }
+            // Тонкий індикатор прокрутки.
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+
+        PillButton {
+            height: 40px;
+            primary: Sound.bypassed;
+            text: Sound.bypassed ? Tr.t("sound.bypass.restore") : Tr.t("sound.bypass");
+            clicked => { Sound.bypass(); }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- нижній ряд
+
+component QuickCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            VerticalLayout {
+                spacing: 2px;
+                CardTitle { text: Tr.t("quick.title"); }
+                Text {
+                    text: Sound.fav-count > 0 ? Tr.t("quick.sub") : Tr.t("quick.empty");
+                    color: Theme.text-3;
+                    font-size: 12px;
+                }
+            }
+            Rectangle { }
+            Text {
+                text: Sound.fav-label;
+                color: Theme.text-3;
+                font-size: 12px;
+                vertical-alignment: top;
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            spacing: 10px;
+            height: 44px;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 40px;
+                    icon: @image-url("icons/chevron-left.svg");
+                    clicked => { Sound.step(-1); }
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Sound.prev-name;
+                color: Theme.text-3;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+                min-width: 150px;
+                border-radius: 22px;
+                background: Theme.invert;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    Text {
+                        text: Sound.current-name;
+                        color: Theme.invert-text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Sound.next-name;
+                color: Theme.text-3;
+                font-size: 12px;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 40px;
+                    icon: @image-url("icons/chevron-right.svg");
+                    clicked => { Sound.step(1); }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.raised;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: Sound.fav-count > 0 ? parent.width * Sound.fav-index / Sound.fav-count : 0px;
+                height: parent.height;
+                border-radius: 1.5px;
+                background: Theme.text;
+                animate width { duration: 200ms; easing: ease-out; }
+            }
+        }
+    }
+}
+
+component HotkeyCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 24px;
+            CardTitle { text: Tr.t("keys.title"); }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: Sound.hotkeys-enabled;
+                    toggled(on) => { Sound.set-hotkeys-enabled(on); }
+                }
+            }
+        }
+
+        for row in Sound.hotkeys : HorizontalLayout {
+            spacing: 4px;
+            height: 24px;
+            Text {
+                horizontal-stretch: 1;
+                text: row.label;
+                color: Sound.hotkeys-enabled ? Theme.text-2 : Theme.text-3;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if Sound.hotkeys-enabled && !row.ok : Text {
+                text: Tr.t("keys.taken");
+                color: Theme.bad;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            for key in row.keys : Keycap {
+                text: key;
+                dimmed: !Sound.hotkeys-enabled || !row.ok;
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: Tr.t("keys.hint");
+            color: Theme.text-3;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+component EngineCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            CardTitle { text: Tr.t("engine.title"); }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    background: !Sound.engine-found ? Theme.bad : !Sound.engine-writable ? Theme.warn : Theme.ok;
+                }
+            }
+        }
+
+        Text {
+            text: !Sound.engine-found ? Tr.t("engine.missing")
+                : !Sound.engine-writable ? Tr.t("engine.readonly")
+                : Sound.managed ? Tr.t("engine.ready") : Tr.t("engine.idle");
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            if !Sound.engine-found : PillButton {
+                primary: true;
+                text: Tr.t("engine.install");
+                clicked => { Sound.install-engine(); }
+            }
+            if Sound.engine-found && !Sound.engine-writable : PillButton {
+                primary: true;
+                text: Tr.t("engine.grant");
+                clicked => { Sound.grant-access(); }
+            }
+            if Sound.engine-found && Sound.engine-writable && Sound.managed : PillButton {
+                text: Tr.t("engine.detach");
+                clicked => { Sound.detach(); }
+            }
+        }
+    }
+}
+
+export component SoundPage inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            Hero { horizontal-stretch: 1; }
+            PresetList { width: 320px; }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            height: 172px;
+            QuickCard { horizontal-stretch: 1; }
+            HotkeyCard { width: 280px; }
+            EngineCard { width: 320px; }
+        }
+    }
+}

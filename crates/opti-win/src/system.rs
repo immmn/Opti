@@ -1,0 +1,136 @@
+//! Дрібні системні речі: DPI, реєстр, одна копія програми, запуск із правами.
+
+use crate::wide;
+use std::mem::{size_of, zeroed};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, GetExitCodeProcess, SetProcessWorkingSetSize, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::Shell::{ShellExecuteExW, ShellExecuteW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+const RRF_SUBKEY_WOW6464KEY: u32 = 0x0001_0000;
+const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
+const SW_HIDE: i32 = 0;
+const SW_SHOWNORMAL: i32 = 1;
+
+/// Чітке зображення на моніторах із масштабом. Викликати до створення вікон.
+pub fn init_dpi() {
+    // SAFETY: виклик без вказівників; помилка (старіша Windows) нічого не ламає.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Віддає системі пам'ять, якою процес зараз не користується. Викликається, коли
+/// вікно вивантажено й програма лишається в треї: сторінки повернуться самі, щойно
+/// знадобляться.
+pub fn trim_memory() {
+    // SAFETY: псевдодескриптор поточного процесу завжди чинний; пара (-1, -1) — документований
+    // спосіб попросити систему стиснути робочий набір.
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+/// Рядкове значення з HKLM. `view32` — читати 32-бітне представлення реєстру.
+pub fn read_hklm_string(subkey: &str, value: &str, view32: bool) -> Option<String> {
+    let (subkey, value) = (wide(subkey), wide(value));
+    let flags = RRF_RT_REG_SZ | if view32 { RRF_SUBKEY_WOW6432KEY } else { RRF_SUBKEY_WOW6464KEY };
+    // SAFETY: усі вказівники — на живі локальні буфери; розмір буфера передається точно.
+    unsafe {
+        let mut bytes: u32 = 0;
+        let status = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            flags,
+            null_mut(),
+            null_mut(),
+            &mut bytes,
+        );
+        if status != ERROR_SUCCESS || bytes == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            flags,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        );
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+/// `true`, якщо це перша копія програми. М'ютекс живе до завершення процесу.
+pub fn single_instance(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: ім'я — живий буфер із нулем наприкінці; дескриптор навмисно не закриваємо.
+    unsafe {
+        let handle = CreateMutexW(null(), 0, name.as_ptr());
+        !handle.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Відкриває посилання чи файл у типовій програмі.
+pub fn open(target: &str) -> bool {
+    let (verb, target) = (wide("open"), wide(target));
+    // SAFETY: рядки живі до завершення виклику.
+    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
+}
+
+/// Запускає програму з правами адміністратора (запит UAC) і чекає завершення.
+/// Повертає код виходу або `None`, якщо користувач відмовився.
+fn run_elevated(exe: &str, params: &str) -> Option<u32> {
+    let (verb, exe, params) = (wide("runas"), wide(exe), wide(params));
+    // SAFETY: структура повністю ініціалізована, рядки живі; дескриптор процесу закривається.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = zeroed();
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return None;
+        }
+        WaitForSingleObject(info.hProcess, 60_000);
+        let mut code: u32 = 1;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Some(code)
+    }
+}
+
+/// Дає поточному користувачу право змінювати файли в теці (один запит UAC).
+///
+/// Потрібно один раз для теки `config` Equalizer APO: після цього пресети
+/// перемикаються без запитів. Повертає `None`, якщо користувач відмовився,
+/// `Some(false)` — якщо права змінити не вдалося.
+pub fn grant_modify(dir: &Path) -> Option<bool> {
+    let dir = dir.to_string_lossy();
+    let dir = dir.trim_end_matches(['\\', '/']);
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(domain), Ok(name)) if !name.is_empty() => format!("{domain}\\{name}"),
+        _ => return Some(false),
+    };
+    // Лапки в шляху чи імені зламали б командний рядок — такого не запускаємо взагалі.
+    if dir.contains('"') || user.contains('"') {
+        return Some(false);
+    }
+    let params = format!("\"{dir}\" /grant \"{user}:(OI)(CI)M\" /T /C /Q");
+    run_elevated("icacls.exe", &params).map(|code| code == 0)
+}

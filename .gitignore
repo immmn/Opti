@@ -4,3 +4,6 @@ htmlcov/
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Rust
+target/
