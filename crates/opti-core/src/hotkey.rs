@@ -108,6 +108,36 @@ pub fn parse(text: &str) -> Result<Combo, ComboError> {
     Ok(Combo { modifiers, vk, key_label })
 }
 
+/// Ім'я клавіші за її віртуальним кодом — те, що розуміє [`parse`].
+fn key_name(vk: u32) -> Option<String> {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(|c| c.to_ascii_lowercase().to_string()),
+        0x70..=0x87 => Some(format!("f{}", vk - 0x70 + 1)),
+        _ => {
+            // Для однієї клавіші може бути кілька імен («plus» і «=»): беремо те, що збігається з підписом.
+            let named: Vec<_> = NAMED.iter().filter(|(_, code, _)| *code == vk).collect();
+            named.iter().find(|(name, _, label)| name == label).or(named.first()).map(|(name, _, _)| name.to_string())
+        }
+    }
+}
+
+/// Текст комбінації з модифікаторів і коду клавіші, наприклад `ctrl+alt+.`.
+/// Для перехоплення комбінації з клавіатури: код не залежить від розкладки.
+pub fn from_vk(modifiers: u32, vk: u32) -> Result<String, ComboError> {
+    let key = key_name(vk).ok_or_else(|| ComboError::UnknownKey(format!("0x{vk:02X}")))?;
+    let mut parts = Vec::new();
+    for (flag, name) in [(MOD_CONTROL, "ctrl"), (MOD_ALT, "alt"), (MOD_SHIFT, "shift"), (MOD_WIN, "win")] {
+        if modifiers & flag != 0 {
+            parts.push(name.to_string());
+        }
+    }
+    if parts.is_empty() {
+        return Err(ComboError::NoModifier);
+    }
+    parts.push(key);
+    Ok(parts.join("+"))
+}
+
 impl Combo {
     /// Клавіші комбінації по одній — для малювання «клавіш» в інтерфейсі.
     pub fn parts(&self) -> Vec<String> {
@@ -167,5 +197,28 @@ mod tests {
         assert_eq!(parse("ctrl+alt"), Err(ComboError::NoKey));
         assert_eq!(parse("ctrl+a+b"), Err(ComboError::TwoKeys));
         assert_eq!(parse("ctrl+banana"), Err(ComboError::UnknownKey("banana".into())));
+    }
+
+    #[test]
+    fn from_vk_builds_text_that_parses_back() {
+        for (mods, vk) in
+            [(MOD_CONTROL | MOD_ALT, 0xBE), (MOD_SHIFT | MOD_WIN, 'K' as u32), (MOD_ALT, 0x78), (MOD_CONTROL, 0x22)]
+        {
+            let text = from_vk(mods, vk).expect("відома клавіша");
+            let combo = parse(&text).expect("розбирається");
+            assert_eq!((combo.modifiers, combo.vk), (mods, vk), "{text}");
+        }
+    }
+
+    #[test]
+    fn from_vk_prefers_the_symbol_name() {
+        assert_eq!(from_vk(MOD_CONTROL, 0xBB).as_deref(), Ok("ctrl+="));
+        assert_eq!(from_vk(MOD_CONTROL | MOD_ALT, 0xBE).as_deref(), Ok("ctrl+alt+."));
+    }
+
+    #[test]
+    fn from_vk_rejects_bare_keys_and_unknown_codes() {
+        assert_eq!(from_vk(0, 'A' as u32), Err(ComboError::NoModifier));
+        assert!(matches!(from_vk(MOD_CONTROL, 0xFF), Err(ComboError::UnknownKey(_))));
     }
 }

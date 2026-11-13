@@ -4,6 +4,7 @@
 //! Коли вікно закривають, воно вивантажується повністю — у треї лишаються тільки
 //! фонові служби. Наступне відкриття будує вікно заново.
 
+use crate::editor;
 use crate::state::{self, Action, Outcome};
 use crate::{curve, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Theme, Tr};
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
@@ -17,8 +18,8 @@ thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Пояснення останньої невдалої дії.
-    static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Повідомлення під кривою: (текст, чи це успіх). Порожній текст — нічого не показувати.
+    static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
 }
 
 /// Показати вікно — з будь-якого потоку.
@@ -30,9 +31,28 @@ pub fn request_show() {
 pub fn request_refresh() {
     let _ = slint::invoke_from_event_loop(|| {
         VIEWED.with(|v| v.borrow_mut().take());
-        STATUS.with(|s| s.borrow_mut().clear());
+        STATUS.with(|s| s.borrow_mut().0.clear());
         refresh();
     });
+}
+
+/// Показати повідомлення під кривою (у потоці інтерфейсу).
+pub fn set_status(text: &str, ok: bool) {
+    STATUS.with(|s| *s.borrow_mut() = (text.to_string(), ok));
+    refresh();
+}
+
+/// Показати пресет у великій картці (у потоці інтерфейсу).
+pub fn view(id: &str) {
+    VIEWED.with(|v| *v.borrow_mut() = Some(id.to_string()));
+    refresh();
+}
+
+/// Оновити лише редактор — швидко, під час перетягування точки.
+pub fn refresh_editor() {
+    if let Some(ui) = window() {
+        editor::sync(&ui);
+    }
 }
 
 fn window() -> Option<MainWindow> {
@@ -75,8 +95,8 @@ fn act(action: Action) {
     VIEWED.with(|v| *v.borrow_mut() = viewed);
     STATUS.with(|s| {
         *s.borrow_mut() = match &outcome {
-            Ok(_) => String::new(),
-            Err(failure) => i18n::t(failure.message_key()),
+            Ok(_) => (String::new(), false),
+            Err(failure) => (i18n::t(failure.message_key()), false),
         }
     });
     app.announce(&outcome, false);
@@ -103,15 +123,65 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_bypass(|| act(Action::Bypass));
     sound.on_detach(|| act(Action::Detach));
     sound.on_filter_changed(refresh);
-    // Розмір вікна змінився: перебудовуємо лише криву, не весь стан.
+    // Розмір вікна змінився: перебудовуємо лише криву й точки, не весь стан.
     let weak = ui.as_weak();
     sound.on_chart_resized(move || {
         let Some(ui) = weak.upgrade() else { return };
+        if editor::active() {
+            editor::sync(&ui);
+            return;
+        }
         let sound = ui.global::<Sound>();
-        if let Some(preset) = app.library.get(&sound.get_view_id()) {
+        if let Some(preset) = app.preset(&sound.get_view_id()) {
             set_curve(&sound, &preset.filters);
         }
     });
+
+    let weak = ui.as_weak();
+    sound.on_edit_start(move |id| {
+        editor::start(&id);
+        set_draft_name(&weak);
+    });
+    let weak = ui.as_weak();
+    sound.on_edit_new(move || {
+        editor::start_new();
+        set_draft_name(&weak);
+    });
+    let weak = ui.as_weak();
+    sound.on_edit_save(move || {
+        if let Some(ui) = weak.upgrade() {
+            editor::save(&ui.global::<Sound>().get_draft_name());
+        }
+    });
+    sound.on_edit_cancel(editor::cancel);
+    sound.on_edit_delete(editor::delete);
+    sound.on_handle_select(editor::select);
+    let weak = ui.as_weak();
+    sound.on_handle_drag(move |index, x, y| {
+        if let Some(ui) = weak.upgrade() {
+            editor::drag(&ui.global::<Sound>(), index, x, y);
+        }
+    });
+    sound.on_handle_drop(editor::drop);
+    sound.on_handle_wheel(editor::wheel);
+    sound.on_sel_kind_next(editor::next_kind);
+    sound.on_sel_step(|what, steps| editor::step(&what, steps));
+    let weak = ui.as_weak();
+    sound.on_add_filter(move || {
+        if let Some(ui) = weak.upgrade() {
+            editor::add(&ui.global::<Sound>(), None);
+        }
+    });
+    let weak = ui.as_weak();
+    sound.on_add_filter_at(move |x, y| {
+        if let Some(ui) = weak.upgrade() {
+            editor::add(&ui.global::<Sound>(), Some((x, y)));
+        }
+    });
+    sound.on_remove_filter(editor::remove);
+    sound.on_import(editor::import);
+    sound.on_export(|id| editor::export(&id));
+    sound.on_capture_hotkey(editor::capture_hotkey);
     sound.on_toggle_favorite(move |id| {
         app.update_settings(|s| {
             s.sound.toggle_favorite(&id);
@@ -151,6 +221,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     });
 
     ui.window().on_close_requested(|| {
+        // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
+        editor::cancel();
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
@@ -160,6 +232,13 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         slint::CloseRequestResponse::HideWindow
     });
     Ok(ui)
+}
+
+/// Вписує назву чернетки в поле вводу — один раз, на початку редагування.
+fn set_draft_name(weak: &slint::Weak<MainWindow>) {
+    if let (Some(ui), Some(name)) = (weak.upgrade(), editor::draft_name()) {
+        ui.global::<Sound>().set_draft_name(name.into());
+    }
 }
 
 fn row(preset: &Preset, favorite: bool, active: bool, viewed: bool) -> PresetRow {
@@ -177,7 +256,7 @@ fn row(preset: &Preset, favorite: bool, active: bool, viewed: bool) -> PresetRow
 }
 
 /// Будує криву під поточний розмір її області у вікні.
-fn set_curve(sound: &Sound, filters: &[Filter]) {
+pub(crate) fn set_curve(sound: &Sound, filters: &[Filter]) {
     let (line, area) = curve::paths(filters, f64::from(sound.get_chart_width()), f64::from(sound.get_chart_height()));
     sound.set_curve_line(line.into());
     sound.set_curve_area(area.into());
@@ -207,10 +286,12 @@ fn fill(ui: &MainWindow) {
         .or_else(|| current.map(String::from))
         .or_else(|| settings.sound.last_preset.clone())
         .unwrap_or_else(|| FLAT.to_string());
-    let Some(viewed) = app.library.get(&viewed_id).or_else(|| app.library.get(FLAT)) else {
+    let Some(viewed) = app.preset(&viewed_id).or_else(|| app.preset(FLAT)) else {
         return;
     };
+    let viewed = &viewed;
     set_curve(&sound, &viewed.filters);
+    sound.set_view_custom(!viewed.builtin);
     sound.set_view_id(viewed.id.as_str().into());
     sound.set_view_name(app.preset_name(viewed).into());
     sound.set_view_desc(app.preset_desc(viewed).into());
@@ -218,13 +299,15 @@ fn fill(ui: &MainWindow) {
     sound.set_view_active(current == Some(viewed.id.as_str()));
     sound.set_preamp(format!("{}  {} {}", i18n::t("sound.preamp"), signed(viewed.preamp()), i18n::t("unit.db")).into());
     sound.set_filters_label(format!("{}  {}", i18n::t("sound.filters"), viewed.filters.len()).into());
-    sound.set_status(STATUS.with(|s| s.borrow().clone()).into());
+    let (status, status_ok) = STATUS.with(|s| s.borrow().clone());
+    sound.set_status(status.into());
+    sound.set_status_ok(status_ok);
 
     // Список із фільтром за категорією та пошуком.
     let category = sound.get_category().to_string();
     let query = sound.get_query().trim().to_lowercase();
-    let rows: Vec<PresetRow> = app
-        .library
+    let library = app.library();
+    let rows: Vec<PresetRow> = library
         .all()
         .iter()
         .filter(|p| category == "all" || p.category.id() == category)
@@ -235,13 +318,14 @@ fn fill(ui: &MainWindow) {
         })
         .map(|p| row(p, is_favorite(&p.id), current == Some(p.id.as_str()), p.id == viewed.id))
         .collect();
+    drop(library);
     sound.set_presets(ModelRc::new(VecModel::from(rows)));
 
     let quick: Vec<PresetRow> = favorites
         .iter()
         .take(5)
-        .filter_map(|id| app.library.get(id))
-        .map(|p| row(p, true, current == Some(p.id.as_str()), false))
+        .filter_map(|id| app.preset(id))
+        .map(|p| row(&p, true, current == Some(p.id.as_str()), false))
         .collect();
     sound.set_favorites(ModelRc::new(VecModel::from(quick)));
 
@@ -288,11 +372,31 @@ fn fill(ui: &MainWindow) {
         .collect();
     sound.set_hotkeys(ModelRc::new(VecModel::from(hotkeys)));
     sound.set_hotkeys_enabled(settings.sound.hotkeys_enabled);
+    sound.set_capturing(editor::capturing());
+    sound.set_keys_status(editor::keys_status().into());
+
+    // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
+    editor::sync(ui);
 }
 
 /// Службовий режим `--screenshot <файл.png>`: показує вікно, зберігає його знімок і виходить.
+/// `OPTI_SCREENSHOT_EDIT=<id>` — перед знімком відкрити редактор для цього пресета
+/// (`new` — новий пресет), щоб перевіряти вигляд редактора.
 pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     show();
+    if let Ok(id) = std::env::var("OPTI_SCREENSHOT_EDIT") {
+        let weak = window().map(|ui| ui.as_weak());
+        slint::Timer::single_shot(Duration::from_millis(200), move || {
+            if id == "new" {
+                editor::start_new()
+            } else {
+                editor::start(&id)
+            }
+            if let Some(weak) = &weak {
+                set_draft_name(weak);
+            }
+        });
+    }
     let path = path.to_string();
     slint::Timer::single_shot(Duration::from_millis(700), move || {
         if let Some(Ok(buffer)) = window().map(|ui| ui.window().take_snapshot()) {

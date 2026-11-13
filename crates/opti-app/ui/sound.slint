@@ -20,6 +20,14 @@ export struct HotkeyRow {
     ok: bool,
 }
 
+// Точка фільтра на кривій: центр у пікселях області графіка.
+export struct HandleRow {
+    x: length,
+    y: length,
+    index: int,
+    selected: bool,
+}
+
 // Стан сторінки наповнює Rust; інтерфейс лише показує його й передає дії назад.
 export global Sound {
     in property <[PresetRow]> presets;
@@ -30,6 +38,7 @@ export global Sound {
     in property <string> view-id;
     in property <string> view-category;
     in property <bool> view-active;
+    in property <bool> view-custom;
     in property <string> preamp;
     in property <string> filters-label;
     in property <string> curve-line;
@@ -38,6 +47,19 @@ export global Sound {
     in-out property <length> chart-width;
     in-out property <length> chart-height;
     in property <string> status;
+    in property <bool> status-ok;
+
+    // Редактор: чернетка, точки фільтрів і панель вибраного фільтра.
+    in property <bool> editing;
+    in-out property <string> draft-name;
+    in property <bool> edit-can-delete;
+    in property <[HandleRow]> handles;
+    in property <bool> sel-exists;
+    in property <string> sel-kind;
+    in property <string> sel-fc;
+    in property <string> sel-gain;
+    in property <string> sel-q;
+    in property <bool> sel-has-gain;
 
     in property <bool> engine-found;
     in property <bool> engine-writable;
@@ -46,6 +68,9 @@ export global Sound {
 
     in property <[HotkeyRow]> hotkeys;
     in property <bool> hotkeys-enabled;
+    // Номер дії, для якої зараз вводять комбінацію, або −1.
+    in property <int> capturing: -1;
+    in property <string> keys-status;
 
     in property <string> prev-name;
     in property <string> current-name;
@@ -68,6 +93,70 @@ export global Sound {
     callback grant-access();
     callback set-hotkeys-enabled(bool);
     callback chart-resized();
+
+    callback edit-start(string);
+    callback edit-new();
+    callback edit-save();
+    callback edit-cancel();
+    callback edit-delete();
+    callback handle-select(int);
+    callback handle-drag(int, length, length);
+    callback handle-drop();
+    callback handle-wheel(int, length);
+    callback sel-kind-next();
+    callback sel-step(string, int);
+    callback add-filter();
+    callback add-filter-at(length, length);
+    callback remove-filter();
+    callback import();
+    callback export(string);
+    callback capture-hotkey(int);
+}
+
+// Значення з кнопками «−» і «+» по боках.
+component Stepper inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback step(int);
+
+    height: 32px;
+    min-width: 128px;
+    horizontal-stretch: 0;
+    border-radius: 16px;
+    background: Theme.raised;
+    opacity: root.enabled ? 1 : 0.4;
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/minus.svg");
+                clicked => { if (root.enabled) { root.step(-1); } }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/plus.svg");
+                clicked => { if (root.enabled) { root.step(1); } }
+            }
+        }
+    }
 }
 
 component CardTitle inherits Text {
@@ -97,10 +186,10 @@ component Hero inherits Card {
                     spacing: 7px;
                     VerticalLayout {
                         alignment: center;
-                        Dot { background: Sound.view-active ? Theme.ok : Theme.text-3; }
+                        Dot { background: Sound.editing ? Theme.warn : Sound.view-active ? Theme.ok : Theme.text-3; }
                     }
                     Text {
-                        text: Sound.view-active ? Tr.t("sound.active") : Tr.t("sound.preview");
+                        text: Sound.editing ? Tr.t("edit.title") : Sound.view-active ? Tr.t("sound.active") : Tr.t("sound.preview");
                         color: Theme.text-2;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -109,14 +198,14 @@ component Hero inherits Card {
             }
             Rectangle { }
             // Обрані пресети — перемикання одним кліком.
-            for fav in Sound.favorites : Chip {
+            for fav in Sound.editing ? [] : Sound.favorites : Chip {
                 text: fav.name;
                 selected: fav.active;
                 clicked => { Sound.apply(fav.id); }
             }
         }
 
-        VerticalLayout {
+        if !Sound.editing : VerticalLayout {
             spacing: 4px;
             Text {
                 text: Sound.view-name;
@@ -129,6 +218,35 @@ component Hero inherits Card {
                 text: Sound.view-desc;
                 color: Theme.text-2;
                 font-size: 13px;
+                overflow: elide;
+            }
+        }
+        if Sound.editing : VerticalLayout {
+            spacing: 4px;
+            Rectangle {
+                height: 46px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: name-input.has-focus ? Theme.text-3 : Theme.border;
+                background: Theme.raised;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    name-input := TextInput {
+                        text <=> Sound.draft-name;
+                        color: Theme.text;
+                        font-size: 24px;
+                        font-weight: 600;
+                        single-line: true;
+                        vertical-alignment: center;
+                        accepted => { Sound.edit-save(); }
+                    }
+                }
+            }
+            Text {
+                text: Tr.t("edit.hint");
+                color: Theme.text-3;
+                font-size: 12px;
                 overflow: elide;
             }
         }
@@ -186,6 +304,40 @@ component Hero inherits Card {
                 stroke: Theme.text;
                 stroke-width: 2px;
             }
+            // Подвійний клік по графіку додає фільтр у цій точці.
+            if Sound.editing : TouchArea {
+                double-clicked => { Sound.add-filter-at(self.mouse-x, self.mouse-y); }
+            }
+            for handle in Sound.editing ? Sound.handles : [] : Rectangle {
+                x: handle.x - 9px;
+                y: handle.y - 9px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 2px;
+                border-color: Theme.text;
+                background: handle.selected ? Theme.text : Theme.card;
+                drag := TouchArea {
+                    mouse-cursor: move;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            Sound.handle-select(handle.index);
+                        } else if (event.kind == PointerEventKind.up) {
+                            Sound.handle-drop();
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            Sound.handle-drag(handle.index, handle.x + self.mouse-x - self.pressed-x,
+                                handle.y + self.mouse-y - self.pressed-y);
+                        }
+                    }
+                    scroll-event(event) => {
+                        Sound.handle-wheel(handle.index, event.delta-y);
+                        accept
+                    }
+                }
+            }
         }
         Rectangle {
             height: 14px;
@@ -204,26 +356,109 @@ component Hero inherits Card {
             }
         }
 
+        // Панель вибраного фільтра — лише в редакторі.
+        if Sound.editing : HorizontalLayout {
+            spacing: 8px;
+            height: 32px;
+            Chip {
+                height: 32px;
+                text: Sound.sel-exists ? Sound.sel-kind : "—";
+                selected: true;
+                clicked => { Sound.sel-kind-next(); }
+            }
+            Stepper {
+                value: Sound.sel-fc;
+                enabled: Sound.sel-exists;
+                step(n) => { Sound.sel-step("fc", n); }
+            }
+            Stepper {
+                value: Sound.sel-has-gain ? Sound.sel-gain : "—";
+                enabled: Sound.sel-exists && Sound.sel-has-gain;
+                step(n) => { Sound.sel-step("gain", n); }
+            }
+            Stepper {
+                value: "Q " + Sound.sel-q;
+                enabled: Sound.sel-exists;
+                step(n) => { Sound.sel-step("q", n); }
+            }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 32px;
+                    glyph: 15px;
+                    icon: @image-url("icons/plus.svg");
+                    clicked => { Sound.add-filter(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 32px;
+                    glyph: 15px;
+                    icon: @image-url("icons/minus.svg");
+                    clicked => { Sound.remove-filter(); }
+                }
+            }
+        }
+
         HorizontalLayout {
             spacing: 8px;
             height: 36px;
-            Keycap { text: Sound.view-category; }
+            Keycap { text: Sound.editing ? Tr.t("cat.custom") : Sound.view-category; }
             Keycap { text: Sound.preamp; }
             Keycap { text: Sound.filters-label; }
             if Sound.status != "" : Text {
                 text: Sound.status;
-                color: Theme.warn;
+                color: Sound.status-ok ? Theme.ok : Theme.warn;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
             }
             Rectangle { }
-            if !Sound.view-active : PillButton {
+            // Звичайний режим: експорт, редагування, увімкнення.
+            if !Sound.editing : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    icon: @image-url("icons/export.svg");
+                    clicked => { Sound.export(Sound.view-id); }
+                }
+            }
+            if !Sound.editing && Sound.view-id != "flat" : PillButton {
+                horizontal-stretch: 0;
+                text: Sound.view-custom ? Tr.t("edit.edit") : Tr.t("edit.make_own");
+                clicked => { Sound.edit-start(Sound.view-id); }
+            }
+            if !Sound.editing && !Sound.view-active : PillButton {
                 horizontal-stretch: 0;
                 primary: true;
                 text: Tr.t("sound.apply");
                 clicked => { Sound.apply(Sound.view-id); }
+            }
+            // Редактор: видалити, скасувати, зберегти.
+            if Sound.editing && Sound.edit-can-delete : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    icon: @image-url("icons/trash.svg");
+                    tint: Theme.bad;
+                    clicked => { Sound.edit-delete(); }
+                }
+            }
+            if Sound.editing : PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("edit.cancel");
+                clicked => { Sound.edit-cancel(); }
+            }
+            if Sound.editing : PillButton {
+                horizontal-stretch: 0;
+                primary: true;
+                text: Tr.t("edit.save");
+                clicked => { Sound.edit-save(); }
             }
         }
     }
@@ -233,6 +468,7 @@ component Hero inherits Card {
 
 component PresetItem inherits Rectangle {
     in property <PresetRow> item;
+    in property <bool> enabled: true;
     callback activate();
     callback star();
 
@@ -243,7 +479,9 @@ component PresetItem inherits Rectangle {
     background: root.item.active ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
 
+    opacity: root.enabled ? 1 : 0.45;
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.activate(); }
     }
@@ -277,7 +515,8 @@ component PresetItem inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
+            // Без опису назва стає посередині рядка.
+            if root.item.desc != "" : Text {
                 text: root.item.desc;
                 color: root.item.active ? Theme.invert-text.with-alpha(0.62) : Theme.text-3;
                 font-size: 11px;
@@ -291,7 +530,7 @@ component PresetItem inherits Rectangle {
                 glyph: 15px;
                 icon: root.item.favorite ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
                 tint: root.item.active ? Theme.invert-text : root.item.favorite ? Theme.text : Theme.text-3;
-                clicked => { root.star(); }
+                clicked => { if (root.enabled) { root.star(); } }
             }
         }
     }
@@ -303,7 +542,8 @@ component PresetList inherits Card {
         { id: "music", key: "cat.music" },
         { id: "games", key: "cat.games" },
         { id: "voice", key: "cat.voice" },
-        { id: "fix", key: "cat.fix" }
+        { id: "fix", key: "cat.fix" },
+        { id: "custom", key: "cat.custom" }
     ];
 
     VerticalLayout {
@@ -315,12 +555,24 @@ component PresetList inherits Card {
             padding-right: 6px;
             height: 24px;
             CardTitle { text: Tr.t("sound.presets"); }
-            Rectangle { }
             Text {
-                text: "\{Sound.presets.length}";
+                text: "  \{Sound.presets.length}";
                 color: Theme.text-3;
                 font-size: 12px;
                 vertical-alignment: center;
+            }
+            Rectangle { }
+            IconButton {
+                diameter: 28px;
+                glyph: 15px;
+                icon: @image-url("icons/import.svg");
+                clicked => { if (!Sound.editing) { Sound.import(); } }
+            }
+            IconButton {
+                diameter: 28px;
+                glyph: 16px;
+                icon: @image-url("icons/plus.svg");
+                clicked => { if (!Sound.editing) { Sound.edit-new(); } }
             }
         }
 
@@ -362,9 +614,10 @@ component PresetList inherits Card {
         }
 
         HorizontalLayout {
-            spacing: 4px;
+            spacing: 3px;
             for item in root.categories : Chip {
                 height: 26px;
+                compact: true;
                 text: Tr.t(item.key);
                 selected: Sound.category == item.id;
                 clicked => {
@@ -385,6 +638,7 @@ component PresetList inherits Card {
                 spacing: 2px;
                 for row in Sound.presets : PresetItem {
                     item: row;
+                    enabled: !Sound.editing;
                     activate => { Sound.apply(row.id); }
                     star => { Sound.toggle-favorite(row.id); }
                 }
@@ -467,9 +721,11 @@ component QuickCard inherits Card {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            // Довга назва (наприклад, імпортовані навушники) обрізається, а не витісняє сусідів.
             Rectangle {
                 horizontal-stretch: 0;
                 min-width: 150px;
+                max-width: 210px;
                 border-radius: 22px;
                 background: Theme.invert;
                 HorizontalLayout {
@@ -482,6 +738,7 @@ component QuickCard inherits Card {
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
@@ -525,7 +782,7 @@ component QuickCard inherits Card {
 component HotkeyCard inherits Card {
     VerticalLayout {
         padding: 18px;
-        spacing: 8px;
+        spacing: 4px;
 
         HorizontalLayout {
             height: 24px;
@@ -540,32 +797,52 @@ component HotkeyCard inherits Card {
             }
         }
 
-        for row in Sound.hotkeys : HorizontalLayout {
-            spacing: 4px;
-            height: 24px;
-            Text {
-                horizontal-stretch: 1;
-                text: row.label;
-                color: Sound.hotkeys-enabled ? Theme.text-2 : Theme.text-3;
-                font-size: 12px;
-                vertical-alignment: center;
+        // Клік по рядку — ввести нову комбінацію.
+        for row[index] in Sound.hotkeys : Rectangle {
+            height: 28px;
+            border-radius: 8px;
+            background: Sound.capturing == index ? Theme.raised : row-touch.has-hover ? Theme.raised : transparent;
+            row-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Sound.capture-hotkey(index); }
             }
-            if Sound.hotkeys-enabled && !row.ok : Text {
-                text: Tr.t("keys.taken");
-                color: Theme.bad;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            for key in row.keys : Keycap {
-                text: key;
-                dimmed: !Sound.hotkeys-enabled || !row.ok;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 2px;
+                spacing: 4px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: row.label;
+                    color: Sound.hotkeys-enabled ? Theme.text-2 : Theme.text-3;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if Sound.capturing == index : Text {
+                    text: Tr.t("keys.press");
+                    color: Theme.warn;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if Sound.capturing != index && Sound.hotkeys-enabled && !row.ok : Text {
+                    text: Tr.t("keys.taken");
+                    color: Theme.bad;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                for key in Sound.capturing == index ? [] : row.keys : VerticalLayout {
+                    alignment: center;
+                    Keycap {
+                        text: key;
+                        dimmed: !Sound.hotkeys-enabled || !row.ok;
+                    }
+                }
             }
         }
 
         Rectangle { vertical-stretch: 1; }
         Text {
-            text: Tr.t("keys.hint");
-            color: Theme.text-3;
+            text: Sound.keys-status != "" ? Sound.keys-status : Tr.t("keys.hint");
+            color: Sound.keys-status != "" ? Theme.bad : Theme.text-3;
             font-size: 11px;
             overflow: elide;
         }
@@ -627,7 +904,7 @@ export component SoundPage inherits Rectangle {
             spacing: Theme.gap;
             vertical-stretch: 1;
             Hero { horizontal-stretch: 1; }
-            PresetList { width: 320px; }
+            PresetList { width: 340px; }
         }
         HorizontalLayout {
             spacing: Theme.gap;

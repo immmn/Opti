@@ -46,11 +46,18 @@ pub fn number(value: f64) -> String {
 
 /// Вміст файла пресета для Equalizer APO. Коментарі — латиницею: файл читає чужа програма.
 pub fn render(preset: &Preset) -> String {
-    let mut out = format!(
-        "{MARKER}{}\n# Managed by Opti. Edit presets in Opti -> Sound.\nPreamp: {} dB\n",
-        preset.id,
-        number(preset.preamp())
-    );
+    let head = format!("{MARKER}{}\n# Managed by Opti. Edit presets in Opti -> Sound.\n", preset.id);
+    head + &body(preset)
+}
+
+/// Файл для обміну: без маркера Opti, щоб у чужому конфігу він не видавав себе за керований.
+pub fn render_export(preset: &Preset, name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    format!("# {name}\n# Exported from Opti\n") + &body(preset)
+}
+
+fn body(preset: &Preset) -> String {
+    let mut out = format!("Preamp: {} dB\n", number(preset.preamp()));
     for f in &preset.filters {
         out.push_str(&format!("Filter: ON {} Fc {} Hz", code(f.kind), number(f.fc)));
         if f.has_gain() {
@@ -132,6 +139,16 @@ mod tests {
         assert_eq!(lines.next(), Some("# Opti: bass"));
         assert!(text.contains("\nPreamp: -5 dB\n"), "{text}");
         assert!(text.contains("Filter: ON LSC Fc 100 Hz Gain 5 dB Q 0.7\n"), "{text}");
+    }
+
+    #[test]
+    fn export_has_no_opti_marker_and_reads_back() {
+        let lib = Library::builtin();
+        let preset = lib.get("bass").expect("є");
+        let text = render_export(preset, "Мій\nбас");
+        assert!(text.starts_with("# Мійбас\n# Exported from Opti\nPreamp: -5 dB\n"), "{text}");
+        assert!(!text.contains(MARKER));
+        assert_eq!(parse(&text).filters.len(), preset.filters.len());
     }
 
     #[test]

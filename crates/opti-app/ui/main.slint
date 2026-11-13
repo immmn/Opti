@@ -2,9 +2,9 @@
 
 import { Theme, Tr } from "theme.slint";
 import { Card, IconButton } from "widgets.slint";
-import { Sound, SoundPage, PresetRow, HotkeyRow } from "sound.slint";
+import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow } from "sound.slint";
 
-export { Theme, Tr, Sound, PresetRow, HotkeyRow }
+export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow }
 
 export global Shell {
     callback toggle-theme();
@@ -84,6 +84,10 @@ export component MainWindow inherits Window {
     // Цифри 1–9 вмикають обраний пресет за номером, 0 — обхід.
     keys := FocusScope {
         key-pressed(event) => {
+            // Поки вводять нову комбінацію, натискання належить їй, а не перемиканню пресетів.
+            if (Sound.capturing >= 0) {
+                return accept;
+            }
             if (event.text.is-float() && !event.modifiers.control && !event.modifiers.alt) {
                 Sound.apply-index(event.text.to-float());
                 return accept;

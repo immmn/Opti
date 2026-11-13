@@ -1,6 +1,7 @@
 //! Стан програми та дії над звуком. Усе тут можна викликати з будь-якого потоку:
 //! з вікна, з потоку трея й гарячих клавіш, з командного рядка.
 
+use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::settings::Settings;
 use opti_core::{hotkey, i18n};
@@ -8,7 +9,7 @@ use opti_win::apo;
 use opti_win::bg::{self, MenuItem};
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 pub const HOTKEY_NEXT: i32 = 1;
 pub const HOTKEY_PREV: i32 = 2;
@@ -77,7 +78,8 @@ impl Failure {
 pub type Outcome = Result<Option<String>, Failure>;
 
 pub struct App {
-    pub library: Library,
+    library: RwLock<Library>,
+    presets_dir: PathBuf,
     settings: Mutex<Settings>,
     settings_path: PathBuf,
     bg: OnceLock<bg::Handle>,
@@ -116,7 +118,8 @@ pub fn init() -> &'static App {
         let settings = Settings::load(&settings_path);
         i18n::set_language(&settings.language);
         App {
-            library: Library::with_custom(&dir.join("presets")),
+            library: RwLock::new(Library::with_custom(&dir.join("presets"))),
+            presets_dir: dir.join("presets"),
             settings: Mutex::new(settings),
             settings_path,
             bg: OnceLock::new(),
@@ -147,6 +150,15 @@ impl App {
         *self.settings() = Settings::load(&self.settings_path);
     }
 
+    pub fn library(&self) -> RwLockReadGuard<'_, Library> {
+        self.library.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Копія пресета: щоб не тримати бібліотеку заблокованою, поки з ним працюють.
+    pub fn preset(&self, id: &str) -> Option<Preset> {
+        self.library().get(id).cloned()
+    }
+
     pub fn engine(&self) -> Option<Engine> {
         apo::locate().map(Engine::new)
     }
@@ -164,13 +176,14 @@ impl App {
     }
 
     pub fn name_of(&self, id: &str) -> String {
-        self.library.get(id).map(|p| self.preset_name(p)).unwrap_or_else(|| id.to_string())
+        self.preset(id).map(|p| self.preset_name(&p)).unwrap_or_else(|| id.to_string())
     }
 
     /// Обрані пресети, які справді є в бібліотеці, у порядку гортання.
     pub fn favorites(&self) -> Vec<String> {
         let favorites = self.settings().sound.favorites.clone();
-        favorites.into_iter().filter(|id| self.library.get(id).is_some()).collect()
+        let library = self.library();
+        favorites.into_iter().filter(|id| library.get(id).is_some()).collect()
     }
 
     /// Від якого пресета рахувати «наступний»: в обході — від того, що грав перед ним.
@@ -182,8 +195,8 @@ impl App {
     }
 
     fn apply(&self, engine: &Engine, id: &str) -> Outcome {
-        let preset = self.library.get(id).ok_or(Failure::Unknown)?;
-        engine.apply(preset).map_err(Failure::from_io)?;
+        let preset = self.preset(id).ok_or(Failure::Unknown)?;
+        engine.apply(&preset).map_err(Failure::from_io)?;
         if preset.id != FLAT {
             self.update_settings(|s| s.sound.last_preset = Some(preset.id.clone()));
         }
@@ -212,7 +225,7 @@ impl App {
                 }
                 let last = self.settings().sound.last_preset.clone();
                 let back = last
-                    .filter(|id| self.library.get(id).is_some())
+                    .filter(|id| self.preset(id).is_some())
                     .or_else(|| self.favorites().into_iter().find(|id| id != FLAT))
                     .ok_or(Failure::NoFavorites)?;
                 self.apply(&engine, &back)
@@ -222,6 +235,59 @@ impl App {
                 Ok(None)
             }
         }
+    }
+
+    // ------------------------------------------------------------ власні пресети
+
+    pub fn new_custom_id(&self) -> String {
+        self.library().new_custom_id()
+    }
+
+    /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), — щоб
+    /// чути зміни під час редагування. Останній пресет не запам'ятовує.
+    pub fn preview(&self, preset: &Preset) -> Result<(), Failure> {
+        let engine = self.engine().ok_or(Failure::NoEngine)?;
+        engine.apply(preset).map_err(Failure::from_io)
+    }
+
+    /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним:
+    /// для того його й створюють — щоб перемикатися на нього.
+    pub fn save_preset(&self, preset: Preset) -> Result<(), Failure> {
+        save_custom(&self.presets_dir, &preset).map_err(Failure::from_io)?;
+        let id = preset.id.clone();
+        let is_new = self.preset(&id).is_none();
+        if !self.library.write().unwrap_or_else(|e| e.into_inner()).upsert(preset) {
+            return Err(Failure::Unknown); // ідентифікатор вбудованого пресета
+        }
+        if is_new {
+            self.update_settings(|s| {
+                if !s.sound.is_favorite(&id) {
+                    s.sound.favorites.push(id.clone());
+                }
+            });
+        }
+        log(&format!("preset saved: {id} (new={is_new})"));
+        Ok(())
+    }
+
+    /// Видаляє власний пресет. Якщо він грав — вмикає «без обробки», щоб у конфігу
+    /// не лишилося посилання на неіснуючий пресет.
+    pub fn delete_preset(&self, id: &str) -> Result<(), Failure> {
+        delete_custom(&self.presets_dir, id).map_err(Failure::from_io)?;
+        self.library.write().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.update_settings(|s| {
+            s.sound.favorites.retain(|f| f != id);
+            if s.sound.last_preset.as_deref() == Some(id) {
+                s.sound.last_preset = None;
+            }
+        });
+        if let Some(engine) = self.engine() {
+            if engine.current().as_deref() == Some(id) {
+                let _ = self.perform(Action::Apply(FLAT.into()));
+            }
+        }
+        log(&format!("preset deleted: {id}"));
+        Ok(())
     }
 
     // ------------------------------------------------------------ фонова служба
@@ -270,6 +336,36 @@ impl App {
         }
         log(&format!("hotkeys enabled={} registered(next, prev, bypass)={ok:?}", sound.hotkeys_enabled));
         *self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
+    }
+
+    /// Знімає всі комбінації — на час, поки користувач вводить нову.
+    pub fn unregister_hotkeys(&self) {
+        if let Some(bg) = self.bg.get() {
+            for id in [HOTKEY_NEXT, HOTKEY_PREV, HOTKEY_BYPASS] {
+                bg.unregister_hotkey(id);
+            }
+        }
+    }
+
+    /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід).
+    /// Повертає ключ перекладу причини, якщо комбінацію не прийнято.
+    pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
+        let combo = combo.to_lowercase();
+        let parsed = hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
+        let sound = self.settings().sound.clone();
+        let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass];
+        let clash = others.iter().enumerate().any(|(i, other)| {
+            i != slot && hotkey::parse(other).is_ok_and(|o| (o.modifiers, o.vk) == (parsed.modifiers, parsed.vk))
+        });
+        if clash {
+            return Err("keys.err.duplicate");
+        }
+        self.update_settings(|s| match slot {
+            0 => s.sound.hotkey_next = combo,
+            1 => s.sound.hotkey_prev = combo,
+            _ => s.sound.hotkey_bypass = combo,
+        });
+        Ok(())
     }
 
     /// Чи вдалося зареєструвати комбінації (наступний, попередній, обхід).

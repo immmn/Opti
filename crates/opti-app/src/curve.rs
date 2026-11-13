@@ -11,17 +11,52 @@ pub const HEIGHT: f64 = 240.0;
 const RANGE_DB: f64 = 12.0;
 const POINTS: usize = 140;
 
+/// Ширина діапазону частот у натуральних логарифмах: від 20 Гц до 20 кГц — три декади.
+fn span() -> f64 {
+    (20_000.0f64 / 20.0).ln()
+}
+
+/// Справжній розмір полотна або типовий, якщо вікно ще не розкладено.
+fn size(width: f64, height: f64) -> (f64, f64) {
+    if width < 2.0 || height < 2.0 {
+        (WIDTH, HEIGHT)
+    } else {
+        (width, height)
+    }
+}
+
+/// Горизонтальна позиція частоти на полотні шириною `width`.
+pub fn x_of(fc: f64, width: f64) -> f64 {
+    size(width, 1e9).0 * (fc / 20.0).ln() / span()
+}
+
+/// Частота в точці `x`.
+pub fn fc_at(x: f64, width: f64) -> f64 {
+    20.0 * (x / size(width, 1e9).0 * span()).exp()
+}
+
+/// Вертикальна позиція підсилення на полотні висотою `height`.
+pub fn y_of(db: f64, height: f64) -> f64 {
+    let h = size(1e9, height).1;
+    h / 2.0 - db.clamp(-RANGE_DB, RANGE_DB) / RANGE_DB * (h / 2.0)
+}
+
+/// Підсилення в точці `y`.
+pub fn gain_at(y: f64, height: f64) -> f64 {
+    let h = size(1e9, height).1;
+    (h / 2.0 - y) / (h / 2.0) * RANGE_DB
+}
+
 /// Повертає (лінія, заливка під лінією) для фільтрів пресета на полотні `width`×`height`.
 ///
 /// Шлях будується в справжніх пікселях області: `Path` у Slint масштабує шлях зі
 /// збереженням пропорцій, тож фіксоване полотно не збігалося б із сіткою децибелів.
 pub fn paths(filters: &[Filter], width: f64, height: f64) -> (String, String) {
-    let (width, height) = if width < 2.0 || height < 2.0 { (WIDTH, HEIGHT) } else { (width, height) };
+    let (width, height) = size(width, height);
     let mut line = String::with_capacity(POINTS * 16);
     for (i, freq) in log_grid(20.0, 20_000.0, POINTS).enumerate() {
         let x = width * i as f64 / (POINTS - 1) as f64;
-        let db = response_db(filters, freq).clamp(-RANGE_DB, RANGE_DB);
-        let y = height / 2.0 - db / RANGE_DB * (height / 2.0);
+        let y = y_of(response_db(filters, freq), height);
         let _ = write!(line, "{}{x:.1} {y:.1}", if i == 0 { "M " } else { " L " });
     }
     let area = format!("{line} L {width:.1} {height:.1} L 0 {height:.1} Z");
@@ -59,6 +94,25 @@ mod tests {
         let (line, _) = paths(&[], 640.0, 300.0);
         assert!(line.starts_with("M 0.0 150.0"));
         assert!(line.ends_with(" L 640.0 150.0"));
+    }
+
+    #[test]
+    fn positions_and_values_convert_both_ways() {
+        for fc in [20.0, 100.0, 1000.0, 12_345.0, 20_000.0] {
+            assert!((fc_at(x_of(fc, 640.0), 640.0) - fc).abs() < 1e-6 * fc);
+        }
+        for db in [-12.0, -3.5, 0.0, 6.0, 12.0] {
+            assert!((gain_at(y_of(db, 300.0), 300.0) - db).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn handle_positions_match_the_curve_grid() {
+        assert_eq!(x_of(20.0, 1000.0), 0.0);
+        assert!((x_of(20_000.0, 1000.0) - 1000.0).abs() < 1e-9);
+        assert_eq!(y_of(0.0, 240.0), 120.0);
+        assert_eq!(y_of(12.0, 240.0), 0.0);
+        assert_eq!(y_of(40.0, 240.0), 0.0);
     }
 
     #[test]

@@ -153,6 +153,37 @@ impl Library {
         let id = canonical_id(id);
         self.presets.iter().find(|p| p.id == id)
     }
+
+    /// Додає власний пресет або замінює власний з тим самим ідентифікатором.
+    /// Вбудований пресет замінити не можна — тоді повертає `false`.
+    pub fn upsert(&mut self, preset: Preset) -> bool {
+        match self.presets.iter().position(|p| p.id == preset.id) {
+            Some(i) if self.presets[i].builtin => false,
+            Some(i) => {
+                self.presets[i] = Preset { builtin: false, category: Category::Custom, ..preset };
+                true
+            }
+            None => {
+                self.presets.push(Preset { builtin: false, category: Category::Custom, ..preset });
+                true
+            }
+        }
+    }
+
+    /// Прибирає власний пресет. Вбудовані не прибираються.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.presets.len();
+        self.presets.retain(|p| p.builtin || p.id != id);
+        self.presets.len() != before
+    }
+
+    /// Вільний ідентифікатор для нового власного пресета: `custom_1`, `custom_2`, …
+    ///
+    /// Не з назви: назва зазвичай кирилицею, а ідентифікатор іде в ім'я файла й у
+    /// конфіг Equalizer APO, тож лишається латиницею.
+    pub fn new_custom_id(&self) -> String {
+        (1..).map(|n| format!("custom_{n}")).find(|id| self.get(id).is_none()).unwrap_or_else(|| "custom".into())
+    }
 }
 
 /// Зберігає власний пресет у `dir/<id>.json`.
@@ -160,14 +191,39 @@ pub fn save_custom(dir: &Path, preset: &Preset) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", sanitize_id(&preset.id)));
     let text = serde_json::to_string_pretty(preset).map_err(io::Error::other)?;
-    fs::write(&path, text)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// Видаляє файл власного пресета. Відсутній файл — не помилка.
+pub fn delete_custom(dir: &Path, id: &str) -> io::Result<()> {
+    match fs::remove_file(dir.join(format!("{}.json", sanitize_id(id)))) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Пресет із вмісту імпортованого файла: власний JSON Opti або текст Equalizer APO
+/// (так зберігають AutoEQ і Peace). `None` — у файлі немає жодного зрозумілого фільтра.
+pub fn import(id: &str, fallback_name: &str, text: &str) -> Option<Preset> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
+        preset.id = id.to_string();
+        preset.category = Category::Custom;
+        preset.builtin = false;
+        preset.name = preset.name.filter(|n| !n.trim().is_empty()).or_else(|| Some(fallback_name.to_string()));
+        return (!preset.filters.is_empty()).then_some(preset);
+    }
+    let preset = Preset::from_apo(id, fallback_name, text);
+    (!preset.filters.is_empty()).then_some(preset)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::FilterKind;
+    use crate::audio::{Filter, FilterKind};
     use std::collections::HashSet;
 
     #[test]
@@ -255,5 +311,86 @@ mod tests {
         assert_eq!(p.id, "hd_600");
         assert_eq!(p.filters.len(), 1);
         assert_eq!(p.category, Category::Custom);
+    }
+
+    fn custom(id: &str, gain: f64) -> Preset {
+        Preset {
+            id: id.into(),
+            category: Category::Custom,
+            filters: vec![Filter::new(FilterKind::Peak, 1000.0, gain, 1.0)],
+            name: Some(id.into()),
+            desc: None,
+            builtin: false,
+        }
+    }
+
+    #[test]
+    fn upsert_adds_then_replaces_a_custom_preset() {
+        let mut lib = Library::builtin();
+        let count = lib.all().len();
+        assert!(lib.upsert(custom("custom_1", 2.0)));
+        assert!(lib.upsert(custom("custom_1", -3.0)));
+        assert_eq!(lib.all().len(), count + 1);
+        assert_eq!(lib.get("custom_1").expect("є").filters[0].gain, -3.0);
+    }
+
+    #[test]
+    fn builtin_presets_cannot_be_replaced_or_removed() {
+        let mut lib = Library::builtin();
+        assert!(!lib.upsert(custom("bass", 9.0)));
+        assert!(!lib.remove("bass"));
+        assert!(lib.get("bass").expect("є").builtin);
+    }
+
+    #[test]
+    fn remove_drops_a_custom_preset() {
+        let mut lib = Library::builtin();
+        lib.upsert(custom("custom_1", 2.0));
+        assert!(lib.remove("custom_1"));
+        assert!(lib.get("custom_1").is_none());
+        assert!(!lib.remove("custom_1"));
+    }
+
+    #[test]
+    fn new_custom_id_skips_taken_ones() {
+        let mut lib = Library::builtin();
+        assert_eq!(lib.new_custom_id(), "custom_1");
+        lib.upsert(custom("custom_1", 1.0));
+        lib.upsert(custom("custom_2", 1.0));
+        assert_eq!(lib.new_custom_id(), "custom_3");
+    }
+
+    #[test]
+    fn deleting_a_custom_file_twice_is_fine() {
+        let dir = std::env::temp_dir().join(format!("opti-lib-del-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        save_custom(&dir, &custom("custom_1", 1.0)).expect("запис");
+        delete_custom(&dir, "custom_1").expect("видалення");
+        delete_custom(&dir, "custom_1").expect("повторне видалення — не помилка");
+        assert!(Library::with_custom(&dir).get("custom_1").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_reads_equalizer_apo_text() {
+        let text = "\u{feff}Preamp: -6 dB\nFilter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.7\n";
+        let p = import("custom_4", "HD 600", text).expect("є фільтр");
+        assert_eq!((p.id.as_str(), p.name.as_deref()), ("custom_4", Some("HD 600")));
+        assert_eq!(p.filters.len(), 1);
+    }
+
+    #[test]
+    fn import_reads_an_exported_opti_preset_and_keeps_its_name() {
+        let json = serde_json::to_string(&custom("whatever", 2.0)).expect("json");
+        let p = import("custom_9", "file name", &json).expect("є фільтр");
+        assert_eq!(p.id, "custom_9");
+        assert_eq!(p.name.as_deref(), Some("whatever"));
+        assert!(!p.builtin);
+    }
+
+    #[test]
+    fn import_rejects_files_without_filters() {
+        assert!(import("custom_1", "x", "just some text\n").is_none());
+        assert!(import("custom_1", "x", "Preamp: -3 dB\n").is_none());
     }
 }

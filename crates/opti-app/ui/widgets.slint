@@ -71,6 +71,7 @@ export component PillButton inherits Rectangle {
 export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
+    in property <bool> compact;
     callback clicked();
 
     height: 28px;
@@ -86,12 +87,12 @@ export component Chip inherits Rectangle {
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: root.compact ? 8px : 10px;
+        padding-right: root.compact ? 8px : 10px;
         Text {
             text: root.text;
             color: root.selected ? Theme.invert-text : Theme.text-2;
-            font-size: 12px;
+            font-size: root.compact ? 11px : 12px;
             font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: center;

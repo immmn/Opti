@@ -3,6 +3,8 @@
 
 pub mod apo;
 pub mod bg;
+pub mod dialogs;
+pub mod keys;
 pub mod system;
 
 /// Рядок у UTF-16 із завершальним нулем — так його чекає WinAPI.

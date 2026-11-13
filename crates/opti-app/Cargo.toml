@@ -14,6 +14,7 @@ opti-core = { path = "../opti-core" }
 opti-win = { path = "../opti-win" }
 slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
 png = "0.17"
+serde_json.workspace = true
 
 [build-dependencies]
 slint-build = "1.18"
