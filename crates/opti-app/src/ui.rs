@@ -331,7 +331,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         let next = if i18n::language() == "uk" { "en" } else { "uk" };
         i18n::set_language(next);
         app.update_settings(|s| s.language = next.into());
-        let current = app.engine().and_then(|e| e.current());
+        let current = app.sound_view().preset;
         app.announce(&Ok(current), false);
         refresh();
     });
@@ -388,7 +388,7 @@ fn fill(ui: &MainWindow) {
     let app = state::app();
     let settings = app.settings().clone();
     let engine = app.engine();
-    let current = engine.as_ref().and_then(|e| e.current());
+    let current = app.sound_view().preset;
     let current = current.as_deref();
     let favorites = app.favorites();
     let is_favorite = |id: &str| favorites.iter().any(|f| f == id);

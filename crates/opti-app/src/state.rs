@@ -7,7 +7,7 @@ use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::settings::Settings;
 use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
-use opti_win::apo;
+use opti_win::{apo, devices};
 use opti_win::bg::{self, MenuItem};
 use std::io;
 use std::path::PathBuf;
@@ -83,6 +83,15 @@ impl Failure {
 
 /// Результат дії: ідентифікатор активного пресета (`None` — Opti від'єднано).
 pub type Outcome = Result<Option<String>, Failure>;
+
+/// Куди діє перемикання зараз і що там грає.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundView {
+    /// Назва закріпленого пристрою, що грає; `None` — діє загальний пресет.
+    pub device: Option<String>,
+    /// Пресет на цілі; `None` — Opti не керує конфігом.
+    pub preset: Option<String>,
+}
 
 pub struct App {
     library: RwLock<Library>,
@@ -195,15 +204,14 @@ impl App {
 
     /// Від якого пресета рахувати «наступний»: в обході — від того, що грав перед ним.
     pub fn cycle_base(&self, current: Option<&str>, order: &[String]) -> Option<String> {
-        let last = self.settings().sound.last_preset.clone();
+        let (last, _) = self.target_memory();
         switch::cycle_base(order, current, last.as_deref()).map(String::from)
     }
 
     /// З яким пресетом зараз можна порівняти; `None` — ні з яким.
     pub fn compare_with(&self) -> Option<String> {
-        let sound = self.settings().sound.clone();
-        let (last, previous) = (sound.last_preset.as_deref(), sound.previous_preset.as_deref());
-        switch::compare_target(last, previous, |id| self.preset(id).is_some()).map(String::from)
+        let (last, previous) = self.target_memory();
+        switch::compare_target(last.as_deref(), previous.as_deref(), |id| self.preset(id).is_some()).map(String::from)
     }
 
     pub fn perform(&self, action: Action) -> Outcome {
@@ -226,13 +234,12 @@ impl App {
             Action::Compare => Move::Compare,
         };
         // Що саме ввімкнути й на якому пристрої, вирішує `control` у ядрі — там це покрито тестами.
-        // Який пристрій грає, поки невідомо (крок 5 плану docs/sound-per-device-plan.md):
-        // без цього дія завжди стосується загального пресета, як і раніше.
-        let devices = Devices::default();
         let library = self.library();
         let mut settings = self.settings();
+        let (playing, all) = Self::device_snapshot(&settings);
+        let known = Devices { playing: playing.as_deref(), all: &all };
         let switched =
-            control::perform(&engine, &library, &mut settings.sound, &step, devices).map_err(
+            control::perform(&engine, &library, &mut settings.sound, &step, known).map_err(
                 |failure| match failure {
                     control::Failure::NoFavorites => Failure::NoFavorites,
                     control::Failure::NoCompare => Failure::NoCompare,
@@ -243,6 +250,52 @@ impl App {
         // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
         let _ = settings.save(&self.settings_path);
         Ok(Some(switched.preset))
+    }
+
+    /// Який пристрій грає і які пристрої мають Equalizer APO. Поки нічого не закріплено,
+    /// система не опитується взагалі: тоді все як раніше — діє загальний пресет.
+    fn device_snapshot(settings: &Settings) -> (Option<String>, Vec<String>) {
+        if settings.sound.devices.is_empty() {
+            return (None, Vec::new());
+        }
+        (devices::playing(), devices::apo_ids(&devices::list()))
+    }
+
+    /// Пристрій, що грає, — лише коли є що закріплювати.
+    fn playing_device(settings: &Settings) -> Option<String> {
+        if settings.sound.devices.is_empty() {
+            None
+        } else {
+            devices::playing()
+        }
+    }
+
+    /// Пам'ять перемикання цілі: (що грало, що грало перед ним) — у пристрою своя, у загального своя.
+    fn target_memory(&self) -> (Option<String>, Option<String>) {
+        let settings = self.settings();
+        let playing = Self::playing_device(&settings);
+        match control::target(&settings.sound, playing.as_deref()) {
+            control::Target::Device(id) => settings
+                .sound
+                .device(&id)
+                .map(|d| (d.last_preset.clone(), d.previous_preset.clone()))
+                .unwrap_or_default(),
+            control::Target::General => (settings.sound.last_preset.clone(), settings.sound.previous_preset.clone()),
+        }
+    }
+
+    /// Куди зараз діятимуть клавіші, трей і клік по пресету: назва закріпленого пристрою, що грає
+    /// (`None` — діє загальний пресет), і пресет, який там грає (`None` — Opti не керує конфігом).
+    pub fn sound_view(&self) -> SoundView {
+        let general = self.engine().and_then(|e| e.current());
+        let settings = self.settings();
+        let playing = Self::playing_device(&settings);
+        let (target, preset) = control::active(&settings.sound, general, playing.as_deref());
+        let device = match target {
+            control::Target::Device(id) => settings.sound.device(&id).map(|d| d.name.clone()),
+            control::Target::General => None,
+        };
+        SoundView { device, preset }
     }
 
     // ------------------------------------------------------------ власні пресети
@@ -303,14 +356,20 @@ impl App {
     /// Оновлює підказку значка в треї; `osd` — ще й показати результат на екрані.
     pub fn announce(&self, outcome: &Outcome, osd: bool) {
         let Some(bg) = self.bg.get() else { return };
+        // Якщо перемикання діяло на закріплений пристрій, підпис каже, на який.
+        let view = self.sound_view();
+        let with_device = |id: &str| match &view.device {
+            Some(device) if view.preset.as_deref() == Some(id) => format!("{device} · {}", self.name_of(id)),
+            _ => self.name_of(id),
+        };
         let text = match outcome {
-            Ok(Some(id)) => self.name_of(id),
+            Ok(Some(id)) => with_device(id),
             Ok(None) => i18n::t("sound.off"),
             Err(failure) => i18n::t(failure.osd_key()),
         };
         if let Ok(active) = outcome {
             let tip = match active {
-                Some(id) => format!("Opti · {}", self.name_of(id)),
+                Some(id) => format!("Opti · {}", with_device(id)),
                 None => "Opti".to_string(),
             };
             bg.set_tooltip(&tip);
@@ -388,7 +447,7 @@ impl App {
     }
 
     pub fn tray_menu(&self) -> Vec<MenuItem> {
-        let current = self.engine().and_then(|e| e.current());
+        let current = self.sound_view().preset;
         let favorites = self.favorites();
         let compare = self.compare_with();
         let scenes = self.settings().scenes.clone();

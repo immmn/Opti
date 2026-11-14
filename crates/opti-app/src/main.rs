@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(handle) = service.clone() {
         app.attach_bg(handle);
         app.register_hotkeys();
-        let current = app.engine().and_then(|e| e.current());
+        let current = app.sound_view().preset;
         app.announce(&Ok(current), false);
     }
     // Ігровий режим і сцени: повернути залишки попереднього сеансу, за потреби — стежити.
@@ -171,7 +171,7 @@ fn on_event(event: Event) {
         },
         Event::External(bg::EXTERNAL_REFRESH) => {
             app.reload_settings();
-            let current = app.engine().and_then(|e| e.current());
+            let current = app.sound_view().preset;
             app.announce(&Ok(current), true);
             ui::request_refresh();
         }

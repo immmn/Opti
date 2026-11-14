@@ -68,6 +68,18 @@ pub fn target(sound: &SoundSettings, playing: Option<&str>) -> Target {
     }
 }
 
+/// Що зараз грає на цілі: ціль і її пресет. Для закріпленого пристрою — його пресет,
+/// для загальної цілі — той, що записано в конфігу (`general`; `None` — Opti не керує конфігом).
+pub fn active(sound: &SoundSettings, general: Option<String>, playing: Option<&str>) -> (Target, Option<String>) {
+    match target(sound, playing) {
+        Target::Device(id) => {
+            let preset = sound.device(&id).map(|d| d.preset.clone());
+            (Target::Device(id), preset)
+        }
+        Target::General => (Target::General, general),
+    }
+}
+
 /// Виконує дію: вирішує, що ввімкнути, оновлює пам'ять перемикання в `sound`
 /// і записує конфіг. Якщо дію виконати не можна, нічого не змінюється.
 pub fn perform(
@@ -340,5 +352,29 @@ mod tests {
         assert_eq!(target(&rig.sound, Some(HEADPHONES)), Target::Device(HEADPHONES.into()));
         assert_eq!(target(&rig.sound, Some(MONITOR)), Target::General);
         assert_eq!(target(&rig.sound, None), Target::General);
+    }
+
+    #[test]
+    fn active_preset_of_a_pinned_playing_device_is_its_own() {
+        let rig = Rig::new();
+        let (target, preset) = active(&rig.sound, rig.engine().current(), Some(HEADPHONES));
+        assert_eq!((target, preset.as_deref()), (Target::Device(HEADPHONES.into()), Some("voice")));
+    }
+
+    #[test]
+    fn active_preset_of_an_unpinned_or_unknown_device_is_the_general_one() {
+        let rig = Rig::new();
+        for playing in [Some(MONITOR), None] {
+            let (target, preset) = active(&rig.sound, rig.engine().current(), playing);
+            assert_eq!((target, preset.as_deref()), (Target::General, Some("warm")));
+        }
+    }
+
+    #[test]
+    fn active_preset_follows_a_switch_on_the_device() {
+        let mut rig = Rig::new();
+        rig.act(Move::Bypass, Some(HEADPHONES)).expect("обхід");
+        let (_, preset) = active(&rig.sound, rig.engine().current(), Some(HEADPHONES));
+        assert_eq!(preset.as_deref(), Some(FLAT));
     }
 }
