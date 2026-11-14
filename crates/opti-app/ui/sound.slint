@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot } from "widgets.slint";
+import { Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip } from "widgets.slint";
 
 export struct PresetRow {
     id: string,
@@ -32,6 +32,9 @@ export struct HandleRow {
 export global Sound {
     in property <[PresetRow]> presets;
     in property <[PresetRow]> favorites;
+    // Усі обрані — для вікна порядку (у `favorites` лише перші п'ять).
+    in property <[PresetRow]> all-favorites;
+    in property <bool> order-open;
 
     in property <string> view-name;
     in property <string> view-desc;
@@ -111,6 +114,10 @@ export global Sound {
     callback import();
     callback export(string);
     callback capture-hotkey(int);
+    callback open-order();
+    callback close-order();
+    // Перетягнули обраний пресет на нове місце.
+    callback move-favorite(string, int);
 }
 
 // Значення з кнопками «−» і «+» по боках.
@@ -693,11 +700,22 @@ component QuickCard inherits Card {
                 }
             }
             Rectangle { }
-            Text {
-                text: Sound.fav-label;
-                color: Theme.text-3;
-                font-size: 12px;
-                vertical-alignment: top;
+            VerticalLayout {
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: Sound.fav-label;
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if Sound.fav-count > 1 : Chip {
+                        compact: true;
+                        text: Tr.t("quick.order");
+                        clicked => { Sound.open-order(); }
+                    }
+                }
             }
         }
 
@@ -715,7 +733,8 @@ component QuickCard inherits Card {
                     clicked => { Sound.step(-1); }
                 }
             }
-            Text {
+            // Сусідні назви — лише коли є місце: у вузькому вікні вони обрізались до «…».
+            if Theme.window-width >= 1060px : Text {
                 horizontal-stretch: 1;
                 text: Sound.prev-name;
                 color: Theme.text-3;
@@ -724,6 +743,7 @@ component QuickCard inherits Card {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            if Theme.window-width < 1060px : Rectangle { horizontal-stretch: 1; }
             // Довга назва (наприклад, імпортовані навушники) обрізається, а не витісняє сусідів.
             Rectangle {
                 horizontal-stretch: 0;
@@ -745,7 +765,7 @@ component QuickCard inherits Card {
                     }
                 }
             }
-            Text {
+            if Theme.window-width >= 1060px : Text {
                 horizontal-stretch: 1;
                 text: Sound.next-name;
                 color: Theme.text-3;
@@ -754,6 +774,7 @@ component QuickCard inherits Card {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            if Theme.window-width < 1060px : Rectangle { horizontal-stretch: 1; }
             VerticalLayout {
                 alignment: center;
                 IconButton {
@@ -900,6 +921,129 @@ component EngineCard inherits Card {
     }
 }
 
+// Вікно «Порядок обраних»: у цьому порядку їх гортають клавіші, трей і швидке перемикання.
+component FavoritesOrder inherits Card {
+    property <int> drag-index: -1;
+    property <length> drag-dy;
+    width: 440px;
+    height: 520px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("quick.order_title");
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                clicked => { Sound.close-order(); }
+            }
+        }
+        Text {
+            text: Tr.t("quick.order_hint");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            favs := Flickable {
+                // Мишею тут перетягують рядки; гортати — коліщатком.
+                interactive: false;
+                content-width: self.width;
+                content-height: max(self.height, fav-list.preferred-height);
+                fav-list := VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    for p[i] in Sound.all-favorites : slot := DragSlot {
+                        index: i;
+                        count: Sound.all-favorites.length;
+                        row-height: 46px;
+                        drag-index <=> root.drag-index;
+                        drag-dy <=> root.drag-dy;
+                        dropped(to) => { Sound.move-favorite(p.id, to); }
+                        Rectangle {
+                            border-radius: 10px;
+                            border-width: slot.lifted ? 1px : 0px;
+                            border-color: Theme.outline;
+                            background: slot.lifted || slot.hovered ? Theme.raised : transparent;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Grip { active: slot.lifted || slot.hovered; }
+                                }
+                                // Номер — позиція при гортанні клавішами.
+                                Text {
+                                    width: 18px;
+                                    text: i + 1;
+                                    color: Theme.text-3;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: p.name;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    font-weight: p.active ? 600 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if p.active : VerticalLayout {
+                                    alignment: center;
+                                    Dot { background: Theme.ok; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        diameter: 28px;
+                                        glyph: 14px;
+                                        icon: @image-url("icons/star-fill.svg");
+                                        tint: Theme.text-2;
+                                        clicked => { Sound.toggle-favorite(p.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if favs.content-height > favs.height : Rectangle {
+                x: parent.width - 4px;
+                y: -favs.content-y / favs.content-height * parent.height;
+                width: 3px;
+                height: max(24px, favs.height / favs.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+        HorizontalLayout {
+            Rectangle { }
+            PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("auto.done");
+                clicked => { Sound.close-order(); }
+            }
+        }
+    }
+}
+
 export component SoundPage inherits Rectangle {
     VerticalLayout {
         spacing: Theme.gap;
@@ -912,9 +1056,19 @@ export component SoundPage inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.gap;
             height: 172px;
+            // У вузькому вікні бічні картки вужчі — інакше ряд не вміщається й сторінку обрізає.
             QuickCard { horizontal-stretch: 1; }
-            HotkeyCard { width: 280px; }
-            EngineCard { width: 320px; }
+            HotkeyCard { width: Theme.window-width < 1060px ? 250px : 280px; }
+            EngineCard { width: Theme.window-width < 1060px ? 240px : 320px; }
+        }
+    }
+    // Затемнення під вікном порядку; клік повз вікно закриває його.
+    if Sound.order-open : Rectangle {
+        background: Theme.bg.with-alpha(0.72);
+        TouchArea { clicked => { Sound.close-order(); } }
+        FavoritesOrder {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
     }
 }

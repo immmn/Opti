@@ -25,6 +25,9 @@ thread_local! {
     /// Список пресетів і обрані — живуть між оновленнями (див. `models`).
     static PRESET_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
     static FAVORITE_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
+    /// Усі обрані — для вікна «Порядок обраних».
+    static ALL_FAVORITE_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
+    static ORDER_OPEN: RefCell<bool> = const { RefCell::new(false) };
     /// Повідомлення під кривою: (текст, чи це успіх). Порожній текст — нічого не показувати.
     static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
 }
@@ -249,6 +252,24 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         });
         refresh();
     });
+    sound.on_open_order(|| {
+        ORDER_OPEN.with(|o| *o.borrow_mut() = true);
+        refresh();
+    });
+    sound.on_close_order(|| {
+        ORDER_OPEN.with(|o| *o.borrow_mut() = false);
+        refresh();
+    });
+    sound.on_move_favorite(move |id, to| {
+        app.update_settings(|s| {
+            let favorites = &mut s.sound.favorites;
+            if let Some(from) = favorites.iter().position(|f| f.as_str() == id.as_str()) {
+                let moved = favorites.remove(from);
+                favorites.insert((to.max(0) as usize).min(favorites.len()), moved);
+            }
+        });
+        refresh();
+    });
     sound.on_install_engine(|| {
         system::open(apo::DOWNLOAD_URL);
     });
@@ -423,6 +444,16 @@ fn fill(ui: &MainWindow) {
         .map(|p| row(&p, true, current == Some(p.id.as_str()), false))
         .collect();
     FAVORITE_ROWS.with(|m| bind(m, quick, || sound.get_favorites(), |v| sound.set_favorites(v)));
+    let open = ORDER_OPEN.with(|o| *o.borrow());
+    if open {
+        let all: Vec<PresetRow> = favorites
+            .iter()
+            .filter_map(|id| app.preset(id))
+            .map(|p| row(&p, true, current == Some(p.id.as_str()), false))
+            .collect();
+        ALL_FAVORITE_ROWS.with(|m| bind(m, all, || sound.get_all_favorites(), |v| sound.set_all_favorites(v)));
+    }
+    sound.set_order_open(open);
 
     // Швидке перемикання: що буде попереднім і наступним.
     let base = app.cycle_base(current, &favorites);
@@ -488,6 +519,16 @@ fn fill(ui: &MainWindow) {
 /// (`new` — новий пресет), щоб перевіряти вигляд редактора.
 pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     show();
+    // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),
+    // щоб перевіряти, як сторінки поводяться у вузькому чи низькому вікні.
+    if let Some((w, h)) = std::env::var("OPTI_SCREENSHOT_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))))
+    {
+        if let Some(ui) = window() {
+            ui.window().set_size(slint::LogicalSize::new(w, h));
+        }
+    }
     if let Ok(id) = std::env::var("OPTI_SCREENSHOT_EDIT") {
         let weak = window().map(|ui| ui.as_weak());
         slint::Timer::single_shot(Duration::from_millis(200), move || {

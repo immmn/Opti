@@ -376,6 +376,7 @@ pub fn fill(ui: &MainWindow) {
                 .into(),
             level: cpu_now.map_or(0, |v| level_of(v, 70.0, 90.0)),
             metric: METRIC_CPU,
+            unit: Default::default(),
         },
         StatCard {
             label: i18n::t("home.ram").into(),
@@ -388,6 +389,7 @@ pub fn fill(ui: &MainWindow) {
                 .into(),
             level: mem.map_or(0, |m| level_of(m.used_pct, 80.0, 90.0)),
             metric: METRIC_RAM,
+            unit: Default::default(),
         },
     ];
     if let Some(d) = &system_drive {
@@ -397,11 +399,25 @@ pub fn fill(ui: &MainWindow) {
             sub: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
             level: level_of(100.0 - d.free_ratio() * 100.0, 80.0, 90.0),
             metric: METRIC_DISK,
+            unit: Default::default(),
         });
     }
+    // Число й одиниця окремо: одиниця дрібніше, щоб швидкість уміщалась у вузькому вікні.
+    let rx = l
+        .rx
+        .last()
+        .map(|v| {
+            let text = speed(v);
+            match text.rsplit_once(' ') {
+                Some((number, unit)) => (format!("↓ {number}"), unit.to_string()),
+                None => (format!("↓ {text}"), String::new()),
+            }
+        })
+        .unwrap_or_else(|| ("—".into(), String::new()));
     stats.push(StatCard {
         label: i18n::t("home.net").into(),
-        value: l.rx.last().map(|v| format!("↓ {}", speed(v))).unwrap_or_else(|| "—".into()).into(),
+        value: rx.0.into(),
+        unit: rx.1.into(),
         sub: l.tx.last().map(|v| i18n::tv("home.net.up", &[("value", &speed(v))])).unwrap_or_default().into(),
         level: 0,
         metric: METRIC_NET,

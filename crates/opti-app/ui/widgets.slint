@@ -158,6 +158,74 @@ export component Keycap inherits Rectangle {
     }
 }
 
+// Місце рядка в списку, який можна впорядковувати перетягуванням. Саме місце стоїть,
+// а вміст (@children) рухається: затиснутий — за курсором, сусіди плавно розступаються.
+// Стан перетягування спільний для всіх рядків списку: прив'язується через `<=>`.
+export component DragSlot inherits Rectangle {
+    in property <int> index;
+    in property <int> count;
+    in property <length> row-height: 54px;
+    in-out property <int> drag-index: -1;
+    in-out property <length> drag-dy;
+    out property <bool> hovered: grab.has-hover;
+    out property <bool> lifted: root.drag-index == root.index;
+    // Рядок відпустили на новому місці.
+    callback dropped(int);
+
+    property <int> target: root.drag-index < 0 ? -1
+        : max(0, min(root.count - 1, root.drag-index + Math.round(root.drag-dy / root.row-height)));
+
+    height: root.row-height;
+    z: root.lifted ? 1 : 0;
+
+    grab := TouchArea {
+        mouse-cursor: root.lifted ? MouseCursor.grabbing : MouseCursor.grab;
+        moved => {
+            // Кілька пікселів «мертвої зони»: звичайний клік рядок не зрушує.
+            if (root.drag-index < 0 && abs(self.mouse-y - self.pressed-y) > 4px) {
+                root.drag-index = root.index;
+            }
+            if (root.lifted) {
+                root.drag-dy = max(-root.index * root.row-height,
+                    min((root.count - 1 - root.index) * root.row-height, self.mouse-y - self.pressed-y));
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && root.lifted) {
+                let to = root.target;
+                root.drag-index = -1;
+                root.drag-dy = 0px;
+                if (to != root.index) {
+                    root.dropped(to);
+                }
+            }
+        }
+    }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: root.lifted ? root.drag-dy
+            : root.drag-index < 0 ? 0px
+            : root.index > root.drag-index && root.index <= root.target ? -root.row-height
+            : root.index < root.drag-index && root.index >= root.target ? root.row-height
+            : 0px;
+        animate y {
+            duration: root.drag-index >= 0 && !root.lifted ? 150ms : 0ms;
+            easing: ease-out;
+        }
+        @children
+    }
+}
+
+// Ручка рядка, який можна перетягнути.
+export component Grip inherits Image {
+    in property <bool> active;
+    source: @image-url("icons/grip.svg");
+    width: 14px;
+    height: 14px;
+    colorize: root.active ? Theme.text-2 : Theme.text-3;
+}
+
 // Кругла позначка стану.
 export component Dot inherits Rectangle {
     width: 8px;

@@ -134,6 +134,12 @@ export component MainWindow inherits Window {
     default-font-family: "Segoe UI";
     default-font-size: 13px;
     forward-focus: keys;
+    init => {
+        Theme.window-width = self.width;
+        Theme.window-height = self.height;
+    }
+    changed width => { Theme.window-width = self.width; }
+    changed height => { Theme.window-height = self.height; }
 
     keys := FocusScope {
         key-pressed(event) => {

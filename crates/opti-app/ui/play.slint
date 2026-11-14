@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Chip, IconButton, Dot } from "widgets.slint";
+import { Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip } from "widgets.slint";
 
 export struct SceneTile {
     id: string,
@@ -105,7 +105,8 @@ export global Play {
     callback close-rules();
     callback rule-toggle-when(string);
     callback rule-remove(string);
-    callback rule-up(string);
+    // Перетягнули правило на нове місце в списку.
+    callback rule-move(string, int);
     callback open-running();
     callback close-running();
     callback add-rule(string);
@@ -889,18 +890,31 @@ component AutoCard inherits Card {
     }
 }
 
+// Висота рядка правила — від неї рахується, куди лягає перетягнутий рядок.
+global RuleMetrics {
+    out property <length> row: 54px;
+}
+
 component RuleLine inherits Rectangle {
     in property <RuleRow> item;
-    in property <bool> first;
-    height: 54px;
+    in property <bool> hover;
+    // рядок зараз перетягують
+    in property <bool> lifted;
+    height: RuleMetrics.row;
     border-radius: 12px;
-    background: touch.has-hover ? Theme.raised : transparent;
+    border-width: root.lifted ? 1px : 0px;
+    border-color: Theme.outline;
+    background: root.lifted || root.hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
-    touch := TouchArea { }
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 4px;
         padding-right: 6px;
-        spacing: 10px;
+        spacing: 8px;
+        // Ручка: підказує, що рядок можна затиснути й перетягнути.
+        VerticalLayout {
+            alignment: center;
+            Grip { active: root.lifted || root.hover; }
+        }
         VerticalLayout {
             alignment: center;
             Letter { text: root.item.letter; strong: root.item.active; }
@@ -942,18 +956,6 @@ component RuleLine inherits Rectangle {
                 clicked => { Play.rule-toggle-when(root.item.path); }
             }
         }
-        // Вище в списку — важливіше, коли працює кілька програм «поки працює».
-        VerticalLayout {
-            alignment: center;
-            width: 28px;
-            if !root.first : IconButton {
-                diameter: 28px;
-                glyph: 14px;
-                icon: @image-url("icons/chevron-up.svg");
-                tint: Theme.text-3;
-                clicked => { Play.rule-up(root.item.path); }
-            }
-        }
         VerticalLayout {
             alignment: center;
             IconButton {
@@ -968,6 +970,10 @@ component RuleLine inherits Rectangle {
 }
 
 component RulesEditor inherits Card {
+    // Перетягування: який рядок підняли (-1 — жоден) і на скільки зсунули (спільне для рядків).
+    property <int> drag-index: -1;
+    property <length> drag-dy;
+
     width: 620px;
     height: 540px;
     TouchArea { }
@@ -1002,14 +1008,25 @@ component RulesEditor inherits Card {
             border-width: 1px;
             border-color: Theme.border;
             rules := Flickable {
+                // Перетягування мишею належить рядкам; список гортається коліщатком.
+                interactive: false;
                 content-width: self.width;
                 content-height: max(self.height, rule-list.preferred-height);
                 rule-list := VerticalLayout {
                     alignment: start;
                     padding: 4px;
-                    for r[i] in Play.rules : RuleLine {
-                        item: r;
-                        first: i == 0;
+                    for r[i] in Play.rules : slot := DragSlot {
+                        index: i;
+                        count: Play.rules.length;
+                        row-height: RuleMetrics.row;
+                        drag-index <=> root.drag-index;
+                        drag-dy <=> root.drag-dy;
+                        dropped(to) => { Play.rule-move(r.path, to); }
+                        RuleLine {
+                            item: r;
+                            hover: slot.hovered;
+                            lifted: slot.lifted;
+                        }
                     }
                     if Play.rules.length == 0 : Text {
                         height: 120px;

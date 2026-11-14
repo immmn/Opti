@@ -274,11 +274,12 @@ pub fn connect(ui: &MainWindow) {
         let path = normalize(&path);
         change_rules(|rules| rules.retain(|r| normalize(&r.path) != path));
     });
-    play_ui.on_rule_up(|path| {
+    play_ui.on_rule_move(|path, to| {
         let path = normalize(&path);
         change_rules(|rules| {
-            if let Some(i) = rules.iter().position(|r| normalize(&r.path) == path).filter(|&i| i > 0) {
-                rules.swap(i, i - 1);
+            if let Some(from) = rules.iter().position(|r| normalize(&r.path) == path) {
+                let rule = rules.remove(from);
+                rules.insert((to.max(0) as usize).min(rules.len()), rule);
             }
         });
     });

@@ -2010,7 +2010,12 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         commands: alloc::vec::Vec<path::Command>,
         color: PremultipliedRgbaColor,
     ) {
-        path::render_filled_path(&commands, &path_geometry, &clip_geometry, color, self.buffer);
+        // Opti: малюємо лише в зміненій області, як і решту елементів. Інакше при частковому
+        // оновленні фігура лягала на весь свій розмір поверх незміненого кадру, а напівпрозора
+        // заливка накопичувалась кадр за кадром (крива ставала білою й «проступала» крізь вікна).
+        for clip in dirty_pieces(&self.dirty_region, &clip_geometry) {
+            path::render_filled_path(&commands, &path_geometry, &clip, color, self.buffer);
+        }
     }
 
     #[cfg(feature = "path")]
@@ -2025,18 +2030,37 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         stroke_line_join: i_slint_core::items::LineJoin,
         stroke_miter_limit: f32,
     ) {
-        path::render_stroked_path(
-            &commands,
-            &path_geometry,
-            &clip_geometry,
-            color,
-            stroke_width,
-            stroke_line_cap,
-            stroke_line_join,
-            stroke_miter_limit,
-            self.buffer,
-        );
+        // Opti: лише в зміненій області (див. process_filled_path).
+        for clip in dirty_pieces(&self.dirty_region, &clip_geometry) {
+            path::render_stroked_path(
+                &commands,
+                &path_geometry,
+                &clip,
+                color,
+                stroke_width,
+                stroke_line_cap,
+                stroke_line_join,
+                stroke_miter_limit,
+                self.buffer,
+            );
+        }
     }
+}
+
+/// Opti: частини зміненої області в межах `clip`, що не перекриваються (перекриття
+/// означали б подвійне змішування напівпрозорих пікселів).
+#[cfg(feature = "path")]
+fn dirty_pieces(dirty: &PhysicalRegion, clip: &PhysicalRect) -> Vec<PhysicalRect> {
+    dirty
+        .intersection(clip)
+        .iter()
+        .map(|(pos, size)| {
+            PhysicalRect::new(
+                PhysicalPoint::new(pos.x as i16, pos.y as i16),
+                PhysicalSize::new(size.width as i16, size.height as i16),
+            )
+        })
+        .collect()
 }
 
 #[derive(Default)]

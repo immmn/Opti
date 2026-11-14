@@ -3,6 +3,10 @@
 
 export global Theme {
     in-out property <bool> dark: true;
+    // Ширина вікна — для компактнішого вигляду у вузькому вікні. Записує головне вікно,
+    // коли змінюється розмір (прив'язка напряму дала б коло через розкладку).
+    in-out property <length> window-width: 1120px;
+    in-out property <length> window-height: 720px;
 
     out property <color> bg: dark ? #0b0b0c : #e9e9eb;
     out property <color> card: dark ? #141415 : #ffffff;

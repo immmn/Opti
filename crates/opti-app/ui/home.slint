@@ -7,6 +7,8 @@ import { Card, Chip, PillButton, Dot } from "widgets.slint";
 export struct StatCard {
     label: string,
     value: string,
+    // одиниця дрібніше поруч із числом («Кбіт/с»); порожньо — немає
+    unit: string,
     sub: string,
     // 0 — гаразд, 1 — увага, 2 — погано
     level: int,
@@ -127,9 +129,13 @@ component StatCell inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    // Вузьке вікно — дрібніше число. Залежить лише від ширини вікна, не від тексту:
+    // інакше картка «стрибала» б щоразу, як змінюється число. (Ширина самої клітинки
+    // тут не годиться — вона залежить від розміру шрифту, і вийшло б коло.)
+    property <bool> narrow: Theme.window-width < 1060px;
     VerticalLayout {
-        padding-left: 18px;
-        padding-right: 14px;
+        padding-left: root.narrow ? 14px : 18px;
+        padding-right: root.narrow ? 10px : 14px;
         padding-top: 14px;
         padding-bottom: 14px;
         spacing: 6px;
@@ -147,12 +153,28 @@ component StatCell inherits Rectangle {
                 overflow: elide;
             }
         }
-        Text {
-            text: root.card.value;
-            color: Theme.text;
-            font-size: 26px;
-            font-weight: 600;
-            overflow: elide;
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 0;
+                text: root.card.value;
+                color: Theme.text;
+                font-size: root.narrow ? 22px : 26px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.card.unit != "" : VerticalLayout {
+                alignment: end;
+                padding-bottom: root.narrow ? 4px : 5px;
+                Text {
+                    text: root.card.unit;
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
         Text {
             text: root.card.sub;
@@ -435,37 +457,51 @@ component DrivesCard inherits Card {
 
 // ---------------------------------------------------------------- стан і система
 
+// Коло оцінки й проміжки підлаштовуються під висоту вікна: у низькому вікні картка
+// стискається, а не обрізає нижні картки. Рахуємо від висоти вікна, а не картки: розмір
+// картки залежить від її вмісту, і вийшло б коло залежностей.
 component ScoreCard inherits Card {
+    // Висота картки за розкладкою сторінки: вікно мінус відступи, заголовок сторінки й
+    // картка «Система» під нею.
+    property <length> space: Theme.window-height - 24px - 46px - 12px - 170px - 12px;
+    // Усе, крім кола: відступи, заголовок, вердикт, шість рядків і проміжки між ними.
+    property <bool> compact: root.space < 476px;
+    property <length> gap: root.compact ? 6px : 10px;
+    property <length> rest: 36px + 24px + 18px + 6 * 22px + 9 * root.gap;
+    property <length> gauge: max(96px, min(176px, root.space - root.rest));
+    property <float> k: root.gauge / 176px;
+
     VerticalLayout {
         padding: 18px;
-        spacing: 10px;
+        spacing: root.gap;
         HorizontalLayout {
             height: 24px;
             Title { text: Tr.t("score.title"); }
         }
         HorizontalLayout {
             alignment: center;
+            vertical-stretch: 0;
             Rectangle {
-                width: 176px;
-                height: 176px;
+                width: root.gauge;
+                height: root.gauge;
                 Path {
-                    width: 176px;
-                    height: 176px;
+                    width: root.gauge;
+                    height: root.gauge;
                     viewbox-width: 176;
                     viewbox-height: 176;
                     commands: Home.gauge-off;
                     stroke: Theme.text.with-alpha(0.14);
-                    stroke-width: 3px;
+                    stroke-width: max(2px, 3px * root.k);
                     stroke-line-cap: round;
                 }
                 Path {
-                    width: 176px;
-                    height: 176px;
+                    width: root.gauge;
+                    height: root.gauge;
                     viewbox-width: 176;
                     viewbox-height: 176;
                     commands: Home.gauge-on;
                     stroke: Theme.text;
-                    stroke-width: 3px;
+                    stroke-width: max(2px, 3px * root.k);
                     stroke-line-cap: round;
                 }
                 VerticalLayout {
@@ -474,7 +510,7 @@ component ScoreCard inherits Card {
                     Text {
                         text: Home.score;
                         color: Theme.text;
-                        font-size: 44px;
+                        font-size: round(44 * root.k) * 1px;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }
@@ -489,6 +525,7 @@ component ScoreCard inherits Card {
         }
         HorizontalLayout {
             alignment: center;
+            vertical-stretch: 0;
             spacing: 7px;
             VerticalLayout {
                 alignment: center;
@@ -501,7 +538,9 @@ component ScoreCard inherits Card {
                 font-weight: 600;
             }
         }
+        // Рядок не розтягується: зайва висота йде вниз картки, а не між підписом і смужкою.
         for part in Home.parts : VerticalLayout {
+            vertical-stretch: 0;
             spacing: 4px;
             HorizontalLayout {
                 Text {
