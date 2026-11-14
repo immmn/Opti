@@ -87,16 +87,16 @@ pub struct Layout<'a> {
     pub rest: &'a [String],
 }
 
-/// Шаблон для команди `Device:` — GUID пристрою без дужок. Equalizer APO шукає слова
-/// шаблону в рядку «назва, з'єднання, GUID», тож голий GUID збігається однозначно.
-/// `None` — в ідентифікаторі немає GUID.
+/// Шаблон для команди `Device:` — GUID пристрою у фігурних дужках. Перевірено вживу на
+/// Equalizer APO 1.4.2 (14.11.2026): `{guid}` збігається (регістр не важливий), а GUID
+/// без дужок — ні, і секція мовчки пропускається. `None` — в ідентифікаторі немає GUID.
 pub fn device_pattern(endpoint_id: &str) -> Option<String> {
     let start = endpoint_id.rfind('{')? + 1;
     let guid = endpoint_id[start..].strip_suffix('}')?;
     // Лише цифри GUID: ідентифікатор приходить із файла налаштувань, і зайвий символ
     // (новий рядок, «;», слово «all») дописав би в конфіг чужі команди.
     let valid = guid.len() == 36 && guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    valid.then(|| guid.to_ascii_lowercase())
+    valid.then(|| format!("{{{}}}", guid.to_ascii_lowercase()))
 }
 
 /// Секції `Device:` для `config.txt`. Фільтри пишуться просто тут, а не в підключених
@@ -197,8 +197,8 @@ mod tests {
     }
 
     #[test]
-    fn device_pattern_is_the_bare_guid_of_the_endpoint() {
-        assert_eq!(device_pattern(HEADPHONES).as_deref(), Some("2671aa9f-6aaa-4767-bc2c-a0b124f6a944"));
+    fn device_pattern_is_the_guid_of_the_endpoint_in_braces() {
+        assert_eq!(device_pattern(HEADPHONES).as_deref(), Some("{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}"));
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
         };
         let text = render_layout(&layout);
         let expected = format!(
-            "Device: 2671aa9f-6aaa-4767-bc2c-a0b124f6a944\n{DEVICE_MARKER}{HEADPHONES} bass\nPreamp: -5 dB\n\
+            "Device: {{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}}\n{DEVICE_MARKER}{HEADPHONES} bass\nPreamp: -5 dB\n\
              Filter: ON LSC Fc 100 Hz Gain 5 dB Q 0.7\n"
         );
         assert!(text.starts_with(&expected), "{text}");
@@ -239,7 +239,7 @@ mod tests {
             rest: &rest,
         };
         let text = render_layout(&layout);
-        let tail = "Device: 3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b; 49432f33-89ff-4d98-9469-519a79becc50\n\
+        let tail = "Device: {3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}; {49432f33-89ff-4d98-9469-519a79becc50}\n\
                     # Opti general: flat\nPreamp: 0 dB\n";
         assert!(text.ends_with(tail), "{text}");
     }
@@ -254,7 +254,7 @@ mod tests {
             rest: &rest,
         };
         let text = render_layout(&layout);
-        assert!(text.contains("\nDevice: 3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b\n"), "{text}");
+        assert!(text.contains("\nDevice: {3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}\n"), "{text}");
     }
 
     #[test]

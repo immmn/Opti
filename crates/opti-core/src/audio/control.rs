@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn general_preset_reaches_only_the_devices_without_their_own() {
         let rig = Rig::new();
-        assert!(rig.config().contains("\nDevice: 49432f33-89ff-4d98-9469-519a79becc50\n"), "{}", rig.config());
+        assert!(rig.config().contains("\nDevice: {49432f33-89ff-4d98-9469-519a79becc50}\n"), "{}", rig.config());
     }
 
     #[test]
