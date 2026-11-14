@@ -517,11 +517,11 @@ impl App {
     /// Повертає ключ перекладу причини, якщо комбінацію не прийнято.
     pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
-        let parsed = hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
+        hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
         let sound = self.settings().sound.clone();
         let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
         let clash = others.iter().enumerate().any(|(i, other)| {
-            i != slot && hotkey::parse(other).is_ok_and(|o| (o.modifiers, o.vk) == (parsed.modifiers, parsed.vk))
+            i != slot && hotkey::same(other, &combo)
         });
         if clash {
             return Err("keys.err.duplicate");

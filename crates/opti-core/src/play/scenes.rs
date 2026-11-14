@@ -63,6 +63,9 @@ pub struct Scene {
     /// Програми (повні шляхи), запуск яких вмикає сцену, а закриття — повертає назад.
     #[serde(default)]
     pub apps: Vec<String>,
+    /// Глобальна комбінація, яка вмикає сцену (текст для `hotkey::parse`); `None` — немає.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
 }
 
 impl Scene {
@@ -84,6 +87,7 @@ pub fn defaults() -> Vec<Scene> {
         sound: Some(sound.into()),
         power,
         apps: Vec::new(),
+        hotkey: None,
     };
     vec![
         scene("game", "steps", Power::High),
@@ -123,6 +127,13 @@ mod tests {
         assert_eq!(Power::Keep.scheme(&both), None);
         assert_eq!(Power::from_key("saver"), Power::Saver);
         assert_eq!(Power::from_key("??"), Power::Keep);
+    }
+
+    #[test]
+    fn scene_without_hotkey_reads_as_none_and_is_not_written() {
+        let s: Scene = serde_json::from_str(r#"{"id":"game"}"#).expect("старий запис сцени");
+        assert_eq!(s.hotkey, None);
+        assert!(!serde_json::to_string(&s).expect("серіалізація").contains("hotkey"));
     }
 
     #[test]

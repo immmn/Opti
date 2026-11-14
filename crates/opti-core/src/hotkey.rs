@@ -108,6 +108,15 @@ pub fn parse(text: &str) -> Result<Combo, ComboError> {
     Ok(Combo { modifiers, vk, key_label })
 }
 
+/// Чи обидві комбінації однакові (регістр і пробіли не враховуються).
+/// Якщо хоч одна не розбирається, вони не можуть збігтися.
+pub fn same(a: &str, b: &str) -> bool {
+    match (parse(a), parse(b)) {
+        (Ok(a), Ok(b)) => (a.modifiers, a.vk) == (b.modifiers, b.vk),
+        _ => false,
+    }
+}
+
 /// Ім'я клавіші за її віртуальним кодом — те, що розуміє [`parse`].
 fn key_name(vk: u32) -> Option<String> {
     match vk {
@@ -220,5 +229,12 @@ mod tests {
     fn from_vk_rejects_bare_keys_and_unknown_codes() {
         assert_eq!(from_vk(0, 'A' as u32), Err(ComboError::NoModifier));
         assert!(matches!(from_vk(MOD_CONTROL, 0xFF), Err(ComboError::UnknownKey(_))));
+    }
+
+    #[test]
+    fn same_ignores_case_and_spelling() {
+        assert!(same("ctrl+alt+1", "Ctrl+Alt+1"));
+        assert!(!same("ctrl+alt+1", "ctrl+alt+2"));
+        assert!(!same("bad", "bad"));
     }
 }
