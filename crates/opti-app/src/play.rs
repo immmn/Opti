@@ -10,12 +10,18 @@ use opti_core::play::rules;
 use opti_core::play::session::{ABOVE_NORMAL, BELOW_NORMAL, NORMAL};
 use opti_core::play::{AutoSession, Change, GameLog, GameSession, PlayState, Power, Priority, SceneSession, Undo};
 use opti_core::{i18n, system::format};
+use opti_win::procs;
 use opti_win::watch::{Event, Watcher};
-use opti_win::{power, procs};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+// У тестах звук і живлення фальшиві: справжню схему живлення й Equalizer APO не чіпаємо.
+#[cfg(not(test))]
+use opti_win::power;
+#[cfg(test)]
+use tests::{current_sound, power, switch_sound};
 
 struct Runtime {
     state: PlayState,
@@ -31,6 +37,51 @@ fn rt() -> MutexGuard<'static, Runtime> {
     RT.get_or_init(|| Mutex::new(Runtime { state: PlayState::load(&state_path()), watcher: None }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Дії ігрового режиму, сцен і правил виконуються по одній. Кожна спершу дивиться, що зараз
+/// діє, потім десятки мілісекунд змінює звук і живлення й лише тоді записує, до чого повертатись:
+/// без замка дві одночасні (клавіша сцени й поява вікна гри) затирали б одна одній undo.
+/// Порядок замків: спершу цей, потім `rt()` чи налаштування — ніколи навпаки.
+/// Поки його тримають, не можна чекати на потік стеження (знищення `Watcher` — join: потік
+/// може саме чекати на цей замок в `on_event`) і на потік служби (`SendMessageW` — реєстрація
+/// клавіш: потік служби може чекати на замок у `toggle_scene`).
+static PLAY_LOCK: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Скільки разів цей потік уже взяв `PLAY_LOCK`: вкладені виклики (`stop_game` → `on_event`,
+    /// `toggle_scene` → `activate_scene`) не чекають самі на себе.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Це потік стеження: свій `Watcher` він знищити не може — join чекав би сам на себе.
+    static ON_WATCHER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Тримає `PLAY_LOCK`; справжній замок — лише в найзовнішнього виклику потоку.
+struct PlayGuard {
+    _lock: Option<MutexGuard<'static, ()>>,
+}
+
+impl Drop for PlayGuard {
+    fn drop(&mut self) {
+        DEPTH.with(|d| d.set(d.get() - 1));
+    }
+}
+
+fn play_lock() -> PlayGuard {
+    let depth = DEPTH.with(Cell::get);
+    let guard = (depth == 0).then(|| PLAY_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    DEPTH.with(|d| d.set(depth + 1));
+    PlayGuard { _lock: guard }
+}
+
+/// Зупиняє потік стеження. Чекати на нього тут можна, лише якщо цей потік не тримає `PLAY_LOCK`
+/// і сам не є потоком стеження; інакше на нього чекає окремий потік, а цей іде далі.
+fn stop_watcher(watcher: Watcher) {
+    if DEPTH.with(Cell::get) > 0 || ON_WATCHER.with(Cell::get) {
+        std::thread::spawn(move || drop(watcher));
+    } else {
+        drop(watcher);
+    }
 }
 
 fn state_path() -> PathBuf {
@@ -61,6 +112,7 @@ pub fn snapshot() -> PlayState {
 /// Після запуску програми: повертає те, що лишилося від попереднього сеансу, і за
 /// потреби вмикає стеження.
 pub fn init() {
+    let _one = play_lock();
     // Гра з попереднього сеансу досі йде (Opti перезапустили посеред гри) — продовжуємо той
     // самий сеанс: без смикання схеми живлення й зі збереженим часом гри. Інакше — повертаємо все.
     let enabled = state::app().settings().game.enabled;
@@ -94,6 +146,20 @@ pub fn init() {
 /// Вмикає стеження, якщо воно потрібне, і вимикає, якщо ні: без ігрового режиму й без
 /// сцен із програмами потік не працює зовсім.
 pub fn sync_watcher() {
+    // Рішення — під замком: інакше гра, що саме почалася, лишилася б без стеження за виходом.
+    // Сам потік зупиняємо вже після замка: його обробник подій теж бере і цей замок, і `rt()`.
+    let stopped = {
+        let _one = play_lock();
+        decide_watcher()
+    };
+    if let Some(watcher) = stopped {
+        stop_watcher(watcher);
+        state::log("play: watcher stopped");
+    }
+}
+
+/// Запускає стеження, якщо воно потрібне; непотрібний `Watcher` віддає — зупинити поза замками.
+fn decide_watcher() -> Option<Watcher> {
     let settings = state::app().settings().clone();
     let need = settings.game.enabled
         || settings.scenes.iter().any(|s| !s.apps.is_empty())
@@ -107,7 +173,10 @@ pub fn sync_watcher() {
     let need = !closing && (need || active);
     match (need, guard.watcher.is_some()) {
         (true, false) => {
-            guard.watcher = Watcher::spawn(on_event);
+            guard.watcher = Watcher::spawn(|event| {
+                ON_WATCHER.with(|w| w.set(true));
+                on_event(event);
+            });
             // Гра й сцена з попереднього сеансу ще тривають — стежимо за їхнім завершенням.
             let pending: Vec<(u32, u64)> = guard
                 .state
@@ -121,15 +190,10 @@ pub fn sync_watcher() {
                 pending.into_iter().for_each(|(pid, created)| w.watch_exit(pid, created));
             }
             state::log(&format!("play: watcher started={}", guard.watcher.is_some()));
+            None
         }
-        (false, true) => {
-            // Потік зупиняємо поза замком: його обробник подій теж бере цей замок.
-            let watcher = guard.watcher.take();
-            drop(guard);
-            drop(watcher);
-            state::log("play: watcher stopped");
-        }
-        _ => {}
+        (false, true) => guard.watcher.take(),
+        _ => None,
     }
 }
 
@@ -141,7 +205,8 @@ fn watch_exit(pid: u32, created: u64) {
 
 /// Події потоку стеження. Викликається в потоці стеження.
 fn on_event(event: Event) {
-    // Подія могла вже стояти в черзі потоку, коли почався вихід.
+    let _one = play_lock();
+    // Подія могла вже стояти в черзі потоку (чи чекати на замок), коли почався вихід.
     if CLOSING.load(Ordering::SeqCst) {
         return;
     }
@@ -200,8 +265,17 @@ pub fn title_of(path: &str) -> String {
 
 // ------------------------------------------------------------ звук і живлення
 
+#[cfg(not(test))]
 fn current_sound() -> Option<String> {
     state::app().engine().and_then(|e| e.current())
+}
+
+/// Перемикає загальний пресет; `Some(що тепер грає)` — вдалося.
+#[cfg(not(test))]
+fn switch_sound(action: Action) -> Option<Option<String>> {
+    let outcome = state::app().perform(action);
+    state::app().announce(&outcome, false);
+    outcome.ok()
 }
 
 /// Вмикає пресет; повертає зміну, якщо щось справді змінилося.
@@ -210,9 +284,7 @@ fn set_sound(id: &str) -> Option<Change<Option<String>>> {
     if before.as_deref() == Some(id) {
         return None;
     }
-    let outcome = state::app().perform(Action::ApplyGeneral(id.to_string()));
-    state::app().announce(&outcome, false);
-    outcome.ok().map(|after| Change { before, after })
+    switch_sound(Action::ApplyGeneral(id.to_string())).map(|after| Change { before, after })
 }
 
 fn undo_sound(change: &Change<Option<String>>) {
@@ -221,8 +293,7 @@ fn undo_sound(change: &Change<Option<String>>) {
             Some(id) => Action::ApplyGeneral(id),
             None => Action::Detach,
         };
-        let outcome = state::app().perform(action);
-        state::app().announce(&outcome, false);
+        switch_sound(action);
     }
 }
 
@@ -339,6 +410,8 @@ pub fn shutdown() {
     // тож `drop` під замком завис би. Подія, що вже в черзі, побачить `CLOSING` і нічого не ввімкне.
     let watcher = rt().watcher.take();
     drop(watcher);
+    // Гра, сцена чи правило, що саме вмикаються з іншого потоку, спершу закінчать своє.
+    let _one = play_lock();
     finish_game(true, false);
 }
 
@@ -375,10 +448,14 @@ fn finish_game(record: bool, recheck: bool) {
 
 /// Ігровий режим вимкнули в налаштуваннях: якщо гра йде — повертаємо все одразу.
 pub fn set_enabled(enabled: bool) {
-    state::app().update_settings(|s| s.game.enabled = enabled);
-    if !enabled {
-        stop_game(true);
+    {
+        let _one = play_lock();
+        state::app().update_settings(|s| s.game.enabled = enabled);
+        if !enabled {
+            stop_game(true);
+        }
     }
+    // Після замка: тоді непотрібне стеження зупиняється одразу, тут же.
     sync_watcher();
 }
 
@@ -390,6 +467,11 @@ pub fn active_scene() -> Option<String> {
 
 /// Клік по сцені: увімкнути, а якщо вона вже активна — повернути як було.
 pub fn toggle_scene(id: &str) {
+    let _one = play_lock();
+    // Клавіша чи меню сцени під час виходу: нічого нового не вмикаємо.
+    if CLOSING.load(Ordering::SeqCst) {
+        return;
+    }
     if active_scene().as_deref() == Some(id) {
         deactivate_scene();
     } else {
@@ -399,6 +481,7 @@ pub fn toggle_scene(id: &str) {
 
 /// Сцену змінили в редакторі: якщо вона активна — вмикаємо заново з новими звуком і живленням.
 pub fn reapply_scene(id: &str) {
+    let _one = play_lock();
     let by_app = match rt().state.scene.as_ref() {
         Some(s) if s.id == id => s.by_app,
         _ => return,
@@ -458,8 +541,6 @@ pub fn scene_name(scene: &opti_core::play::Scene) -> String {
 /// перемикає звук на кожному з них.
 const AUTO_DELAY: Duration = Duration::from_millis(500);
 static AUTO_GEN: AtomicU64 = AtomicU64::new(0);
-/// Рішення ухвалюються по одному: з потоку затримки, після завершення програми, з вікна.
-static AUTO_LOCK: Mutex<()> = Mutex::new(());
 
 /// Чи є що вирішувати: правила ввімкнено, вони є, і є рушій (без нього правила нічого не роблять).
 /// Саме `engine()`, а не `sound_available()`: та сама викликає сюди ж (`auto_changed`).
@@ -483,8 +564,10 @@ fn schedule_auto(front: String) {
 }
 
 /// Застосовує правило для поточного стану: активне вікно `front` і запущені програми.
+/// Під `PLAY_LOCK`: інакше сцена, що ввімкнулася між перевіркою `paused` і перемиканням,
+/// втратила б свій звук.
 pub fn auto_decide(front: Option<&str>) {
-    let _one = AUTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = play_lock();
     if CLOSING.load(Ordering::SeqCst) {
         return;
     }
@@ -550,7 +633,8 @@ pub fn auto_decide(front: Option<&str>) {
     crate::ui::request_fill();
 }
 
-/// Правила змінили у вікні: застосувати одразу (без затримки).
+/// Правила змінили у вікні: застосувати одразу (без затримки). Обидві частини беруть
+/// `PLAY_LOCK` самі; спільний замок довкола `sync_watcher` лише відклав би зупинку стеження.
 pub fn auto_changed() {
     sync_watcher();
     std::thread::spawn(|| {
@@ -562,4 +646,99 @@ pub fn auto_changed() {
 /// Програма, чиє правило зараз діє, і пресет.
 pub fn auto_now() -> Option<(String, String)> {
     rt().state.auto.as_ref().map(|s| (s.rule.clone(), s.change.after.clone().unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opti_core::play::scenes::SAVER;
+    use opti_core::play::Scene;
+    use opti_core::tweaks::engine::{BALANCED, HIGH};
+
+    /// Скільки триває кожне перемикання: щоб одночасні дії справді перетиналися.
+    const STEP: Duration = Duration::from_millis(100);
+    static SOUND: Mutex<Option<String>> = Mutex::new(None);
+    /// Тести спільно користуються станом ігор і сцен — виконуються по одному.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    pub fn current_sound() -> Option<String> {
+        SOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn switch_sound(action: Action) -> Option<Option<String>> {
+        std::thread::sleep(STEP);
+        let now = match action {
+            Action::ApplyGeneral(id) => Some(id),
+            Action::Detach => None,
+            other => panic!("сцени так звук не перемикають: {other:?}"),
+        };
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = now.clone();
+        Some(now)
+    }
+
+    pub mod power {
+        use std::sync::Mutex;
+
+        pub static ACTIVE: Mutex<String> = Mutex::new(String::new());
+
+        pub fn schemes() -> Vec<(String, String)> {
+            [super::SAVER, super::BALANCED, super::HIGH].iter().map(|g| (g.to_string(), String::new())).collect()
+        }
+
+        pub fn active() -> Option<String> {
+            Some(ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        }
+
+        pub fn set_active(guid: &str) -> bool {
+            std::thread::sleep(super::STEP);
+            *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = guid.to_string();
+            true
+        }
+    }
+
+    fn scene(id: &str, sound: &str, power: Power) -> Scene {
+        Scene { id: id.into(), name: None, sound: Some(sound.into()), power, apps: Vec::new(), hotkey: None }
+    }
+
+    /// Дві сцени, звук «flat», живлення «Збалансована», жодної сесії.
+    fn setup() -> MutexGuard<'static, ()> {
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Своя тимчасова тека даних: справжні налаштування й play.json не чіпаємо.
+        let dir = std::env::temp_dir().join(format!("opti-play-test-{}", std::process::id()));
+        std::env::set_var("OPTI_DATA_DIR", &dir);
+        state::app().update_settings(|s| {
+            s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "cinema", Power::High)]
+        });
+        rt().state = PlayState::default();
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("flat".into());
+        *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = BALANCED.into();
+        serial
+    }
+
+    #[test]
+    fn simultaneous_scenes_keep_what_to_restore() {
+        let _serial = setup();
+        let first = std::thread::spawn(|| toggle_scene("work"));
+        // Друга вмикається посеред першої: звук уже змінено, живлення ще ні, сесії ще немає.
+        std::thread::sleep(STEP * 3 / 2);
+        let second = std::thread::spawn(|| toggle_scene("movie"));
+        first.join().expect("перша сцена");
+        second.join().expect("друга сцена");
+        while let Some(id) = active_scene() {
+            toggle_scene(&id);
+        }
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+        assert_eq!(power::active().as_deref(), Some(BALANCED));
+    }
+
+    #[test]
+    fn scene_does_not_turn_on_while_opti_is_closing() {
+        let _serial = setup();
+        CLOSING.store(true, Ordering::SeqCst);
+        toggle_scene("work");
+        let active = active_scene();
+        CLOSING.store(false, Ordering::SeqCst);
+        assert_eq!(active, None);
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
 }
