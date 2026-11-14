@@ -443,6 +443,7 @@
   "power.short.balanced": "Balanced",
   "power.short.high": "High",
   "auto.title": "Sound per app",
+  "auto.no_engine": "Download Equalizer APO to get the Sound section and per-app presets",
   "auto.hint": "Switch to a window — its preset turns on. Other windows — your usual preset.",
   "auto.hint_empty": "Tie a preset to an app: Valorant — Footsteps, Discord — Calls. Switch to the window and the sound follows.",
   "auto.more": "and",

@@ -94,7 +94,8 @@ pub fn sync_watcher() {
     let settings = state::app().settings().clone();
     let need = settings.game.enabled
         || settings.scenes.iter().any(|s| !s.apps.is_empty())
-        || (settings.auto.enabled && !settings.auto.rules.is_empty());
+        // Правила «Звук за програмами» без рушія нічого не роблять.
+        || (settings.auto.enabled && !settings.auto.rules.is_empty() && state::app().engine().is_some());
     let mut guard = rt();
     match (need, guard.watcher.is_some()) {
         (true, false) => {

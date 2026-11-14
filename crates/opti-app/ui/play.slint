@@ -57,6 +57,8 @@ export global Play {
     in property <bool> osd;
     in property <bool> power-available: true;
     in property <string> game-sound;
+    // Є рушій звуку (Equalizer APO): без нього рядки пресетів і «Звук за програмами» сховані.
+    in property <bool> sound-available: true;
     // Гра, що йде зараз; порожньо — гри немає.
     in property <string> now-title;
     in property <string> now-detail;
@@ -84,6 +86,7 @@ export global Play {
     in property <[AppRow]> running-apps;
 
     callback toggle-scene(string);
+    callback download-engine();
     callback edit-scene(string);
     callback set-enabled(bool);
     callback set-option(string, bool);
@@ -193,7 +196,7 @@ component SceneCard inherits Rectangle {
             font-weight: 600;
             overflow: elide;
         }
-        TileLine {
+        if root.item.sound != "" : TileLine {
             icon: @image-url("icons/music.svg");
             text: root.item.sound;
             tint: root.fg-2;
@@ -510,7 +513,7 @@ component GameModeCard inherits Card {
             enabled: Play.power-available;
             toggled(on) => { Play.set-option("power", on); }
         }
-        HorizontalLayout {
+        if Play.sound-available : HorizontalLayout {
             spacing: 12px;
             Text {
                 horizontal-stretch: 1;
@@ -664,13 +667,13 @@ component SceneEditor inherits Card {
                 vertical-alignment: center;
             }
         }
-        Text {
+        if Play.sound-available : Text {
             text: Tr.t("play.edit.sound");
             color: Theme.text-2;
             font-size: 12px;
             font-weight: 600;
         }
-        HorizontalLayout {
+        if Play.sound-available : HorizontalLayout {
             Chip {
                 text: Play.edit-sound;
                 clicked => { Play.open-picker("scene"); }
@@ -1143,6 +1146,36 @@ component RunningChooser inherits Card {
     }
 }
 
+// Без Equalizer APO замість «Звуку за програмами» — підказка з кнопкою завантаження.
+component EngineHintCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        Text {
+            text: Tr.t("auto.title");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("auto.no_engine");
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            PillButton {
+                width: 130px;
+                primary: true;
+                text: Tr.t("engine.install");
+                clicked => { Play.download-engine(); }
+            }
+            Rectangle { }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
 export component PlayPage inherits Rectangle {
     HorizontalLayout {
         spacing: Theme.gap;
@@ -1156,7 +1189,8 @@ export component PlayPage inherits Rectangle {
             width: 320px;
             spacing: Theme.gap;
             GameModeCard { }
-            AutoCard { vertical-stretch: 1; }
+            if Play.sound-available : AutoCard { vertical-stretch: 1; }
+            if !Play.sound-available : EngineHintCard { vertical-stretch: 1; }
         }
     }
     if Play.rules-open : Scrim {

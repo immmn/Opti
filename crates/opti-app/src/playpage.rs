@@ -7,7 +7,7 @@ use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
 use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
 use opti_core::{i18n, system::format};
-use opti_win::{dialogs, procs};
+use opti_win::{apo, dialogs, procs, system};
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -99,6 +99,9 @@ pub fn connect(ui: &MainWindow) {
             _ => {}
         });
         crate::ui::refresh();
+    });
+    play_ui.on_download_engine(|| {
+        system::open(apo::DOWNLOAD_URL);
     });
     play_ui.on_open_picker(|target| {
         with(|p| p.picker = target.to_string());
@@ -336,6 +339,8 @@ pub fn fill(ui: &MainWindow) {
         (p.draft.clone(), p.picker.clone())
     });
     let play_ui = ui.global::<Play>();
+    let sound = state::app().sound_available();
+    play_ui.set_sound_available(sound);
 
     let tiles: Vec<SceneTile> = settings
         .scenes
@@ -345,7 +350,7 @@ pub fn fill(ui: &MainWindow) {
             SceneTile {
                 id: s.id.as_str().into(),
                 name: play::scene_name(s).into(),
-                sound: sound_name(s.sound.as_deref()).into(),
+                sound: if sound { sound_name(s.sound.as_deref()) } else { String::new() }.into(),
                 power: power_name(s.power, true).into(),
                 apps: s.apps.len() as i32,
                 active: active.is_some(),
