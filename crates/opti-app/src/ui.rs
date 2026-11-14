@@ -150,12 +150,20 @@ pub fn refresh() {
 
 /// Виконує дію з вікна: результат видно у вікні, тому підказка на екрані не потрібна.
 fn act(action: Action) {
-    let app = state::app();
     let viewed = match &action {
         Action::Apply(id) => Some(id.clone()),
         _ => None,
     };
-    let outcome: Outcome = app.perform(action);
+    finish_with(state::app().perform(action), viewed);
+}
+
+/// Показує результат дії, що вже виконана (закріплення пристрою).
+fn finish(outcome: Outcome) {
+    finish_with(outcome, None);
+}
+
+fn finish_with(outcome: Outcome, viewed: Option<String>) {
+    let app = state::app();
     VIEWED.with(|v| *v.borrow_mut() = viewed);
     STATUS.with(|s| {
         *s.borrow_mut() = match &outcome {
@@ -187,6 +195,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_bypass(|| act(Action::Bypass));
     sound.on_compare(|| act(Action::Compare));
     sound.on_detach(|| act(Action::Detach));
+    sound.on_pin_device(|| finish(state::app().pin_playing_device()));
+    sound.on_unpin_device(|| finish(state::app().unpin_playing_device()));
     sound.on_filter_changed(refresh);
     // Розмір вікна змінився: перебудовуємо лише криву й точки, не весь стан.
     let weak = ui.as_weak();
@@ -480,6 +490,14 @@ fn fill(ui: &MainWindow) {
 
     sound.set_engine_found(engine.is_some());
     sound.set_engine_writable(engine.as_ref().is_some_and(|e| e.writable()));
+    // Систему про пристрої питаємо лише там, де їх показують.
+    if page() == "sound" {
+        let row = app.device_row();
+        sound.set_device_text(row.text.into());
+        sound.set_device_pinned(row.pinned);
+        sound.set_device_can_pin(row.can_pin);
+        sound.set_devices_note(row.any_pinned);
+    }
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
 

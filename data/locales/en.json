@@ -457,5 +457,15 @@
   "auto.add_file": "Choose file…",
   "auto.done": "Done",
   "auto.running_title": "Running apps",
-  "auto.running_empty": "No apps with open windows"
+  "auto.running_empty": "No apps with open windows",
+  "dev.pinned": "Applies only to {name}",
+  "dev.all": "Applies to all devices",
+  "dev.all_playing": "Applies to all devices · {name} is playing",
+  "dev.unknown": "Applies to the general preset",
+  "dev.noapo": "{name}: no Equalizer APO",
+  "dev.pin": "Pin",
+  "dev.unpin": "Unpin",
+  "dev.note": "A device connected later stays unprocessed until the next preset switch.",
+  "tray.dev_pinned": "Device: {name}",
+  "tray.dev_general": "Applies to the general preset"
 }

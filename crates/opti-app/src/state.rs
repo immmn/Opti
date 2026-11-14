@@ -4,7 +4,7 @@
 use opti_core::audio::control::{self, Devices, Move};
 use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
-use opti_core::settings::Settings;
+use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
 use opti_win::{apo, devices};
@@ -92,6 +92,37 @@ pub struct SoundView {
     /// Пресет на цілі; `None` — Opti не керує конфігом.
     pub preset: Option<String>,
 }
+
+/// Рядок «на який пристрій діє перемикання» для сторінки «Звук».
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceRow {
+    pub text: String,
+    /// Пристрій, що грає, закріплений: кнопка знімає закріплення.
+    pub pinned: bool,
+    /// Пристрій, що грає, можна закріпити: на ньому є Equalizer APO.
+    pub can_pin: bool,
+    /// Є хоч одне закріплення: сторінка показує нотатку про нові пристрої.
+    pub any_pinned: bool,
+}
+
+fn with_name(key: &str, name: &str) -> String {
+    i18n::t(key).replace("{name}", name)
+}
+
+/// Складає рядок пристрою з того, що грає (`None` — невідомо), і закріплень.
+pub fn device_row(playing: Option<&devices::Device>, sound: &SoundSettings) -> DeviceRow {
+    let any_pinned = !sound.devices.is_empty();
+    let row = |text: String, pinned, can_pin| DeviceRow { text, pinned, can_pin, any_pinned };
+    match playing {
+        None => row(i18n::t(if any_pinned { "dev.unknown" } else { "dev.all" }), false, false),
+        Some(device) if sound.device(&device.id).is_some() => row(with_name("dev.pinned", &device.name), true, false),
+        Some(device) if !device.apo => row(with_name("dev.noapo", &device.name), false, false),
+        Some(device) => row(with_name("dev.all_playing", &device.name), false, true),
+    }
+}
+
+/// Номер пункту-заголовка в меню трею: не команда, тому `Command::from_id` його не знає.
+const TRAY_DEVICE_HEADER: u32 = 7;
 
 pub struct App {
     library: RwLock<Library>,
@@ -284,6 +315,38 @@ impl App {
         }
     }
 
+    /// Рядок пристрою для сторінки «Звук». Опитує систему — викликати лише там, де його показують.
+    pub fn device_row(&self) -> DeviceRow {
+        let sound = self.settings().sound.clone();
+        let list = devices::list();
+        let playing = devices::playing().and_then(|id| list.into_iter().find(|d| d.id.eq_ignore_ascii_case(&id)));
+        device_row(playing.as_ref(), &sound)
+    }
+
+    /// Закріплює за пристроєм, що грає, пресет, який грає на ньому зараз.
+    pub fn pin_playing_device(&self) -> Outcome {
+        let list = devices::list();
+        let playing = devices::playing().ok_or(Failure::Unknown)?;
+        let device =
+            list.iter().find(|d| d.apo && d.id.eq_ignore_ascii_case(&playing)).ok_or(Failure::Unknown)?.clone();
+        let preset = self.engine().and_then(|e| e.current()).unwrap_or_else(|| FLAT.to_string());
+        self.update_settings(|s| s.sound.pin(&device.id, &device.name, &preset));
+        let outcome = self.perform(Action::Apply(preset));
+        if outcome.is_err() {
+            self.update_settings(|s| s.sound.unpin(&device.id));
+        }
+        outcome
+    }
+
+    /// Знімає закріплення з пристрою, що грає: далі він грає загальний пресет.
+    pub fn unpin_playing_device(&self) -> Outcome {
+        let playing = devices::playing().ok_or(Failure::Unknown)?;
+        let id = self.settings().sound.device(&playing).map(|d| d.id.clone()).ok_or(Failure::Unknown)?;
+        self.update_settings(|s| s.sound.unpin(&id));
+        let general = self.engine().and_then(|e| e.current()).unwrap_or_else(|| FLAT.to_string());
+        self.perform(Action::ApplyGeneral(general))
+    }
+
     /// Куди зараз діятимуть клавіші, трей і клік по пресету: назва закріпленого пристрою, що грає
     /// (`None` — діє загальний пресет), і пресет, який там грає (`None` — Opti не керує конфігом).
     pub fn sound_view(&self) -> SoundView {
@@ -473,12 +536,75 @@ impl App {
             Command::Open => i18n::t("tray.open"),
             Command::Quit => i18n::t("tray.quit"),
         };
-        tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some())
+        // Закріплені пристрої є — меню каже, на що діятимуть пункти нижче.
+        let header = (!self.settings().sound.devices.is_empty()).then(|| {
+            let view = self.sound_view();
+            let text = match view.device {
+                Some(name) => with_name("tray.dev_pinned", &name),
+                None => i18n::t("tray.dev_general"),
+            };
+            [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
+        });
+        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some())
             .into_iter()
             .map(|entry| match entry.command {
                 Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
                 None => MenuItem::separator(),
-            })
-            .collect()
+            });
+        header.into_iter().flatten().chain(entries).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
+
+    fn device(apo: bool) -> devices::Device {
+        devices::Device { id: HEADPHONES.into(), name: "Навушники".into(), apo }
+    }
+
+    fn pinned() -> SoundSettings {
+        let mut sound = SoundSettings::default();
+        sound.pin(HEADPHONES, "Навушники", "voice");
+        sound
+    }
+
+    #[test]
+    fn row_for_a_pinned_playing_device_names_it_and_offers_to_unpin() {
+        let row = device_row(Some(&device(true)), &pinned());
+        assert_eq!(row.text, with_name("dev.pinned", "Навушники"));
+        assert!((row.pinned, row.can_pin, row.any_pinned) == (true, false, true));
+    }
+
+    #[test]
+    fn row_for_an_unpinned_playing_device_names_it_and_offers_to_pin() {
+        let row = device_row(Some(&device(true)), &SoundSettings::default());
+        assert_eq!(row.text, with_name("dev.all_playing", "Навушники"));
+        assert!((row.pinned, row.can_pin, row.any_pinned) == (false, true, false));
+    }
+
+    #[test]
+    fn device_without_equalizer_apo_cannot_be_pinned() {
+        let row = device_row(Some(&device(false)), &SoundSettings::default());
+        assert_eq!(row.text, with_name("dev.noapo", "Навушники"));
+        assert!(!row.can_pin);
+    }
+
+    #[test]
+    fn unknown_playing_device_still_says_what_the_switch_applies_to() {
+        assert_eq!(device_row(None, &SoundSettings::default()).text, i18n::t("dev.all"));
+        let row = device_row(None, &pinned());
+        assert_eq!(row.text, i18n::t("dev.unknown"));
+        assert!(row.any_pinned && !row.can_pin && !row.pinned);
+    }
+
+    #[test]
+    fn pinned_device_that_is_not_playing_leaves_the_general_row() {
+        let other = devices::Device { id: "{0.0.0.00000000}.{other}".into(), name: "Колонки".into(), apo: true };
+        let row = device_row(Some(&other), &pinned());
+        assert_eq!(row.text, with_name("dev.all_playing", "Колонки"));
+        assert!(row.can_pin && row.any_pinned);
     }
 }

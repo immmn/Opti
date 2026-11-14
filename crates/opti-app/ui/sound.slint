@@ -71,6 +71,13 @@ export global Sound {
     in property <bool> managed;
     in property <bool> bypassed;
 
+    // На який пристрій діє перемикання: пристрій, що грає, якщо він закріплений, інакше всі решта.
+    in property <string> device-text;
+    in property <bool> device-pinned;
+    in property <bool> device-can-pin;
+    // Є закріплені пристрої — рушій попереджає про нові пристрої.
+    in property <bool> devices-note;
+
     in property <[HotkeyRow]> hotkeys;
     in property <bool> hotkeys-enabled;
     // Номер дії, для якої зараз вводять комбінацію, або −1.
@@ -96,6 +103,8 @@ export global Sound {
     callback bypass();
     callback compare();
     callback detach();
+    callback pin-device();
+    callback unpin-device();
     callback filter-changed();
     callback install-engine();
     callback grant-access();
@@ -759,6 +768,36 @@ component QuickCard inherits Card {
             }
         }
 
+        // Рядок сталої висоти: що саме перемикатимуть клавіші, трей і клік по пресету.
+        HorizontalLayout {
+            spacing: 8px;
+            height: 26px;
+            VerticalLayout {
+                alignment: center;
+                Dot { background: Sound.device-pinned ? Theme.ok : Theme.text-3; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 0px;
+                text: Sound.device-text;
+                color: Theme.text-2;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if Sound.device-can-pin : Chip {
+                compact: true;
+                text: Tr.t("dev.pin");
+                clicked => { Sound.pin-device(); }
+            }
+            if Sound.device-pinned : Chip {
+                compact: true;
+                text: Tr.t("dev.unpin");
+                clicked => { Sound.unpin-device(); }
+            }
+        }
+
         Rectangle { vertical-stretch: 1; }
 
         HorizontalLayout {
@@ -943,6 +982,12 @@ component EngineCard inherits Card {
                 : Sound.managed ? Tr.t("engine.ready") : Tr.t("engine.idle");
             color: Theme.text-2;
             font-size: 12px;
+            wrap: word-wrap;
+        }
+        if Sound.devices-note : Text {
+            text: Tr.t("dev.note");
+            color: Theme.text-3;
+            font-size: 11px;
             wrap: word-wrap;
         }
 

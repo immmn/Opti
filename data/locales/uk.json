@@ -457,5 +457,15 @@
   "auto.add_file": "Вибрати файл…",
   "auto.done": "Готово",
   "auto.running_title": "Запущені програми",
-  "auto.running_empty": "Немає програм із відкритими вікнами"
+  "auto.running_empty": "Немає програм із відкритими вікнами",
+  "dev.pinned": "Діє лише на {name}",
+  "dev.all": "Діє на всі пристрої",
+  "dev.all_playing": "Діє на всі пристрої · грає {name}",
+  "dev.unknown": "Діє на загальний пресет",
+  "dev.noapo": "{name}: немає Equalizer APO",
+  "dev.pin": "Закріпити",
+  "dev.unpin": "Зняти",
+  "dev.note": "Пристрій, підключений пізніше, лишається без обробки до наступного перемикання пресета.",
+  "tray.dev_pinned": "Пристрій: {name}",
+  "tray.dev_general": "Діє на загальний пресет"
 }
