@@ -479,6 +479,9 @@ impl App {
             let _ = self.perform(Action::ApplyGeneral(general));
         }
         log(&format!("preset deleted: {id}"));
+        // Правила з цим пресетом прибрано, а сесія правила, що діє, ще пам'ятає його: рішення
+        // ухвалюється заново (без жодних замків тут — `auto_changed` бере їх сама).
+        crate::play::auto_changed();
         Ok(())
     }
 

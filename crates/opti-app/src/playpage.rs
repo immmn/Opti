@@ -218,12 +218,13 @@ pub fn connect(ui: &MainWindow) {
         crate::ui::refresh();
     });
     play_ui.on_edit_save(|| {
-        let Some(draft) = with(|p| {
+        let Some(mut draft) = with(|p| {
             p.hotkey_status.clear();
             p.draft.take()
         }) else {
             return;
         };
+        drop_deleted_sound(&mut draft);
         let id = draft.id.clone();
         state::app().update_settings(|s| {
             if let Some(slot) = s.scenes.iter_mut().find(|sc| sc.id == id) {
@@ -375,6 +376,14 @@ fn finish_capture(id: &str, captured: Captured) {
     });
 }
 
+/// Пресет чернетки сцени могли видалити на сторінці «Звук», поки редактор лишався відкритим:
+/// тоді звук сцени — «не змінювати», а не ідентифікатор неіснуючого пресета.
+fn drop_deleted_sound(draft: &mut Scene) {
+    if draft.sound.as_deref().is_some_and(|id| state::app().preset(id).is_none()) {
+        draft.sound = None;
+    }
+}
+
 fn sound_name(id: Option<&str>) -> String {
     id.map(|id| state::app().name_of(id)).unwrap_or_else(|| i18n::t("play.keep_sound"))
 }
@@ -491,7 +500,10 @@ pub fn fill(ui: &MainWindow) {
         }
     }
 
-    let (draft, picker, capturing, hotkey_status) = page;
+    let (mut draft, picker, capturing, hotkey_status) = page;
+    if let Some(d) = draft.as_mut() {
+        drop_deleted_sound(d);
+    }
     match &draft {
         Some(d) => {
             play_ui.set_edit_id(d.id.as_str().into());
@@ -523,7 +535,11 @@ pub fn fill(ui: &MainWindow) {
                 .collect();
             APPS.with(|m| bind(m, apps, || play_ui.get_edit_apps(), |v| play_ui.set_edit_apps(v)));
         }
-        None => play_ui.set_edit_id("".into()),
+        None => {
+            play_ui.set_edit_id("".into());
+            // Редактор закрили посеред введення комбінації: Esc знову має закривати діалоги.
+            play_ui.set_edit_capturing(false);
+        }
     }
 
     // Звук за програмами.
