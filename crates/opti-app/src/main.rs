@@ -3,7 +3,7 @@
 //!     Opti.exe                  — вікно програми
 //!     Opti.exe --tray           — запуск у треї, без вікна (для автозапуску)
 //!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
-//!                                 пресета або next / prev / bypass / off
+//!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
 //!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup)
 //!
@@ -66,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "next" => Action::Step(1),
             "prev" => Action::Step(-1),
             "bypass" => Action::Bypass,
+            "compare" => Action::Compare,
             "off" => Action::Detach,
             id => Action::Apply(id.to_string()),
         };
@@ -146,6 +147,7 @@ fn on_event(event: Event) {
         Event::Hotkey(state::HOTKEY_NEXT) => act(Action::Step(1)),
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),
+        Event::Hotkey(state::HOTKEY_COMPARE) => act(Action::Compare),
         Event::External(bg::EXTERNAL_QUIT) => quit(),
         Event::Menu(id) => match Command::from_id(id) {
             Some(Command::Open) => ui::request_show(),
@@ -153,6 +155,7 @@ fn on_event(event: Event) {
             Some(Command::Next) => act(Action::Step(1)),
             Some(Command::Prev) => act(Action::Step(-1)),
             Some(Command::Bypass) => act(Action::Bypass),
+            Some(Command::Compare) => act(Action::Compare),
             Some(Command::Favorite(index)) => {
                 if let Some(preset) = app.favorites().get(index) {
                     act(Action::Apply(preset.clone()));

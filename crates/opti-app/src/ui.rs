@@ -185,6 +185,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     });
     sound.on_step(|delta| act(Action::Step(delta)));
     sound.on_bypass(|| act(Action::Bypass));
+    sound.on_compare(|| act(Action::Compare));
     sound.on_detach(|| act(Action::Detach));
     sound.on_filter_changed(refresh);
     // Розмір вікна змінився: перебудовуємо лише криву й точки, не весь стан.
@@ -464,6 +465,7 @@ fn fill(ui: &MainWindow) {
     sound.set_prev_name(neighbour(-1));
     sound.set_next_name(neighbour(1));
     sound.set_current_name(current.map(|id| app.name_of(id)).unwrap_or_else(|| "—".into()).into());
+    sound.set_compare_name(app.compare_with().map(|id| app.name_of(&id)).unwrap_or_default().into());
     sound.set_fav_index(position as i32);
     sound.set_fav_count(favorites.len() as i32);
     sound.set_fav_label(
@@ -485,6 +487,7 @@ fn fill(ui: &MainWindow) {
         ("keys.next", &settings.sound.hotkey_next, ok[0]),
         ("keys.prev", &settings.sound.hotkey_prev, ok[1]),
         ("keys.bypass", &settings.sound.hotkey_bypass, ok[2]),
+        ("keys.compare", &settings.sound.hotkey_compare, ok[3]),
     ];
     let hotkeys: Vec<HotkeyRow> = combos
         .into_iter()

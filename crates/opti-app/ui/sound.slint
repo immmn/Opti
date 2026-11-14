@@ -78,6 +78,8 @@ export global Sound {
     in property <string> prev-name;
     in property <string> current-name;
     in property <string> next-name;
+    // З яким пресетом порівнює A/B; порожньо — порівнювати ні з чим.
+    in property <string> compare-name;
     in property <string> fav-label;
     in property <int> fav-index;
     in property <int> fav-count;
@@ -90,6 +92,7 @@ export global Sound {
     callback toggle-favorite(string);
     callback step(int);
     callback bypass();
+    callback compare();
     callback detach();
     callback filter-changed();
     callback install-engine();
@@ -710,6 +713,12 @@ component QuickCard inherits Card {
                         font-size: 12px;
                         vertical-alignment: center;
                     }
+                    if Sound.compare-name != "" : Chip {
+                        compact: true;
+                        // Назва пари — лише коли є місце: у вузькому вікні вона розпирала картку.
+                        text: Theme.window-width >= 1060px ? "A/B · " + Sound.compare-name : "A/B";
+                        clicked => { Sound.compare(); }
+                    }
                     if Sound.fav-count > 1 : Chip {
                         compact: true;
                         text: Tr.t("quick.order");
@@ -734,8 +743,12 @@ component QuickCard inherits Card {
                 }
             }
             // Сусідні назви — лише коли є місце: у вузькому вікні вони обрізались до «…».
+            // Нульова бажана ширина: обидві сусідні назви ділять вільне місце порівну,
+            // хоч би якої довжини вони були.
             if Theme.window-width >= 1060px : Text {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 0px;
                 text: Sound.prev-name;
                 color: Theme.text-3;
                 font-size: 12px;
@@ -767,6 +780,8 @@ component QuickCard inherits Card {
             }
             if Theme.window-width >= 1060px : Text {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 0px;
                 text: Sound.next-name;
                 color: Theme.text-3;
                 font-size: 12px;
@@ -806,7 +821,7 @@ component QuickCard inherits Card {
 component HotkeyCard inherits Card {
     VerticalLayout {
         padding: 18px;
-        spacing: 4px;
+        spacing: 2px;
 
         HorizontalLayout {
             height: 24px;
@@ -823,7 +838,7 @@ component HotkeyCard inherits Card {
 
         // Клік по рядку — ввести нову комбінацію.
         for row[index] in Sound.hotkeys : Rectangle {
-            height: 28px;
+            height: 26px;
             border-radius: 8px;
             background: Sound.capturing == index ? Theme.raised : row-touch.has-hover ? Theme.raised : transparent;
             row-touch := TouchArea {
@@ -1055,7 +1070,8 @@ export component SoundPage inherits Rectangle {
         }
         HorizontalLayout {
             spacing: Theme.gap;
-            height: 172px;
+            // Висота — під чотири рядки гарячих клавіш із підказкою під ними.
+            height: 188px;
             // У вузькому вікні бічні картки вужчі — інакше ряд не вміщається й сторінку обрізає.
             QuickCard { horizontal-stretch: 1; }
             HotkeyCard { width: Theme.window-width < 1060px ? 250px : 280px; }

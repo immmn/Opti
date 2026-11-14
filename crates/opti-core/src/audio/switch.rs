@@ -54,9 +54,39 @@ pub fn bypass_target<'a>(
     last.filter(|id| exists(id)).or_else(|| order.iter().map(String::as_str).find(|id| *id != FLAT))
 }
 
+/// Куди веде A/B-порівняння: на пресет, що грав перед останнім. Повторне натискання
+/// повертає назад, бо пара після перемикання міняється місцями.
+pub fn compare_target<'a>(
+    last: Option<&str>,
+    previous: Option<&'a str>,
+    exists: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    previous.filter(|id| Some(*id) != last && exists(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_goes_to_the_preset_played_before_the_last_one() {
+        assert_eq!(compare_target(Some("jazz"), Some("rock"), |_| true), Some("rock"));
+    }
+
+    #[test]
+    fn compare_has_no_target_until_two_presets_were_played() {
+        assert_eq!(compare_target(Some("jazz"), None, |_| true), None);
+    }
+
+    #[test]
+    fn compare_ignores_a_deleted_preset() {
+        assert_eq!(compare_target(Some("jazz"), Some("gone"), |id| id != "gone"), None);
+    }
+
+    #[test]
+    fn compare_needs_two_different_presets() {
+        assert_eq!(compare_target(Some("jazz"), Some("jazz"), |_| true), None);
+    }
 
     fn order() -> Vec<String> {
         ["a", "b", "c"].iter().map(|s| s.to_string()).collect()

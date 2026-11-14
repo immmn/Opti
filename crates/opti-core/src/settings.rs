@@ -3,6 +3,7 @@
 //! Файл окремий від `settings.json` Python-версії: та під час збереження викидає
 //! невідомі їй ключі, тож спільний файл втрачав би нові налаштування.
 
+use crate::audio::FLAT;
 use crate::play::{scenes, AppRule, Scene};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -80,10 +81,13 @@ pub struct SoundSettings {
     pub favorites: Vec<String>,
     /// Останній увімкнений пресет — до нього повертає вимкнення обходу.
     pub last_preset: Option<String>,
+    /// Пресет, що грав перед останнім, — друга половина A/B-порівняння.
+    pub previous_preset: Option<String>,
     pub hotkeys_enabled: bool,
     pub hotkey_next: String,
     pub hotkey_prev: String,
     pub hotkey_bypass: String,
+    pub hotkey_compare: String,
     /// Підказка на екрані під час перемикання клавішами.
     pub osd: bool,
 }
@@ -107,12 +111,15 @@ impl Default for SoundSettings {
         SoundSettings {
             favorites: ["balanced", "bass", "steps", "voice", "movie"].map(String::from).to_vec(),
             last_preset: None,
+            previous_preset: None,
             hotkeys_enabled: true,
             // Кома й крапка — це «<» і «>»: назад і вперед. Стрілки не беремо:
             // Ctrl+Alt+стрілки на старих драйверах Intel повертають екран.
             hotkey_next: "ctrl+alt+.".into(),
             hotkey_prev: "ctrl+alt+,".into(),
             hotkey_bypass: "ctrl+alt+/".into(),
+            // Сусідня клавіша над крапкою: усі чотири дії під однією рукою.
+            hotkey_compare: "ctrl+alt+;".into(),
             osd: true,
         }
     }
@@ -133,6 +140,26 @@ impl Settings {
 impl SoundSettings {
     pub fn is_favorite(&self, id: &str) -> bool {
         self.favorites.iter().any(|f| f == id)
+    }
+
+    /// Запам'ятовує щойно ввімкнений пресет; той, що грав перед ним, лишається
+    /// для A/B-порівняння. «Без обробки» не запам'ятовується: з нього повертає обхід.
+    pub fn remember(&mut self, id: &str) {
+        if id == FLAT || self.last_preset.as_deref() == Some(id) {
+            return;
+        }
+        self.previous_preset = self.last_preset.replace(id.to_string());
+    }
+
+    /// Прибирає видалений пресет з обраних і з пам'яті перемикання.
+    pub fn forget(&mut self, id: &str) {
+        self.favorites.retain(|f| f != id);
+        if self.previous_preset.as_deref() == Some(id) {
+            self.previous_preset = None;
+        }
+        if self.last_preset.as_deref() == Some(id) {
+            self.last_preset = self.previous_preset.take();
+        }
     }
 
     /// Додає пресет до обраних або прибирає його. Повертає новий стан.
@@ -166,13 +193,15 @@ mod tests {
     #[test]
     fn default_hotkeys_are_valid_and_distinct() {
         let s = SoundSettings::default();
-        let combos: Vec<_> = [&s.hotkey_next, &s.hotkey_prev, &s.hotkey_bypass]
+        let combos: Vec<_> = [&s.hotkey_next, &s.hotkey_prev, &s.hotkey_bypass, &s.hotkey_compare]
             .iter()
             .map(|c| crate::hotkey::parse(c).expect("типова комбінація коректна"))
             .collect();
-        assert_ne!(combos[0], combos[1]);
-        assert_ne!(combos[1], combos[2]);
-        assert_ne!(combos[0], combos[2]);
+        for (i, a) in combos.iter().enumerate() {
+            for b in &combos[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 
     #[test]
@@ -213,6 +242,59 @@ mod tests {
         fs::write(&path, "{ not json").expect("запис");
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    fn heard(ids: &[&str]) -> SoundSettings {
+        let mut s = SoundSettings::default();
+        for id in ids {
+            s.remember(id);
+        }
+        s
+    }
+
+    #[test]
+    fn remembering_a_new_preset_keeps_the_one_before_it_for_comparison() {
+        let s = heard(&["rock", "jazz"]);
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("jazz"), Some("rock")));
+    }
+
+    #[test]
+    fn remembering_the_same_preset_twice_does_not_lose_the_other_one() {
+        let s = heard(&["rock", "jazz", "jazz"]);
+        assert_eq!(s.previous_preset.as_deref(), Some("rock"));
+    }
+
+    #[test]
+    fn bypass_does_not_take_a_place_in_the_compared_pair() {
+        let s = heard(&["rock", "jazz", FLAT]);
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("jazz"), Some("rock")));
+    }
+
+    #[test]
+    fn going_back_and_forth_swaps_the_pair() {
+        let s = heard(&["rock", "jazz", "rock"]);
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("rock"), Some("jazz")));
+    }
+
+    #[test]
+    fn forgetting_the_previous_preset_leaves_nothing_to_compare_with() {
+        let mut s = heard(&["rock", "jazz"]);
+        s.forget("rock");
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("jazz"), None));
+    }
+
+    #[test]
+    fn forgetting_the_last_preset_promotes_the_previous_one() {
+        let mut s = heard(&["rock", "jazz"]);
+        s.forget("jazz");
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("rock"), None));
+    }
+
+    #[test]
+    fn forgetting_a_preset_removes_it_from_favorites() {
+        let mut s = SoundSettings::default();
+        s.forget("bass");
+        assert!(!s.is_favorite("bass"));
     }
 
     #[test]

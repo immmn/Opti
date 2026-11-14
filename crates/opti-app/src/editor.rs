@@ -399,7 +399,7 @@ pub fn capture_hotkey(slot: i32) {
     if CAPTURING.with(|c| c.borrow().is_some()) {
         return;
     }
-    let slot = slot.clamp(0, 2) as usize;
+    let slot = slot.clamp(0, state::HOTKEYS as i32 - 1) as usize;
     state::log(&format!("hotkey capture: slot {slot}"));
     CAPTURING.with(|c| *c.borrow_mut() = Some(slot));
     KEYS_STATUS.with(|s| s.borrow_mut().clear());

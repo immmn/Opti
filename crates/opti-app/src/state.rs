@@ -15,6 +15,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 pub const HOTKEY_NEXT: i32 = 1;
 pub const HOTKEY_PREV: i32 = 2;
 pub const HOTKEY_BYPASS: i32 = 3;
+pub const HOTKEY_COMPARE: i32 = 4;
+/// Скільки дій мають гарячу клавішу: наступний, попередній, обхід, порівняння.
+pub const HOTKEYS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -23,6 +26,8 @@ pub enum Action {
     Step(i32),
     /// Перемикання між пресетом і «без обробки».
     Bypass,
+    /// A/B: повернутися до пресета, що грав перед останнім.
+    Compare,
     /// Повернути конфіг, який був до Opti.
     Detach,
 }
@@ -32,6 +37,8 @@ pub enum Failure {
     NoEngine,
     Denied,
     NoFavorites,
+    /// Порівнювати ні з чим: ще не грали два різні пресети.
+    NoCompare,
     Unknown,
     Io(String),
 }
@@ -51,6 +58,7 @@ impl Failure {
             Failure::NoEngine => "sound.err.missing",
             Failure::Denied => "sound.err.denied",
             Failure::NoFavorites => "sound.err.nofav",
+            Failure::NoCompare => "sound.err.nocompare",
             Failure::Unknown => "sound.err.unknown",
             Failure::Io(_) => "sound.err.io",
         }
@@ -62,6 +70,7 @@ impl Failure {
             Failure::NoEngine => "osd.missing",
             Failure::Denied => "osd.denied",
             Failure::NoFavorites => "osd.nofav",
+            Failure::NoCompare => "osd.nocompare",
             Failure::Unknown | Failure::Io(_) => "osd.error",
         }
     }
@@ -77,7 +86,7 @@ pub struct App {
     settings_path: PathBuf,
     bg: OnceLock<bg::Handle>,
     /// `None` — реєстрацію ще не пробували (фонову службу не запущено).
-    hotkeys_ok: Mutex<Option<[bool; 3]>>,
+    hotkeys_ok: Mutex<Option<[bool; HOTKEYS]>>,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -185,12 +194,17 @@ impl App {
         switch::cycle_base(order, current, last.as_deref()).map(String::from)
     }
 
+    /// З яким пресетом зараз можна порівняти; `None` — ні з яким.
+    pub fn compare_with(&self) -> Option<String> {
+        let sound = self.settings().sound.clone();
+        let (last, previous) = (sound.last_preset.as_deref(), sound.previous_preset.as_deref());
+        switch::compare_target(last, previous, |id| self.preset(id).is_some()).map(String::from)
+    }
+
     fn apply(&self, engine: &Engine, id: &str) -> Outcome {
         let preset = self.preset(id).ok_or(Failure::Unknown)?;
         engine.apply(&preset).map_err(Failure::from_io)?;
-        if preset.id != FLAT {
-            self.update_settings(|s| s.sound.last_preset = Some(preset.id.clone()));
-        }
+        self.update_settings(|s| s.sound.remember(&preset.id));
         Ok(Some(preset.id.clone()))
     }
 
@@ -215,6 +229,10 @@ impl App {
                     _ => switch::bypass_target(&order, current, last, |id| self.preset(id).is_some()),
                 };
                 let id = target.ok_or(Failure::NoFavorites)?.to_string();
+                self.apply(&engine, &id)
+            }
+            Action::Compare => {
+                let id = self.compare_with().ok_or(Failure::NoCompare)?;
                 self.apply(&engine, &id)
             }
             Action::Detach => {
@@ -262,12 +280,7 @@ impl App {
     pub fn delete_preset(&self, id: &str) -> Result<(), Failure> {
         delete_custom(&self.presets_dir, id).map_err(Failure::from_io)?;
         self.library.write().unwrap_or_else(|e| e.into_inner()).remove(id);
-        self.update_settings(|s| {
-            s.sound.favorites.retain(|f| f != id);
-            if s.sound.last_preset.as_deref() == Some(id) {
-                s.sound.last_preset = None;
-            }
-        });
+        self.update_settings(|s| s.sound.forget(id));
         if let Some(engine) = self.engine() {
             if engine.current().as_deref() == Some(id) {
                 let _ = self.perform(Action::Apply(FLAT.into()));
@@ -318,8 +331,9 @@ impl App {
             (HOTKEY_NEXT, &sound.hotkey_next),
             (HOTKEY_PREV, &sound.hotkey_prev),
             (HOTKEY_BYPASS, &sound.hotkey_bypass),
+            (HOTKEY_COMPARE, &sound.hotkey_compare),
         ];
-        let mut ok = [false; 3];
+        let mut ok = [false; HOTKEYS];
         for (slot, (id, text)) in combos.into_iter().enumerate() {
             bg.unregister_hotkey(id);
             if sound.hotkeys_enabled {
@@ -328,26 +342,26 @@ impl App {
                 }
             }
         }
-        log(&format!("hotkeys enabled={} registered(next, prev, bypass)={ok:?}", sound.hotkeys_enabled));
+        log(&format!("hotkeys enabled={} registered(next, prev, bypass, compare)={ok:?}", sound.hotkeys_enabled));
         *self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
     }
 
     /// Знімає всі комбінації — на час, поки користувач вводить нову.
     pub fn unregister_hotkeys(&self) {
         if let Some(bg) = self.bg.get() {
-            for id in [HOTKEY_NEXT, HOTKEY_PREV, HOTKEY_BYPASS] {
+            for id in [HOTKEY_NEXT, HOTKEY_PREV, HOTKEY_BYPASS, HOTKEY_COMPARE] {
                 bg.unregister_hotkey(id);
             }
         }
     }
 
-    /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід).
+    /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід, 3 — порівняння).
     /// Повертає ключ перекладу причини, якщо комбінацію не прийнято.
     pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
         let parsed = hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
         let sound = self.settings().sound.clone();
-        let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass];
+        let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
         let clash = others.iter().enumerate().any(|(i, other)| {
             i != slot && hotkey::parse(other).is_ok_and(|o| (o.modifiers, o.vk) == (parsed.modifiers, parsed.vk))
         });
@@ -357,20 +371,22 @@ impl App {
         self.update_settings(|s| match slot {
             0 => s.sound.hotkey_next = combo,
             1 => s.sound.hotkey_prev = combo,
-            _ => s.sound.hotkey_bypass = combo,
+            2 => s.sound.hotkey_bypass = combo,
+            _ => s.sound.hotkey_compare = combo,
         });
         Ok(())
     }
 
-    /// Чи вдалося зареєструвати комбінації (наступний, попередній, обхід).
+    /// Чи вдалося зареєструвати комбінації (наступний, попередній, обхід, порівняння).
     /// Поки реєстрацію не пробували, жодну не показуємо як зайняту.
-    pub fn hotkeys_ok(&self) -> [bool; 3] {
-        self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or([true; 3])
+    pub fn hotkeys_ok(&self) -> [bool; HOTKEYS] {
+        self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or([true; HOTKEYS])
     }
 
     pub fn tray_menu(&self) -> Vec<MenuItem> {
         let current = self.engine().and_then(|e| e.current());
         let favorites = self.favorites();
+        let compare = self.compare_with();
         let scenes = self.settings().scenes.clone();
         let scene_ids: Vec<String> = scenes.iter().map(|s| s.id.clone()).collect();
         // Сцени: клік вмикає, повторний — повертає як було.
@@ -384,10 +400,17 @@ impl App {
             Command::Next => i18n::t("tray.next"),
             Command::Prev => i18n::t("tray.prev"),
             Command::Bypass => i18n::t("tray.bypass"),
+            Command::Compare => {
+                format!(
+                    "{} · {}",
+                    i18n::t("tray.compare"),
+                    compare.as_deref().map(|id| self.name_of(id)).unwrap_or_default()
+                )
+            }
             Command::Open => i18n::t("tray.open"),
             Command::Quit => i18n::t("tray.quit"),
         };
-        tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref())
+        tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some())
             .into_iter()
             .map(|entry| match entry.command {
                 Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
