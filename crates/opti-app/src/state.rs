@@ -236,6 +236,12 @@ impl App {
         self.library().get(id).cloned()
     }
 
+    /// Останній відомий стан рушія без перевірки на диску: для частих оновлень (головна щосекунди).
+    /// Справжню перевірку робить `sound_available`.
+    pub fn engine_seen(&self) -> bool {
+        self.engine_seen.load(Ordering::SeqCst)
+    }
+
     pub fn engine(&self) -> Option<Engine> {
         apo::locate().map(Engine::new)
     }
@@ -455,7 +461,7 @@ impl App {
     pub fn delete_preset(&self, id: &str) -> Result<(), Failure> {
         delete_custom(&self.presets_dir, id).map_err(Failure::from_io)?;
         self.library.write().unwrap_or_else(|e| e.into_inner()).remove(id);
-        self.update_settings(|s| s.sound.forget(id));
+        self.update_settings(|s| s.forget_preset(id));
         // Конфіг переписуємо, якщо Opti ним керує: видалений пресет міг грати як загальний
         // (тоді вмикається «без обробки») або на закріпленому пристрої.
         if let Some(current) = self.engine().and_then(|e| e.current()) {

@@ -184,7 +184,9 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
 
     let sound = ui.global::<Sound>();
     sound.on_apply(|id| act(Action::Apply(id.to_string())));
+    // Поки пресет редагується, дії зі вікна не змінюють звук (клавіші й трей поза цим правилом).
     sound.on_apply_index(|index| match index {
+        _ if editor::active() => {}
         0 => act(Action::Bypass),
         n => {
             if let Some(id) = state::app().favorites().get(n as usize - 1) {
@@ -192,9 +194,21 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             }
         }
     });
-    sound.on_step(|delta| act(Action::Step(delta)));
-    sound.on_bypass(|| act(Action::Bypass));
-    sound.on_compare(|| act(Action::Compare));
+    sound.on_step(|delta| {
+        if !editor::active() {
+            act(Action::Step(delta));
+        }
+    });
+    sound.on_bypass(|| {
+        if !editor::active() {
+            act(Action::Bypass);
+        }
+    });
+    sound.on_compare(|| {
+        if !editor::active() {
+            act(Action::Compare);
+        }
+    });
     sound.on_detach(|| act(Action::Detach));
     sound.on_pin_device(|| finish(state::app().pin_playing_device()));
     sound.on_unpin_device(|| finish(state::app().unpin_playing_device()));

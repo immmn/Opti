@@ -223,7 +223,7 @@ pub fn start_clean() {
             };
             with_page(|p| {
                 p.busy = false;
-                p.result = Some((text, true));
+                p.result = Some((text, sum.skipped == 0 || sum.freed > 0));
             });
             crate::home::mark_stale();
             crate::ui::refresh();

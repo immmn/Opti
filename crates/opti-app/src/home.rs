@@ -351,7 +351,7 @@ pub fn fill_chart(home: &Home) {
 pub fn fill(ui: &MainWindow) {
     let home = ui.global::<Home>();
     let app = state::app();
-    let engine = app.engine().is_some();
+    let engine = app.engine_seen();
     let slow_data = slow().clone();
     let l = live();
     let s = snapshot(&l, slow_data.as_ref(), engine);

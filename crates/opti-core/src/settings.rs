@@ -194,6 +194,21 @@ impl Settings {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         crate::fsutil::write_json(path, self)
     }
+
+    /// Прибирає видалений пресет звідусіль: з обраних і пам'яті перемикання, зі сцен та
+    /// ігрового режиму (там звук стає «не змінювати») і правила програм, що на нього вказували.
+    pub fn forget_preset(&mut self, id: &str) {
+        self.sound.forget(id);
+        for scene in &mut self.scenes {
+            if scene.sound.as_deref() == Some(id) {
+                scene.sound = None;
+            }
+        }
+        if self.game.sound.as_deref() == Some(id) {
+            self.game.sound = None;
+        }
+        self.auto.rules.retain(|r| r.preset != id);
+    }
 }
 
 impl SoundSettings {
@@ -523,5 +538,31 @@ mod tests {
         assert!(s.is_favorite("rock"));
         assert!(!s.toggle_favorite("rock"));
         assert!(!s.is_favorite("rock"));
+    }
+
+    #[test]
+    fn forgetting_a_preset_clears_scenes_game_and_rules() {
+        use crate::play::{AppRule, Scene};
+        let scene = |id: &str, sound: &str| Scene {
+            id: id.into(),
+            name: None,
+            sound: Some(sound.into()),
+            power: Default::default(),
+            apps: Vec::new(),
+            hotkey: None,
+        };
+        let rule = |path: &str, preset: &str| AppRule { path: path.into(), preset: preset.into(), when: Default::default() };
+        let mut s = Settings {
+            scenes: vec![scene("a", "bass"), scene("b", "rock")],
+            auto: AutoSettings { rules: vec![rule("a.exe", "bass"), rule("b.exe", "rock")], ..Default::default() },
+            ..Default::default()
+        };
+        s.game.sound = Some("bass".into());
+        s.forget_preset("bass");
+        assert_eq!(s.scenes[0].sound, None);
+        assert_eq!(s.scenes[1].sound.as_deref(), Some("rock"));
+        assert_eq!(s.game.sound, None);
+        assert_eq!(s.auto.rules.len(), 1);
+        assert_eq!(s.auto.rules[0].preset, "rock");
     }
 }
