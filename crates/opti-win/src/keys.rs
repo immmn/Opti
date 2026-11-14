@@ -58,7 +58,7 @@ fn state(vk: u16) -> (bool, bool) {
 }
 
 /// Модифікатори, затиснуті зараз або натиснуті з минулого запиту (для швидкого дотику
-/// вся комбінація може відпуститися між двома опитуваннями).
+/// вся комбінація може відпуститися між двома опитуваннями). Викликати на кожному кроці опитування.
 fn modifiers_now() -> u32 {
     let touched = |vk: u16| {
         let (down, tapped) = state(vk);
@@ -107,12 +107,15 @@ pub fn capture(timeout_ms: u32) -> Captured {
     modifiers_now();
     while Instant::now() < deadline {
         std::thread::sleep(POLL);
+        // Модифікатори читаємо щоразу (це ще й скидає позначки «натискалася»): у комбінацію йдуть
+        // лише ті, що затиснуті чи торкнуті впритул до основної клавіші, а не за кілька секунд до неї.
+        let modifiers = modifiers_now();
         let (now, tapped) = scan();
         if let Some(&vk) = now.iter().find(|vk| !already.contains(vk)).or(tapped.first()) {
             if vk == VK_ESCAPE {
                 return Captured::Cancelled;
             }
-            return Captured::Combo { modifiers: modifiers_now(), vk: u32::from(vk) };
+            return Captured::Combo { modifiers, vk: u32::from(vk) };
         }
         already = now;
     }

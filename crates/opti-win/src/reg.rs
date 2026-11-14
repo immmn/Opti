@@ -6,12 +6,14 @@ use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
     RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_ANY,
-    RRF_SUBKEY_WOW6464KEY,
+    KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND,
+    RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
 };
 
 /// Код помилки Windows «файл (ключ чи значення) не знайдено».
 const ERROR_FILE_NOT_FOUND: u32 = 2;
+/// Значення більше за буфер даних.
+const ERROR_MORE_DATA: u32 = 234;
 /// Право видаляти ключ.
 const DELETE: u32 = 0x0001_0000;
 
@@ -87,7 +89,8 @@ pub fn set_value(hive: Hive, path: &str, name: &str, kind: u32, data: &[u8]) -> 
 /// Значення як є: (тип, сирі байти). `None` — немає.
 pub fn read_raw(hive: Hive, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
     let (path, name) = (wide(path), wide(name));
-    let flags = RRF_RT_ANY | RRF_SUBKEY_WOW6464KEY;
+    // RRF_NOEXPAND: REG_EXPAND_SZ лишається нерозкритим і з власним типом (потрібно для точного відкату).
+    let flags = RRF_RT_ANY | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY;
     // SAFETY: спершу дізнаємось розмір, потім читаємо в буфер саме такого розміру.
     unsafe {
         let (mut kind, mut size) = (0u32, 0u32);
@@ -223,8 +226,11 @@ impl Key {
                     &mut data_len,
                 )
             };
+            if status == ERROR_MORE_DATA {
+                continue; // значення більше за 64 КБ нам не потрібне, але наступні — так
+            }
             if status != ERROR_SUCCESS {
-                break; // ERROR_NO_MORE_ITEMS або значення, більше за 64 КБ (такі нам не потрібні)
+                break; // ERROR_NO_MORE_ITEMS або інша помилка
             }
             let bytes = &data[..data_len as usize];
             let value = match kind {
@@ -306,6 +312,28 @@ mod tests {
         delete_tree(Hive::CurrentUser, &path).expect("видалення дерева");
         assert!(!key_exists(Hive::CurrentUser, &path));
         delete_tree(Hive::CurrentUser, &path).expect("повторне — не помилка");
+    }
+
+    #[test]
+    fn expand_strings_are_read_unexpanded_with_their_type() {
+        let path = format!(r"Software\Opti\test-expand-{}", std::process::id());
+        let data: Vec<u8> = "%TEMP%\\x\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        set_value(Hive::CurrentUser, &path, "e", REG_EXPAND_SZ, &data).expect("запис");
+        let got = read_raw(Hive::CurrentUser, &path, "e");
+        delete_tree(Hive::CurrentUser, &path).expect("прибирання");
+        assert_eq!(got, Some((REG_EXPAND_SZ, data)));
+    }
+
+    #[test]
+    fn oversized_value_does_not_hide_the_next_ones() {
+        let path = format!(r"Software\Opti\test-big-{}", std::process::id());
+        set_binary(Hive::CurrentUser, &path, "big", &vec![1u8; 70_000]).expect("запис");
+        set_binary(Hive::CurrentUser, &path, "after", &[5]).expect("запис");
+        let key = open(Hive::CurrentUser, &path, false).expect("ключ створено");
+        let after = key.values().into_iter().find(|(n, _)| n == "after");
+        drop(key);
+        delete_tree(Hive::CurrentUser, &path).expect("прибирання");
+        assert_eq!(after, Some(("after".to_string(), Value::Binary(vec![5]))));
     }
 
     #[test]

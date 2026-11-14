@@ -4,7 +4,7 @@ use crate::wide;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -35,12 +35,31 @@ pub(crate) fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Handle> {
     (!h.is_null()).then_some(Handle(h))
 }
 
+/// Чи лежить шлях (у будь-якому регістрі) всередині теки `dir_lower` (уже в нижньому регістрі).
+/// Порівнюється з кінцевим `\`, щоб `C:\WindowsGames` не вважалось текою `C:\Windows`.
+fn in_dir(path: &str, dir_lower: &str) -> bool {
+    let prefix = format!("{}\\", dir_lower.trim_end_matches('\\'));
+    path.to_lowercase().starts_with(&prefix)
+}
+
 fn exe_of(h: &Handle) -> Option<String> {
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: буфер і його довжина передаються разом.
-    let ok = unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
-    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    /// ERROR_INSUFFICIENT_BUFFER: буфер замалий для шляху.
+    const TOO_SMALL: u32 = 122;
+    let mut size = 1024usize;
+    loop {
+        let mut buf = vec![0u16; size];
+        let mut len = buf.len() as u32;
+        // SAFETY: буфер і його довжина передаються разом.
+        let ok = unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+        if ok != 0 {
+            return Some(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        // SAFETY: читає код помилки поточного потоку.
+        if unsafe { GetLastError() } != TOO_SMALL || size >= 32_768 {
+            return None;
+        }
+        size *= 2;
+    }
 }
 
 fn created_of(h: &Handle) -> Option<u64> {
@@ -126,7 +145,7 @@ pub fn windowed() -> Vec<String> {
         }
         let Some(p) = path(pid) else { continue };
         let low = p.to_lowercase();
-        if low.starts_with(&windows_dir) || out.iter().any(|o| o.to_lowercase() == low) {
+        if in_dir(&p, &windows_dir) || out.iter().any(|o| o.to_lowercase() == low) {
             continue;
         }
         out.push(p);
@@ -234,6 +253,14 @@ pub fn describe(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_dir_prefix_respects_component_boundary() {
+        assert!(in_dir(r"C:\Windows\x.exe", r"c:\windows"));
+        assert!(in_dir(r"c:\WINDOWS\System32\a.exe", r"c:\windows"));
+        assert!(!in_dir(r"C:\WindowsGames\x.exe", r"c:\windows"));
+        assert!(in_dir(r"C:\Windows\x.exe", r"c:\windows\"));
+    }
 
     #[test]
     fn own_process_is_listed_with_priority() {
