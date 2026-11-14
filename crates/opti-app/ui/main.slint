@@ -151,12 +151,13 @@ export component MainWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
-            // Esc закриває відкритий діалог так само, як клік повз нього.
+            // Esc закриває відкритий діалог так само, як клік повз нього: лише верхній.
+            // Порядок перевірки — від верхнього до нижнього, як їх малює play.slint (пізніший — зверху).
             if (event.text == Key.Escape) {
-                if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
-                if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }
-                if (Shell.page == "play" && Play.edit-id != "") { Play.edit-cancel(); return accept; }
                 if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
+                if (Shell.page == "play" && Play.edit-id != "") { Play.edit-cancel(); return accept; }
+                if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }
+                if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
                 if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
                 keys.focus();
             }
