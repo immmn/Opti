@@ -65,6 +65,7 @@ pub struct Entry {
 }
 
 /// Складає меню: обрані пресети, гортання, обхід, сцени, «Відкрити» й «Вийти».
+/// Без звукового рушія (`sound == false`) лишаються лише сцени, «Відкрити» й «Вийти».
 ///
 /// `current` — пресет, що грає; `scenes` — ідентифікатори сцен у порядку налаштувань.
 /// `can_compare` — чи є з чим порівнювати (два різні пресети вже грали).
@@ -74,23 +75,28 @@ pub fn menu(
     scenes: &[String],
     active_scene: Option<&str>,
     can_compare: bool,
+    sound: bool,
 ) -> Vec<Entry> {
     let item = |command, checked| Entry { command: Some(command), checked };
     const SEPARATOR: Entry = Entry { command: None, checked: false };
 
-    let mut entries: Vec<Entry> = favorites
-        .iter()
-        .enumerate()
-        .map(|(index, id)| item(Command::Favorite(index), current == Some(id.as_str())))
-        .collect();
-    if !entries.is_empty() {
-        entries.extend([SEPARATOR, item(Command::Next, false), item(Command::Prev, false)]);
+    let mut entries: Vec<Entry> = Vec::new();
+    if sound {
+        entries.extend(
+            favorites
+                .iter()
+                .enumerate()
+                .map(|(index, id)| item(Command::Favorite(index), current == Some(id.as_str()))),
+        );
+        if !entries.is_empty() {
+            entries.extend([SEPARATOR, item(Command::Next, false), item(Command::Prev, false)]);
+        }
+        entries.push(item(Command::Bypass, current == Some(FLAT)));
+        if can_compare {
+            entries.push(item(Command::Compare, false));
+        }
+        entries.push(SEPARATOR);
     }
-    entries.push(item(Command::Bypass, current == Some(FLAT)));
-    if can_compare {
-        entries.push(item(Command::Compare, false));
-    }
-    entries.push(SEPARATOR);
     if !scenes.is_empty() {
         entries.extend(
             scenes.iter().enumerate().map(|(index, id)| item(Command::Scene(index), active_scene == Some(id.as_str()))),
@@ -119,7 +125,7 @@ mod tests {
 
     #[test]
     fn full_menu_goes_favorites_switching_scenes_then_app_items() {
-        let entries = menu(&ids(&["a", "b"]), None, &ids(&["work"]), None, false);
+        let entries = menu(&ids(&["a", "b"]), None, &ids(&["work"]), None, false, true);
         assert_eq!(
             commands(&entries),
             vec![
@@ -140,44 +146,56 @@ mod tests {
 
     #[test]
     fn compare_sits_next_to_bypass_when_there_is_a_pair() {
-        let entries = menu(&ids(&["a"]), Some("a"), &[], None, true);
+        let entries = menu(&ids(&["a"]), Some("a"), &[], None, true, true);
         let bypass = entries.iter().position(|e| e.command == Some(Command::Bypass)).expect("обхід є завжди");
         assert_eq!(entries[bypass + 1].command, Some(Command::Compare));
     }
 
     #[test]
     fn compare_is_hidden_without_a_pair() {
-        let entries = menu(&ids(&["a"]), Some("a"), &[], None, false);
+        let entries = menu(&ids(&["a"]), Some("a"), &[], None, false, true);
         assert!(!commands(&entries).contains(&Some(Command::Compare)));
     }
 
     #[test]
     fn playing_favorite_is_the_only_checked_item() {
-        let entries = menu(&ids(&["a", "b"]), Some("b"), &[], None, false);
+        let entries = menu(&ids(&["a", "b"]), Some("b"), &[], None, false, true);
         assert_eq!(checked(&entries), vec![Command::Favorite(1)]);
     }
 
     #[test]
     fn bypass_is_checked_while_processing_is_off() {
-        let entries = menu(&ids(&["a", "b"]), Some(FLAT), &[], None, false);
+        let entries = menu(&ids(&["a", "b"]), Some(FLAT), &[], None, false, true);
         assert_eq!(checked(&entries), vec![Command::Bypass]);
     }
 
     #[test]
     fn active_scene_is_checked() {
-        let entries = menu(&ids(&["a"]), None, &ids(&["work", "night"]), Some("night"), false);
+        let entries = menu(&ids(&["a"]), None, &ids(&["work", "night"]), Some("night"), false, true);
         assert_eq!(checked(&entries), vec![Command::Scene(1)]);
     }
 
     #[test]
     fn without_favorites_there_is_nothing_to_step_through() {
-        let entries = menu(&[], None, &[], None, false);
+        let entries = menu(&[], None, &[], None, false, true);
         assert_eq!(commands(&entries), vec![Some(Command::Bypass), None, Some(Command::Open), Some(Command::Quit)]);
     }
 
     #[test]
+    fn without_sound_engine_only_scenes_open_and_quit_remain() {
+        let e = menu(&ids(&["a", "b"]), Some("a"), &ids(&["game"]), None, true, false);
+        assert_eq!(commands(&e), vec![Some(Command::Scene(0)), None, Some(Command::Open), Some(Command::Quit)]);
+    }
+
+    #[test]
+    fn without_sound_engine_and_scenes_only_open_and_quit_remain() {
+        let e = menu(&ids(&["a"]), None, &[], None, false, false);
+        assert_eq!(commands(&e), vec![Some(Command::Open), Some(Command::Quit)]);
+    }
+
+    #[test]
     fn menu_never_has_two_separators_in_a_row() {
-        let entries = menu(&ids(&["a"]), None, &[], None, false);
+        let entries = menu(&ids(&["a"]), None, &[], None, false, true);
         let doubled = entries.windows(2).any(|pair| pair[0].command.is_none() && pair[1].command.is_none());
         assert!(!doubled, "{:?}", commands(&entries));
     }

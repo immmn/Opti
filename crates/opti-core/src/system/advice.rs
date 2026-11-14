@@ -60,7 +60,7 @@ impl Advice {
     /// Розділ програми, де це виправляється (якщо вже є).
     pub fn page(&self) -> Option<&'static str> {
         match self {
-            Advice::NoSoundEngine => Some("sound"),
+            Advice::NoSoundEngine => None,
             Advice::LowDisk { .. } | Advice::Junk { .. } => Some("clean"),
             Advice::Startup { .. } => Some("startup"),
             Advice::Tweaks { .. } => Some("tweaks"),
@@ -151,7 +151,7 @@ mod tests {
         let r = recommendations(&s);
         assert_eq!(r[0], Advice::Uptime { secs: 10 * 86_400 });
         assert_eq!(r[1], Advice::NoSoundEngine);
-        assert_eq!(r[1].page(), Some("sound"));
+        assert_eq!(r[1].page(), None);
     }
 
     #[test]

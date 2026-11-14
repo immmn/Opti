@@ -556,7 +556,7 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some())
+        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), true)
             .into_iter()
             .map(|entry| match entry.command {
                 Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),

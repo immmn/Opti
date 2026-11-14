@@ -8,6 +8,7 @@ pub mod clean;
 pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;
+pub mod nav;
 pub mod play;
 pub mod settings;
 pub mod startup;

@@ -1,0 +1,33 @@
+//! Сторінки програми й вибір тієї, що справді відкриється.
+
+/// Усі сторінки в порядку бічної панелі.
+pub const PAGES: [&str; 6] = ["home", "sound", "play", "clean", "tweaks", "startup"];
+
+/// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
+/// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.
+/// `None` — такої сторінки не існує.
+pub fn resolve(requested: &str, sound: bool) -> Option<&'static str> {
+    let page = PAGES.iter().copied().find(|page| *page == requested)?;
+    Some(if page == "sound" && !sound { "home" } else { page })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_page_needs_the_engine() {
+        assert_eq!(resolve("sound", true), Some("sound"));
+        assert_eq!(resolve("sound", false), Some("home"));
+    }
+
+    #[test]
+    fn other_pages_do_not_depend_on_the_engine() {
+        assert_eq!(resolve("play", false), Some("play"));
+    }
+
+    #[test]
+    fn unknown_page_is_none() {
+        assert_eq!(resolve("bogus", true), None);
+    }
+}
