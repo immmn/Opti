@@ -476,7 +476,11 @@ pub fn fill(ui: &MainWindow) {
                 Level::Info => 0,
                 Level::Ok => 2,
             },
-            page: a.page().unwrap_or("").into(),
+            page: match a {
+                Advice::NoSoundEngine => crate::ui::DOWNLOAD_APO,
+                _ => a.page().unwrap_or(""),
+            }
+            .into(),
         })
         .collect();
     MODELS.with(|m| bind(&m.advice, rows, || home.get_advice(), |v| home.set_advice(v)));

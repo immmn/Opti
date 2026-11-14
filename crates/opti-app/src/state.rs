@@ -11,6 +11,7 @@ use opti_win::{apo, devices};
 use opti_win::bg::{self, MenuItem};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 pub const HOTKEY_NEXT: i32 = 1;
@@ -132,6 +133,8 @@ pub struct App {
     bg: OnceLock<bg::Handle>,
     /// `None` — реєстрацію ще не пробували (фонову службу не запущено).
     hotkeys_ok: Mutex<Option<[bool; HOTKEYS]>>,
+    /// Чи був рушій (Equalizer APO) при останній перевірці: щоб помітити, що він з'явився чи зник.
+    engine_seen: AtomicBool,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -171,6 +174,7 @@ pub fn init() -> &'static App {
             settings_path,
             bg: OnceLock::new(),
             hotkeys_ok: Mutex::new(None),
+            engine_seen: AtomicBool::new(apo::locate().is_some()),
         }
     })
 }
@@ -208,6 +212,19 @@ impl App {
 
     pub fn engine(&self) -> Option<Engine> {
         apo::locate().map(Engine::new)
+    }
+
+    /// Чи є рушій, а отже й розділ «Звук», пункти трею та клавіші. Перевірка дешева й без таймера:
+    /// її роблять при показі вікна, оновленні та відкритті меню трею. Якщо стан змінився з минулого
+    /// разу, звукові клавіші реєструються чи знімаються, а стеження за іграми й програмами оновлюється.
+    /// Викликається з потоку інтерфейсу й з потоку служби; жодних замків `App` тут не тримаємо.
+    pub fn sound_available(&self) -> bool {
+        let now = self.engine().is_some();
+        if self.engine_seen.swap(now, Ordering::SeqCst) != now {
+            self.register_hotkeys();
+            crate::play::sync_watcher();
+        }
+        now
     }
 
     pub fn preset_name(&self, preset: &Preset) -> String {
@@ -470,16 +487,20 @@ impl App {
             (HOTKEY_BYPASS, &sound.hotkey_bypass),
             (HOTKEY_COMPARE, &sound.hotkey_compare),
         ];
+        let engine_present = self.engine().is_some();
         let mut ok = [false; HOTKEYS];
         for (slot, (id, text)) in combos.into_iter().enumerate() {
             bg.unregister_hotkey(id);
-            if sound.hotkeys_enabled {
+            if sound.hotkeys_enabled && engine_present {
                 if let Ok(combo) = hotkey::parse(text) {
                     ok[slot] = bg.register_hotkey(id, combo.modifiers, combo.vk);
                 }
             }
         }
-        log(&format!("hotkeys enabled={} registered(next, prev, bypass, compare)={ok:?}", sound.hotkeys_enabled));
+        log(&format!(
+            "hotkeys enabled={} engine={engine_present} registered(next, prev, bypass, compare)={ok:?}",
+            sound.hotkeys_enabled
+        ));
         *self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
     }
 
@@ -521,6 +542,8 @@ impl App {
     }
 
     pub fn tray_menu(&self) -> Vec<MenuItem> {
+        // Перевірку рушія — до `play::active_scene()`: вона може перереєструвати клавіші.
+        let sound_on = self.sound_available();
         let current = self.sound_view().preset;
         let favorites = self.favorites();
         let compare = self.compare_with();
@@ -548,7 +571,7 @@ impl App {
             Command::Quit => i18n::t("tray.quit"),
         };
         // Закріплені пристрої є — меню каже, на що діятимуть пункти нижче.
-        let header = (!self.settings().sound.devices.is_empty()).then(|| {
+        let header = (sound_on && !self.settings().sound.devices.is_empty()).then(|| {
             let view = self.sound_view();
             let text = match view.device {
                 Some(name) => with_name("tray.dev_pinned", &name),
@@ -556,7 +579,7 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), true)
+        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
             .into_iter()
             .map(|entry| match entry.command {
                 Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),

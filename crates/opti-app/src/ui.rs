@@ -9,7 +9,7 @@ use crate::state::{self, Action, Outcome};
 use crate::{cleanpage, editor, home, playpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
-use opti_core::{hotkey, i18n};
+use opti_core::{hotkey, i18n, nav};
 use opti_win::{apo, system};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -51,11 +51,12 @@ pub fn request_fill() {
     let _ = slint::invoke_from_event_loop(refresh);
 }
 
-/// Розділ, з якого почати (`--page`).
-const PAGES: [&str; 6] = ["home", "sound", "play", "clean", "tweaks", "startup"];
+/// Значення `page` у пораді, що веде не на розділ, а на сторінку завантаження рушія.
+pub const DOWNLOAD_APO: &str = "download-apo";
 
+/// Розділ, з якого почати (`--page`). Без рушія «sound» дає Головну.
 pub fn set_start_page(page: &str) {
-    if PAGES.contains(&page) {
+    if let Some(page) = nav::resolve(page, state::app().sound_available()) {
         PAGE.with(|p| *p.borrow_mut() = page.to_string());
     }
 }
@@ -66,9 +67,9 @@ fn page() -> String {
 
 /// Відкриває розділ. Живі виміри Головної працюють, лише поки її видно.
 pub fn open_page(page: &str) {
-    if !PAGES.contains(&page) {
+    let Some(page) = nav::resolve(page, state::app().sound_available()) else {
         return;
-    }
+    };
     PAGE.with(|p| *p.borrow_mut() = page.to_string());
     enter(page);
     home::watch(page == "home" && window().is_some());
@@ -314,7 +315,13 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             home::fill_chart(&ui.global::<Home>());
         }
     });
-    home_global.on_open_page(|page| open_page(&page));
+    home_global.on_open_page(|page| {
+        if page == DOWNLOAD_APO {
+            system::open(apo::DOWNLOAD_URL);
+        } else {
+            open_page(&page);
+        }
+    });
 
     let clean = ui.global::<Clean>();
     clean.on_toggle(|key| cleanpage::toggle(&key));
@@ -396,6 +403,14 @@ fn signed(value: f64) -> String {
 
 fn fill(ui: &MainWindow) {
     let app = state::app();
+    let sound_on = app.sound_available();
+    ui.global::<Shell>().set_sound_available(sound_on);
+    // Рушій зник, а відкрито «Звук» — переходимо на Головну.
+    if !sound_on && page() == "sound" {
+        PAGE.with(|p| *p.borrow_mut() = "home".into());
+        ui.global::<Shell>().set_page("home".into());
+        home::watch(true);
+    }
     let settings = app.settings().clone();
     let engine = app.engine();
     let current = app.sound_view().preset;

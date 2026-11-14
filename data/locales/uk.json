@@ -194,7 +194,7 @@
   "advice.startup": "В автозапуску {count} програм — це сповільнює вхід у Windows",
   "advice.junk": "Тимчасові файли займають {size} — їх можна прибрати",
   "advice.small_ram": "Встановлено {size} пам'яті. Комфортно від 8 ГБ, для ігор — від 16 ГБ",
-  "advice.no_engine": "Встановіть Equalizer APO, щоб запрацювали звукові пресети",
+  "advice.no_engine": "Завантажте Equalizer APO — з'явиться розділ «Звук»",
   "advice.all_good": "Усе гаразд — серйозних проблем не знайдено",
   "home.chart.sub_secs": "за останні {n} с",
   "nav.clean": "Очищення",

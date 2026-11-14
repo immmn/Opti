@@ -194,7 +194,7 @@
   "advice.startup": "{count} apps start with Windows — this slows down sign-in",
   "advice.junk": "Temporary files take {size} — they can be removed",
   "advice.small_ram": "{size} of memory installed. 8 GB is comfortable, 16 GB for games",
-  "advice.no_engine": "Install Equalizer APO to use sound presets",
+  "advice.no_engine": "Download Equalizer APO to get the Sound section",
   "advice.all_good": "All good — no serious problems found",
   "home.chart.sub_secs": "over the last {n} s",
   "nav.clean": "Cleanup",

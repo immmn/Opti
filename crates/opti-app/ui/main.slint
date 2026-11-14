@@ -15,6 +15,8 @@ export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile
 export global Shell {
     // Відкритий розділ: "home", "sound", "play", "clean", "tweaks" або "startup".
     in-out property <string> page: "home";
+    // Чи є рушій: без нього розділу «Звук» немає.
+    in property <bool> sound-available: true;
     callback open-page(string);
     callback toggle-theme();
     callback toggle-language();
@@ -78,7 +80,7 @@ component Rail inherits Card {
             icon: @image-url("icons/home.svg");
             page: "home";
         }
-        NavButton {
+        if Shell.sound-available : NavButton {
             icon: @image-url("icons/sliders.svg");
             page: "sound";
         }
@@ -143,10 +145,10 @@ export component MainWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
-            // Ctrl+1…6 — розділи в порядку бічної панелі.
+            // Ctrl+1…6 — розділи в порядку бічної панелі; нумерація стала: Ctrl+2 без рушія нічого не відкриває.
             if (event.modifiers.control && !event.modifiers.alt) {
                 if (event.text == "1") { Shell.open-page("home"); return accept; }
-                if (event.text == "2") { Shell.open-page("sound"); return accept; }
+                if (event.text == "2") { if (Shell.sound-available) { Shell.open-page("sound"); } return accept; }
                 if (event.text == "3") { Shell.open-page("play"); return accept; }
                 if (event.text == "4") { Shell.open-page("clean"); return accept; }
                 if (event.text == "5") { Shell.open-page("tweaks"); return accept; }
