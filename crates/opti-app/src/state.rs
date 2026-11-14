@@ -4,6 +4,7 @@
 use opti_core::audio::control::{self, Devices, Move};
 use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
+use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::play::Scene;
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
@@ -186,7 +187,16 @@ pub fn init() -> &'static App {
     APP.get_or_init(|| {
         let dir = data_dir();
         let settings_path = dir.join("settings.json");
-        let settings = Settings::load(&settings_path);
+        // Файл, який саме тримає інша програма, читаємо ще кілька разів: інакше типові значення
+        // в пам'яті при першому ж збереженні затерли б налаштування користувача.
+        let settings = match load_json_patiently(&settings_path) {
+            Load::Ok(settings) => settings,
+            Load::Missing => Settings::default(),
+            Load::Broken => {
+                log("settings: settings.json could not be read at startup, defaults are used");
+                Settings::default()
+            }
+        };
         i18n::set_language(&settings.language);
         App {
             library: RwLock::new(Library::with_custom(&dir.join("presets"))),

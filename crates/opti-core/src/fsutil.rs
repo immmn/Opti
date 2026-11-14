@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 /// Читає JSON; відсутній або зіпсований файл — `None`.
@@ -40,6 +40,24 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> Load<T> {
             Load::Broken
         }
     }
+}
+
+/// Як [`load_json`], але для запуску програми: файл, що лежить на місці, проте не прочитався
+/// (його саме тримає антивірус чи резервне копіювання), пробуємо прочитати ще кілька разів.
+/// Інакше в пам'яті опинилися б типові значення, і перше ж збереження стерло б файл користувача.
+pub fn load_json_patiently<T: DeserializeOwned>(path: &Path) -> Load<T> {
+    const TRIES: u32 = 5;
+    const PAUSE: Duration = Duration::from_millis(100);
+    let mut load = load_json(path);
+    // Зіпсований файл уже відкладено поруч (його на місці немає) — повторювати нічого.
+    for _ in 1..TRIES {
+        if !matches!(load, Load::Broken) || !path.exists() {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+        load = load_json(path);
+    }
+    load
 }
 
 /// Перейменовує зіпсований файл на `<ім'я>.broken-<секунди>`.
@@ -139,6 +157,42 @@ mod tests {
         assert_eq!(aside.len(), 1);
         assert!(aside[0].to_string_lossy().contains("settings.json.broken-"));
         assert_eq!(fs::read(&aside[0]).expect("копія"), b"{\"a\":");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn briefly_locked_json_is_read_after_a_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("opti-locked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        let file = dir.join("settings.json");
+        fs::write(&file, b"{\"a\":1}").expect("файл");
+        // Файл тримає інша програма без спільного доступу й відпускає його за ~150 мс.
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&file).expect("замок");
+        assert_eq!(load_json::<serde_json::Value>(&file), Load::Broken, "файл має бути зайнятим");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(lock);
+        });
+        assert_eq!(load_json_patiently::<serde_json::Value>(&file), Load::Ok(serde_json::json!({"a": 1})));
+        release.join().expect("потік");
+        // Зайнятий файл не відкладається як зіпсований.
+        assert_eq!(fs::read_dir(&dir).expect("тека").count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_json_is_not_retried() {
+        let dir = std::env::temp_dir().join(format!("opti-broken-patient-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        let file = dir.join("play.json");
+        fs::write(&file, b"{").expect("файл");
+        let started = std::time::Instant::now();
+        assert_eq!(load_json_patiently::<serde_json::Value>(&file), Load::Broken);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100), "{:?}", started.elapsed());
         let _ = fs::remove_dir_all(&dir);
     }
 

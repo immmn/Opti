@@ -5,6 +5,7 @@
 //! навіть після збою Opti наступний запуск поверне пріоритети, звук і живлення.
 
 use crate::state::{self, Action};
+use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::play::games::{self, library_title, Lists, Verdict, BACKGROUND};
 use opti_core::play::rules;
 use opti_core::play::session::{ABOVE_NORMAL, BELOW_NORMAL, NORMAL};
@@ -34,9 +35,22 @@ static CLOSING: AtomicBool = AtomicBool::new(false);
 static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
 
 fn rt() -> MutexGuard<'static, Runtime> {
-    RT.get_or_init(|| Mutex::new(Runtime { state: PlayState::load(&state_path()), watcher: None }))
+    RT.get_or_init(|| Mutex::new(Runtime { state: load_state(), watcher: None }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Стан із попереднього сеансу. Зайнятий файл читаємо ще кілька разів: порожній стан у пам'яті
+/// при першому ж збереженні затер би те, що треба повернути після незавершеної гри.
+fn load_state() -> PlayState {
+    match load_json_patiently(&state_path()) {
+        Load::Ok(state) => state,
+        Load::Missing => PlayState::default(),
+        Load::Broken => {
+            state::log("play: play.json could not be read at startup, starting empty");
+            PlayState::default()
+        }
+    }
 }
 
 /// Дії ігрового режиму, сцен і правил виконуються по одній. Кожна спершу дивиться, що зараз
