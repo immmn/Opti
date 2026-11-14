@@ -153,7 +153,8 @@ pub fn apply(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> 
 
 pub fn revert(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> Result<()> {
     match t.kind {
-        Kind::Reg(vals) | Kind::Ucpd(vals) => reg_revert(t, vals, sys, env, journal),
+        Kind::Reg(vals) => reg_revert(t, vals, sys, env, journal, false),
+        Kind::Ucpd(vals) => reg_revert(t, vals, sys, env, journal, env.commands),
         Kind::PowerPlan => power_revert(t, sys, journal),
         Kind::Services(list, _) => services_revert(t, list, sys, journal),
         Kind::Hibernate => {
@@ -190,20 +191,27 @@ fn saved_entry(v: &V, sys: &dyn Sys) -> Value {
     }
 }
 
-fn restore_entry(sys: &mut dyn Sys, e: &Value) -> std::result::Result<(), SysError> {
+fn restore_entry(sys: &mut dyn Sys, e: &Value, via_secedit: bool) -> std::result::Result<(), SysError> {
     let hive: Hive = serde_json::from_value(e["hive"].clone()).map_err(|x| SysError::Other(x.to_string()))?;
     let key = e["key"].as_str().unwrap_or_default();
     let name = e["name"].as_str().unwrap_or_default();
     match serde_json::from_value::<Option<RegValue>>(e["value"].clone()) {
-        Ok(Some(value)) => sys.write(hive, key, name, &value),
-        Ok(None) => sys.delete(hive, key, name),
+        Ok(Some(value)) => match sys.write(hive, key, name, &value) {
+            Err(SysError::Denied) if via_secedit => secedit_write(sys, hive, key, name, &value),
+            other => other,
+        },
+        // Значення не було: прибираємо його, а якщо драйвер UCPD не дає — ставимо стандартне (віджети дозволено).
+        Ok(None) => match sys.delete(hive, key, name) {
+            Err(SysError::Denied) if via_secedit => secedit_write(sys, hive, key, name, &RegValue::dword(1)),
+            other => other,
+        },
         Err(x) => Err(SysError::Other(x.to_string())),
     }
 }
 
 fn reg_write(sys: &mut dyn Sys, v: &V, value: &RegValue, via_secedit: bool) -> std::result::Result<(), SysError> {
     match sys.write(v.hive, v.key, v.name, value) {
-        Err(SysError::Denied) if via_secedit => secedit_write(sys, v, value),
+        Err(SysError::Denied) if via_secedit => secedit_write(sys, v.hive, v.key, v.name, value),
         other => other,
     }
 }
@@ -221,7 +229,7 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
         if let Err(e) = reg_write(sys, v, &v.on.value(), via_secedit) {
             // Повертаємо вже записані — найкраще з можливого.
             for entry in saved[..done].iter().rev() {
-                let _ = restore_entry(sys, entry);
+                let _ = restore_entry(sys, entry, false);
             }
             return Err(err(e));
         }
@@ -230,17 +238,23 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
     Ok(())
 }
 
-fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> Result<()> {
+fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut Journal, via_secedit: bool) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
     for entry in &saved {
-        restore_entry(sys, entry).map_err(err)?;
+        restore_entry(sys, entry, via_secedit).map_err(err)?;
     }
     // Журналу немає, або він уже містив «оптимізовані» значення — ставимо стандарт Windows.
     if saved.is_empty() || is_applied(t, sys, env) {
         for v in vals {
             match v.default {
-                Some(d) => sys.write(v.hive, v.key, v.name, &d.value()).map_err(err)?,
-                None => sys.delete(v.hive, v.key, v.name).map_err(err)?,
+                Some(d) => reg_write(sys, v, &d.value(), via_secedit).map_err(err)?,
+                None => match sys.delete(v.hive, v.key, v.name) {
+                    Err(SysError::Denied) if via_secedit => {
+                        secedit_write(sys, v.hive, v.key, v.name, &RegValue::dword(1))
+                    }
+                    other => other,
+                }
+                .map_err(err)?,
             }
         }
     }
@@ -251,13 +265,13 @@ fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut
 /// Запис значення HKLM через шаблон безпеки (secedit.exe). Драйвер UCPD у Windows 11 24H2+
 /// блокує прямий запис деяких значень (наприклад, віджетів) навіть адміністратору, а
 /// підписаний Microsoft secedit у його списку заборонених процесів немає.
-fn secedit_write(sys: &mut dyn Sys, v: &V, value: &RegValue) -> std::result::Result<(), SysError> {
-    if v.hive != Hive::LocalMachine {
+fn secedit_write(sys: &mut dyn Sys, hive: Hive, key: &str, name: &str, value: &RegValue) -> std::result::Result<(), SysError> {
+    if hive != Hive::LocalMachine {
         return Err(SysError::Denied);
     }
     let line = match (value.as_dword(), value.as_string()) {
-        (Some(n), _) => format!(r"MACHINE\{}\{}=4,{n}", v.key, v.name),
-        (None, Some(s)) => format!("MACHINE\\{}\\{}=1,\"{}\"", v.key, v.name, s.replace('"', "\\\"")),
+        (Some(n), _) => format!(r"MACHINE\{key}\{name}=4,{n}"),
+        (None, Some(s)) => format!("MACHINE\\{key}\\{name}=1,\"{}\"", s.replace('"', "\\\"")),
         _ => return Err(SysError::Denied),
     };
     let dir = std::env::temp_dir().join(format!("opti-secedit-{}", std::process::id()));

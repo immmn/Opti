@@ -8,6 +8,7 @@ use crate::reg;
 use opti_core::tweaks::{Env, Hardware, Hive, RegValue, Sys, SysError};
 use std::mem::{size_of, zeroed};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const ERROR_ACCESS_DENIED: u32 = 5;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -53,15 +54,58 @@ impl Sys for RealSys {
     }
 
     fn run(&mut self, program: &str, args: &[&str]) -> (i32, String) {
-        use std::os::windows::process::CommandExt;
-        match Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output() {
-            Ok(out) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                text.push_str(&String::from_utf8_lossy(&out.stderr));
-                (out.status.code().unwrap_or(-1), text)
+        run_limited(program, args, COMMAND_TIMEOUT)
+    }
+}
+
+/// Скільки зовнішня команда (`powercfg`, `sc`, `secedit`) може працювати, поки її не вб'ють.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Запускає команду без вікна й чекає не довше `limit`: тоді процес вбивається, а результат — помилка.
+fn run_limited(program: &str, args: &[&str], limit: Duration) -> (i32, String) {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let spawned = Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => return (-1, e.to_string()),
+    };
+    // Вихід читаємо окремо, щоб повний канал не завис процес, поки ми чекаємо.
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut bytes);
             }
-            Err(e) => (-1, e.to_string()),
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let deadline = Instant::now() + limit;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.code().unwrap_or(-1)),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("{program}: перевищено час очікування"));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => break Err(e.to_string()),
         }
+    };
+    let mut text = out.join().unwrap_or_default();
+    text.push_str(&err.join().unwrap_or_default());
+    match code {
+        Ok(code) => (code, text),
+        Err(message) => (-1, message),
     }
 }
 
@@ -236,6 +280,18 @@ pub fn end_restore_point(sequence: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_is_killed_after_the_time_limit() {
+        // Не системні утиліти оптимізацій: просто довга безневинна команда.
+        let started = Instant::now();
+        let (code, text) = run_limited("ping", &["-n", "30", "127.0.0.1"], Duration::from_millis(300));
+        assert_eq!(code, -1, "{text}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let (code, text) = run_limited("cmd", &["/c", "echo", "ok"], Duration::from_secs(20));
+        assert_eq!(code, 0);
+        assert!(text.contains("ok"));
+    }
 
     #[test]
     fn virtual_printers_are_recognised() {

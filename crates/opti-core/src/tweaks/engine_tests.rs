@@ -92,6 +92,21 @@ fn ucpd_protected_value_falls_back_to_secedit() {
 }
 
 #[test]
+fn ucpd_revert_falls_back_to_secedit_when_denied() {
+    let key = r"software\policies\microsoft\dsh";
+    let mut sys = FakeSys::new();
+    sys.denied.insert((Hive::LocalMachine, key.into(), "allownewsandinterests".into()));
+    let mut j = Journal::default();
+    apply(t("widgets"), &mut sys, &env(), &mut j).expect("через secedit");
+    let before = sys.commands.iter().filter(|c| c.starts_with("secedit /configure")).count();
+    // Значення раніше не було (журнал null): драйвер не дає ні записати, ні видалити.
+    revert(t("widgets"), &mut sys, &env(), &mut j).expect("відкат через secedit");
+    let after = sys.commands.iter().filter(|c| c.starts_with("secedit /configure")).count();
+    assert_eq!(after, before + 1, "{:?}", sys.commands);
+    assert!(!j.has("widgets"));
+}
+
+#[test]
 fn power_plan_switches_and_returns_to_the_previous_scheme() {
     let mut sys = FakeSys::new();
     let mut j = Journal::default();

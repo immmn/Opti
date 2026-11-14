@@ -107,6 +107,9 @@ pub fn open(target: &str) -> bool {
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
 }
 
+/// Значення `timeout_ms` «чекати без обмеження» (`INFINITE`).
+pub const WAIT_FOREVER: u32 = 0xFFFF_FFFF;
+
 /// Запускає програму з правами адміністратора (запит UAC) і чекає завершення, але не довше
 /// `timeout_ms`. Повертає код виходу або `None`, якщо користувач відмовився.
 pub fn run_elevated(exe: &str, params: &str, timeout_ms: u32) -> Option<u32> {

@@ -169,7 +169,9 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let params = format!("{FLAG} \"{}\"", request_file.to_string_lossy());
     state::log(&format!("tweaks: elevated {:?}", ids));
-    let code = system::run_elevated(&exe, &params, 300_000);
+    // Без обмеження: інакше після тайм-ауту виконавець ще працював би, а інтерфейс уже вважав би все завершеним.
+    // Викликається з фонового потоку (`tweakpage::apply`), тож інтерфейс не блокується.
+    let code = system::run_elevated(&exe, &params, system::WAIT_FOREVER);
     let _ = std::fs::remove_file(&request_file);
     match code {
         None => Outcome { cancelled: true, ..Default::default() },

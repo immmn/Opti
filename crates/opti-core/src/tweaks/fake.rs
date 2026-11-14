@@ -66,6 +66,9 @@ impl Sys for FakeSys {
     }
 
     fn delete(&mut self, hive: Hive, key: &str, name: &str) -> Result<(), SysError> {
+        if self.denied.contains(&(hive, k(key), k(name))) {
+            return Err(SysError::Denied);
+        }
         self.values.remove(&(hive, k(key), k(name)));
         Ok(())
     }
