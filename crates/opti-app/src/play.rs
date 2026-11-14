@@ -423,9 +423,14 @@ static AUTO_GEN: AtomicU64 = AtomicU64::new(0);
 /// Рішення ухвалюються по одному: з потоку затримки, після завершення програми, з вікна.
 static AUTO_LOCK: Mutex<()> = Mutex::new(());
 
+/// Чи є що вирішувати: правила ввімкнено, вони є, і є рушій (без нього правила нічого не роблять).
+/// Саме `engine()`, а не `sound_available()`: та сама викликає сюди ж (`auto_changed`).
 fn auto_wanted() -> bool {
-    let s = state::app().settings();
-    s.auto.enabled && !s.auto.rules.is_empty()
+    let wanted = {
+        let s = state::app().settings();
+        s.auto.enabled && !s.auto.rules.is_empty()
+    };
+    wanted && state::app().engine().is_some()
 }
 
 /// Вікно змінилося: вирішити через пів секунди, якщо за цей час воно не змінилося знову.

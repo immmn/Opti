@@ -6,7 +6,7 @@
 use crate::state;
 use opti_core::hotkey;
 use opti_win::keys;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Що ввели.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,14 +19,14 @@ pub enum Captured {
     Invalid(&'static str),
 }
 
-thread_local! {
-    /// Комбінацію вже вводять (у потоці інтерфейсу): друге введення паралельно не починаємо.
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
-}
+/// Комбінацію вже вводять: друге введення паралельно не починаємо, а реєстрацію комбінацій
+/// відкладаємо до кінця введення. Спільний для всіх потоків — його читає й потік служби трею
+/// (`App::register_hotkeys` через `sound_available`).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Чи триває введення комбінації.
+/// Чи триває введення комбінації (з будь-якого потоку).
 pub fn active() -> bool {
-    ACTIVE.with(Cell::get)
+    ACTIVE.load(Ordering::SeqCst)
 }
 
 /// Перетворює натиснуте на текст комбінації або причину відмови.
@@ -45,14 +45,14 @@ fn convert(captured: keys::Captured) -> Captured {
 /// в потоці інтерфейсу; після нього комбінації реєструються знову, а вікно оновлюється.
 /// Викликати з потоку інтерфейсу, коли [`active`] — `false`.
 pub fn start(on_done: impl FnOnce(Captured) + Send + 'static) {
-    ACTIVE.with(|a| a.set(true));
+    ACTIVE.store(true, Ordering::SeqCst);
     state::app().unregister_hotkeys();
     std::thread::spawn(move || {
         let captured = keys::capture(10_000);
         let _ = slint::invoke_from_event_loop(move || {
             let result = convert(captured);
             state::log(&format!("hotkey capture: {captured:?} -> {result:?}"));
-            ACTIVE.with(|a| a.set(false));
+            ACTIVE.store(false, Ordering::SeqCst);
             on_done(result);
             state::app().register_hotkeys();
             crate::ui::refresh();
@@ -74,5 +74,15 @@ mod tests {
         assert_eq!(convert(bare), Captured::Invalid("keys.err.invalid"));
         let unknown = keys::Captured::Combo { modifiers: MOD_CONTROL, vk: 0xFF };
         assert_eq!(convert(unknown), Captured::Invalid("keys.err.unknown"));
+    }
+
+    #[test]
+    fn capture_in_progress_is_seen_from_other_threads() {
+        // Реєстрацію комбінацій може запустити потік служби трею — він мусить бачити введення.
+        ACTIVE.store(true, Ordering::SeqCst);
+        let seen = std::thread::spawn(active).join().expect("потік");
+        ACTIVE.store(false, Ordering::SeqCst);
+        assert!(seen);
+        assert!(!std::thread::spawn(active).join().expect("потік"));
     }
 }

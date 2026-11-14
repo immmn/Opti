@@ -244,7 +244,13 @@ impl App {
         let now = self.engine().is_some();
         if self.engine_seen.swap(now, Ordering::SeqCst) != now {
             self.register_hotkeys();
-            crate::play::sync_watcher();
+            if now {
+                // Рушій з'явився: стеження вмикається, а правило поточного вікна діє одразу,
+                // не чекаючи наступного перемикання вікон.
+                crate::play::auto_changed();
+            } else {
+                crate::play::sync_watcher();
+            }
         }
         now
     }
@@ -503,6 +509,11 @@ impl App {
     /// й є рушій; комбінації сцен — завжди: сцени працюють і без Equalizer APO.
     pub fn register_hotkeys(&self) {
         let Some(bg) = self.bg.get() else { return };
+        // Поки вводять нову комбінацію, усі зняті навмисно; після введення їх зареєструють знову.
+        if crate::keycapture::active() {
+            log("hotkeys: not registered while a new combination is being entered");
+            return;
+        }
         let (sound, scenes) = {
             let settings = self.settings();
             (settings.sound.clone(), settings.scenes.clone())

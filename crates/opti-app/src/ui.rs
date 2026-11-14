@@ -405,11 +405,15 @@ fn fill(ui: &MainWindow) {
     let app = state::app();
     let sound_on = app.sound_available();
     ui.global::<Shell>().set_sound_available(sound_on);
-    // Рушій зник, а відкрито «Звук» — переходимо на Головну.
+    // Рушій зник, а відкрито «Звук» — переходимо на Головну. Чернетку редактора й вікно
+    // «Порядок обраних» закриваємо, як при закритті вікна: інакше вони з'явилися б знову,
+    // щойно рушій повернеться.
     if !sound_on && page() == "sound" {
         PAGE.with(|p| *p.borrow_mut() = "home".into());
         ui.global::<Shell>().set_page("home".into());
         home::watch(true);
+        ORDER_OPEN.with(|o| *o.borrow_mut() = false);
+        editor::cancel();
     }
     let settings = app.settings().clone();
     let engine = app.engine();
