@@ -376,7 +376,22 @@ component LoadChart inherits Card {
 
 // ---------------------------------------------------------------- поради й диски
 
+// Кнопка поради. Ширина стала й вміщує найдовший підпис обома мовами
+// («Завантажити» / «Download», «Відкрити» / «Open»).
+component AdviceButton inherits PillButton {
+    in property <AdviceRow> advice;
+    width: 120px;
+    height: 30px;
+    // Порада про рушій веде на сторінку завантаження, решта — на розділ.
+    text: root.advice.page == "download-apo" ? Tr.t("engine.install") : Tr.t("advice.open");
+    clicked => { Home.open-page(root.advice.page); }
+}
+
 component AdviceCard inherits Card {
+    // Вузьке вікно: кнопка першої поради стає під текст, інакше великий текст ішов би вузькою
+    // колонкою й не вміщався в картку. Залежить лише від ширини вікна, не від тексту.
+    property <bool> narrow: Theme.window-width < 1100px;
+
     VerticalLayout {
         padding: 18px;
         spacing: 10px;
@@ -384,28 +399,44 @@ component AdviceCard inherits Card {
             height: 24px;
             Title { text: Tr.t("advice.title"); }
         }
-        for row[index] in Home.advice : HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                padding-top: index == 0 ? 8px : 5px;
-                alignment: start;
-                Dot { background: row.level == 1 ? Theme.warn : row.level == 2 ? Theme.ok : Theme.text-3; }
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: row.text;
-                color: index == 0 ? Theme.text : Theme.text-2;
-                font-size: index == 0 ? 16px : 12px;
-                font-weight: index == 0 ? 600 : 400;
-                wrap: word-wrap;
-            }
-            if row.page != "" : VerticalLayout {
-                alignment: start;
-                PillButton {
-                    height: 30px;
-                    // Порада про рушій веде на сторінку завантаження, решта — на розділ.
-                    text: row.page == "download-apo" ? Tr.t("engine.install") : Tr.t("advice.open");
-                    clicked => { Home.open-page(row.page); }
+        // Висота картки стала: порада, що не вміщається в неї повністю, не малюється (перша —
+        // завжди), щоб текст і кнопки не вилазили за край картки у вузькому чи низькому вікні.
+        for row[index] in Home.advice : Rectangle {
+            visible: index == 0 || self.y + self.height <= root.height - 18px;
+            HorizontalLayout {
+                spacing: 10px;
+                // Короткий рядок стоїть по центру висоти своєї кнопки праворуч.
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            padding-top: index == 0 ? 8px : 5px;
+                            alignment: start;
+                            Dot { background: row.level == 1 ? Theme.warn : row.level == 2 ? Theme.ok : Theme.text-3; }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.text;
+                            color: index == 0 ? Theme.text : Theme.text-2;
+                            font-size: index == 0 ? 16px : 12px;
+                            font-weight: index == 0 ? 600 : 400;
+                            wrap: word-wrap;
+                        }
+                    }
+                    // У вузькому вікні кнопка першої поради — під текстом, від його лівого краю
+                    // (крапка 8 + проміжок 10): так великий текст має всю ширину картки.
+                    if index == 0 && root.narrow && row.page != "" : HorizontalLayout {
+                        padding-left: 18px;
+                        AdviceButton { advice: row; }
+                        Rectangle { }
+                    }
+                }
+                if !(index == 0 && root.narrow) && row.page != "" : VerticalLayout {
+                    alignment: center;
+                    AdviceButton { advice: row; }
                 }
             }
         }
