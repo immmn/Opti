@@ -35,6 +35,8 @@ export global Sound {
     // Усі обрані — для вікна порядку (у `favorites` лише перші п'ять).
     in property <[PresetRow]> all-favorites;
     in property <bool> order-open;
+    // Номер активного пресета в presets або −1: список сам прокручується до нього.
+    in property <int> active-row: -1;
 
     in property <string> view-name;
     in property <string> view-desc;
@@ -559,6 +561,32 @@ component PresetList inherits Card {
         { id: "custom", key: "cat.custom" }
     ];
 
+    // Активний пресет має бути на видноті: перемкнули клавішею чи відкрили сторінку —
+    // список прокручується рівно настільки, щоб його рядок було видно цілком.
+    property <int> active-row: Sound.active-row;
+    property <length> row-pitch: 56px;
+    function reveal-active() {
+        if (root.active-row < 0 || list.height <= 0) {
+            return;
+        }
+        if (root.active-row * root.row-pitch < -list.content-y) {
+            list.content-y = -root.active-row * root.row-pitch;
+        } else if ((root.active-row + 1) * root.row-pitch > list.height - list.content-y) {
+            list.content-y = list.height - (root.active-row + 1) * root.row-pitch;
+        }
+    }
+    changed active-row => { root.reveal-active(); }
+    // Перший показ: `changed` не спрацьовує на початкове значення, а висота списку
+    // відома лише після розкладки — тому один раз трохи згодом.
+    Timer {
+        interval: 30ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.reveal-active();
+        }
+    }
+
     VerticalLayout {
         padding: 14px;
         spacing: 10px;
@@ -696,10 +724,13 @@ component QuickCard inherits Card {
             VerticalLayout {
                 spacing: 2px;
                 CardTitle { text: Tr.t("quick.title"); }
+                // Коли є пара для порівняння, підзаголовок каже, куди веде «A/B».
                 Text {
-                    text: Sound.fav-count > 0 ? Tr.t("quick.sub") : Tr.t("quick.empty");
+                    text: Sound.compare-name != "" ? "A/B ↔ " + Sound.compare-name
+                        : Sound.fav-count > 0 ? Tr.t("quick.sub") : Tr.t("quick.empty");
                     color: Theme.text-3;
                     font-size: 12px;
+                    overflow: elide;
                 }
             }
             Rectangle { }
@@ -715,8 +746,8 @@ component QuickCard inherits Card {
                     }
                     if Sound.compare-name != "" : Chip {
                         compact: true;
-                        // Назва пари — лише коли є місце: у вузькому вікні вона розпирала картку.
-                        text: Theme.window-width >= 1060px ? "A/B · " + Sound.compare-name : "A/B";
+                        // Без назви пресета: ширина кнопки не має залежати від тексту, що змінюється.
+                        text: "A/B";
                         clicked => { Sound.compare(); }
                     }
                     if Sound.fav-count > 1 : Chip {

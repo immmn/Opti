@@ -436,6 +436,7 @@ fn fill(ui: &MainWindow) {
         .map(|p| row(p, is_favorite(&p.id), current == Some(p.id.as_str()), p.id == viewed.id))
         .collect();
     drop(library);
+    sound.set_active_row(rows.iter().position(|r| r.active).map_or(-1, |i| i as i32));
     PRESET_ROWS.with(|m| bind(m, rows, || sound.get_presets(), |v| sound.set_presets(v)));
 
     let quick: Vec<PresetRow> = favorites
