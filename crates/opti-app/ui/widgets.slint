@@ -21,7 +21,7 @@ export component IconButton inherits Rectangle {
     height: root.diameter;
     border-radius: root.diameter / 2;
     border-width: root.outlined ? 1px : 0px;
-    border-color: Theme.border;
+    border-color: Theme.outline;
     background: touch.pressed ? Theme.border : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 150ms; }
 
@@ -78,7 +78,7 @@ export component Chip inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     border-width: root.selected ? 0px : 1px;
-    border-color: Theme.border;
+    border-color: Theme.outline;
     background: root.selected ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 150ms; }
 
@@ -102,14 +102,17 @@ export component Chip inherits Rectangle {
 
 export component Toggle inherits Rectangle {
     in property <bool> checked;
+    // Недоступний перемикач показує стан, але не перемикається.
+    in property <bool> enabled: true;
     callback toggled(bool);
 
     width: 40px;
     height: 22px;
     border-radius: 11px;
     border-width: 1px;
-    border-color: Theme.border;
-    background: root.checked ? Theme.invert : Theme.raised;
+    border-color: Theme.outline;
+    background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
+        : root.checked ? Theme.invert : Theme.raised;
     animate background { duration: 150ms; }
 
     Rectangle {
@@ -118,11 +121,13 @@ export component Toggle inherits Rectangle {
         width: 16px;
         height: 16px;
         border-radius: 8px;
-        background: root.checked ? Theme.invert-text : Theme.text-2;
+        background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
+            : root.checked ? Theme.invert-text : Theme.text-2;
         animate x { duration: 150ms; easing: ease-out; }
     }
     TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.toggled(!root.checked); }
     }
 }
@@ -136,7 +141,7 @@ export component Keycap inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: 6px;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: Theme.outline;
     background: Theme.raised;
 
     HorizontalLayout {

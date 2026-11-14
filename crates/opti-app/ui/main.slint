@@ -1,14 +1,56 @@
-// Головне вікно Opti: вузька бічна панель і сторінка.
+// Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Theme, Tr } from "theme.slint";
 import { Card, IconButton } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow } from "sound.slint";
+import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
+import { Clean, CleanPage, CleanRow } from "clean.slint";
+import { Startup, StartupPage, StartupRow } from "startup.slint";
+import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
+import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 
-export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow }
+export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
+export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 
 export global Shell {
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks" або "startup".
+    in-out property <string> page: "home";
+    callback open-page(string);
     callback toggle-theme();
     callback toggle-language();
+}
+
+// Кнопка розділу: активна — світла плашка, решта — лише іконка.
+component NavButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> page;
+    in property <string> tip;
+    property <bool> active: Shell.page == root.page;
+
+    height: 40px;
+    border-radius: 12px;
+    background: root.active ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(0.5) : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Shell.open-page(root.page); }
+    }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.active ? Theme.text : Theme.text-3;
+    }
+    // Тонка мітка ліворуч — як вибраний пункт меню на макетах.
+    Rectangle {
+        x: -10px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.active ? 18px : 0px;
+        border-radius: 1.5px;
+        background: Theme.text;
+        animate height { duration: 150ms; easing: ease-out; }
+    }
 }
 
 component Rail inherits Card {
@@ -32,17 +74,29 @@ component Rail inherits Card {
             height: 1px;
             background: Theme.border;
         }
-        // Поки що один розділ; інші з'являться тут у міру готовності.
-        Rectangle {
-            height: 40px;
-            border-radius: 12px;
-            background: Theme.raised;
-            Image {
-                source: @image-url("icons/sliders.svg");
-                width: 18px;
-                height: 18px;
-                colorize: Theme.text;
-            }
+        NavButton {
+            icon: @image-url("icons/home.svg");
+            page: "home";
+        }
+        NavButton {
+            icon: @image-url("icons/sliders.svg");
+            page: "sound";
+        }
+        NavButton {
+            icon: @image-url("icons/gamepad.svg");
+            page: "play";
+        }
+        NavButton {
+            icon: @image-url("icons/trash.svg");
+            page: "clean";
+        }
+        NavButton {
+            icon: @image-url("icons/cpu.svg");
+            page: "tweaks";
+        }
+        NavButton {
+            icon: @image-url("icons/power.svg");
+            page: "startup";
         }
 
         Rectangle { vertical-stretch: 1; }
@@ -81,13 +135,25 @@ export component MainWindow inherits Window {
     default-font-size: 13px;
     forward-focus: keys;
 
-    // Цифри 1–9 вмикають обраний пресет за номером, 0 — обхід.
     keys := FocusScope {
         key-pressed(event) => {
+            // Ctrl+1…6 — розділи в порядку бічної панелі.
+            if (event.modifiers.control && !event.modifiers.alt) {
+                if (event.text == "1") { Shell.open-page("home"); return accept; }
+                if (event.text == "2") { Shell.open-page("sound"); return accept; }
+                if (event.text == "3") { Shell.open-page("play"); return accept; }
+                if (event.text == "4") { Shell.open-page("clean"); return accept; }
+                if (event.text == "5") { Shell.open-page("tweaks"); return accept; }
+                if (event.text == "6") { Shell.open-page("startup"); return accept; }
+            }
+            if (Shell.page != "sound") {
+                return reject;
+            }
             // Поки вводять нову комбінацію, натискання належить їй, а не перемиканню пресетів.
             if (Sound.capturing >= 0) {
                 return accept;
             }
+            // Цифри 1–9 вмикають обраний пресет за номером, 0 — обхід.
             if (event.text.is-float() && !event.modifiers.control && !event.modifiers.alt) {
                 Sound.apply-index(event.text.to-float());
                 return accept;
@@ -99,7 +165,12 @@ export component MainWindow inherits Window {
             padding: 12px;
             spacing: Theme.gap;
             Rail { }
-            SoundPage { }
+            if Shell.page == "home" : HomePage { }
+            if Shell.page == "sound" : SoundPage { }
+            if Shell.page == "play" : PlayPage { }
+            if Shell.page == "clean" : CleanPage { }
+            if Shell.page == "tweaks" : TweaksPage { }
+            if Shell.page == "startup" : StartupPage { }
         }
     }
 }

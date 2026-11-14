@@ -1,0 +1,507 @@
+//! Сторінка «Ігри та сцени»: сцени, ігровий режим, журнал ігор, редактор сцени.
+
+use crate::models::bind;
+use crate::{play, state};
+use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
+use opti_core::audio::FLAT;
+use opti_core::play::games::normalize;
+use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
+use opti_core::{i18n, system::format};
+use opti_win::{dialogs, procs};
+use slint::{ComponentHandle, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct Page {
+    /// Чернетка сцени в редакторі.
+    draft: Option<Scene>,
+    /// Для чого відкрито вибір пресета: "game", "scene", "rule:<шлях>" або "" (закрито).
+    picker: String,
+    rules_open: bool,
+    /// Запущені програми для вибору; `None` — список закрито.
+    running: Option<Vec<String>>,
+}
+
+thread_local! {
+    static PAGE: RefCell<Page> = RefCell::new(Page::default());
+    static SCENES: Rc<VecModel<SceneTile>> = Rc::new(VecModel::default());
+    static GAMES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
+    static CANDIDATES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
+    static CHOICES: Rc<VecModel<Choice>> = Rc::new(VecModel::default());
+    static APPS: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
+    static RULES: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
+    static RULES_PREVIEW: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
+    static RUNNING: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
+    /// Назви програм за шляхом: опис файлу читається з диска, тож не на кожне оновлення.
+    static NAMES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+fn app_name(path: &str) -> String {
+    NAMES.with(|n| n.borrow_mut().entry(normalize(path)).or_insert_with(|| play::title_of(path)).clone())
+}
+
+/// Змінює правила, зберігає й одразу застосовує.
+fn change_rules(f: impl FnOnce(&mut Vec<AppRule>)) {
+    state::app().update_settings(|s| f(&mut s.auto.rules));
+    play::auto_changed();
+    crate::ui::refresh();
+}
+
+/// Додає програму й одразу відкриває вибір пресета для неї.
+fn add_rule(path: String) {
+    let exists = state::app().settings().auto.rules.iter().any(|r| normalize(&r.path) == normalize(&path));
+    if !exists {
+        // Для початку — пресет, що грає зараз (якщо це не «без обробки»).
+        let preset = state::app()
+            .engine()
+            .and_then(|e| e.current())
+            .filter(|id| id != FLAT)
+            .unwrap_or_else(|| "balanced".to_string());
+        state::app().update_settings(|s| s.auto.rules.push(AppRule { path: path.clone(), preset, when: When::Front }));
+        play::auto_changed();
+    }
+    with(|p| {
+        p.running = None;
+        p.picker = format!("rule:{path}");
+    });
+    crate::ui::refresh();
+}
+
+fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
+    PAGE.with(|p| f(&mut p.borrow_mut()))
+}
+
+const EXE_FILTER: &[(&str, &str)] = &[("*.exe", "*.exe")];
+
+pub fn connect(ui: &MainWindow) {
+    let play_ui = ui.global::<Play>();
+    play_ui.on_toggle_scene(|id| {
+        play::toggle_scene(&id);
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_scene(|id| {
+        let scene = state::app().settings().scenes.iter().find(|s| s.id == id.as_str()).cloned();
+        with(|p| p.draft = scene);
+        crate::ui::refresh();
+    });
+    play_ui.on_set_enabled(|on| {
+        play::set_enabled(on);
+        crate::ui::refresh();
+    });
+    play_ui.on_set_option(|key, on| {
+        state::app().update_settings(|s| match key.as_str() {
+            "priority" => s.game.priority = on,
+            "background" => s.game.background = on,
+            "power" => s.game.power = on,
+            "osd" => s.game.osd = on,
+            _ => {}
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_open_picker(|target| {
+        with(|p| p.picker = target.to_string());
+        crate::ui::refresh();
+    });
+    play_ui.on_close_picker(|| {
+        with(|p| p.picker.clear());
+        crate::ui::refresh();
+    });
+    play_ui.on_pick(|id| {
+        let sound = (!id.is_empty()).then(|| id.to_string());
+        let target = with(|p| std::mem::take(&mut p.picker));
+        if let Some(path) = target.strip_prefix("rule:") {
+            if let Some(preset) = sound {
+                let path = normalize(path);
+                change_rules(|rules| {
+                    if let Some(r) = rules.iter_mut().find(|r| normalize(&r.path) == path) {
+                        r.preset = preset;
+                    }
+                });
+            }
+        } else if target == "game" {
+            state::app().update_settings(|s| s.game.sound = sound);
+        } else {
+            with(|p| {
+                if let Some(d) = p.draft.as_mut() {
+                    d.sound = sound;
+                }
+            });
+        }
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_power_set(|key| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                d.power = Power::from_key(&key);
+            }
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_add_app(|| {
+        // Діалог модальний — у власному потоці, щоб вікно не застрягало.
+        std::thread::spawn(|| {
+            let Some(path) = dialogs::open_file(EXE_FILTER) else { return };
+            let path = path.to_string_lossy().into_owned();
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|p| {
+                    if let Some(d) = p.draft.as_mut() {
+                        let low = path.to_lowercase();
+                        if !d.apps.iter().any(|a| a.to_lowercase() == low) {
+                            d.apps.push(path);
+                        }
+                    }
+                });
+                crate::ui::refresh();
+            });
+        });
+    });
+    play_ui.on_edit_remove_app(|path| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                d.apps.retain(|a| a.as_str() != path.as_str());
+            }
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_reset(|| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                if let Some(default) = scenes::defaults().into_iter().find(|s| s.id == d.id) {
+                    d.sound = default.sound;
+                    d.power = default.power;
+                }
+            }
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_cancel(|| {
+        with(|p| {
+            p.draft = None;
+            p.picker.clear();
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_save(|| {
+        let Some(draft) = with(|p| p.draft.take()) else { return };
+        let id = draft.id.clone();
+        state::app().update_settings(|s| {
+            if let Some(slot) = s.scenes.iter_mut().find(|sc| sc.id == id) {
+                *slot = draft;
+            }
+        });
+        // Змінену активну сцену вмикаємо заново — щоб діяли нові звук і живлення.
+        play::reapply_scene(&id);
+        play::sync_watcher();
+        crate::ui::refresh();
+    });
+    play_ui.on_confirm_game(|path| {
+        let path = path.to_string();
+        state::app().update_settings(|s| {
+            s.game.excluded.retain(|p| !p.eq_ignore_ascii_case(&path));
+            if !s.game.extra.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                s.game.extra.push(path.clone());
+            }
+        });
+        let mut log = GameLog::load(&play::games_path());
+        log.confirm(&path, &play::title_of(&path), play::now());
+        let _ = log.save(&play::games_path());
+        crate::ui::refresh();
+    });
+    // «Не гра»: і для схожих на гру, і для помилково розпізнаних ігор у списку.
+    let reject = |path: slint::SharedString| {
+        let path = path.to_string();
+        state::app().update_settings(|s| {
+            s.game.extra.retain(|p| !p.eq_ignore_ascii_case(&path));
+            if !s.game.excluded.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                s.game.excluded.push(path.clone());
+            }
+        });
+        let mut log = GameLog::load(&play::games_path());
+        log.forget(&path);
+        let _ = log.save(&play::games_path());
+        crate::ui::refresh();
+    };
+    play_ui.on_reject_game(reject);
+    play_ui.on_forget_game(reject);
+    play_ui.on_add_game(|| {
+        std::thread::spawn(|| {
+            let Some(path) = dialogs::open_file(EXE_FILTER) else { return };
+            let path = path.to_string_lossy().into_owned();
+            let title = play::title_of(&path);
+            let _ = slint::invoke_from_event_loop(move || {
+                state::app().update_settings(|s| {
+                    s.game.excluded.retain(|p| !p.eq_ignore_ascii_case(&path));
+                    if !s.game.extra.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                        s.game.extra.push(path.clone());
+                    }
+                });
+                let mut log = GameLog::load(&play::games_path());
+                log.confirm(&path, &title, play::now());
+                let _ = log.save(&play::games_path());
+                crate::ui::refresh();
+            });
+        });
+    });
+
+    // ---------------------------------------------------------- звук за програмами
+    play_ui.on_set_auto_enabled(|on| {
+        state::app().update_settings(|s| s.auto.enabled = on);
+        play::auto_changed();
+        crate::ui::refresh();
+    });
+    play_ui.on_open_rules(|| {
+        with(|p| p.rules_open = true);
+        crate::ui::refresh();
+    });
+    play_ui.on_close_rules(|| {
+        with(|p| {
+            p.rules_open = false;
+            p.running = None;
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_rule_toggle_when(|path| {
+        let path = normalize(&path);
+        change_rules(|rules| {
+            if let Some(r) = rules.iter_mut().find(|r| normalize(&r.path) == path) {
+                r.when = if r.when == When::Front { When::Running } else { When::Front };
+            }
+        });
+    });
+    play_ui.on_rule_remove(|path| {
+        let path = normalize(&path);
+        change_rules(|rules| rules.retain(|r| normalize(&r.path) != path));
+    });
+    play_ui.on_rule_up(|path| {
+        let path = normalize(&path);
+        change_rules(|rules| {
+            if let Some(i) = rules.iter().position(|r| normalize(&r.path) == path).filter(|&i| i > 0) {
+                rules.swap(i, i - 1);
+            }
+        });
+    });
+    play_ui.on_open_running(|| {
+        // Перелік вікон — у фоні: так вікно не підвисає. Програми, що вже мають правило, не показуємо.
+        let taken: Vec<String> = state::app().settings().auto.rules.iter().map(|r| normalize(&r.path)).collect();
+        std::thread::spawn(move || {
+            let apps: Vec<String> =
+                procs::windowed().into_iter().filter(|p| !taken.contains(&normalize(p))).collect();
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|p| p.running = Some(apps));
+                crate::ui::refresh();
+            });
+        });
+    });
+    play_ui.on_close_running(|| {
+        with(|p| p.running = None);
+        crate::ui::refresh();
+    });
+    play_ui.on_add_rule(|path| add_rule(path.to_string()));
+    play_ui.on_add_rule_file(|| {
+        std::thread::spawn(|| {
+            let Some(path) = dialogs::open_file(EXE_FILTER) else { return };
+            let path = path.to_string_lossy().into_owned();
+            let _ = slint::invoke_from_event_loop(move || add_rule(path));
+        });
+    });
+}
+
+fn sound_name(id: Option<&str>) -> String {
+    id.map(|id| state::app().name_of(id)).unwrap_or_else(|| i18n::t("play.keep_sound"))
+}
+
+/// Назва схеми; `short` — для вузьких плиток сцен.
+fn power_name(p: Power, short: bool) -> String {
+    let name = i18n::t(&format!("power.{}{}", if short { "short." } else { "" }, p.key()));
+    if play::power_available(p) {
+        name
+    } else {
+        format!("{name} · {}", i18n::t("play.unavailable"))
+    }
+}
+
+fn letter(title: &str) -> String {
+    title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
+}
+
+pub fn fill(ui: &MainWindow) {
+    let settings = state::app().settings().clone();
+    let snap = play::snapshot();
+    let now = play::now();
+    let page = PAGE.with(|p| {
+        let p = p.borrow();
+        (p.draft.clone(), p.picker.clone())
+    });
+    let play_ui = ui.global::<Play>();
+
+    let tiles: Vec<SceneTile> = settings
+        .scenes
+        .iter()
+        .map(|s| {
+            let active = snap.scene.as_ref().filter(|a| a.id == s.id);
+            SceneTile {
+                id: s.id.as_str().into(),
+                name: play::scene_name(s).into(),
+                sound: sound_name(s.sound.as_deref()).into(),
+                power: power_name(s.power, true).into(),
+                apps: s.apps.len() as i32,
+                active: active.is_some(),
+                by_app: active.is_some_and(|a| a.by_app.is_some()),
+            }
+        })
+        .collect();
+    SCENES.with(|m| bind(m, tiles, || play_ui.get_scenes(), |v| play_ui.set_scenes(v)));
+
+    let log = GameLog::load(&play::games_path());
+    let games: Vec<GameRow> = log
+        .recent()
+        .into_iter()
+        .map(|r| GameRow {
+            path: r.path.as_str().into(),
+            title: r.title.as_str().into(),
+            letter: letter(&r.title).into(),
+            detail: if r.sessions == 0 {
+                i18n::t("play.never").into()
+            } else {
+                format!(
+                    "{} · {} {}",
+                    format::ago(now.saturating_sub(r.last)),
+                    i18n::t("play.total"),
+                    format::duration(r.seconds)
+                )
+                .into()
+            },
+        })
+        .collect();
+    GAMES.with(|m| bind(m, games, || play_ui.get_games(), |v| play_ui.set_games(v)));
+    let candidates: Vec<GameRow> = log
+        .candidates()
+        .into_iter()
+        .map(|r| GameRow {
+            path: r.path.as_str().into(),
+            title: r.title.as_str().into(),
+            letter: letter(&r.title).into(),
+            detail: format!("{} · {}", i18n::t("play.fullscreen"), format::ago(now.saturating_sub(r.last))).into(),
+        })
+        .collect();
+    CANDIDATES.with(|m| bind(m, candidates, || play_ui.get_candidates(), |v| play_ui.set_candidates(v)));
+
+    let g = &settings.game;
+    play_ui.set_enabled(g.enabled);
+    play_ui.set_priority(g.priority);
+    play_ui.set_background(g.background);
+    play_ui.set_power(g.power);
+    play_ui.set_osd(g.osd);
+    play_ui.set_power_available(play::power_available(Power::High));
+    play_ui.set_game_sound(sound_name(g.sound.as_deref()).into());
+    match &snap.game {
+        Some(session) => {
+            let played = now.saturating_sub(session.started);
+            let mut parts =
+                vec![if played < 60 { i18n::t("ago.now") } else { format::duration(played) }];
+            if session.raised.is_some() {
+                parts.push(i18n::t("play.did.priority"));
+            }
+            if !session.lowered.is_empty() {
+                parts.push(i18n::t("play.did.background").replace("{n}", &session.lowered.len().to_string()));
+            }
+            if session.undo.power.is_some() {
+                parts.push(i18n::t("play.did.power"));
+            }
+            if let Some(change) = &session.undo.sound {
+                parts.push(sound_name(change.after.as_deref()));
+            }
+            play_ui.set_now_title(session.title.as_str().into());
+            play_ui.set_now_detail(parts.join(" · ").into());
+        }
+        None => {
+            play_ui.set_now_title("".into());
+            play_ui.set_now_detail("".into());
+        }
+    }
+
+    let (draft, picker) = page;
+    match &draft {
+        Some(d) => {
+            play_ui.set_edit_id(d.id.as_str().into());
+            play_ui.set_edit_name(play::scene_name(d).into());
+            play_ui.set_edit_sound(sound_name(d.sound.as_deref()).into());
+            play_ui.set_edit_power(d.power.key().into());
+            let apps: Vec<AppRow> = d
+                .apps
+                .iter()
+                .map(|a| AppRow { path: a.as_str().into(), name: play::title_of(a).into() })
+                .collect();
+            APPS.with(|m| bind(m, apps, || play_ui.get_edit_apps(), |v| play_ui.set_edit_apps(v)));
+        }
+        None => play_ui.set_edit_id("".into()),
+    }
+
+    // Звук за програмами.
+    let now_rule = play::auto_now();
+    let rules: Vec<RuleRow> = settings
+        .auto
+        .rules
+        .iter()
+        .map(|r| {
+            let name = app_name(&r.path);
+            RuleRow {
+                path: r.path.as_str().into(),
+                letter: letter(&name).into(),
+                name: name.into(),
+                preset: state::app().name_of(&r.preset).into(),
+                running: r.when == When::Running,
+                active: now_rule.as_ref().is_some_and(|(path, _)| normalize(path) == normalize(&r.path)),
+            }
+        })
+        .collect();
+    let preview: Vec<RuleRow> = rules.iter().take(3).cloned().collect();
+    RULES.with(|m| bind(m, rules, || play_ui.get_rules(), |v| play_ui.set_rules(v)));
+    RULES_PREVIEW.with(|m| bind(m, preview, || play_ui.get_rules_preview(), |v| play_ui.set_rules_preview(v)));
+    play_ui.set_auto_enabled(settings.auto.enabled);
+    play_ui.set_auto_now(
+        now_rule
+            .map(|(path, preset)| format!("{} {} · {}", i18n::t("auto.now"), app_name(&path), state::app().name_of(&preset)))
+            .unwrap_or_default()
+            .into(),
+    );
+    let (rules_open, running) = PAGE.with(|p| {
+        let p = p.borrow();
+        (p.rules_open, p.running.clone())
+    });
+    play_ui.set_rules_open(rules_open);
+    if let Some(list) = &running {
+        let apps: Vec<AppRow> =
+            list.iter().map(|path| AppRow { path: path.as_str().into(), name: app_name(path).into() }).collect();
+        RUNNING.with(|m| bind(m, apps, || play_ui.get_running_apps(), |v| play_ui.set_running_apps(v)));
+    }
+    play_ui.set_running_open(running.is_some());
+
+    // Спершу список і позиція, потім відкриття: щоб вікно вибору одразу мало що прокручувати.
+    if !picker.is_empty() {
+        let rule_target = picker.strip_prefix("rule:").map(normalize);
+        let selected = match &rule_target {
+            Some(path) => settings.auto.rules.iter().find(|r| normalize(&r.path) == *path).map(|r| r.preset.clone()),
+            None if picker == "game" => g.sound.clone(),
+            None => draft.and_then(|d| d.sound),
+        };
+        let app = state::app();
+        // Для правила програми «не змінювати» не має сенсу — лише конкретний пресет.
+        let mut choices = if rule_target.is_some() {
+            Vec::new()
+        } else {
+            vec![Choice { id: "".into(), name: i18n::t("play.keep_sound").into(), selected: selected.is_none() }]
+        };
+        choices.extend(app.library().all().iter().map(|p| Choice {
+            id: p.id.as_str().into(),
+            name: app.preset_name(p).into(),
+            selected: selected.as_deref() == Some(p.id.as_str()),
+        }));
+        let index = choices.iter().position(|c| c.selected).unwrap_or(0);
+        play_ui.set_choice_index(index as i32);
+        CHOICES.with(|m| bind(m, choices, || play_ui.get_choices(), |v| play_ui.set_choices(v)));
+    }
+    play_ui.set_picker(picker.as_str().into());
+}

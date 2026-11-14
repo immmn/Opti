@@ -17,6 +17,22 @@ const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNORMAL: i32 = 1;
 
+/// Чи запущено з правами адміністратора.
+pub fn is_admin() -> bool {
+    // SAFETY: функція без параметрів.
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+/// Поточна година за місцевим часом (0–23).
+pub fn local_hour() -> u32 {
+    // SAFETY: структура заповнюється функцією.
+    unsafe {
+        let mut time: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
+        u32::from(time.wHour)
+    }
+}
+
 /// Чітке зображення на моніторах із масштабом. Викликати до створення вікон.
 pub fn init_dpi() {
     // SAFETY: виклик без вказівників; помилка (старіша Windows) нічого не ламає.
@@ -91,9 +107,9 @@ pub fn open(target: &str) -> bool {
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
 }
 
-/// Запускає програму з правами адміністратора (запит UAC) і чекає завершення.
-/// Повертає код виходу або `None`, якщо користувач відмовився.
-fn run_elevated(exe: &str, params: &str) -> Option<u32> {
+/// Запускає програму з правами адміністратора (запит UAC) і чекає завершення, але не довше
+/// `timeout_ms`. Повертає код виходу або `None`, якщо користувач відмовився.
+pub fn run_elevated(exe: &str, params: &str, timeout_ms: u32) -> Option<u32> {
     let (verb, exe, params) = (wide("runas"), wide(exe), wide(params));
     // SAFETY: структура повністю ініціалізована, рядки живі; дескриптор процесу закривається.
     unsafe {
@@ -107,7 +123,7 @@ fn run_elevated(exe: &str, params: &str) -> Option<u32> {
         if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
             return None;
         }
-        WaitForSingleObject(info.hProcess, 60_000);
+        WaitForSingleObject(info.hProcess, timeout_ms);
         let mut code: u32 = 1;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
@@ -132,5 +148,5 @@ pub fn grant_modify(dir: &Path) -> Option<bool> {
         return Some(false);
     }
     let params = format!("\"{dir}\" /grant \"{user}:(OI)(CI)M\" /T /C /Q");
-    run_elevated("icacls.exe", &params).map(|code| code == 0)
+    run_elevated("icacls.exe", &params, 60_000).map(|code| code == 0)
 }

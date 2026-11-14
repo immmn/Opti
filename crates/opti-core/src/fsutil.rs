@@ -1,0 +1,147 @@
+//! Файлові дрібниці: обхід тек без переходу за посиланнями й точками з'єднання
+//! (junction) і читання/запис JSON-файлів даних.
+//!
+//! Обхід — головний запобіжник очищення: точка з'єднання в теці кешу може вести,
+//! наприклад, у «Документи», і наївний обхід видалив би звідти файли.
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use std::{fs, io};
+
+/// Читає JSON; відсутній або зіпсований файл — `None`.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// Пише JSON цілком або ніяк: у тимчасовий файл поруч, потім перейменування.
+/// Обрив посеред запису не лишає напівзаписаного файлу.
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+}
+
+#[cfg(windows)]
+pub fn is_reparse_point(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+pub fn is_reparse_point(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Усі файли під `root` і теки (найглибші — першими, щоб порожні можна було прибрати знизу вгору).
+/// Якщо `root` — файл, повертає лише його. Посилання й точки з'єднання пропускаються.
+pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    let Ok(meta) = fs::symlink_metadata(root) else { return (files, dirs) };
+    if is_reparse_point(root) || meta.file_type().is_symlink() {
+        return (files, dirs);
+    }
+    if meta.is_file() {
+        files.push(FileEntry {
+            path: root.to_path_buf(),
+            size: meta.len(),
+            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        });
+        return (files, dirs);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() || is_reparse_point(&path) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path.clone());
+                dirs.push(path);
+            } else {
+                files.push(FileEntry {
+                    path,
+                    size: meta.len(),
+                    modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                });
+            }
+        }
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    (files, dirs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walks_nested_folders_and_orders_dirs_deepest_first() {
+        let root = std::env::temp_dir().join(format!("opti-walk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/b")).expect("тека");
+        fs::write(root.join("a/b/f.txt"), b"12345").expect("файл");
+        fs::write(root.join("top.txt"), b"1").expect("файл");
+        let (files, dirs) = walk(&root);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), 6);
+        assert_eq!(dirs, vec![root.join("a").join("b"), root.join("a")]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_file_root_is_returned_as_is() {
+        let file = std::env::temp_dir().join(format!("opti-walk-file-{}.txt", std::process::id()));
+        fs::write(&file, b"abc").expect("файл");
+        let (files, dirs) = walk(&file);
+        assert_eq!((files.len(), files[0].size, dirs.len()), (1, 3, 0));
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn missing_root_gives_nothing() {
+        assert_eq!(walk(Path::new("Z:/no/such/root")), (Vec::new(), Vec::new()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_are_not_followed() {
+        // Точка з'єднання в «кеші», що веде в «документи»: файли документів не мають потрапити в обхід.
+        let base = std::env::temp_dir().join(format!("opti-junction-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("cache")).expect("тека");
+        fs::create_dir_all(base.join("documents")).expect("тека");
+        fs::write(base.join("documents/precious.txt"), b"keep me").expect("файл");
+        let link = base.join("cache").join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(base.join("documents"))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        // Точку з'єднання Windows дозволяє створити без прав адміністратора: якщо не вийшло,
+        // тест нічого б не перевірив — тому це помилка, а не мовчазний пропуск.
+        assert!(made, "mklink /J не спрацював");
+        let (files, dirs) = walk(&base.join("cache"));
+        assert!(files.is_empty(), "{files:?}");
+        assert!(dirs.is_empty(), "{dirs:?}");
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&base);
+    }
+}

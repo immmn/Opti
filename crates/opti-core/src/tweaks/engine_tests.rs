@@ -1,0 +1,224 @@
+//! Тести рушія оптимізацій на підставній системі: повний цикл «застосувати → відкотити».
+
+use super::super::catalog::tweak;
+use super::super::fake::FakeSys;
+use super::super::Want;
+use super::*;
+
+fn env() -> Env {
+    Env { admin: true, battery: false, build: 26_100, hardware: Some(Hardware::default()), commands: true }
+}
+
+fn t(id: &str) -> &'static Tweak {
+    tweak(id).expect("є в каталозі")
+}
+
+#[test]
+fn registry_tweak_round_trip_restores_the_exact_previous_state() {
+    let mut sys = FakeSys::new();
+    // Користувач колись сам поставив 250 мс: відкат має повернути саме 250, а не стандарт 400.
+    sys.set(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay", RegValue::sz("250"));
+    let before = sys.snapshot();
+    let mut j = Journal::default();
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("застосовано");
+    assert!(is_applied(t("menu_delay"), &sys, &env()));
+    assert!(j.has("menu_delay"));
+    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert_eq!(sys.snapshot(), before);
+    assert!(!j.has("menu_delay"));
+}
+
+#[test]
+fn missing_values_are_deleted_again_on_revert() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    apply(t("web_search"), &mut sys, &env(), &mut j).expect("застосовано");
+    assert!(sys.get(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled").is_some());
+    revert(t("web_search"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert!(sys.snapshot().is_empty(), "{:?}", sys.snapshot());
+}
+
+#[test]
+fn revert_without_a_journal_entry_restores_windows_defaults() {
+    let mut sys = FakeSys::new();
+    sys.set(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay", RegValue::sz("100"));
+    let mut j = Journal::default();
+    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкочено");
+    let value = sys.get(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay");
+    assert!(value.is_some_and(|v| v.matches(&Want::Sz("400"))));
+}
+
+#[test]
+fn a_failed_write_rolls_back_what_was_already_written() {
+    let mut sys = FakeSys::new();
+    sys.denied.insert((Hive::CurrentUser, r"control panel\mouse".into(), "mousethreshold2".into()));
+    let mut j = Journal::default();
+    assert!(apply(t("mouse_accel"), &mut sys, &env(), &mut j).is_err());
+    assert!(sys.snapshot().is_empty(), "записане до збою повернуто");
+    assert!(!j.has("mouse_accel"), "без успіху запису в журналі немає");
+}
+
+#[test]
+fn applying_twice_keeps_the_original_backup() {
+    let mut sys = FakeSys::new();
+    sys.set(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay", RegValue::sz("250"));
+    let mut j = Journal::default();
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("1");
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("2");
+    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкат");
+    let value = sys.get(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay");
+    assert!(value.is_some_and(|v| v.matches(&Want::Sz("250"))));
+}
+
+#[test]
+fn values_written_as_another_type_still_count() {
+    let mut sys = FakeSys::new();
+    sys.set(
+        Hive::CurrentUser,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+        "HideFileExt",
+        RegValue::sz("0"),
+    );
+    assert!(is_applied(t("show_ext"), &sys, &env()));
+}
+
+#[test]
+fn ucpd_protected_value_falls_back_to_secedit() {
+    let mut sys = FakeSys::new();
+    sys.denied.insert((Hive::LocalMachine, r"software\policies\microsoft\dsh".into(), "allownewsandinterests".into()));
+    let mut j = Journal::default();
+    apply(t("widgets"), &mut sys, &env(), &mut j).expect("через secedit");
+    assert!(sys.commands.iter().any(|c| c.starts_with("secedit /configure")), "{:?}", sys.commands);
+}
+
+#[test]
+fn power_plan_switches_and_returns_to_the_previous_scheme() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    let tw = t("power_plan");
+    assert!(!state(tw, &mut sys, &env(), &j));
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    assert_eq!(sys.active_scheme, HIGH);
+    assert!(state(tw, &mut sys, &env(), &j));
+    revert(tw, &mut sys, &env(), &mut j).expect("відкочено");
+    assert_eq!(sys.active_scheme, BALANCED);
+}
+
+#[test]
+fn hidden_high_performance_plan_is_created_and_removed_again() {
+    let mut sys = FakeSys::new();
+    sys.schemes = vec![BALANCED.into()]; // ноутбук із Modern Standby
+    let mut j = Journal::default();
+    apply(t("power_plan"), &mut sys, &env(), &mut j).expect("застосовано");
+    assert_eq!(sys.schemes.len(), 2);
+    revert(t("power_plan"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert_eq!(sys.schemes, vec![BALANCED.to_string()], "створена Opti схема прибрана");
+    assert!(!j.has("_created_power_plans"));
+}
+
+#[test]
+fn services_return_to_their_previous_start_mode() {
+    let mut sys = FakeSys::new();
+    sys.service("Fax", 3);
+    sys.service("MapsBroker", 2);
+    sys.set(Hive::LocalMachine, r"SYSTEM\CurrentControlSet\Services\MapsBroker", "DelayedAutostart", RegValue::dword(1));
+    sys.service("TrkWks", 4); // вимкнули ще до Opti
+    let mut j = Journal::default();
+    let tw = t("svc_rare");
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    assert!(is_applied(tw, &sys, &env()));
+    revert(tw, &mut sys, &env(), &mut j).expect("відкочено");
+    let start = |s: &str| {
+        sys.read(Hive::LocalMachine, &format!(r"SYSTEM\CurrentControlSet\Services\{s}"), "Start").and_then(|v| v.as_dword())
+    };
+    assert_eq!((start("Fax"), start("MapsBroker"), start("TrkWks")), (Some(3), Some(2), Some(4)));
+    assert!(sys.commands.iter().any(|c| c == "sc config MapsBroker start= delayed-auto"), "{:?}", sys.commands);
+    assert!(!sys.commands.iter().any(|c| c == "sc start TrkWks"), "вимкнену до Opti службу не запускаємо");
+}
+
+#[test]
+fn missing_services_make_the_tweak_unavailable() {
+    let sys = FakeSys::new();
+    assert_eq!(available(t("diagtrack"), &sys, &env()), Err(Reason::NotFound));
+}
+
+#[test]
+fn hardware_dependent_services_follow_the_hardware() {
+    let mut sys = FakeSys::new();
+    sys.service("Spooler", 2);
+    let mut e = env();
+    assert_eq!(available(t("svc_print"), &sys, &e), Ok(()));
+    e.hardware = Some(Hardware { printer: true, ..Default::default() });
+    assert_eq!(available(t("svc_print"), &sys, &e), Err(Reason::HasPrinter));
+    e.hardware = None;
+    assert_eq!(available(t("svc_print"), &sys, &e), Err(Reason::HardwareUnknown));
+    // Уже вимкнену службу завжди можна повернути.
+    sys.service("Spooler", 4);
+    assert_eq!(available(t("svc_print"), &sys, &e), Ok(()));
+}
+
+#[test]
+fn hibernation_disabled_before_opti_stays_disabled() {
+    let mut sys = FakeSys::new();
+    sys.set(Hive::LocalMachine, POWER_KEY, "HibernateEnabled", RegValue::dword(0));
+    let mut j = Journal::default();
+    apply(t("hibernation"), &mut sys, &env(), &mut j).expect("застосовано");
+    revert(t("hibernation"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert!(sys.commands.iter().any(|c| c == "powercfg /hibernate off"));
+    assert!(!sys.commands.iter().any(|c| c == "powercfg /hibernate on"));
+}
+
+#[test]
+fn directx_setting_keeps_the_other_settings() {
+    let mut sys = FakeSys::new();
+    sys.set(Hive::CurrentUser, DX_KEY, DX_VALUE, RegValue::sz("AutoHDREnable=1;VRROptimizeEnable=0;"));
+    let mut j = Journal::default();
+    let tw = t("windowed_opt");
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    let read = |sys: &FakeSys| sys.read(Hive::CurrentUser, DX_KEY, DX_VALUE).and_then(|v| v.as_string());
+    assert_eq!(read(&sys).as_deref(), Some("AutoHDREnable=1;VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;"));
+    revert(tw, &mut sys, &env(), &mut j).expect("відкочено");
+    assert_eq!(read(&sys).as_deref(), Some("AutoHDREnable=1;VRROptimizeEnable=0;"));
+}
+
+#[test]
+fn classic_menu_creates_and_removes_its_key() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    apply(t("classic_menu"), &mut sys, &env(), &mut j).expect("застосовано");
+    assert!(is_applied(t("classic_menu"), &sys, &env()));
+    revert(t("classic_menu"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert!(!is_applied(t("classic_menu"), &sys, &env()));
+    assert!(sys.snapshot().is_empty());
+}
+
+#[test]
+fn windows_version_and_test_mode_limit_availability() {
+    let sys = FakeSys::new();
+    let mut e = env();
+    e.build = 19_045; // Windows 10
+    assert_eq!(available(t("classic_menu"), &sys, &e), Err(Reason::Win11Only));
+    assert_eq!(available(t("recall"), &sys, &e), Err(Reason::Win11Only));
+    e.build = 22_631; // Windows 11 23H2: Recall лише з 24H2
+    assert_eq!(available(t("classic_menu"), &sys, &e), Ok(()));
+    assert_eq!(available(t("recall"), &sys, &e), Err(Reason::NewerWindows));
+    e.build = 26_100;
+    e.commands = false;
+    assert_eq!(available(t("power_plan"), &sys, &e), Err(Reason::TestMode));
+    assert_eq!(available(t("menu_delay"), &sys, &e), Ok(()));
+}
+
+#[test]
+fn guid_is_found_in_localized_output() {
+    let out = "GUID схеми живлення: 381B4222-F694-41F0-9685-FF5BB260DF2E  (Збалансований)";
+    assert_eq!(find_guid(out).as_deref(), Some(BALANCED));
+    assert_eq!(find_guid("немає"), None);
+}
+
+#[test]
+fn recommendation_depends_on_the_battery() {
+    let mut e = env();
+    assert!(is_recommended(t("power_plan"), &e));
+    e.battery = true;
+    assert!(!is_recommended(t("power_plan"), &e));
+}

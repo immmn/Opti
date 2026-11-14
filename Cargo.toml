@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/opti-core", "crates/opti-win", "crates/opti-app"]
+# Підправлені сторонні крейти — не члени робочого простору (їх не перевіряють наші тести й clippy).
+exclude = ["vendor"]
 
 [workspace.package]
 version = "3.0.0-dev"
@@ -24,3 +26,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Програмний рендерер Slint із увімкненим хінтингом шрифтів (див. vendor/README.md).
+[patch.crates-io]
+i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }

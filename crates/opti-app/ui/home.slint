@@ -1,0 +1,617 @@
+// Сторінка «Головна» за макетом Efferd: показники вгорі, великий графік, поради й диски,
+// праворуч — шкала стану комп'ютера та відомості про систему.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, Chip, PillButton, Dot } from "widgets.slint";
+
+export struct StatCard {
+    label: string,
+    value: string,
+    sub: string,
+    // 0 — гаразд, 1 — увага, 2 — погано
+    level: int,
+    // який графік відкрити клацанням
+    metric: int,
+}
+
+export struct ScorePart {
+    label: string,
+    value: float,
+    detail: string,
+}
+
+export struct AdviceRow {
+    text: string,
+    // 0 — інформація, 1 — увага, 2 — усе гаразд
+    level: int,
+    page: string,
+}
+
+export struct DriveRow {
+    name: string,
+    used: float,
+    detail: string,
+    system: bool,
+    low: bool,
+}
+
+export struct InfoRow {
+    label: string,
+    value: string,
+}
+
+export global Home {
+    in property <string> greeting;
+    in property <string> subtitle;
+    in property <string> tier;
+    in property <[StatCard]> stats;
+    in property <bool> gpu-available;
+
+    in-out property <int> metric: 0;
+    in property <string> chart-name;
+    in property <string> chart-sub;
+    in property <string> chart-value;
+    in property <string> chart-peak;
+    in property <string> chart-top;
+    in property <string> chart-mid;
+    in property <string> chart-line;
+    in property <string> chart-area;
+    in property <int> chart-capacity: 2;
+    in property <[float]> chart-points;
+    in property <[string]> chart-labels;
+    in property <[string]> chart-times;
+    in-out property <length> chart-width;
+    in-out property <length> chart-height;
+
+    in property <int> score;
+    in property <string> verdict;
+    in property <int> score-level;
+    in property <string> gauge-on;
+    in property <string> gauge-off;
+    in property <[ScorePart]> parts;
+
+    in property <[AdviceRow]> advice;
+    in property <[DriveRow]> drives;
+    in property <[InfoRow]> info;
+
+    callback chart-resized();
+    callback select-metric(int);
+    callback open-page(string);
+
+    // Колір позначки за рівнем: 0 — гаразд, 1 — увага, 2 — погано.
+    public pure function level-color(level: int) -> color {
+        return level == 2 ? Theme.bad : level == 1 ? Theme.warn : Theme.ok;
+    }
+}
+
+
+component Title inherits Text {
+    font-size: 15px;
+    font-weight: 600;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+// ---------------------------------------------------------------- показники вгорі
+
+// Картка показника. Ширина в усіх чотирьох однакова й не залежить від тексту:
+// інакше зміна числа («6%» → «16%») зсувала б роздільники між картками.
+component StatCell inherits Rectangle {
+    in property <StatCard> card;
+    // Роздільник ліворуч — у всіх, крім першої.
+    in property <bool> divider;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+
+    if root.divider : Rectangle {
+        x: 0;
+        y: 16px;
+        width: 1px;
+        height: parent.height - 32px;
+        background: Theme.border;
+    }
+    // Відгук під курсором — з однаковим відступом від країв, щоб не виглядав обрізаним.
+    Rectangle {
+        x: 6px;
+        y: 0;
+        width: parent.width - 12px;
+        height: parent.height;
+        border-radius: 12px;
+        background: touch.has-hover ? Theme.raised : transparent;
+        animate background { duration: 150ms; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Dot { background: Home.level-color(root.card.level); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.card.label;
+                color: Theme.text-2;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.card.value;
+            color: Theme.text;
+            font-size: 26px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.card.sub;
+            color: Theme.text-3;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+component Stats inherits Card {
+    HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 0px;
+        // Клік відкриває графік цього показника; який саме відкрито — видно з вкладок над графіком.
+        for card[index] in Home.stats : StatCell {
+            card: card;
+            divider: index > 0;
+            clicked => { Home.select-metric(card.metric); }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- великий графік
+
+component LoadChart inherits Card {
+    property <[{ id: int, key: string }]> tabs: [
+        { id: 0, key: "home.cpu" },
+        { id: 1, key: "home.ram" },
+        { id: 2, key: "home.net" },
+        { id: 3, key: "home.gpu" },
+        { id: 4, key: "home.diskio" }
+    ];
+    // Без лічильника відеокарти (віртуальна машина, старий драйвер) вкладки «Відеокарта» немає.
+    property <[{ id: int, key: string }]> tabs-no-gpu: [
+        { id: 0, key: "home.cpu" },
+        { id: 1, key: "home.ram" },
+        { id: 2, key: "home.net" },
+        { id: 4, key: "home.diskio" }
+    ];
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: Home.chart-value;
+                    color: Theme.text;
+                    font-size: 28px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: Home.chart-name + " · " + Home.chart-sub;
+                    color: Theme.text-3;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            Rectangle { }
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    for tab in Home.gpu-available ? root.tabs : root.tabs-no-gpu : Chip {
+                        compact: true;
+                        text: Tr.t(tab.key);
+                        selected: Home.metric == tab.id;
+                        clicked => { Home.select-metric(tab.id); }
+                    }
+                }
+                Text {
+                    text: Home.chart-peak;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+
+        plot := Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            init => {
+                Home.chart-width = self.width;
+                Home.chart-height = self.height;
+            }
+            changed width => {
+                Home.chart-width = self.width;
+                Home.chart-resized();
+            }
+            changed height => {
+                Home.chart-height = self.height;
+                Home.chart-resized();
+            }
+            for line in [0.0, 0.5, 1.0] : Rectangle {
+                x: 0;
+                y: parent.height * line - (line == 1.0 ? 1px : 0px);
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+            Text {
+                x: 0;
+                y: 3px;
+                text: Home.chart-top;
+                color: Theme.text-3;
+                font-size: 10px;
+            }
+            Text {
+                x: 0;
+                y: parent.height / 2 + 3px;
+                text: Home.chart-mid;
+                color: Theme.text-3;
+                font-size: 10px;
+            }
+            Path {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: Home.chart-area;
+                fill: Theme.text.with-alpha(0.08);
+                stroke-width: 0px;
+            }
+            Path {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                commands: Home.chart-line;
+                stroke: Theme.text;
+                stroke-width: 2px;
+            }
+
+            // Підказка під курсором: значення й час точки.
+            hover := TouchArea { }
+            property <int> global-index: Math.round(hover.mouse-x / max(1px, self.width) * (Home.chart-capacity - 1));
+            property <int> index: self.global-index - (Home.chart-capacity - Home.chart-points.length);
+            property <bool> show-tip: hover.has-hover && self.index >= 0 && self.index < Home.chart-points.length;
+            property <length> tip-x: self.width * self.global-index / max(1, Home.chart-capacity - 1);
+            property <length> tip-y: self.height * (1 - Home.chart-points[self.index]);
+            if plot.show-tip : Rectangle {
+                x: plot.tip-x;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.text-3;
+            }
+            if plot.show-tip : Rectangle {
+                x: plot.tip-x - 5px;
+                y: plot.tip-y - 5px;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: Theme.card;
+                border-width: 2px;
+                border-color: Theme.text;
+            }
+            if plot.show-tip : Rectangle {
+                width: tip-layout.preferred-width;
+                height: 30px;
+                x: clamp(plot.tip-x - self.width / 2, 0px, plot.width - self.width);
+                y: max(0px, plot.tip-y - 42px);
+                border-radius: 15px;
+                background: Theme.invert;
+                tip-layout := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Text {
+                        text: Home.chart-labels[plot.index];
+                        color: Theme.invert-text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: Home.chart-times[plot.index];
+                        color: Theme.invert-text.with-alpha(0.6);
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+}
+
+// ---------------------------------------------------------------- поради й диски
+
+component AdviceCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            height: 24px;
+            Title { text: Tr.t("advice.title"); }
+        }
+        for row[index] in Home.advice : HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                padding-top: index == 0 ? 8px : 5px;
+                alignment: start;
+                Dot { background: row.level == 1 ? Theme.warn : row.level == 2 ? Theme.ok : Theme.text-3; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: row.text;
+                color: index == 0 ? Theme.text : Theme.text-2;
+                font-size: index == 0 ? 16px : 12px;
+                font-weight: index == 0 ? 600 : 400;
+                wrap: word-wrap;
+            }
+            if row.page != "" : VerticalLayout {
+                alignment: start;
+                PillButton {
+                    height: 30px;
+                    text: Tr.t("advice.open");
+                    clicked => { Home.open-page(row.page); }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component DrivesCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 24px;
+            Title { text: Tr.t("home.drives"); }
+        }
+        for drive in Home.drives : VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                Text {
+                    text: drive.name;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: drive.system ? 600 : 400;
+                    overflow: elide;
+                }
+                Rectangle { }
+                Text {
+                    text: drive.detail;
+                    color: drive.low ? Theme.bad : Theme.text-3;
+                    font-size: 11px;
+                }
+            }
+            // Сегментована смуга, як «Budget usage» на макеті.
+            Rectangle {
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.raised;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * drive.used;
+                    height: parent.height;
+                    border-radius: 4px;
+                    background: drive.low ? Theme.bad : Theme.text;
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// ---------------------------------------------------------------- стан і система
+
+component ScoreCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            height: 24px;
+            Title { text: Tr.t("score.title"); }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 176px;
+                height: 176px;
+                Path {
+                    width: 176px;
+                    height: 176px;
+                    viewbox-width: 176;
+                    viewbox-height: 176;
+                    commands: Home.gauge-off;
+                    stroke: Theme.text.with-alpha(0.14);
+                    stroke-width: 3px;
+                    stroke-line-cap: round;
+                }
+                Path {
+                    width: 176px;
+                    height: 176px;
+                    viewbox-width: 176;
+                    viewbox-height: 176;
+                    commands: Home.gauge-on;
+                    stroke: Theme.text;
+                    stroke-width: 3px;
+                    stroke-line-cap: round;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    Text {
+                        text: Home.score;
+                        color: Theme.text;
+                        font-size: 44px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: Tr.t("score.of");
+                        color: Theme.text-3;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Dot { background: Home.level-color(Home.score-level); }
+            }
+            Text {
+                text: Home.verdict;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+        for part in Home.parts : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                Text {
+                    text: part.label;
+                    color: Theme.text-2;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+                Rectangle { }
+                Text {
+                    text: part.detail;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                }
+            }
+            Rectangle {
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.raised;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * part.value;
+                    height: parent.height;
+                    border-radius: 1.5px;
+                    background: part.value >= 0.7 ? Theme.text : part.value >= 0.4 ? Theme.warn : Theme.bad;
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component InfoCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 9px;
+        HorizontalLayout {
+            height: 24px;
+            Title { text: Tr.t("home.system"); }
+        }
+        for row in Home.info : HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 86px;
+                text: row.label;
+                color: Theme.text-3;
+                font-size: 11px;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: row.value;
+                color: Theme.text;
+                font-size: 11px;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: Home.tier;
+            color: Theme.text-3;
+            font-size: 10px;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.gap;
+        HorizontalLayout {
+            height: 46px;
+            padding-left: 6px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: Home.greeting;
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: Home.subtitle;
+                    color: Theme.text-3;
+                    font-size: 12px;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.gap;
+                horizontal-stretch: 1;
+                Stats { height: 104px; }
+                LoadChart { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    height: 170px;
+                    AdviceCard { horizontal-stretch: 1; }
+                    DrivesCard { width: 300px; }
+                }
+            }
+            VerticalLayout {
+                spacing: Theme.gap;
+                width: 290px;
+                ScoreCard { vertical-stretch: 1; }
+                InfoCard { height: 170px; }
+            }
+        }
+    }
+}

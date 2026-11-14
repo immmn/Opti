@@ -1,0 +1,1173 @@
+// Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, Toggle, Chip, IconButton, Dot } from "widgets.slint";
+
+export struct SceneTile {
+    id: string,
+    name: string,
+    sound: string,
+    power: string,
+    // скільки програм вмикають сцену самі
+    apps: int,
+    active: bool,
+    // увімкнена програмою, а не кліком
+    by-app: bool,
+}
+
+export struct GameRow {
+    path: string,
+    title: string,
+    letter: string,
+    detail: string,
+}
+
+export struct Choice {
+    id: string,
+    name: string,
+    selected: bool,
+}
+
+export struct AppRow {
+    path: string,
+    name: string,
+}
+
+// Правило «звук за програмою».
+export struct RuleRow {
+    path: string,
+    name: string,
+    letter: string,
+    preset: string,
+    // діє, поки програма працює (інакше — поки вікно на екрані)
+    running: bool,
+    // правило діє зараз
+    active: bool,
+}
+
+export global Play {
+    in property <[SceneTile]> scenes;
+    in property <[GameRow]> games;
+    in property <[GameRow]> candidates;
+
+    in property <bool> enabled;
+    in property <bool> priority;
+    in property <bool> background;
+    in property <bool> power;
+    in property <bool> osd;
+    in property <bool> power-available: true;
+    in property <string> game-sound;
+    // Гра, що йде зараз; порожньо — гри немає.
+    in property <string> now-title;
+    in property <string> now-detail;
+
+    // Редактор сцени: порожній id — закрито.
+    in property <string> edit-id;
+    in property <string> edit-name;
+    in property <string> edit-sound;
+    in property <string> edit-power;
+    in property <[AppRow]> edit-apps;
+    // Вибір пресета: "" — закрито, "game" або "scene" — для чого.
+    in property <string> picker;
+    in property <[Choice]> choices;
+    in property <int> choice-index;
+
+    // Звук за програмами.
+    in property <bool> auto-enabled;
+    in property <[RuleRow]> rules;
+    // Перші три правила — для картки.
+    in property <[RuleRow]> rules-preview;
+    // «Valorant · Кроки» — правило, що діє зараз; порожньо — звичайний пресет.
+    in property <string> auto-now;
+    in property <bool> rules-open;
+    in property <bool> running-open;
+    in property <[AppRow]> running-apps;
+
+    callback toggle-scene(string);
+    callback edit-scene(string);
+    callback set-enabled(bool);
+    callback set-option(string, bool);
+    callback open-picker(string);
+    callback pick(string);
+    callback close-picker();
+    callback edit-power-set(string);
+    callback edit-add-app();
+    callback edit-remove-app(string);
+    callback edit-save();
+    callback edit-cancel();
+    callback edit-reset();
+    callback confirm-game(string);
+    callback reject-game(string);
+    callback forget-game(string);
+    callback add-game();
+    callback set-auto-enabled(bool);
+    callback open-rules();
+    callback close-rules();
+    callback rule-toggle-when(string);
+    callback rule-remove(string);
+    callback rule-up(string);
+    callback open-running();
+    callback close-running();
+    callback add-rule(string);
+    callback add-rule-file();
+}
+
+component SceneIcon inherits Image {
+    in property <string> id;
+    source: root.id == "game" ? @image-url("icons/gamepad.svg")
+        : root.id == "work" ? @image-url("icons/briefcase.svg")
+        : root.id == "movie" ? @image-url("icons/film.svg")
+        : @image-url("icons/moon.svg");
+}
+
+// Невеликий рядок «іконка + текст» усередині плитки сцени.
+component TileLine inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> text;
+    in property <color> tint;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Image {
+            source: root.icon;
+            width: 12px;
+            height: 12px;
+            colorize: root.tint;
+        }
+    }
+    Text {
+        text: root.text;
+        color: root.tint;
+        font-size: 11px;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+component SceneCard inherits Rectangle {
+    in property <SceneTile> item;
+    property <color> fg: root.item.active ? Theme.invert-text : Theme.text;
+    property <color> fg-2: root.item.active ? Theme.invert-text.mix(Theme.invert, 0.7) : Theme.text-2;
+
+    border-radius: 16px;
+    border-width: root.item.active ? 0px : 1px;
+    border-color: Theme.outline;
+    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 150ms; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Play.toggle-scene(root.item.id); }
+    }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: root.item.active ? Theme.invert-text : Theme.raised;
+                SceneIcon {
+                    id: root.item.id;
+                    width: 16px;
+                    height: 16px;
+                    colorize: root.item.active ? Theme.invert : Theme.text;
+                }
+            }
+            Rectangle { }
+            IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/edit.svg");
+                tint: root.fg-2;
+                clicked => { Play.edit-scene(root.item.id); }
+            }
+        }
+        Rectangle { height: 2px; }
+        Text {
+            text: root.item.name;
+            color: root.fg;
+            font-size: 15px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        TileLine {
+            icon: @image-url("icons/music.svg");
+            text: root.item.sound;
+            tint: root.fg-2;
+        }
+        TileLine {
+            icon: @image-url("icons/zap.svg");
+            text: root.item.power;
+            tint: root.fg-2;
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: root.item.active ? (root.item.by-app ? Tr.t("play.scene.by_app") : Tr.t("play.scene.back"))
+                : root.item.apps > 0 ? Tr.t("play.scene.apps") + " " + root.item.apps : "";
+            color: root.fg-2;
+            font-size: 10px;
+            overflow: elide;
+        }
+    }
+}
+
+component ScenesCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: Tr.t("play.scenes");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("play.scenes_hint");
+                color: Theme.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            // Ширина однакова й не залежить від тексту: інакше плитки різні й «стрибають»,
+            // коли змінюється назва пресета чи схеми.
+            for scene in Play.scenes : SceneCard {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                item: scene;
+            }
+        }
+    }
+}
+
+component GameLine inherits Rectangle {
+    in property <GameRow> item;
+    in property <bool> candidate;
+    height: 52px;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: Theme.raised;
+                Text {
+                    text: root.item.letter;
+                    color: Theme.text-2;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.detail;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.candidate : VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                Chip {
+                    compact: true;
+                    text: Tr.t("play.is_game");
+                    clicked => { Play.confirm-game(root.item.path); }
+                }
+                Chip {
+                    compact: true;
+                    text: Tr.t("play.not_game");
+                    clicked => { Play.reject-game(root.item.path); }
+                }
+            }
+        }
+        if !root.candidate : VerticalLayout {
+            alignment: center;
+            IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                tint: Theme.text-3;
+                clicked => { Play.forget-game(root.item.path); }
+            }
+        }
+    }
+}
+
+// Підпис розділу списку — на одній лінії з кружечками рядків.
+component SectionLabel inherits HorizontalLayout {
+    in property <string> text;
+    height: 26px;
+    padding-left: 10px;
+    Text {
+        text: root.text;
+        color: Theme.text-3;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: bottom;
+    }
+}
+
+component GamesCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        HorizontalLayout {
+            padding-left: 6px;
+            height: 36px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("play.games");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            PillButton {
+                height: 32px;
+                horizontal-stretch: 0;
+                text: Tr.t("play.add_game");
+                clicked => { Play.add-game(); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    if Play.candidates.length > 0 : SectionLabel { text: Tr.t("play.candidates"); }
+                    for g in Play.candidates : GameLine {
+                        item: g;
+                        candidate: true;
+                    }
+                    if Play.candidates.length > 0 && Play.games.length > 0 : SectionLabel { text: Tr.t("play.recent"); }
+                    for g in Play.games : GameLine { item: g; }
+                    if Play.games.length == 0 && Play.candidates.length == 0 : Text {
+                        height: 90px;
+                        text: Play.enabled ? Tr.t("play.empty_on") : Tr.t("play.empty_off");
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+    }
+}
+
+// Рядок налаштування з перемикачем.
+component OptionRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.title;
+            color: root.enabled ? Theme.text : Theme.text-3;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        if root.desc != "" : Text {
+            text: root.desc;
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            checked: root.checked;
+            enabled: root.enabled;
+            toggled(on) => { root.toggled(on); }
+        }
+    }
+}
+
+component GameModeCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("play.mode");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: Play.enabled;
+                    toggled(on) => { Play.set-enabled(on); }
+                }
+            }
+        }
+        // Що зараз: гра, очікування або вимкнено.
+        Rectangle {
+            border-radius: 14px;
+            background: Theme.raised;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot { background: Play.now-title != "" ? Theme.ok : Play.enabled ? Theme.text-3 : Theme.disabled-fill; }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Play.now-title != "" ? Tr.t("play.now") : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
+                        color: Theme.text-2;
+                        font-size: 11px;
+                    }
+                }
+                Text {
+                    text: Play.now-title != "" ? Play.now-title : Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
+                    color: Play.now-title != "" ? Theme.text : Theme.text-2;
+                    font-size: Play.now-title != "" ? 18px : 12px;
+                    font-weight: Play.now-title != "" ? 600 : 400;
+                    wrap: word-wrap;
+                }
+                if Play.now-detail != "" : Text {
+                    text: Play.now-detail;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        OptionRow {
+            title: Tr.t("play.opt.priority");
+            desc: Tr.t("play.opt.priority_desc");
+            checked: Play.priority;
+            toggled(on) => { Play.set-option("priority", on); }
+        }
+        OptionRow {
+            title: Tr.t("play.opt.background");
+            desc: Tr.t("play.opt.background_desc");
+            checked: Play.background;
+            toggled(on) => { Play.set-option("background", on); }
+        }
+        OptionRow {
+            title: Tr.t("play.opt.power");
+            desc: Play.power-available ? Tr.t("play.opt.power_desc") : Tr.t("play.opt.power_missing");
+            checked: Play.power && Play.power-available;
+            enabled: Play.power-available;
+            toggled(on) => { Play.set-option("power", on); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("play.opt.sound");
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Chip {
+                text: Play.game-sound;
+                clicked => { Play.open-picker("game"); }
+            }
+        }
+        OptionRow {
+            title: Tr.t("play.opt.osd");
+            checked: Play.osd;
+            toggled(on) => { Play.set-option("osd", on); }
+        }
+        Text {
+            text: Tr.t("play.note");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Затемнення під вікном поверх сторінки; клік повз вікно закриває його.
+component Scrim inherits Rectangle {
+    callback dismiss();
+    background: Theme.bg.with-alpha(0.72);
+    TouchArea { clicked => { root.dismiss(); } }
+}
+
+component Picker inherits Card {
+    width: 360px;
+    height: 480px;
+    background: Theme.card;
+    TouchArea { }   // клік усередині не закриває
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("play.pick_sound");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                clicked => { Play.close-picker(); }
+            }
+        }
+        Rectangle {
+          vertical-stretch: 1;
+          picks := Flickable {
+            content-width: self.width;
+            content-height: max(self.height, choices.preferred-height);
+            // Вибраний пресет одразу видно — третім рядком зверху. Прокручуємо, щойно список
+            // отримав розмір (у момент створення його ще немає), і лише раз.
+            property <bool> scrolled;
+            function scroll-to-selected() {
+                if (!self.scrolled && self.height > 0 && choices.preferred-height > self.height) {
+                    self.scrolled = true;
+                    self.content-y = -max(0px, min(choices.preferred-height - self.height, (Play.choice-index - 2) * 38px));
+                }
+            }
+            init => { self.scroll-to-selected(); }
+            changed height => { self.scroll-to-selected(); }
+            changed content-height => { self.scroll-to-selected(); }
+            choices := VerticalLayout {
+                alignment: start;
+                for c in Play.choices : Rectangle {
+                    height: 38px;
+                    border-radius: 10px;
+                    background: c.selected ? Theme.raised : ct.has-hover ? Theme.raised.with-alpha(0.6) : transparent;
+                    ct := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Play.pick(c.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: c.name;
+                            color: c.id == "" ? Theme.text-2 : Theme.text;
+                            font-size: 13px;
+                            font-weight: c.selected ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if c.selected : VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("icons/check.svg");
+                                width: 14px;
+                                height: 14px;
+                                colorize: Theme.text;
+                            }
+                        }
+                    }
+                }
+            }
+          }
+          if picks.content-height > picks.height : Rectangle {
+              x: parent.width - 3px;
+              y: -picks.content-y / picks.content-height * parent.height;
+              width: 3px;
+              height: max(24px, picks.height / picks.content-height * parent.height);
+              border-radius: 1.5px;
+              background: Theme.text-3.with-alpha(0.55);
+          }
+        }
+    }
+}
+
+component SceneEditor inherits Card {
+    width: 520px;
+    height: 500px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: Theme.raised;
+                SceneIcon {
+                    id: Play.edit-id;
+                    width: 16px;
+                    height: 16px;
+                    colorize: Theme.text;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Play.edit-name;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: Tr.t("play.edit.sound");
+            color: Theme.text-2;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            Chip {
+                text: Play.edit-sound;
+                clicked => { Play.open-picker("scene"); }
+            }
+            Rectangle { }
+        }
+        Text {
+            text: Tr.t("play.edit.power");
+            color: Theme.text-2;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            for key in ["keep", "saver", "balanced", "high"] : Chip {
+                text: Tr.t("power." + key);
+                selected: Play.edit-power == key;
+                clicked => { Play.edit-power-set(key); }
+            }
+            Rectangle { }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: Tr.t("play.edit.apps");
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: Tr.t("play.edit.apps_hint");
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PillButton {
+                    height: 30px;
+                    text: Tr.t("play.edit.add_app");
+                    clicked => { Play.edit-add-app(); }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            Flickable {
+                content-width: self.width;
+                content-height: max(self.height, apps.preferred-height);
+                apps := VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    for a in Play.edit-apps : HorizontalLayout {
+                        height: 40px;
+                        padding-left: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: a.name;
+                                color: Theme.text;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: a.path;
+                                color: Theme.text-3;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                diameter: 28px;
+                                glyph: 14px;
+                                icon: @image-url("icons/x.svg");
+                                tint: Theme.text-3;
+                                clicked => { Play.edit-remove-app(a.path); }
+                            }
+                        }
+                    }
+                    if Play.edit-apps.length == 0 : Text {
+                        height: 60px;
+                        text: Tr.t("play.edit.no_apps");
+                        color: Theme.text-3;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("play.edit.reset");
+                clicked => { Play.edit-reset(); }
+            }
+            Rectangle { }
+            PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("play.edit.cancel");
+                clicked => { Play.edit-cancel(); }
+            }
+            PillButton {
+                horizontal-stretch: 0;
+                primary: true;
+                text: Tr.t("play.edit.save");
+                clicked => { Play.edit-save(); }
+            }
+        }
+    }
+}
+
+// Літера в кружечку — замість іконки програми.
+component Letter inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.strong ? Theme.invert : Theme.raised;
+    Text {
+        text: root.text;
+        color: root.strong ? Theme.invert-text : Theme.text-2;
+        font-size: 13px;
+        font-weight: 600;
+    }
+}
+
+component AutoCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("auto.title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: Play.auto-enabled;
+                    toggled(on) => { Play.set-auto-enabled(on); }
+                }
+            }
+        }
+        Text {
+            text: Play.rules.length == 0 ? Tr.t("auto.hint_empty") : Tr.t("auto.hint");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        // Перші правила — щоб було видно, що налаштовано, не відкриваючи редактор.
+        for r in Play.rules-preview : HorizontalLayout {
+            spacing: 8px;
+            height: 22px;
+            VerticalLayout {
+                alignment: center;
+                Dot { background: r.active ? Theme.ok : Theme.disabled-fill; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: r.name;
+                color: Theme.text-2;
+                font-size: 12px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                text: r.preset;
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        if Play.rules.length > 3 : Text {
+            text: Tr.t("auto.more") + " " + (Play.rules.length - 3);
+            color: Theme.text-3;
+            font-size: 11px;
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: Play.auto-now;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            PillButton {
+                height: 32px;
+                horizontal-stretch: 0;
+                primary: Play.rules.length == 0;
+                text: Play.rules.length == 0 ? Tr.t("auto.add") : Tr.t("auto.setup");
+                clicked => { Play.open-rules(); }
+            }
+        }
+    }
+}
+
+component RuleLine inherits Rectangle {
+    in property <RuleRow> item;
+    in property <bool> first;
+    height: 54px;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Letter { text: root.item.letter; strong: root.item.active; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Text {
+                text: root.item.name;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.path;
+                color: Theme.text-3;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Chip {
+                text: root.item.preset;
+                selected: true;
+                clicked => { Play.open-picker("rule:" + root.item.path); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            // Однакова ширина для обох режимів — щоб рядки не «гуляли».
+            Chip {
+                width: 96px;
+                compact: true;
+                text: root.item.running ? Tr.t("auto.when.running") : Tr.t("auto.when.front");
+                clicked => { Play.rule-toggle-when(root.item.path); }
+            }
+        }
+        // Вище в списку — важливіше, коли працює кілька програм «поки працює».
+        VerticalLayout {
+            alignment: center;
+            width: 28px;
+            if !root.first : IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/chevron-up.svg");
+                tint: Theme.text-3;
+                clicked => { Play.rule-up(root.item.path); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                diameter: 28px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                tint: Theme.text-3;
+                clicked => { Play.rule-remove(root.item.path); }
+            }
+        }
+    }
+}
+
+component RulesEditor inherits Card {
+    width: 620px;
+    height: 540px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("auto.title");
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                clicked => { Play.close-rules(); }
+            }
+        }
+        Text {
+            text: Tr.t("auto.editor_hint");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            rules := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, rule-list.preferred-height);
+                rule-list := VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    for r[i] in Play.rules : RuleLine {
+                        item: r;
+                        first: i == 0;
+                    }
+                    if Play.rules.length == 0 : Text {
+                        height: 120px;
+                        text: Tr.t("auto.empty");
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if rules.content-height > rules.height : Rectangle {
+                x: parent.width - 4px;
+                y: -rules.content-y / rules.content-height * parent.height;
+                width: 3px;
+                height: max(24px, rules.height / rules.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            PillButton {
+                horizontal-stretch: 0;
+                primary: true;
+                text: Tr.t("auto.add_running");
+                clicked => { Play.open-running(); }
+            }
+            PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("auto.add_file");
+                clicked => { Play.add-rule-file(); }
+            }
+            Rectangle { }
+            PillButton {
+                horizontal-stretch: 0;
+                text: Tr.t("auto.done");
+                clicked => { Play.close-rules(); }
+            }
+        }
+    }
+}
+
+component RunningChooser inherits Card {
+    width: 420px;
+    height: 480px;
+    TouchArea { }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("auto.running_title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                clicked => { Play.close-running(); }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, apps.preferred-height);
+            apps := VerticalLayout {
+                alignment: start;
+                for a in Play.running-apps : Rectangle {
+                    height: 48px;
+                    border-radius: 10px;
+                    background: at.has-hover ? Theme.raised : transparent;
+                    at := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Play.add-rule(a.path); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: a.name;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: a.path;
+                                color: Theme.text-3;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                if Play.running-apps.length == 0 : Text {
+                    height: 100px;
+                    text: Tr.t("auto.running_empty");
+                    color: Theme.text-3;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component PlayPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.gap;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.gap;
+            ScenesCard { height: 236px; }
+            GamesCard { vertical-stretch: 1; }
+        }
+        VerticalLayout {
+            width: 320px;
+            spacing: Theme.gap;
+            GameModeCard { }
+            AutoCard { vertical-stretch: 1; }
+        }
+    }
+    if Play.rules-open : Scrim {
+        dismiss => { Play.close-rules(); }
+        RulesEditor {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    if Play.running-open : Scrim {
+        dismiss => { Play.close-running(); }
+        RunningChooser {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    if Play.edit-id != "" : Scrim {
+        dismiss => { Play.edit-cancel(); }
+        SceneEditor {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    if Play.picker != "" : Scrim {
+        dismiss => { Play.close-picker(); }
+        Picker {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}

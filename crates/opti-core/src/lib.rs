@@ -4,6 +4,12 @@
 //! яку передає викликач, а системні речі (реєстр, трей, клавіші) живуть у `opti-win`.
 
 pub mod audio;
+pub mod clean;
+pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;
+pub mod play;
 pub mod settings;
+pub mod startup;
+pub mod system;
+pub mod tweaks;

@@ -1,0 +1,379 @@
+// Сторінка «Оптимізація»: зміни Windows із відкатом, профілі, застосування однією кнопкою.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, Toggle, Keycap, Chip } from "widgets.slint";
+
+export struct TweakRow {
+    // заголовок категорії замість рядка зміни
+    header: bool,
+    id: string,
+    title: string,
+    desc: string,
+    // коли запрацює, або чому недоступна
+    note: string,
+    blocked: bool,
+    // бажаний стан (з урахуванням позначених змін)
+    on: bool,
+    // позначено зміну, ще не застосовану
+    changed: bool,
+    recommended: bool,
+    // потребує запиту прав адміністратора
+    elevate: bool,
+}
+
+export global Tweaks {
+    in property <[TweakRow]> rows;
+    in property <int> applied;
+    in property <int> recommended;
+    in property <int> pending-on;
+    in property <int> pending-off;
+    in property <bool> pending-admin;
+    in property <bool> loading;
+    in property <bool> busy;
+    in property <bool> restore-point;
+    in property <bool> only-recommended;
+    in property <bool> sandbox;
+    in property <string> result;
+    in property <bool> result-ok;
+
+    callback toggle(string, bool);
+    callback profile(string);
+    callback apply();
+    callback reset();
+    callback set-restore-point(bool);
+    callback set-only-recommended(bool);
+}
+
+// Заголовок категорії.
+component HeaderRow inherits Rectangle {
+    in property <string> title;
+    height: 40px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-top: 14px;
+        Text {
+            text: root.title;
+            color: Theme.text-3;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Рядок зміни. Висота — за вмістом: опис переноситься повністю, примітка — під ним,
+// а не поверх наступного рядка.
+component ItemRow inherits Rectangle {
+    in property <TweakRow> item;
+    callback toggled(bool);
+
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                // Позначена, ще не застосована зміна.
+                if root.item.changed : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.warn;
+                    }
+                }
+                Text {
+                    text: root.item.title;
+                    color: root.item.blocked ? Theme.text-3 : Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.item.recommended : VerticalLayout {
+                    alignment: center;
+                    Keycap { text: Tr.t("tweaks.rec"); }
+                }
+                if root.item.elevate : VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/lock.svg");
+                        width: 12px;
+                        height: 12px;
+                        colorize: Theme.text-3;
+                    }
+                }
+                Rectangle { }
+            }
+            Text {
+                text: root.item.desc;
+                color: Theme.text-3;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if root.item.note != "" : Text {
+                text: root.item.note;
+                color: root.item.blocked ? Theme.warn : Theme.text-2;
+                font-size: 10px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.item.on;
+                enabled: !root.item.blocked && !Tweaks.busy;
+                toggled(on) => { root.toggled(on); }
+            }
+        }
+    }
+}
+
+component ListCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            padding-left: 6px;
+            height: 30px;
+            spacing: 6px;
+            Text {
+                text: Tr.t("tweaks.list");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if Tweaks.sandbox : VerticalLayout {
+                alignment: center;
+                Keycap { text: Tr.t("tweaks.sandbox"); }
+            }
+            Rectangle { }
+            Chip {
+                compact: true;
+                text: Tr.t("tweaks.filter.all");
+                selected: !Tweaks.only-recommended;
+                clicked => { Tweaks.set-only-recommended(false); }
+            }
+            Chip {
+                compact: true;
+                text: Tr.t("tweaks.filter.rec");
+                selected: Tweaks.only-recommended;
+                clicked => { Tweaks.set-only-recommended(true); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    spacing: 0px;
+                    for row in Tweaks.rows : VerticalLayout {
+                        if row.header : HeaderRow { title: row.title; }
+                        if !row.header : ItemRow {
+                            item: row;
+                            toggled(on) => { Tweaks.toggle(row.id, on); }
+                        }
+                    }
+                    if Tweaks.loading : Text {
+                        height: 80px;
+                        text: Tr.t("tweaks.loading");
+                        color: Theme.text-3;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+    }
+}
+
+component SummaryCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("tweaks.applied");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Tweaks.applied;
+                color: Theme.text;
+                font-size: 40px;
+                font-weight: 600;
+            }
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 8px;
+                Text {
+                    text: "/ " + Tweaks.recommended + " " + Tr.t("tweaks.of_rec");
+                    color: Theme.text-3;
+                    font-size: 13px;
+                }
+            }
+            Rectangle { }
+        }
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.raised;
+            Rectangle {
+                x: 0;
+                width: parent.width * (Tweaks.recommended > 0 ? Tweaks.applied / Tweaks.recommended : 0);
+                height: parent.height;
+                border-radius: 3px;
+                background: Theme.text;
+                animate width { duration: 300ms; easing: ease-out; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: Tweaks.pending-on + Tweaks.pending-off == 0 ? Tr.t("tweaks.no_changes")
+                : Tr.t("tweaks.pending") + ": +" + Tweaks.pending-on + "  −" + Tweaks.pending-off;
+            color: Tweaks.pending-on + Tweaks.pending-off == 0 ? Theme.text-3 : Theme.text;
+            font-size: 12px;
+        }
+        if Tweaks.pending-admin : Text {
+            text: Tr.t("tweaks.uac");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        // Точка відновлення перед змінами.
+        HorizontalLayout {
+            spacing: 10px;
+            height: 26px;
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    checked: Tweaks.restore-point;
+                    enabled: !Tweaks.busy;
+                    toggled(on) => { Tweaks.set-restore-point(on); }
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("tweaks.restore");
+                color: Theme.text-2;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if Tweaks.result != "" : Text {
+            text: Tweaks.result;
+            color: Tweaks.result-ok ? Theme.ok : Theme.warn;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            PillButton {
+                horizontal-stretch: 0;
+                height: 44px;
+                text: Tr.t("tweaks.reset");
+                clicked => { Tweaks.reset(); }
+            }
+            PillButton {
+                height: 44px;
+                primary: Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy;
+                text: Tweaks.busy ? Tr.t("tweaks.applying") : Tr.t("tweaks.apply");
+                clicked => { if (Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy) { Tweaks.apply(); } }
+            }
+        }
+    }
+}
+
+component ProfileButton inherits Rectangle {
+    in property <string> id;
+    height: 52px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.outline;
+    background: touch.has-hover && !Tweaks.busy ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        enabled: !Tweaks.busy;
+        mouse-cursor: pointer;
+        clicked => { Tweaks.profile(root.id); }
+    }
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: Tr.t("profile." + root.id + ".name");
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("profile." + root.id + ".desc");
+            color: Theme.text-3;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+component ProfilesCard inherits Card {
+    VerticalLayout {
+        padding: 18px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("tweaks.profiles");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("tweaks.profiles_hint");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        ProfileButton { id: "gaming"; }
+        ProfileButton { id: "work"; }
+        ProfileButton { id: "laptop"; }
+        ProfileButton { id: "max"; }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+export component TweaksPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.gap;
+        ListCard { horizontal-stretch: 1; }
+        VerticalLayout {
+            width: 320px;
+            spacing: Theme.gap;
+            SummaryCard { vertical-stretch: 1; }
+            ProfilesCard { height: 330px; }
+        }
+    }
+}

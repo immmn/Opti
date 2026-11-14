@@ -1,0 +1,270 @@
+// Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, Toggle, Keycap } from "widgets.slint";
+
+export struct StartupRow {
+    id: int,
+    title: string,
+    letter: string,
+    path: string,
+    source: string,
+    enabled: bool,
+    missing: bool,
+    // запис «для всіх користувачів», а прав адміністратора немає
+    locked: bool,
+}
+
+export global Startup {
+    in property <[StartupRow]> rows;
+    in property <int> enabled-count;
+    in property <int> total-count;
+    in property <string> verdict;
+    in property <int> level;
+    in property <string> status;
+    in property <bool> has-locked;
+    callback toggle(int, bool);
+}
+
+component Row inherits Rectangle {
+    in property <StartupRow> item;
+    callback toggled(bool);
+
+    height: 58px;
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Theme.raised;
+                Text {
+                    text: root.item.letter;
+                    color: root.item.enabled ? Theme.text-2 : Theme.text-3;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.title;
+                    color: root.item.enabled ? Theme.text : Theme.text-2;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.item.missing : VerticalLayout {
+                    alignment: center;
+                    Keycap { text: Tr.t("startup.missing"); }
+                }
+                Rectangle { }
+            }
+            Text {
+                text: root.item.path;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.source;
+                color: Theme.text-3;
+                font-size: 11px;
+                horizontal-alignment: right;
+            }
+        }
+        if root.item.locked : VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/lock.svg");
+                width: 13px;
+                height: 13px;
+                colorize: Theme.text-3;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.item.enabled;
+                enabled: !root.item.locked;
+                toggled(on) => { root.toggled(on); }
+            }
+        }
+    }
+}
+
+component ListCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            padding-left: 6px;
+            height: 30px;
+            Text {
+                text: Tr.t("startup.list");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            Text {
+                text: Startup.status;
+                color: Theme.warn;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for row in Startup.rows : Row {
+                        item: row;
+                        toggled(on) => { Startup.toggle(row.id, on); }
+                    }
+                    if Startup.rows.length == 0 : Text {
+                        height: 80px;
+                        text: Tr.t("startup.empty");
+                        color: Theme.text-3;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+    }
+}
+
+component SummaryCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        Text {
+            text: Tr.t("startup.enabled");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Startup.enabled-count;
+                color: Theme.text;
+                font-size: 44px;
+                font-weight: 600;
+            }
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 9px;
+                Text {
+                    text: "/ " + Startup.total-count;
+                    color: Theme.text-3;
+                    font-size: 16px;
+                }
+            }
+            Rectangle { }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Startup.level == 2 ? Theme.bad : Startup.level == 1 ? Theme.warn : Theme.ok;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Startup.verdict;
+                color: Theme.text-2;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component HintCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("startup.hint.title");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("startup.hint.text");
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if Startup.has-locked : HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 2px;
+                Image {
+                    source: @image-url("icons/lock.svg");
+                    width: 12px;
+                    height: 12px;
+                    colorize: Theme.text-3;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("startup.admin_note");
+                color: Theme.text-3;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+export component StartupPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.gap;
+        ListCard { horizontal-stretch: 1; }
+        VerticalLayout {
+            width: 300px;
+            spacing: Theme.gap;
+            SummaryCard { height: 190px; }
+            HintCard { vertical-stretch: 1; }
+        }
+    }
+}

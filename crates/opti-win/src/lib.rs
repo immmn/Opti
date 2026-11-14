@@ -4,8 +4,16 @@
 pub mod apo;
 pub mod bg;
 pub mod dialogs;
+pub mod info;
 pub mod keys;
+pub mod metrics;
+pub mod power;
+pub mod procs;
+pub mod reg;
+pub mod startup;
 pub mod system;
+pub mod tweaksys;
+pub mod watch;
 
 /// Рядок у UTF-16 із завершальним нулем — так його чекає WinAPI.
 pub(crate) fn wide(text: &str) -> Vec<u16> {

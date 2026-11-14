@@ -8,14 +8,22 @@ export global Theme {
     out property <color> card: dark ? #141415 : #ffffff;
     out property <color> raised: dark ? #1f1f21 : #f0f0f2;
     out property <color> border: dark ? #ffffff14 : #00000014;
+    // Обведення кнопок і перемикачів: тонка 1-піксельна лінія на 8 % зливається з тлом.
+    out property <color> outline: dark ? #ffffff26 : #00000021;
 
     out property <color> text: dark ? #ffffff : #111112;
     out property <color> text-2: dark ? #a1a1a6 : #55555a;
-    out property <color> text-3: dark ? #6b6b70 : #8a8a8f;
+    // Дрібні підписи: контраст до тла не нижче ~5:1, інакше 11-піксельний текст розмивається.
+    out property <color> text-3: dark ? #8c8c92 : #6c6c71;
 
     // Інвертований акцент: активний елемент у монохромному інтерфейсі.
     out property <color> invert: dark ? #f4f4f5 : #111112;
     out property <color> invert-text: dark ? #111112 : #ffffff;
+
+    // Недоступні елементи — окремими кольорами, а не прозорістю: програмний рендерер
+    // малює напівпрозорий елемент окремим шаром без згладжування, і краї стають «рваними».
+    out property <color> disabled-fill: dark ? #36363a : #cfcfd4;
+    out property <color> disabled-knob: dark ? #6b6b70 : #f4f4f5;
 
     // Колір — лише для стану.
     out property <color> ok: dark ? #34c77b : #1f9d5c;

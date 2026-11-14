@@ -4,20 +4,27 @@
 //! Коли вікно закривають, воно вивантажується повністю — у треї лишаються тільки
 //! фонові служби. Наступне відкриття будує вікно заново.
 
-use crate::editor;
+use crate::models::bind;
 use crate::state::{self, Action, Outcome};
-use crate::{curve, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Theme, Tr};
+use crate::{cleanpage, editor, home, playpage, startpage, tweakpage};
+use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n};
 use opti_win::{apo, system};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Відкритий розділ — переживає вивантаження вікна.
+    static PAGE: RefCell<String> = RefCell::new("home".into());
+    /// Список пресетів і обрані — живуть між оновленнями (див. `models`).
+    static PRESET_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
+    static FAVORITE_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
     /// Повідомлення під кривою: (текст, чи це успіх). Порожній текст — нічого не показувати.
     static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
 }
@@ -34,6 +41,57 @@ pub fn request_refresh() {
         STATUS.with(|s| s.borrow_mut().0.clear());
         refresh();
     });
+}
+
+/// Оновити вікно, нічого не скидаючи (вибраний пресет, повідомлення), — з будь-якого потоку.
+pub fn request_fill() {
+    let _ = slint::invoke_from_event_loop(refresh);
+}
+
+/// Розділ, з якого почати (`--page`).
+const PAGES: [&str; 6] = ["home", "sound", "play", "clean", "tweaks", "startup"];
+
+pub fn set_start_page(page: &str) {
+    if PAGES.contains(&page) {
+        PAGE.with(|p| *p.borrow_mut() = page.to_string());
+    }
+}
+
+fn page() -> String {
+    PAGE.with(|p| p.borrow().clone())
+}
+
+/// Відкриває розділ. Живі виміри Головної працюють, лише поки її видно.
+pub fn open_page(page: &str) {
+    if !PAGES.contains(&page) {
+        return;
+    }
+    PAGE.with(|p| *p.borrow_mut() = page.to_string());
+    enter(page);
+    home::watch(page == "home" && window().is_some());
+    if let Some(ui) = window() {
+        ui.global::<Shell>().set_page(page.into());
+        fill(&ui);
+    }
+}
+
+/// Підготувати дані розділу, який відкривається.
+fn enter(page: &str) {
+    match page {
+        "clean" => cleanpage::open(),
+        "startup" => startpage::open(),
+        "tweaks" => tweakpage::open(),
+        _ => {}
+    }
+}
+
+/// Оновити Головну, якщо її видно (викликається потоком вимірів раз на секунду).
+pub fn refresh_home() {
+    if page() == "home" {
+        if let Some(ui) = window() {
+            home::fill(&ui);
+        }
+    }
 }
 
 /// Показати повідомлення під кривою (у потоці інтерфейсу).
@@ -73,9 +131,12 @@ pub fn show() {
             ui
         }
     };
+    ui.global::<Shell>().set_page(page().into());
+    enter(&page());
     fill(&ui);
     let _ = ui.show();
     ui.window().set_minimized(false);
+    home::watch(page() == "home");
 }
 
 pub fn refresh() {
@@ -206,7 +267,40 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         refresh();
     });
 
+    let home_global = ui.global::<Home>();
+    let weak = ui.as_weak();
+    home_global.on_select_metric(move |metric| {
+        if let Some(ui) = weak.upgrade() {
+            let home = ui.global::<Home>();
+            home.set_metric(metric);
+            home::fill_chart(&home);
+        }
+    });
+    let weak = ui.as_weak();
+    home_global.on_chart_resized(move || {
+        if let Some(ui) = weak.upgrade() {
+            home::fill_chart(&ui.global::<Home>());
+        }
+    });
+    home_global.on_open_page(|page| open_page(&page));
+
+    let clean = ui.global::<Clean>();
+    clean.on_toggle(|key| cleanpage::toggle(&key));
+    clean.on_select_all(cleanpage::select_all);
+    clean.on_clean(cleanpage::start_clean);
+    clean.on_rescan(cleanpage::rescan);
+    ui.global::<Startup>().on_toggle(startpage::toggle);
+    let tweaks = ui.global::<Tweaks>();
+    tweaks.on_toggle(|id, on| tweakpage::toggle(&id, on));
+    tweaks.on_profile(|id| tweakpage::use_profile(&id));
+    tweaks.on_apply(tweakpage::apply);
+    tweaks.on_reset(tweakpage::reset);
+    tweaks.on_set_restore_point(tweakpage::set_restore_point);
+    tweaks.on_set_only_recommended(tweakpage::set_only_recommended);
+    playpage::connect(&ui);
+
     let shell = ui.global::<Shell>();
+    shell.on_open_page(|page| open_page(&page));
     shell.on_toggle_theme(move || {
         app.update_settings(|s| s.theme = if s.theme == "light" { "dark".into() } else { "light".into() });
         refresh();
@@ -223,6 +317,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     ui.window().on_close_requested(|| {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
         editor::cancel();
+        home::watch(false);
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
@@ -319,7 +414,7 @@ fn fill(ui: &MainWindow) {
         .map(|p| row(p, is_favorite(&p.id), current == Some(p.id.as_str()), p.id == viewed.id))
         .collect();
     drop(library);
-    sound.set_presets(ModelRc::new(VecModel::from(rows)));
+    PRESET_ROWS.with(|m| bind(m, rows, || sound.get_presets(), |v| sound.set_presets(v)));
 
     let quick: Vec<PresetRow> = favorites
         .iter()
@@ -327,7 +422,7 @@ fn fill(ui: &MainWindow) {
         .filter_map(|id| app.preset(id))
         .map(|p| row(&p, true, current == Some(p.id.as_str()), false))
         .collect();
-    sound.set_favorites(ModelRc::new(VecModel::from(quick)));
+    FAVORITE_ROWS.with(|m| bind(m, quick, || sound.get_favorites(), |v| sound.set_favorites(v)));
 
     // Швидке перемикання: що буде попереднім і наступним.
     let base = app.cycle_base(current, &favorites);
@@ -377,6 +472,15 @@ fn fill(ui: &MainWindow) {
 
     // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
     editor::sync(ui);
+
+    match page().as_str() {
+        "home" => home::fill(ui),
+        "clean" => cleanpage::fill(ui),
+        "startup" => startpage::fill(ui),
+        "tweaks" => tweakpage::fill(ui),
+        "play" => playpage::fill(ui),
+        _ => {}
+    }
 }
 
 /// Службовий режим `--screenshot <файл.png>`: показує вікно, зберігає його знімок і виходить.
@@ -398,7 +502,9 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     let path = path.to_string();
-    slint::Timer::single_shot(Duration::from_millis(700), move || {
+    // OPTI_SCREENSHOT_DELAY=<мс> — почекати довше, щоб Головна встигла накопичити графік.
+    let delay = std::env::var("OPTI_SCREENSHOT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
+    slint::Timer::single_shot(Duration::from_millis(delay), move || {
         if let Some(Ok(buffer)) = window().map(|ui| ui.window().take_snapshot()) {
             if let Err(error) = save_png(&path, &buffer) {
                 eprintln!("знімок не збережено: {error}");

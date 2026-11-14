@@ -1,0 +1,360 @@
+// Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, IconButton, Keycap } from "widgets.slint";
+
+export struct CleanRow {
+    key: string,
+    name: string,
+    desc: string,
+    size: string,
+    // частка від найбільшої категорії — для смуги
+    ratio: float,
+    checked: bool,
+    admin: bool,
+    // 0 — сканується, 1 — готово, 2 — очищається, 3 — очищено
+    state: int,
+    note: string,
+    // категорію не можна обрати (наприклад, кошик у режимі перевірки)
+    disabled: bool,
+}
+
+export global Clean {
+    in property <[CleanRow]> rows;
+    in property <string> total;
+    in property <string> total-sub;
+    in property <bool> busy;
+    in property <bool> scanning;
+    in property <bool> can-clean;
+    in property <float> progress;
+    in property <string> result;
+    in property <bool> result-ok;
+    in property <string> drive-name;
+    in property <string> drive-free;
+    in property <string> drive-after;
+    in property <float> drive-used;
+    in property <float> drive-used-after;
+    in property <bool> admin;
+
+    callback toggle(string);
+    callback select-all(bool);
+    callback clean();
+    callback rescan();
+}
+
+component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border-width: root.checked ? 0px : 1.5px;
+    border-color: root.enabled ? Theme.text-3 : Theme.disabled-fill;
+    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill) : transparent;
+    animate background { duration: 120ms; }
+    if root.checked : Image {
+        source: @image-url("icons/check.svg");
+        width: 13px;
+        height: 13px;
+        colorize: Theme.invert-text;
+    }
+}
+
+component Row inherits Rectangle {
+    in property <CleanRow> item;
+    in property <bool> locked;
+    callback toggle();
+
+    height: 62px;
+    border-radius: 14px;
+    background: touch.has-hover && !root.locked ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        enabled: !root.locked && !root.item.disabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            CheckBox {
+                checked: root.item.checked;
+                enabled: !root.item.disabled;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.name;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.item.admin : VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/lock.svg");
+                        width: 12px;
+                        height: 12px;
+                        colorize: Theme.text-3;
+                    }
+                }
+                Rectangle { }
+            }
+            Text {
+                text: root.item.note != "" ? root.item.note : root.item.desc;
+                color: root.item.note != "" ? (root.item.state == 3 ? Theme.ok : Theme.warn) : Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+            // Смуга: розмір відносно найбільшої категорії.
+            Rectangle {
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.raised;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.item.ratio;
+                    height: parent.height;
+                    border-radius: 1.5px;
+                    background: root.item.checked ? Theme.text : Theme.text-3;
+                    animate width { duration: 250ms; easing: ease-out; }
+                }
+            }
+        }
+        Text {
+            width: 76px;
+            text: root.item.state == 0 ? "…" : root.item.state == 2 ? Tr.t("clean.cleaning") : root.item.size;
+            color: root.item.checked ? Theme.text : Theme.text-3;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ListCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 2px;
+            height: 30px;
+            spacing: 6px;
+            Text {
+                text: Tr.t("clean.list");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            PillButton {
+                height: 28px;
+                text: Tr.t("clean.all");
+                clicked => { Clean.select-all(true); }
+            }
+            PillButton {
+                height: 28px;
+                text: Tr.t("clean.none");
+                clicked => { Clean.select-all(false); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 30px;
+                    glyph: 15px;
+                    icon: @image-url("icons/refresh.svg");
+                    clicked => { if (!Clean.busy) { Clean.rescan(); } }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for row in Clean.rows : Row {
+                        item: row;
+                        locked: Clean.busy;
+                        toggle => { Clean.toggle(row.key); }
+                    }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+    }
+}
+
+component SummaryCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        Text {
+            text: Tr.t("clean.selected");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        Text {
+            text: Clean.total;
+            color: Theme.text;
+            font-size: 40px;
+            font-weight: 600;
+        }
+        Text {
+            text: Clean.total-sub;
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+        if Clean.busy : Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.raised;
+            Rectangle {
+                x: 0;
+                width: parent.width * Clean.progress;
+                height: parent.height;
+                border-radius: 3px;
+                background: Theme.text;
+                animate width { duration: 200ms; easing: ease-out; }
+            }
+        }
+        if Clean.result != "" : Text {
+            text: Clean.result;
+            color: Clean.result-ok ? Theme.ok : Theme.warn;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        PillButton {
+            height: 44px;
+            primary: Clean.can-clean;
+            text: Clean.busy ? Tr.t("clean.cleaning") : Clean.scanning ? Tr.t("clean.scanning") : Tr.t("clean.go");
+            clicked => { if (Clean.can-clean) { Clean.clean(); } }
+        }
+    }
+}
+
+component DriveCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text {
+                text: Clean.drive-name;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Rectangle { }
+            Text {
+                text: Clean.drive-free;
+                color: Theme.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        // Сегментована смуга: зараз зайнято / що звільниться.
+        Rectangle {
+            height: 10px;
+            border-radius: 5px;
+            background: Theme.raised;
+            Rectangle {
+                x: 0;
+                width: parent.width * Clean.drive-used;
+                height: parent.height;
+                border-radius: 5px;
+                background: Theme.warn;
+            }
+            Rectangle {
+                x: 0;
+                width: parent.width * Clean.drive-used-after;
+                height: parent.height;
+                border-radius: 5px;
+                background: Theme.text;
+                animate width { duration: 300ms; easing: ease-out; }
+            }
+        }
+        Text {
+            text: Clean.drive-after;
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component SafetyCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("clean.safe.title");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("clean.safe.text");
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if !Clean.admin : HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 2px;
+                Image {
+                    source: @image-url("icons/lock.svg");
+                    width: 12px;
+                    height: 12px;
+                    colorize: Theme.text-3;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("clean.admin_note");
+                color: Theme.text-3;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+export component CleanPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.gap;
+        ListCard { horizontal-stretch: 1; }
+        VerticalLayout {
+            width: 320px;
+            spacing: Theme.gap;
+            SummaryCard { vertical-stretch: 1; }
+            DriveCard { height: 132px; }
+            SafetyCard { height: 190px; }
+        }
+    }
+}

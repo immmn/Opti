@@ -3,9 +3,10 @@
 //! Файл окремий від `settings.json` Python-версії: та під час збереження викидає
 //! невідомі їй ключі, тож спільний файл втрачав би нові налаштування.
 
+use crate::play::{scenes, AppRule, Scene};
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::Path;
-use std::{fs, io};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +15,62 @@ pub struct Settings {
     /// `dark` або `light`.
     pub theme: String,
     pub sound: SoundSettings,
+    /// Позначені категорії очищення; `None` — типовий вибір.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clean_selected: Option<Vec<String>>,
+    pub game: GameSettings,
+    pub scenes: Vec<Scene>,
+    /// Звук за програмами.
+    pub auto: AutoSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSettings {
+    pub enabled: bool,
+    pub rules: Vec<AppRule>,
+}
+
+impl Default for AutoSettings {
+    fn default() -> Self {
+        AutoSettings { enabled: true, rules: Vec::new() }
+    }
+}
+
+/// Ігровий режим: що робити, коли запускається гра.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSettings {
+    pub enabled: bool,
+    /// Вищий пріоритет грі.
+    pub priority: bool,
+    /// Нижчий пріоритет фоновим програмам (браузери, хмарні диски, лаунчери).
+    pub background: bool,
+    /// Схема «Висока продуктивність» на час гри.
+    pub power: bool,
+    /// Звуковий пресет на час гри; `None` — не змінювати.
+    pub sound: Option<String>,
+    /// Підказка на екрані, коли режим вмикається й вимикається.
+    pub osd: bool,
+    /// Програми, додані як ігри вручну (повні шляхи).
+    pub extra: Vec<String>,
+    /// Програми, позначені «не гра».
+    pub excluded: Vec<String>,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        GameSettings {
+            enabled: false,
+            priority: true,
+            background: true,
+            power: true,
+            sound: None,
+            osd: true,
+            extra: Vec::new(),
+            excluded: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,7 +90,15 @@ pub struct SoundSettings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { language: "uk".into(), theme: "dark".into(), sound: SoundSettings::default() }
+        Settings {
+            language: "uk".into(),
+            theme: "dark".into(),
+            sound: SoundSettings::default(),
+            clean_selected: None,
+            game: GameSettings::default(),
+            scenes: scenes::defaults(),
+            auto: AutoSettings::default(),
+        }
     }
 }
 
@@ -56,18 +121,12 @@ impl Default for SoundSettings {
 impl Settings {
     /// Читає налаштування; відсутній або зіпсований файл дає типові значення.
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        crate::fsutil::read_json(path).unwrap_or_default()
     }
 
     /// Зберігає файл цілком або ніяк (тимчасовий файл + перейменування).
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(&tmp, path)
+        crate::fsutil::write_json(path, self)
     }
 }
 
@@ -91,6 +150,7 @@ impl SoundSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn temp_file(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("opti-settings-{}-{name}", std::process::id())).join("settings.json")

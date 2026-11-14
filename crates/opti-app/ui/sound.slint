@@ -124,7 +124,6 @@ component Stepper inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: 16px;
     background: Theme.raised;
-    opacity: root.enabled ? 1 : 0.4;
 
     HorizontalLayout {
         padding-left: 2px;
@@ -135,13 +134,14 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/minus.svg");
+                tint: root.enabled ? Theme.text-2 : Theme.disabled-fill;
                 clicked => { if (root.enabled) { root.step(-1); } }
             }
         }
         Text {
             horizontal-stretch: 1;
             text: root.value;
-            color: Theme.text;
+            color: root.enabled ? Theme.text : Theme.text-3;
             font-size: 12px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -153,6 +153,7 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/plus.svg");
+                tint: root.enabled ? Theme.text-2 : Theme.disabled-fill;
                 clicked => { if (root.enabled) { root.step(1); } }
             }
         }
@@ -227,7 +228,7 @@ component Hero inherits Card {
                 height: 46px;
                 border-radius: 12px;
                 border-width: 1px;
-                border-color: name-input.has-focus ? Theme.text-3 : Theme.border;
+                border-color: name-input.has-focus ? Theme.text-3 : Theme.outline;
                 background: Theme.raised;
                 HorizontalLayout {
                     padding-left: 12px;
@@ -476,10 +477,12 @@ component PresetItem inherits Rectangle {
     border-radius: 14px;
     border-width: root.item.viewed && !root.item.active ? 1px : 0px;
     border-color: Theme.text-3;
-    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
+    // Поки редагують пресет, список недоступний: приглушені кольори (не прозорість — див. Theme.disabled-fill).
+    background: root.item.active ? (root.enabled ? Theme.invert : Theme.raised)
+        : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
+    property <bool> lit: root.item.active && root.enabled;
 
-    opacity: root.enabled ? 1 : 0.45;
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -495,10 +498,10 @@ component PresetItem inherits Rectangle {
                 width: 34px;
                 height: 34px;
                 border-radius: 17px;
-                background: root.item.active ? Theme.invert-text.with-alpha(0.1) : Theme.raised;
+                background: root.lit ? Theme.invert-text.with-alpha(0.1) : Theme.raised;
                 Text {
                     text: root.item.letter;
-                    color: root.item.active ? Theme.invert-text : Theme.text-2;
+                    color: root.lit ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
                     font-size: 13px;
                     font-weight: 600;
                 }
@@ -510,7 +513,7 @@ component PresetItem inherits Rectangle {
             horizontal-stretch: 1;
             Text {
                 text: root.item.name;
-                color: root.item.active ? Theme.invert-text : Theme.text;
+                color: root.lit ? Theme.invert-text : root.enabled ? Theme.text : Theme.text-3;
                 font-size: 13px;
                 font-weight: 600;
                 overflow: elide;
@@ -518,7 +521,7 @@ component PresetItem inherits Rectangle {
             // Без опису назва стає посередині рядка.
             if root.item.desc != "" : Text {
                 text: root.item.desc;
-                color: root.item.active ? Theme.invert-text.with-alpha(0.62) : Theme.text-3;
+                color: root.lit ? Theme.invert-text.with-alpha(0.62) : Theme.text-3;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -529,7 +532,7 @@ component PresetItem inherits Rectangle {
                 diameter: 32px;
                 glyph: 15px;
                 icon: root.item.favorite ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
-                tint: root.item.active ? Theme.invert-text : root.item.favorite ? Theme.text : Theme.text-3;
+                tint: root.lit ? Theme.invert-text : root.item.favorite && root.enabled ? Theme.text : Theme.text-3;
                 clicked => { if (root.enabled) { root.star(); } }
             }
         }

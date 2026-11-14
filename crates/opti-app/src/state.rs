@@ -22,6 +22,8 @@ pub const MENU_NEXT: u32 = 4;
 pub const MENU_PREV: u32 = 5;
 /// Пункти обраних пресетів: `MENU_FAVORITE + номер у списку`.
 pub const MENU_FAVORITE: u32 = 100;
+/// Пункти сцен: `MENU_SCENE + номер сцени`.
+pub const MENU_SCENE: u32 = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -90,7 +92,7 @@ pub struct App {
 static APP: OnceLock<App> = OnceLock::new();
 
 /// Тека даних Opti 3. `OPTI_DATA_DIR` підміняє її в тестах і для знімків екрана.
-fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OPTI_DATA_DIR") {
         return PathBuf::from(dir);
     }
@@ -316,6 +318,13 @@ impl App {
         }
     }
 
+    /// Підказка на екрані (ігровий режим, сцени). Без фонової служби — нічого.
+    pub fn show_osd(&self, title: &str, text: &str) {
+        if let Some(bg) = self.bg.get() {
+            bg.show_osd(title, text);
+        }
+    }
+
     /// Реєструє глобальні комбінації згідно з налаштуваннями.
     pub fn register_hotkeys(&self) {
         let Some(bg) = self.bg.get() else { return };
@@ -389,6 +398,13 @@ impl App {
             items.push(MenuItem::new(MENU_PREV, i18n::t("tray.prev")));
         }
         items.push(MenuItem::new(MENU_BYPASS, i18n::t("tray.bypass")).checked(is(FLAT)));
+        items.push(MenuItem::separator());
+        // Сцени: клік вмикає, повторний — повертає як було.
+        let active = crate::play::active_scene();
+        for (i, scene) in self.settings().scenes.iter().enumerate() {
+            let label = format!("{} · {}", i18n::t("tray.scene"), crate::play::scene_name(scene));
+            items.push(MenuItem::new(MENU_SCENE + i as u32, label).checked(active.as_deref() == Some(scene.id.as_str())));
+        }
         items.push(MenuItem::separator());
         items.push(MenuItem::new(MENU_OPEN, i18n::t("tray.open")));
         items.push(MenuItem::new(MENU_QUIT, i18n::t("tray.quit")));

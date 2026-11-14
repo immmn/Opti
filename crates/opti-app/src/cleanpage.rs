@@ -1,0 +1,317 @@
+//! Сторінка «Очищення»: сканування й очищення у фоновому потоці, показ у вікні.
+//!
+//! `OPTI_CLEAN_ROOT=<тека>` — режим перевірки: усі системні теки переносяться всередину
+//! цієї теки, а кошик (його чистить Windows, а не Opti) вимкнено. Так очищення можна
+//! перевіряти вживу, не ризикуючи справжніми файлами.
+
+use crate::models::bind;
+use crate::{state, Clean, CleanRow, MainWindow};
+use opti_core::clean::{self, Category, Cleaned, Env, Found, Kind, CATEGORIES};
+use opti_core::i18n;
+use opti_core::system::format::{bytes, count};
+use opti_win::{info, metrics, system};
+use slint::{ComponentHandle, VecModel};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Повторно сканувати при відкритті сторінки, якщо минуло більше.
+const RESCAN_AFTER: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Scanning,
+    Ready,
+    Cleaning,
+    Done,
+}
+
+struct Entry {
+    cat: &'static Category,
+    found: Option<Found>,
+    phase: Phase,
+    cleaned: Option<Cleaned>,
+}
+
+#[derive(Default)]
+struct Page {
+    entries: Vec<Entry>,
+    /// Номер останнього сканування: результати застарілого відкидаються.
+    generation: u64,
+    scanned_at: Option<Instant>,
+    busy: bool,
+    progress: f32,
+    result: Option<(String, bool)>,
+}
+
+thread_local! {
+    static PAGE: RefCell<Page> = RefCell::new(Page::default());
+    static ROWS: Rc<VecModel<CleanRow>> = Rc::new(VecModel::default());
+}
+
+fn sandbox_root() -> Option<PathBuf> {
+    std::env::var_os("OPTI_CLEAN_ROOT").map(PathBuf::from)
+}
+
+fn env() -> Env {
+    match sandbox_root() {
+        Some(root) => Env::sandbox(&root),
+        None => Env::from_system(info::steam_path()),
+    }
+}
+
+/// Кошик недоступний у режимі перевірки.
+fn disabled(cat: &Category) -> bool {
+    cat.kind == Kind::RecycleBin && sandbox_root().is_some()
+}
+
+fn is_selected(cat: &Category) -> bool {
+    if disabled(cat) {
+        return false;
+    }
+    match &state::app().settings().clean_selected {
+        Some(keys) => keys.iter().any(|k| k == cat.key),
+        None => cat.default_on,
+    }
+}
+
+fn selected_keys() -> Vec<String> {
+    CATEGORIES.iter().filter(|c| is_selected(c)).map(|c| c.key.to_string()).collect()
+}
+
+fn scan_one(cat: &Category, env: &Env) -> Found {
+    match cat.kind {
+        Kind::RecycleBin if sandbox_root().is_some() => Found::default(),
+        Kind::RecycleBin => Found { bytes: info::recycle_bin_bytes(), files: 0 },
+        Kind::Files => clean::scan(cat, env, SystemTime::now()),
+    }
+}
+
+fn with_page<R>(f: impl FnOnce(&mut Page) -> R) -> R {
+    PAGE.with(|p| f(&mut p.borrow_mut()))
+}
+
+/// Викликається при відкритті сторінки.
+pub fn open() {
+    let stale = with_page(|p| !p.busy && p.scanned_at.is_none_or(|t| t.elapsed() > RESCAN_AFTER));
+    if stale {
+        rescan();
+    }
+}
+
+pub fn rescan() {
+    let generation = with_page(|p| {
+        if p.busy {
+            return None;
+        }
+        p.generation += 1;
+        p.entries =
+            CATEGORIES.iter().map(|cat| Entry { cat, found: None, phase: Phase::Scanning, cleaned: None }).collect();
+        p.scanned_at = Some(Instant::now());
+        Some(p.generation)
+    });
+    let Some(generation) = generation else { return };
+    crate::ui::refresh();
+    std::thread::spawn(move || {
+        let env = env();
+        for (index, cat) in CATEGORIES.iter().enumerate() {
+            let found = scan_one(cat, &env);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_page(|p| {
+                    if p.generation == generation {
+                        if let Some(e) = p.entries.get_mut(index) {
+                            e.found = Some(found);
+                            e.phase = Phase::Ready;
+                        }
+                    }
+                });
+                crate::ui::refresh();
+            });
+        }
+    });
+}
+
+pub fn toggle(key: &str) {
+    if with_page(|p| p.busy) {
+        return;
+    }
+    let Some(cat) = clean::category(key) else { return };
+    if disabled(cat) {
+        return;
+    }
+    let mut keys = selected_keys();
+    if let Some(pos) = keys.iter().position(|k| k == key) {
+        keys.remove(pos);
+    } else {
+        keys.push(key.to_string());
+    }
+    state::app().update_settings(|s| s.clean_selected = Some(keys));
+    with_page(|p| p.result = None);
+    crate::ui::refresh();
+}
+
+pub fn select_all(on: bool) {
+    if with_page(|p| p.busy) {
+        return;
+    }
+    let keys =
+        if on { CATEGORIES.iter().filter(|c| !disabled(c)).map(|c| c.key.to_string()).collect() } else { Vec::new() };
+    state::app().update_settings(|s| s.clean_selected = Some(keys));
+    with_page(|p| p.result = None);
+    crate::ui::refresh();
+}
+
+pub fn start_clean() {
+    let keys = selected_keys();
+    let ready = with_page(|p| {
+        if p.busy || keys.is_empty() || p.entries.iter().any(|e| e.phase == Phase::Scanning) {
+            return false;
+        }
+        p.busy = true;
+        p.progress = 0.0;
+        p.result = None;
+        true
+    });
+    if !ready {
+        return;
+    }
+    state::log(&format!("clean: start {keys:?} sandbox={}", sandbox_root().is_some()));
+    crate::ui::refresh();
+    std::thread::spawn(move || {
+        let env = env();
+        let chosen: Vec<(usize, &'static Category)> =
+            CATEGORIES.iter().enumerate().filter(|(_, c)| keys.iter().any(|k| k == c.key)).collect();
+        let total = chosen.len().max(1);
+        let mut sum = Cleaned::default();
+        for (step, (index, cat)) in chosen.into_iter().enumerate() {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_page(|p| p.entries[index].phase = Phase::Cleaning);
+                crate::ui::refresh();
+            });
+            let result = match cat.kind {
+                Kind::RecycleBin => {
+                    let before = info::recycle_bin_bytes();
+                    if info::empty_recycle_bin() {
+                        Cleaned { freed: before, deleted: 0, skipped: 0 }
+                    } else {
+                        Cleaned { freed: 0, deleted: 0, skipped: 1 }
+                    }
+                }
+                Kind::Files => clean::clean(cat, &env, SystemTime::now()),
+            };
+            sum += result;
+            let progress = (step + 1) as f32 / total as f32;
+            let _ = slint::invoke_from_event_loop(move || {
+                with_page(|p| {
+                    let e = &mut p.entries[index];
+                    e.phase = Phase::Done;
+                    e.cleaned = Some(result);
+                    e.found =
+                        Some(Found { bytes: e.found.map_or(0, |f| f.bytes).saturating_sub(result.freed), files: 0 });
+                    p.progress = progress;
+                });
+                crate::ui::refresh();
+            });
+        }
+        state::log(&format!("clean: done {sum:?}"));
+        let _ = slint::invoke_from_event_loop(move || {
+            let text = if sum.skipped > 0 {
+                i18n::tv("clean.result_skipped", &[("size", &bytes(sum.freed)), ("n", &count(sum.skipped))])
+            } else {
+                i18n::tv("clean.result", &[("size", &bytes(sum.freed))])
+            };
+            with_page(|p| {
+                p.busy = false;
+                p.result = Some((text, true));
+            });
+            crate::home::mark_stale();
+            crate::ui::refresh();
+        });
+    });
+}
+
+fn note(e: &Entry, admin: bool) -> String {
+    match (e.phase, e.cleaned) {
+        // Порожня категорія — без «Звільнено 0 Б»: показуємо звичайний опис.
+        (Phase::Done, Some(c)) if c.freed > 0 || c.skipped > 0 => {
+            let size = bytes(c.freed);
+            if c.skipped > 0 && e.cat.admin && !admin {
+                i18n::tv("clean.admin_skipped", &[("size", &size)])
+            } else if c.skipped > 0 {
+                i18n::tv("clean.freed_skipped", &[("size", &size), ("n", &c.skipped.to_string())])
+            } else {
+                i18n::tv("clean.freed", &[("size", &size)])
+            }
+        }
+        _ if disabled(e.cat) => i18n::t("clean.sandbox"),
+        _ => String::new(),
+    }
+}
+
+pub fn fill(ui: &MainWindow) {
+    let g = ui.global::<Clean>();
+    let admin = system::is_admin();
+    PAGE.with(|p| {
+        let p = p.borrow();
+        let largest = p.entries.iter().filter_map(|e| e.found.map(|f| f.bytes)).max().unwrap_or(0).max(1);
+        let rows: Vec<CleanRow> = p
+            .entries
+            .iter()
+            .map(|e| {
+                let found = e.found.unwrap_or_default();
+                CleanRow {
+                    key: e.cat.key.into(),
+                    name: i18n::t(&e.cat.name_key()).into(),
+                    desc: i18n::t(&e.cat.desc_key()).into(),
+                    size: if found.bytes == 0 { "—".into() } else { bytes(found.bytes).into() },
+                    ratio: found.bytes as f32 / largest as f32,
+                    checked: is_selected(e.cat),
+                    admin: e.cat.admin && !admin,
+                    state: match e.phase {
+                        Phase::Scanning => 0,
+                        Phase::Ready => 1,
+                        Phase::Cleaning => 2,
+                        Phase::Done => 3,
+                    },
+                    note: note(e, admin).into(),
+                    disabled: disabled(e.cat),
+                }
+            })
+            .collect();
+        ROWS.with(|m| bind(m, rows, || g.get_rows(), |v| g.set_rows(v)));
+
+        let chosen: Vec<&Entry> = p.entries.iter().filter(|e| is_selected(e.cat)).collect();
+        let selected_bytes: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.bytes)).sum();
+        let selected_files: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.files)).sum();
+        let scanning = p.entries.iter().any(|e| e.phase == Phase::Scanning);
+        g.set_total(bytes(selected_bytes).into());
+        g.set_total_sub(
+            if chosen.is_empty() {
+                i18n::t("clean.nothing")
+            } else {
+                i18n::tv("clean.files", &[("files", &count(selected_files)), ("count", &chosen.len().to_string())])
+            }
+            .into(),
+        );
+        g.set_scanning(scanning);
+        g.set_busy(p.busy);
+        g.set_can_clean(!p.busy && !scanning && !chosen.is_empty() && selected_bytes > 0);
+        g.set_progress(p.progress);
+        let (result, ok) = p.result.clone().unwrap_or_default();
+        g.set_result(result.into());
+        g.set_result_ok(ok);
+        g.set_admin(admin);
+
+        if let Some(d) = metrics::fixed_drives().into_iter().find(|d| d.system) {
+            let after = (d.free + selected_bytes).min(d.total);
+            g.set_drive_name(i18n::tv("home.disk", &[("letter", &d.letter.to_string())]).into());
+            g.set_drive_free(
+                i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
+            );
+            g.set_drive_used((d.used() as f64 / d.total as f64) as f32);
+            g.set_drive_used_after(((d.total - after) as f64 / d.total as f64) as f32);
+            g.set_drive_after(i18n::tv("clean.after", &[("free", &bytes(after))]).into());
+        }
+    });
+}

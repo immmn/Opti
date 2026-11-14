@@ -60,6 +60,11 @@ pub fn t(key: &str) -> String {
     tl(language(), key)
 }
 
+/// Переклад із підстановками: `{name}` у тексті замінюється значенням.
+pub fn tv(key: &str, vars: &[(&str, &str)]) -> String {
+    vars.iter().fold(t(key), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +97,27 @@ mod tests {
                     assert!(dict(lang).contains_key(&key), "{lang}: немає {key}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn placeholders_are_filled_in() {
+        set_language("en");
+        assert_eq!(tv("advice.startup", &[("count", "12")]), tl("en", "advice.startup").replace("{count}", "12"));
+        assert!(!tv("advice.startup", &[("count", "12")]).contains("{count}"));
+    }
+
+    #[test]
+    fn every_placeholder_exists_in_both_languages() {
+        // Ключ, у якому одна мова має {x}, а інша — ні, загубив би значення.
+        let names = |text: &str| {
+            let mut found: Vec<String> =
+                text.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n.to_string())).collect();
+            found.sort();
+            found
+        };
+        for (key, uk) in dict("uk") {
+            assert_eq!(names(uk), names(&tl("en", key)), "{key}");
         }
     }
 

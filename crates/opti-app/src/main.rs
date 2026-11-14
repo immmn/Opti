@@ -5,14 +5,25 @@
 //!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
 //!                                 пресета або next / prev / bypass / off
 //!     Opti.exe --quit           — завершити запущену копію
+//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup)
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chart;
+mod cleanpage;
 mod curve;
 mod editor;
+mod helper;
+mod home;
+mod models;
+mod play;
+mod playpage;
+mod startpage;
 mod state;
+mod tweakpage;
+mod tweakstate;
 mod ui;
 
 /// Код, який Slint генерує з розмітки. Правила clippy для нього не наші.
@@ -32,6 +43,19 @@ const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+
+    // Допоміжний процес лічильників: ні вікна, ні налаштувань, ні перевірки другої копії.
+    if args.first().map(String::as_str) == Some(helper::FLAG) {
+        helper::run(args.get(1).map_or("1000", String::as_str));
+        return Ok(());
+    }
+    // Виконавець оптимізацій, запущений через UAC: застосовує запит і завершується.
+    if args.first().map(String::as_str) == Some(tweakstate::FLAG) {
+        if let Some(request) = args.get(1) {
+            tweakstate::run_helper(request);
+        }
+        return Ok(());
+    }
 
     system::init_dpi();
     let app = state::init();
@@ -55,6 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if let Some(page) = value_of("--page") {
+        ui::set_start_page(&page);
+    }
     let screenshot = value_of("--screenshot");
     if screenshot.is_none() && !system::single_instance(INSTANCE_NAME) {
         bg::post_to_running(bg::EXTERNAL_SHOW);
@@ -83,6 +110,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let current = app.engine().and_then(|e| e.current());
         app.announce(&Ok(current), false);
     }
+    // Ігровий режим і сцени: повернути залишки попереднього сеансу, за потреби — стежити.
+    play::init();
 
     if args.iter().any(|a| a == "--tray") {
         // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
@@ -92,6 +121,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     slint::run_event_loop_until_quit()?;
 
+    // Opti закривають посеред гри — повертаємо пріоритети й живлення одразу.
+    play::stop_game(true);
     if let Some(handle) = service {
         handle.shutdown();
     }
@@ -113,6 +144,12 @@ fn on_event(event: Event) {
         Event::Hotkey(state::HOTKEY_BYPASS) | Event::Menu(state::MENU_BYPASS) => act(Action::Bypass),
         Event::Menu(state::MENU_QUIT) | Event::External(bg::EXTERNAL_QUIT) => {
             let _ = slint::quit_event_loop();
+        }
+        Event::Menu(id) if id >= state::MENU_SCENE => {
+            let scene = app.settings().scenes.get((id - state::MENU_SCENE) as usize).map(|s| s.id.clone());
+            if let Some(id) = scene {
+                play::toggle_scene(&id);
+            }
         }
         Event::Menu(id) if id >= state::MENU_FAVORITE => {
             if let Some(preset) = app.favorites().get((id - state::MENU_FAVORITE) as usize) {
