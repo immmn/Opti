@@ -83,6 +83,9 @@ pub struct GameSession {
     pub raised: Option<Priority>,
     #[serde(default)]
     pub lowered: Vec<Priority>,
+    /// Порядковий номер початку (див. [`PlayState::next_seq`]); 0 — файл старої версії.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +96,8 @@ pub struct SceneSession {
     pub by_app: Option<(u32, u64)>,
     #[serde(default)]
     pub undo: Undo,
+    #[serde(default)]
+    pub seq: u64,
 }
 
 /// Пресет, увімкнений правилом «звук за програмою».
@@ -102,6 +107,8 @@ pub struct AutoSession {
     pub rule: String,
     /// `before` — звичайний пресет, до якого повертаємось; `after` — увімкнений правилом.
     pub change: Change<Option<String>>,
+    #[serde(default)]
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -112,19 +119,33 @@ pub struct PlayState {
     pub scene: Option<SceneSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<AutoSession>,
+    /// Номер останньої розпочатої сесії: за ним видно, яка з сесій почалася пізніше.
+    #[serde(default)]
+    pub last_seq: u64,
 }
 
 impl PlayState {
-    /// Сесія зі змінами `ending` закінчується (її вже прибрано зі стану): решта сесій
-    /// повертатимуть туди, куди повернула б вона.
-    pub fn hand_over(&mut self, ending: &Undo) {
-        if let Some(game) = &mut self.game {
+    /// Номер для нової сесії — більший за номери всіх, що почалися раніше.
+    pub fn next_seq(&mut self) -> u64 {
+        self.last_seq += 1;
+        self.last_seq
+    }
+
+    /// Сесія `seq` зі змінами `ending` закінчується (її вже прибрано зі стану): сесії, що
+    /// почалися після неї, повертатимуть туди, куди повернула б вона. Ті, що почалися раніше,
+    /// не чіпаємо: вони повертають до свого початку. Сесія без номера (`seq == 0`, файл старої
+    /// версії) нічого не передає — порядок невідомий.
+    pub fn hand_over(&mut self, seq: u64, ending: &Undo) {
+        if seq == 0 {
+            return;
+        }
+        if let Some(game) = self.game.as_mut().filter(|g| g.seq > seq) {
             ending.hand_over(&mut game.undo);
         }
-        if let Some(scene) = &mut self.scene {
+        if let Some(scene) = self.scene.as_mut().filter(|s| s.seq > seq) {
             ending.hand_over(&mut scene.undo);
         }
-        if let (Some(mine), Some(auto)) = (&ending.sound, &mut self.auto) {
+        if let (Some(mine), Some(auto)) = (&ending.sound, self.auto.as_mut().filter(|a| a.seq > seq)) {
             mine.hand_over(&mut auto.change);
         }
     }
@@ -178,11 +199,105 @@ mod tests {
             auto: Some(AutoSession {
                 rule: "x.exe".into(),
                 change: Change { before: Some("game".into()), after: Some("voice".into()) },
+                seq: 2,
             }),
             ..PlayState::default()
         };
-        state.hand_over(&ending);
+        state.hand_over(1, &ending);
         assert_eq!(state.auto.expect("правило").change.before.as_deref(), Some("flat"));
+    }
+
+    fn game(seq: u64, undo: Undo) -> GameSession {
+        GameSession {
+            pid: 1,
+            created: 1,
+            path: "g.exe".into(),
+            title: "G".into(),
+            started: 0,
+            undo,
+            raised: None,
+            lowered: Vec::new(),
+            seq,
+        }
+    }
+
+    fn scene(seq: u64, undo: Undo) -> SceneSession {
+        SceneSession { id: "work".into(), by_app: None, undo, seq }
+    }
+
+    #[test]
+    fn older_session_ending_first_hands_over_in_the_state() {
+        // Сцена (1): Balanced → Saver; потім гра (2): Saver → High; сцену вимикають першою.
+        let mut state = PlayState { game: Some(game(2, power("saver", "high"))), last_seq: 2, ..PlayState::default() };
+        let ending = scene(1, power("balanced", "saver"));
+        state.hand_over(ending.seq, &ending.undo);
+        let back = state.game.expect("гра").undo.power.and_then(|c| c.back(&"high".to_string()));
+        assert_eq!(back.as_deref(), Some("balanced"));
+    }
+
+    #[test]
+    fn newer_session_ending_first_leaves_the_older_one_alone() {
+        // Гра (1): Balanced → High; потім сцена «Робота» (2): High → Balanced.
+        let mut state = PlayState {
+            game: Some(game(1, power("balanced", "high"))),
+            scene: Some(scene(2, power("high", "balanced"))),
+            last_seq: 2,
+            ..PlayState::default()
+        };
+        // Сцену вимикають: живлення повертається на High.
+        let ending = state.scene.take().expect("сцена");
+        state.hand_over(ending.seq, &ending.undo);
+        let current = ending.undo.power.as_ref().and_then(|c| c.back(&"balanced".to_string())).expect("назад");
+        assert_eq!(current, "high");
+        // Гра закінчується: назад на Balanced, як було до гри.
+        let back = state.game.expect("гра").undo.power.and_then(|c| c.back(&current));
+        assert_eq!(back.as_deref(), Some("balanced"));
+    }
+
+    #[test]
+    fn game_ending_does_not_rebase_the_auto_rule_started_before_it() {
+        // Правило (1): «p0» → «a»; потім гра (2): «a» → «p0» (пресет гри той самий, що до правила).
+        let mut state = PlayState {
+            auto: Some(AutoSession {
+                rule: "x.exe".into(),
+                change: Change { before: Some("p0".into()), after: Some("a".into()) },
+                seq: 1,
+            }),
+            game: Some(game(
+                2,
+                Undo { sound: Some(Change { before: Some("a".into()), after: Some("p0".into()) }), power: None },
+            )),
+            last_seq: 2,
+            ..PlayState::default()
+        };
+        let ending = state.game.take().expect("гра");
+        state.hand_over(ending.seq, &ending.undo);
+        let current = ending.undo.sound.as_ref().and_then(|c| c.back(&Some("p0".to_string()))).expect("назад");
+        assert_eq!(current.as_deref(), Some("a"));
+        // Правило перестає діяти: назад до «p0».
+        let back = state.auto.expect("правило").change.back(&current);
+        assert_eq!(back, Some(Some("p0".to_string())));
+    }
+
+    #[test]
+    fn sessions_from_an_old_file_get_no_hand_over() {
+        // Файл попередньої версії: номерів немає (усі 0), тож порядок невідомий — нічого не передаємо.
+        let mut state: PlayState = serde_json::from_str(
+            r#"{"game":{"pid":1,"created":1,"path":"g.exe","title":"G","started":0,
+                "undo":{"power":{"before":"saver","after":"high"}}},
+               "scene":{"id":"work","undo":{"power":{"before":"balanced","after":"saver"}}}}"#,
+        )
+        .expect("старий файл");
+        assert_eq!((state.last_seq, state.game.as_ref().expect("гра").seq), (0, 0));
+        let ending = state.scene.take().expect("сцена");
+        state.hand_over(ending.seq, &ending.undo);
+        assert_eq!(state.game.expect("гра").undo, power("saver", "high"));
+    }
+
+    #[test]
+    fn new_sessions_are_numbered_after_old_ones() {
+        let mut state = PlayState::default();
+        assert_eq!((state.next_seq(), state.next_seq()), (1, 2));
     }
 
     #[test]
@@ -225,12 +340,15 @@ mod tests {
                 },
                 raised: Some(Priority { pid: 10, created: 99, class: NORMAL }),
                 lowered: vec![Priority { pid: 20, created: 7, class: NORMAL }],
+                seq: 2,
             }),
             scene: None,
             auto: Some(AutoSession {
                 rule: r"D:\x.exe".into(),
                 change: Change { before: Some("balanced".into()), after: Some("bass".into()) },
+                seq: 1,
             }),
+            last_seq: 2,
         };
         state.save(&path).expect("запис");
         assert_eq!(PlayState::load(&path), state);

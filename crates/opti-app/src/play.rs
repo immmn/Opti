@@ -123,6 +123,8 @@ pub fn init() {
             rt().state.game = Some(session);
         } else {
             state::log(&format!("play: restoring after an unfinished game session: {}", session.title));
+            // Як і звичайне завершення гри: сесії, що почалися після неї, повертатимуть до її початку.
+            rt().state.hand_over(session.seq, &session.undo);
             restore_game(&session);
             save(&rt());
         }
@@ -364,6 +366,8 @@ fn start_game(pid: u32, created: u64, path: &str) {
         undo,
         raised,
         lowered,
+        // Номер дається під час запису в стан.
+        seq: 0,
     };
     state::log(&format!(
         "play: game started: {title} ({path}), raised={}, lowered={}, power={}, sound={}",
@@ -374,7 +378,8 @@ fn start_game(pid: u32, created: u64, path: &str) {
     ));
     {
         let mut guard = rt();
-        guard.state.game = Some(session);
+        let seq = guard.state.next_seq();
+        guard.state.game = Some(GameSession { seq, ..session });
         save(&guard);
     }
     watch_exit(pid, created);
@@ -420,7 +425,7 @@ fn finish_game(record: bool, recheck: bool) {
     let session = {
         let mut guard = rt();
         let Some(session) = guard.state.game.take() else { return };
-        guard.state.hand_over(&session.undo);
+        guard.state.hand_over(session.seq, &session.undo);
         session
     };
     restore_game(&session);
@@ -498,7 +503,8 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
     let undo = Undo { sound: scene.sound.as_deref().and_then(set_sound), power: set_power(scene.power) };
     {
         let mut guard = rt();
-        guard.state.scene = Some(SceneSession { id: id.to_string(), by_app, undo });
+        let seq = guard.state.next_seq();
+        guard.state.scene = Some(SceneSession { id: id.to_string(), by_app, undo, seq });
         save(&guard);
     }
     if let Some((pid, created)) = by_app {
@@ -514,7 +520,7 @@ fn deactivate_scene_quietly() -> Option<String> {
     let session = {
         let mut guard = rt();
         let session = guard.state.scene.take()?;
-        guard.state.hand_over(&session.undo);
+        guard.state.hand_over(session.seq, &session.undo);
         session
     };
     undo(&session.undo);
@@ -591,7 +597,7 @@ pub fn auto_decide(front: Option<&str>) {
         (None, None) => return,
         (Some(s), None) => {
             // Правило перестало діяти: гра чи сцена над ним тепер повертають туди, куди повернуло б воно.
-            rt().state.hand_over(&Undo { sound: Some(s.change.clone()), power: None });
+            rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
             undo_sound(&s.change);
             None
         }
@@ -621,12 +627,14 @@ pub fn auto_decide(front: Option<&str>) {
             if let Some((pid, created)) = procs::running(&rule.path) {
                 watch_exit(pid, created);
             }
-            Some(AutoSession { rule: rule.path.clone(), change: Change { before: base, after: wanted } })
+            // Номер дається під час запису в стан.
+            Some(AutoSession { rule: rule.path.clone(), change: Change { before: base, after: wanted }, seq: 0 })
         }
     };
     state::log(&format!("play: auto sound -> {:?}", next.as_ref().map(|s| (&s.rule, &s.change.after))));
     {
         let mut guard = rt();
+        let next = next.map(|s| AutoSession { seq: guard.state.next_seq(), ..s });
         guard.state.auto = next;
         save(&guard);
     }
