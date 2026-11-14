@@ -97,6 +97,9 @@ pub fn sync_watcher() {
         // Правила «Звук за програмами» без рушія нічого не роблять.
         || (settings.auto.enabled && !settings.auto.rules.is_empty() && state::app().engine().is_some());
     let mut guard = rt();
+    // Гра чи сцена програми, що вже тривають, потребують стеження за виходом, хоч би що
+    // стало з налаштуваннями (їх вимкнули або змінили під час сесії).
+    let need = need || guard.state.game.is_some() || guard.state.scene.as_ref().is_some_and(|s| s.by_app.is_some());
     match (need, guard.watcher.is_some()) {
         (true, false) => {
             guard.watcher = Watcher::spawn(on_event);
@@ -323,6 +326,10 @@ pub fn stop_game(record: bool) {
 /// увімкнувся б знову просто перед виходом і лишився б після нього.
 pub fn shutdown() {
     finish_game(true, false);
+    // Потік стеження зупиняємо вже після гри (її завершення викликає `sync_watcher`) і поза
+    // замком: його обробник подій теж бере `rt()`, тож `drop` під замком завис би.
+    let watcher = rt().watcher.take();
+    drop(watcher);
 }
 
 /// `recheck` — після завершення перевірити, чи не гра зараз на передньому плані (заглушки запуску).

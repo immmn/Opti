@@ -101,13 +101,24 @@ pub fn classify(path: &str, fullscreen: bool, lists: Lists) -> Verdict {
 /// Назва гри для людей: тека гри в бібліотеці («Counter-Strike Global Offensive»),
 /// а не назва файлу («cs2»). Поза бібліотекою — `None`: тоді беремо опис файлу.
 pub fn library_title(path: &str) -> Option<String> {
-    let low = normalize(path);
     let original = path.replace('/', "\\");
+    // `to_lowercase()` змінює довжину («İ» → «i̇»: 2 байти → 3), тож індекс із малого регістру
+    // не годиться для зрізу оригіналу. Будуємо малий регістр самі й пам'ятаємо, якому
+    // байту оригіналу відповідає кожен його байт.
+    let mut low = String::with_capacity(original.len());
+    let mut origin = Vec::with_capacity(original.len() + 1);
+    for (i, c) in original.char_indices() {
+        let before = low.len();
+        low.extend(c.to_lowercase());
+        origin.resize(origin.len() + low.len() - before, i);
+    }
+    origin.push(original.len());
     // Найдовший збіг: «\gog galaxy\games\» точніший за «\games\».
     let (start, lib) = LIBRARIES
         .iter()
-        .filter_map(|lib| low.find(lib).map(|i| (i, *lib)))
+        .filter_map(|lib| low.find(lib).map(|i| (origin[i], *lib)))
         .max_by_key(|(_, lib)| lib.len())?;
+    // Бібліотеки — ASCII, тож довжина збігу в оригіналі така сама.
     let rest = &original[start + lib.len()..];
     let folder = rest.split('\\').next()?;
     // Файл лежить просто в теці бібліотеки — теки гри немає.
@@ -286,6 +297,15 @@ mod tests {
         let lists = Lists { extra: &extra, excluded: &excluded };
         assert_eq!(classify(r"d:\emulators\retroarch\RetroArch.exe", false, lists), Verdict::Game);
         assert_eq!(classify(r"D:\steamapps\common\Tool\tool.exe", false, lists), Verdict::No);
+    }
+
+    #[test]
+    fn title_with_dotted_capital_i_does_not_panic() {
+        // «İ» у нижньому регістрі довша на байт — зріз оригіналу за чужим індексом ламався.
+        assert_eq!(
+            library_title(r"D:\İİİ\SteamLibrary\steamapps\common\Моя Гра\bin\game.exe").as_deref(),
+            Some("Моя Гра")
+        );
     }
 
     #[test]
