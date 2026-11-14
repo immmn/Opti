@@ -13,7 +13,7 @@ use opti_core::{i18n, system::format};
 use opti_win::watch::{Event, Watcher};
 use opti_win::{power, procs};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,9 @@ struct Runtime {
     state: PlayState,
     watcher: Option<Watcher>,
 }
+
+/// Opti завершується: нічого нового не вмикаємо й стеження не відновлюємо.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
 
@@ -97,9 +100,11 @@ pub fn sync_watcher() {
         // Правила «Звук за програмами» без рушія нічого не роблять.
         || (settings.auto.enabled && !settings.auto.rules.is_empty() && state::app().engine().is_some());
     let mut guard = rt();
+    let closing = CLOSING.load(Ordering::SeqCst);
     // Гра чи сцена програми, що вже тривають, потребують стеження за виходом, хоч би що
     // стало з налаштуваннями (їх вимкнули або змінили під час сесії).
-    let need = need || guard.state.game.is_some() || guard.state.scene.as_ref().is_some_and(|s| s.by_app.is_some());
+    let active = guard.state.game.is_some() || guard.state.scene.as_ref().is_some_and(|s| s.by_app.is_some());
+    let need = !closing && (need || active);
     match (need, guard.watcher.is_some()) {
         (true, false) => {
             guard.watcher = Watcher::spawn(on_event);
@@ -136,6 +141,10 @@ fn watch_exit(pid: u32, created: u64) {
 
 /// Події потоку стеження. Викликається в потоці стеження.
 fn on_event(event: Event) {
+    // Подія могла вже стояти в черзі потоку, коли почався вихід.
+    if CLOSING.load(Ordering::SeqCst) {
+        return;
+    }
     match event {
         Event::Foreground(fg) => {
             if auto_wanted() {
@@ -325,11 +334,12 @@ pub fn stop_game(record: bool) {
 /// Opti завершується: гру закінчуємо без повторної перевірки вікна — інакше ігровий режим
 /// увімкнувся б знову просто перед виходом і лишився б після нього.
 pub fn shutdown() {
-    finish_game(true, false);
-    // Потік стеження зупиняємо вже після гри (її завершення викликає `sync_watcher`) і поза
-    // замком: його обробник подій теж бере `rt()`, тож `drop` під замком завис би.
+    CLOSING.store(true, Ordering::SeqCst);
+    // Потік стеження зупиняємо першим і поза замком: його обробник подій теж бере `rt()`,
+    // тож `drop` під замком завис би. Подія, що вже в черзі, побачить `CLOSING` і нічого не ввімкне.
     let watcher = rt().watcher.take();
     drop(watcher);
+    finish_game(true, false);
 }
 
 /// `recheck` — після завершення перевірити, чи не гра зараз на передньому плані (заглушки запуску).
@@ -475,6 +485,9 @@ fn schedule_auto(front: String) {
 /// Застосовує правило для поточного стану: активне вікно `front` і запущені програми.
 pub fn auto_decide(front: Option<&str>) {
     let _one = AUTO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if CLOSING.load(Ordering::SeqCst) {
+        return;
+    }
     let settings = state::app().settings().auto.clone();
     // Сцена чи ігровий режим зі своїм звуком важливіші — поки вони діють, правила не чіпаємо.
     let paused = {
