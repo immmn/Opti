@@ -1,6 +1,7 @@
 //! Звукові пресети: фільтри, бібліотека, формат Equalizer APO, запис конфігу.
 
 pub mod apo;
+pub mod control;
 pub mod edit;
 pub mod engine;
 pub mod filter;

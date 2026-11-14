@@ -1,6 +1,7 @@
 //! Стан програми та дії над звуком. Усе тут можна викликати з будь-якого потоку:
 //! з вікна, з потоку трея й гарячих клавіш, з командного рядка.
 
+use opti_core::audio::control::{self, Devices, Move};
 use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::settings::Settings;
@@ -21,7 +22,11 @@ pub const HOTKEYS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// Увімкнути пресет там, де зараз грає звук: на закріпленому пристрої або загальний.
     Apply(String),
+    /// Увімкнути загальний пресет (сцени, ігровий режим, правила програм): закріплені
+    /// пристрої й далі грають своє.
+    ApplyGeneral(String),
     /// Гортання обраних: +1 — наступний, −1 — попередній.
     Step(i32),
     /// Перемикання між пресетом і «без обробки».
@@ -201,13 +206,6 @@ impl App {
         switch::compare_target(last, previous, |id| self.preset(id).is_some()).map(String::from)
     }
 
-    fn apply(&self, engine: &Engine, id: &str) -> Outcome {
-        let preset = self.preset(id).ok_or(Failure::Unknown)?;
-        engine.apply(&preset).map_err(Failure::from_io)?;
-        self.update_settings(|s| s.sound.remember(&preset.id));
-        Ok(Some(preset.id.clone()))
-    }
-
     pub fn perform(&self, action: Action) -> Outcome {
         let outcome = self.run(action.clone());
         log(&format!("{action:?} -> {outcome:?}"));
@@ -216,30 +214,35 @@ impl App {
 
     fn run(&self, action: Action) -> Outcome {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
-        match action {
-            Action::Apply(id) => self.apply(&engine, &id),
-            Action::Step(_) | Action::Bypass => {
-                // Куди перемикати, вирішує `switch` у ядрі — там це покрито тестами.
-                let order = self.favorites();
-                let current = engine.current();
-                let last = self.settings().sound.last_preset.clone();
-                let (current, last) = (current.as_deref(), last.as_deref());
-                let target = match action {
-                    Action::Step(delta) => switch::step_target(&order, current, last, delta),
-                    _ => switch::bypass_target(&order, current, last, |id| self.preset(id).is_some()),
-                };
-                let id = target.ok_or(Failure::NoFavorites)?.to_string();
-                self.apply(&engine, &id)
-            }
-            Action::Compare => {
-                let id = self.compare_with().ok_or(Failure::NoCompare)?;
-                self.apply(&engine, &id)
-            }
+        let step = match action {
             Action::Detach => {
                 engine.detach().map_err(Failure::from_io)?;
-                Ok(None)
+                return Ok(None);
             }
-        }
+            Action::Apply(id) => Move::Apply(id),
+            Action::ApplyGeneral(id) => Move::ApplyGeneral(id),
+            Action::Step(delta) => Move::Step(delta),
+            Action::Bypass => Move::Bypass,
+            Action::Compare => Move::Compare,
+        };
+        // Що саме ввімкнути й на якому пристрої, вирішує `control` у ядрі — там це покрито тестами.
+        // Який пристрій грає, поки невідомо (крок 5 плану docs/sound-per-device-plan.md):
+        // без цього дія завжди стосується загального пресета, як і раніше.
+        let devices = Devices::default();
+        let library = self.library();
+        let mut settings = self.settings();
+        let switched =
+            control::perform(&engine, &library, &mut settings.sound, &step, devices).map_err(
+                |failure| match failure {
+                    control::Failure::NoFavorites => Failure::NoFavorites,
+                    control::Failure::NoCompare => Failure::NoCompare,
+                    control::Failure::Unknown => Failure::Unknown,
+                    control::Failure::Io(error) => Failure::from_io(error),
+                },
+            )?;
+        // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
+        let _ = settings.save(&self.settings_path);
+        Ok(Some(switched.preset))
     }
 
     // ------------------------------------------------------------ власні пресети
@@ -281,10 +284,11 @@ impl App {
         delete_custom(&self.presets_dir, id).map_err(Failure::from_io)?;
         self.library.write().unwrap_or_else(|e| e.into_inner()).remove(id);
         self.update_settings(|s| s.sound.forget(id));
-        if let Some(engine) = self.engine() {
-            if engine.current().as_deref() == Some(id) {
-                let _ = self.perform(Action::Apply(FLAT.into()));
-            }
+        // Конфіг переписуємо, якщо Opti ним керує: видалений пресет міг грати як загальний
+        // (тоді вмикається «без обробки») або на закріпленому пристрої.
+        if let Some(current) = self.engine().and_then(|e| e.current()) {
+            let general = if current == id { FLAT.to_string() } else { current };
+            let _ = self.perform(Action::ApplyGeneral(general));
         }
         log(&format!("preset deleted: {id}"));
         Ok(())

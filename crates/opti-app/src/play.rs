@@ -197,7 +197,7 @@ fn set_sound(id: &str) -> Option<Change<Option<String>>> {
     if before.as_deref() == Some(id) {
         return None;
     }
-    let outcome = state::app().perform(Action::Apply(id.to_string()));
+    let outcome = state::app().perform(Action::ApplyGeneral(id.to_string()));
     state::app().announce(&outcome, false);
     outcome.ok().map(|after| Change { before, after })
 }
@@ -205,7 +205,7 @@ fn set_sound(id: &str) -> Option<Change<Option<String>>> {
 fn undo_sound(change: &Change<Option<String>>) {
     if let Some(back) = change.back(&current_sound()) {
         let action = match back {
-            Some(id) => Action::Apply(id),
+            Some(id) => Action::ApplyGeneral(id),
             None => Action::Detach,
         };
         let outcome = state::app().perform(action);
@@ -478,7 +478,7 @@ pub fn auto_decide(front: Option<&str>) {
                 return;
             }
             if current != wanted {
-                let outcome = state::app().perform(Action::Apply(rule.preset.clone()));
+                let outcome = state::app().perform(Action::ApplyGeneral(rule.preset.clone()));
                 state::app().announce(&outcome, false);
                 if outcome.is_err() {
                     return;
