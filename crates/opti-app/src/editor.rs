@@ -3,12 +3,13 @@
 //! Під час редагування чернетка звучить одразу (після кожного відпускання точки чи
 //! натискання кнопки), а «Скасувати» повертає те, що грало до редагування.
 
+use crate::keycapture::{self, Captured};
 use crate::state::{self, Action};
 use crate::{curve, HandleRow, MainWindow, Sound};
 use opti_core::audio::library::{self, Category};
 use opti_core::audio::{apo as apo_format, edit, Filter, Preset, FLAT};
-use opti_core::{hotkey, i18n};
-use opti_win::{dialogs, keys};
+use opti_core::i18n;
+use opti_win::dialogs;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -394,37 +395,25 @@ pub fn keys_status() -> String {
     KEYS_STATUS.with(|s| s.borrow().clone())
 }
 
-/// Чекає нову комбінацію для дії `slot`. Поки чекаємо, наявні комбінації зняті —
-/// інакше натискання поточної перемкнуло б пресет замість того, щоб записатися.
+/// Чекає нову комбінацію для дії `slot` (як — див. `keycapture`).
 pub fn capture_hotkey(slot: i32) {
-    if CAPTURING.with(|c| c.borrow().is_some()) {
+    if keycapture::active() {
         return;
     }
     let slot = slot.clamp(0, state::HOTKEYS as i32 - 1) as usize;
     state::log(&format!("hotkey capture: slot {slot}"));
     CAPTURING.with(|c| *c.borrow_mut() = Some(slot));
     KEYS_STATUS.with(|s| s.borrow_mut().clear());
-    state::app().unregister_hotkeys();
+    keycapture::start(move |captured| finish_capture(slot, captured));
     crate::ui::refresh();
-    std::thread::spawn(move || {
-        let captured = keys::capture(10_000);
-        let _ = slint::invoke_from_event_loop(move || finish_capture(slot, captured));
-    });
 }
 
-fn finish_capture(slot: usize, captured: keys::Captured) {
-    let app = state::app();
-    state::log(&format!("hotkey capture: slot {slot} -> {captured:?}"));
+fn finish_capture(slot: usize, captured: Captured) {
     let error = match captured {
-        keys::Captured::Cancelled => None,
-        keys::Captured::Combo { modifiers, vk } => match hotkey::from_vk(modifiers, vk) {
-            Ok(combo) => app.set_hotkey(slot, &combo).err(),
-            Err(hotkey::ComboError::NoModifier) => Some("keys.err.invalid"),
-            Err(_) => Some("keys.err.unknown"),
-        },
+        Captured::Cancelled => None,
+        Captured::Combo(combo) => state::app().set_hotkey(slot, &combo).err(),
+        Captured::Invalid(key) => Some(key),
     };
     KEYS_STATUS.with(|s| *s.borrow_mut() = error.map(i18n::t).unwrap_or_default());
     CAPTURING.with(|c| c.borrow_mut().take());
-    app.register_hotkeys();
-    crate::ui::refresh();
 }

@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip } from "widgets.slint";
+import { Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap } from "widgets.slint";
 
 export struct SceneTile {
     id: string,
@@ -69,6 +69,12 @@ export global Play {
     in property <string> edit-sound;
     in property <string> edit-power;
     in property <[AppRow]> edit-apps;
+    // Комбінація сцени по клавішах ("Ctrl", "Alt", "G"); порожньо — комбінації немає.
+    in property <[string]> edit-hotkey-keys;
+    // Зараз вводять нову комбінацію.
+    in property <bool> edit-capturing;
+    // Чому комбінацію не прийнято або що вона зайнята; порожньо — усе гаразд.
+    in property <string> edit-hotkey-status;
     // Вибір пресета: "" — закрито, "game" або "scene" — для чого.
     in property <string> picker;
     in property <[Choice]> choices;
@@ -96,6 +102,8 @@ export global Play {
     callback edit-power-set(string);
     callback edit-add-app();
     callback edit-remove-app(string);
+    callback edit-capture-hotkey();
+    callback edit-clear-hotkey();
     callback edit-save();
     callback edit-cancel();
     callback edit-reset();
@@ -694,6 +702,63 @@ component SceneEditor inherits Card {
                 clicked => { Play.edit-power-set(key); }
             }
             Rectangle { }
+        }
+        // Клік по рядку — ввести нову комбінацію (як на сторінці «Звук»). Ширина діалогу стала:
+        // підпис помилки обрізається, а не розсуває рядок.
+        HorizontalLayout {
+            height: 30px;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 8px;
+                background: Play.edit-capturing || key-touch.has-hover ? Theme.raised : transparent;
+                key-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Play.edit-capture-hotkey(); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 4px;
+                    spacing: 4px;
+                    Text {
+                        text: Tr.t("play.edit.hotkey");
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: Play.edit-capturing ? Tr.t("play.edit.hotkey_press") : Play.edit-hotkey-status;
+                        color: Play.edit-capturing ? Theme.warn : Theme.bad;
+                        font-size: 11px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if !Play.edit-capturing && Play.edit-hotkey-keys.length == 0 : Text {
+                        text: Tr.t("play.edit.hotkey_none");
+                        color: Theme.text-3;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    for key in Play.edit-capturing ? [] : Play.edit-hotkey-keys : VerticalLayout {
+                        alignment: center;
+                        Keycap { text: key; }
+                    }
+                }
+            }
+            if !Play.edit-capturing && Play.edit-hotkey-keys.length > 0 : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 28px;
+                    glyph: 14px;
+                    icon: @image-url("icons/x.svg");
+                    tint: Theme.text-3;
+                    clicked => { Play.edit-clear-hotkey(); }
+                }
+            }
         }
         HorizontalLayout {
             spacing: 8px;

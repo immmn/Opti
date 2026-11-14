@@ -1,12 +1,13 @@
 //! Сторінка «Ігри та сцени»: сцени, ігровий режим, журнал ігор, редактор сцени.
 
+use crate::keycapture::{self, Captured};
 use crate::models::bind;
 use crate::{play, state};
 use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
 use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
 use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
-use opti_core::{i18n, system::format};
+use opti_core::{hotkey, i18n, system::format};
 use opti_win::{apo, dialogs, procs, system};
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
@@ -17,6 +18,10 @@ use std::rc::Rc;
 struct Page {
     /// Чернетка сцени в редакторі.
     draft: Option<Scene>,
+    /// Для якої сцени зараз вводять комбінацію; `None` — не вводять.
+    capturing: Option<String>,
+    /// Чому комбінацію не прийнято (уже перекладено); порожньо — усе гаразд.
+    hotkey_status: String,
     /// Для чого відкрито вибір пресета: "game", "scene", "rule:<шлях>" або "" (закрито).
     picker: String,
     rules_open: bool,
@@ -83,7 +88,10 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_edit_scene(|id| {
         let scene = state::app().settings().scenes.iter().find(|s| s.id == id.as_str()).cloned();
-        with(|p| p.draft = scene);
+        with(|p| {
+            p.draft = scene;
+            p.hotkey_status.clear();
+        });
         crate::ui::refresh();
     });
     play_ui.on_set_enabled(|on| {
@@ -168,6 +176,28 @@ pub fn connect(ui: &MainWindow) {
         });
         crate::ui::refresh();
     });
+    play_ui.on_edit_capture_hotkey(|| {
+        let Some(id) = with(|p| p.draft.as_ref().map(|d| d.id.clone())) else { return };
+        if keycapture::active() {
+            return;
+        }
+        state::log(&format!("hotkey capture: scene {id}"));
+        with(|p| {
+            p.capturing = Some(id.clone());
+            p.hotkey_status.clear();
+        });
+        keycapture::start(move |captured| finish_capture(&id, captured));
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_clear_hotkey(|| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                d.hotkey = None;
+            }
+            p.hotkey_status.clear();
+        });
+        crate::ui::refresh();
+    });
     play_ui.on_edit_reset(|| {
         with(|p| {
             if let Some(d) = p.draft.as_mut() {
@@ -183,11 +213,17 @@ pub fn connect(ui: &MainWindow) {
         with(|p| {
             p.draft = None;
             p.picker.clear();
+            p.hotkey_status.clear();
         });
         crate::ui::refresh();
     });
     play_ui.on_edit_save(|| {
-        let Some(draft) = with(|p| p.draft.take()) else { return };
+        let Some(draft) = with(|p| {
+            p.hotkey_status.clear();
+            p.draft.take()
+        }) else {
+            return;
+        };
         let id = draft.id.clone();
         state::app().update_settings(|s| {
             if let Some(slot) = s.scenes.iter_mut().find(|sc| sc.id == id) {
@@ -197,6 +233,10 @@ pub fn connect(ui: &MainWindow) {
         // Змінену активну сцену вмикаємо заново — щоб діяли нові звук і живлення.
         play::reapply_scene(&id);
         play::sync_watcher();
+        // Нова комбінація діє одразу. Поки вводять іншу, клавіші зняті — їх поверне саме введення.
+        if !keycapture::active() {
+            state::app().register_hotkeys();
+        }
         crate::ui::refresh();
     });
     play_ui.on_confirm_game(|path| {
@@ -312,6 +352,29 @@ pub fn connect(ui: &MainWindow) {
     });
 }
 
+/// Комбінацію для сцени `id` введено. Якщо редактор тим часом закрили чи відкрили іншу сцену,
+/// введене відкидається.
+fn finish_capture(id: &str, captured: Captured) {
+    // Перевірка зайнятості — до `with`: вона бере замок налаштувань, а не сторінку.
+    let taken = matches!(&captured, Captured::Combo(combo) if state::app().scene_hotkey_taken(id, combo));
+    with(|p| {
+        p.capturing = None;
+        if p.draft.as_ref().is_none_or(|d| d.id != id) {
+            return;
+        }
+        match captured {
+            Captured::Cancelled => {}
+            Captured::Combo(_) if taken => p.hotkey_status = i18n::t("keys.err.duplicate"),
+            Captured::Combo(combo) => {
+                if let Some(d) = p.draft.as_mut() {
+                    d.hotkey = Some(combo);
+                }
+            }
+            Captured::Invalid(key) => p.hotkey_status = i18n::t(key),
+        }
+    });
+}
+
 fn sound_name(id: Option<&str>) -> String {
     id.map(|id| state::app().name_of(id)).unwrap_or_else(|| i18n::t("play.keep_sound"))
 }
@@ -336,7 +399,7 @@ pub fn fill(ui: &MainWindow) {
     let now = play::now();
     let page = PAGE.with(|p| {
         let p = p.borrow();
-        (p.draft.clone(), p.picker.clone())
+        (p.draft.clone(), p.picker.clone(), p.capturing.clone(), p.hotkey_status.clone())
     });
     let play_ui = ui.global::<Play>();
     let sound = state::app().sound_available();
@@ -428,13 +491,31 @@ pub fn fill(ui: &MainWindow) {
         }
     }
 
-    let (draft, picker) = page;
+    let (draft, picker, capturing, hotkey_status) = page;
     match &draft {
         Some(d) => {
             play_ui.set_edit_id(d.id.as_str().into());
             play_ui.set_edit_name(play::scene_name(d).into());
             play_ui.set_edit_sound(sound_name(d.sound.as_deref()).into());
             play_ui.set_edit_power(d.power.key().into());
+            let keys: Vec<slint::SharedString> = match d.hotkey.as_deref().map(hotkey::parse) {
+                Some(Ok(combo)) => combo.parts().into_iter().map(Into::into).collect(),
+                Some(Err(_)) => vec!["?".into()],
+                None => Vec::new(),
+            };
+            play_ui.set_edit_hotkey_keys(slint::ModelRc::new(VecModel::from(keys)));
+            play_ui.set_edit_capturing(capturing.as_deref() == Some(d.id.as_str()));
+            // Збережену комбінацію зайняла інша програма — кажемо про це, поки її не змінили.
+            let saved = settings.scenes.iter().find(|s| s.id == d.id).and_then(|s| s.hotkey.clone());
+            let busy = saved.is_some() && saved == d.hotkey && !state::app().scene_hotkey_ok(&d.id);
+            let status = if !hotkey_status.is_empty() {
+                hotkey_status
+            } else if busy {
+                i18n::t("play.edit.hotkey_busy")
+            } else {
+                String::new()
+            };
+            play_ui.set_edit_hotkey_status(status.into());
             let apps: Vec<AppRow> = d
                 .apps
                 .iter()

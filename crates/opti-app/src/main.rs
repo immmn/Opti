@@ -18,6 +18,7 @@ mod curve;
 mod editor;
 mod helper;
 mod home;
+mod keycapture;
 mod models;
 mod play;
 mod playpage;
@@ -149,6 +150,15 @@ fn on_event(event: Event) {
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),
         Event::Hotkey(state::HOTKEY_COMPARE) => act(Action::Compare),
+        // Комбінація сцени: як клік по ній — увімкнути або повернути як було.
+        Event::Hotkey(id) => {
+            let scene =
+                state::scene_of_hotkey(id).and_then(|index| app.settings().scenes.get(index).map(|s| s.id.clone()));
+            if let Some(id) = scene {
+                play::toggle_scene(&id);
+                ui::request_refresh();
+            }
+        }
         Event::External(bg::EXTERNAL_QUIT) => quit(),
         Event::Menu(id) => match Command::from_id(id) {
             Some(Command::Open) => ui::request_show(),

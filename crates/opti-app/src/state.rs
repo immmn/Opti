@@ -4,6 +4,7 @@
 use opti_core::audio::control::{self, Devices, Move};
 use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
+use opti_core::play::Scene;
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
@@ -20,6 +21,24 @@ pub const HOTKEY_BYPASS: i32 = 3;
 pub const HOTKEY_COMPARE: i32 = 4;
 /// Скільки дій мають гарячу клавішу: наступний, попередній, обхід, порівняння.
 pub const HOTKEYS: usize = 4;
+/// Комбінації сцен: ідентифікатор = `HOTKEY_SCENE_BASE` + номер сцени в налаштуваннях.
+pub const HOTKEY_SCENE_BASE: i32 = 100;
+/// Скільки сцен можуть мати комбінацію.
+pub const MAX_SCENE_HOTKEYS: usize = 16;
+
+/// Номер сцени, якій належить комбінація `id`; `None` — це не комбінація сцени.
+pub fn scene_of_hotkey(id: i32) -> Option<usize> {
+    let index = usize::try_from(id.checked_sub(HOTKEY_SCENE_BASE)?).ok()?;
+    (index < MAX_SCENE_HOTKEYS).then_some(index)
+}
+
+/// Чи зайнята комбінація `combo` для сцени `scene_id`: її вже має одна з чотирьох звукових
+/// дій або інша сцена.
+fn scene_combo_taken(sound: &SoundSettings, scenes: &[Scene], scene_id: &str, combo: &str) -> bool {
+    let sound_combos = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
+    sound_combos.iter().any(|other| hotkey::same(other, combo))
+        || scenes.iter().any(|s| s.id != scene_id && s.hotkey.as_deref().is_some_and(|h| hotkey::same(h, combo)))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -133,6 +152,8 @@ pub struct App {
     bg: OnceLock<bg::Handle>,
     /// `None` — реєстрацію ще не пробували (фонову службу не запущено).
     hotkeys_ok: Mutex<Option<[bool; HOTKEYS]>>,
+    /// Сцени з комбінацією й чи вдалося її зареєструвати: (ідентифікатор сцени, успіх).
+    scene_hotkeys_ok: Mutex<Vec<(String, bool)>>,
     /// Чи був рушій (Equalizer APO) при останній перевірці: щоб помітити, що він з'явився чи зник.
     engine_seen: AtomicBool,
 }
@@ -174,6 +195,7 @@ pub fn init() -> &'static App {
             settings_path,
             bg: OnceLock::new(),
             hotkeys_ok: Mutex::new(None),
+            scene_hotkeys_ok: Mutex::new(Vec::new()),
             engine_seen: AtomicBool::new(apo::locate().is_some()),
         }
     })
@@ -477,10 +499,14 @@ impl App {
         }
     }
 
-    /// Реєструє глобальні комбінації згідно з налаштуваннями.
+    /// Реєструє глобальні комбінації згідно з налаштуваннями. Звукові — лише коли вони ввімкнені
+    /// й є рушій; комбінації сцен — завжди: сцени працюють і без Equalizer APO.
     pub fn register_hotkeys(&self) {
         let Some(bg) = self.bg.get() else { return };
-        let sound = self.settings().sound.clone();
+        let (sound, scenes) = {
+            let settings = self.settings();
+            (settings.sound.clone(), settings.scenes.clone())
+        };
         let combos = [
             (HOTKEY_NEXT, &sound.hotkey_next),
             (HOTKEY_PREV, &sound.hotkey_prev),
@@ -502,6 +528,18 @@ impl App {
             sound.hotkeys_enabled
         ));
         *self.hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
+
+        let mut scene_ok = Vec::new();
+        for index in 0..MAX_SCENE_HOTKEYS {
+            let id = HOTKEY_SCENE_BASE + index as i32;
+            bg.unregister_hotkey(id);
+            let Some(scene) = scenes.get(index) else { continue };
+            if let Some(Ok(combo)) = scene.hotkey.as_deref().map(hotkey::parse) {
+                scene_ok.push((scene.id.clone(), bg.register_hotkey(id, combo.modifiers, combo.vk)));
+            }
+        }
+        log(&format!("scene hotkeys registered={scene_ok:?}"));
+        *self.scene_hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = scene_ok;
     }
 
     /// Знімає всі комбінації — на час, поки користувач вводить нову.
@@ -510,7 +548,23 @@ impl App {
             for id in [HOTKEY_NEXT, HOTKEY_PREV, HOTKEY_BYPASS, HOTKEY_COMPARE] {
                 bg.unregister_hotkey(id);
             }
+            for index in 0..MAX_SCENE_HOTKEYS {
+                bg.unregister_hotkey(HOTKEY_SCENE_BASE + index as i32);
+            }
         }
+    }
+
+    /// Чи зайнята комбінація для сцени `scene_id`: її вже має звукова дія чи інша сцена.
+    pub fn scene_hotkey_taken(&self, scene_id: &str, combo: &str) -> bool {
+        let settings = self.settings();
+        scene_combo_taken(&settings.sound, &settings.scenes, scene_id, combo)
+    }
+
+    /// Чи вдалося зареєструвати збережену комбінацію сцени. Сцену без комбінації,
+    /// як і до першої спроби реєстрації, не показуємо як зайняту.
+    pub fn scene_hotkey_ok(&self, scene_id: &str) -> bool {
+        let results = self.scene_hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner());
+        results.iter().find(|(id, _)| id == scene_id).is_none_or(|(_, ok)| *ok)
     }
 
     /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід, 3 — порівняння).
@@ -518,11 +572,14 @@ impl App {
     pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
         hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
-        let sound = self.settings().sound.clone();
+        let (sound, scenes) = {
+            let settings = self.settings();
+            (settings.sound.clone(), settings.scenes.clone())
+        };
         let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
-        let clash = others.iter().enumerate().any(|(i, other)| {
-            i != slot && hotkey::same(other, &combo)
-        });
+        // Комбінацію сцени теж не можна взяти: її реєструють окремо, і одна з двох не спрацювала б.
+        let clash = others.iter().enumerate().any(|(i, other)| i != slot && hotkey::same(other, &combo))
+            || scenes.iter().any(|s| s.hotkey.as_deref().is_some_and(|h| hotkey::same(h, &combo)));
         if clash {
             return Err("keys.err.duplicate");
         }
@@ -632,6 +689,31 @@ mod tests {
         let row = device_row(None, &pinned());
         assert_eq!(row.text, i18n::t("dev.unknown"));
         assert!(row.any_pinned && !row.can_pin && !row.pinned);
+    }
+
+    #[test]
+    fn scene_hotkey_ids_map_to_scene_numbers() {
+        assert_eq!(scene_of_hotkey(HOTKEY_SCENE_BASE), Some(0));
+        assert_eq!(scene_of_hotkey(HOTKEY_SCENE_BASE + 3), Some(3));
+        assert_eq!(scene_of_hotkey(HOTKEY_SCENE_BASE + MAX_SCENE_HOTKEYS as i32 - 1), Some(MAX_SCENE_HOTKEYS - 1));
+        assert_eq!(scene_of_hotkey(HOTKEY_SCENE_BASE + MAX_SCENE_HOTKEYS as i32), None);
+        assert_eq!(scene_of_hotkey(HOTKEY_NEXT), None);
+        assert_eq!(scene_of_hotkey(HOTKEY_COMPARE), None);
+        assert_eq!(scene_of_hotkey(i32::MIN), None);
+    }
+
+    #[test]
+    fn scene_combo_clashes_with_sound_actions_and_other_scenes_only() {
+        let sound = SoundSettings::default();
+        let mut scenes = opti_core::play::scenes::defaults();
+        scenes[1].hotkey = Some("ctrl+alt+w".into());
+        // Звукова комбінація зайнята для будь-якої сцени.
+        let next = sound.hotkey_next.clone();
+        assert!(scene_combo_taken(&sound, &scenes, "game", &next));
+        // Комбінація іншої сцени — зайнята, своя — ні; запис не важить.
+        assert!(scene_combo_taken(&sound, &scenes, "game", "Ctrl + Alt + W"));
+        assert!(!scene_combo_taken(&sound, &scenes, "work", "ctrl+alt+w"));
+        assert!(!scene_combo_taken(&sound, &scenes, "game", "ctrl+alt+g"));
     }
 
     #[test]
