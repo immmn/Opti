@@ -46,7 +46,7 @@ impl Engine {
 
     /// Чи керує Opti конфігом просто зараз.
     pub fn is_managed(&self) -> bool {
-        read(&self.path(CONFIG_FILE)).is_some_and(|text| managed(&text))
+        read_bytes(&self.path(CONFIG_FILE)).ok().flatten().is_some_and(|bytes| managed(&bytes))
     }
 
     /// Ідентифікатор активного пресета або `None`, якщо Opti конфігом не керує.
@@ -75,12 +75,14 @@ impl Engine {
     /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
     /// Без закріплених пристроїв конфіг виходить таким самим, як після [`Engine::apply`].
     pub fn apply_layout(&self, layout: &Layout) -> io::Result<()> {
-        if !self.is_managed() {
+        // Конфіг читаємо один раз: і рішення «наш чи ні», і копія — з тих самих байтів. Друге читання
+        // могло б дати інше (файл саме зайняли) і затерти копію конфігу користувача нашим конфігом.
+        // Якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
+        let config = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
+        if !managed(&config) {
             // Конфіг не наш — отже, це найсвіжіший конфіг користувача: Opti підключається вперше
-            // або його переписала інша програма (Peace). Копіюємо байти як є, з будь-яким кодуванням
-            // і BOM; якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
-            let before = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
-            write_atomic(&self.path(BACKUP_FILE), &before)?;
+            // або його переписала інша програма (Peace). Копіюємо байти як є, з будь-яким кодуванням і BOM.
+            write_atomic(&self.path(BACKUP_FILE), &config)?;
         }
         // Файл загального пресета пишеться в обох режимах: за його першим рядком
         // Opti (і стара Python-версія) впізнає, який пресет активний.
@@ -121,7 +123,11 @@ impl Engine {
 }
 
 /// Чи це конфіг, записаний Opti: звичайний (підключає файл пресета) або із секціями пристроїв.
-fn managed(text: &str) -> bool {
+/// Байти не в UTF-8 (хтось дописав їх у наш конфіг) не роблять конфіг чужим — інакше наступне
+/// ввімкнення затерло б ним копію конфігу користувача.
+fn managed(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     text.lines().map(str::trim).any(|l| l == INCLUDE_LINE || l == LAYOUT_MARKER)
 }
 
@@ -248,6 +254,20 @@ mod tests {
         assert!(dir.engine().apply(lib.get("bass").expect("є")).is_err());
         assert!(!dir.0.join(BACKUP_FILE).exists());
         assert!(!dir.0.join(PRESET_FILE).exists());
+    }
+
+    #[test]
+    fn own_config_with_non_utf8_bytes_does_not_overwrite_the_backup() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
+        dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        // У конфіг Opti дописали байти не в UTF-8: він усе одно наш, а не користувача.
+        let mut bytes = fs::read(dir.0.join(CONFIG_FILE)).expect("конфіг");
+        bytes.extend_from_slice(b"# \xFF\xFE\x80\n");
+        fs::write(dir.0.join(CONFIG_FILE), bytes).expect("запис");
+        assert!(dir.engine().is_managed());
+        dir.engine().apply(lib.get("rock").expect("є")).expect("запис");
+        assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n");
     }
 
     #[test]
