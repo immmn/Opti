@@ -143,8 +143,23 @@ export component MainWindow inherits Window {
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
 
+    // Видалений TextInput (редактор, пошук) забирає фокус із собою — повертаємо його на keys, щоб Ctrl+1…6 і цифри працювали.
+    property <bool> sound-editing: Sound.editing;
+    changed sound-editing => { keys.focus(); }
+    property <int> focus-tick: Sound.focus-tick;
+    changed focus-tick => { keys.focus(); }
+
     keys := FocusScope {
         key-pressed(event) => {
+            // Esc закриває відкритий діалог так само, як клік повз нього.
+            if (event.text == Key.Escape) {
+                if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
+                if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }
+                if (Shell.page == "play" && Play.edit-id != "") { Play.edit-cancel(); return accept; }
+                if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
+                if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
+                keys.focus();
+            }
             // Ctrl+1…6 — розділи в порядку бічної панелі; нумерація стала: Ctrl+2 без рушія нічого не відкриває.
             if (event.modifiers.control && !event.modifiers.alt) {
                 if (event.text == "1") { Shell.open-page("home"); return accept; }

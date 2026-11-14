@@ -56,6 +56,8 @@ export global Sound {
 
     // Редактор: чернетка, точки фільтрів і панель вибраного фільтра.
     in property <bool> editing;
+    // Лічильник «поверни фокус на головний FocusScope»: поле пошуку збільшує його, коли фокус йому більше не потрібен.
+    in-out property <int> focus-tick;
     in-out property <string> draft-name;
     in property <bool> edit-can-delete;
     in property <[HandleRow]> handles;
@@ -650,6 +652,7 @@ component PresetList inherits Card {
                     single-line: true;
                     vertical-alignment: center;
                     edited => { Sound.filter-changed(); }
+                    accepted => { Sound.focus-tick += 1; }
                 }
             }
             if input.text == "" : Text {

@@ -296,6 +296,7 @@ component SummaryCard inherits Card {
                 horizontal-stretch: 0;
                 height: 44px;
                 text: Tr.t("tweaks.reset");
+                enabled: Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy;
                 clicked => { Tweaks.reset(); }
             }
             PillButton {
@@ -314,10 +315,10 @@ component ProfileButton inherits Rectangle {
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.outline;
-    background: touch.has-hover && !Tweaks.busy ? Theme.raised : transparent;
+    background: touch.has-hover && !Tweaks.busy && !Tweaks.loading ? Theme.raised : transparent;
     animate background { duration: 120ms; }
     touch := TouchArea {
-        enabled: !Tweaks.busy;
+        enabled: !Tweaks.busy && !Tweaks.loading;
         mouse-cursor: pointer;
         clicked => { Tweaks.profile(root.id); }
     }
