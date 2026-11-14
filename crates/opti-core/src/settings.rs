@@ -90,6 +90,53 @@ pub struct SoundSettings {
     pub hotkey_compare: String,
     /// Підказка на екрані під час перемикання клавішами.
     pub osd: bool,
+    /// Пристрої виводу зі своїм пресетом. Решта грає загальний.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceSound>,
+}
+
+/// Власний звук одного пристрою виводу: він не залежить ні від загального пресета,
+/// ні від інших пристроїв.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSound {
+    /// Ідентифікатор кінцевої точки Windows: `{0.0.0.00000000}.{GUID}`.
+    pub id: String,
+    /// Назва на момент закріплення — щоб показати пристрій, якого зараз немає.
+    #[serde(default)]
+    pub name: String,
+    /// Що грає на пристрої; `flat` — обхід.
+    pub preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_preset: Option<String>,
+}
+
+impl DeviceSound {
+    /// Вмикає пресет на цьому пристрої й запам'ятовує його для обходу та A/B.
+    pub fn play(&mut self, preset: &str) {
+        self.preset = preset.to_string();
+        remember(&mut self.last_preset, &mut self.previous_preset, preset);
+    }
+}
+
+/// Пам'ять перемикання: останній пресет і той, що грав перед ним (пара для A/B).
+/// «Без обробки» не запам'ятовується: з нього повертає обхід.
+fn remember(last: &mut Option<String>, previous: &mut Option<String>, id: &str) {
+    if id == FLAT || last.as_deref() == Some(id) {
+        return;
+    }
+    *previous = last.replace(id.to_string());
+}
+
+/// Прибирає видалений пресет із пам'яті перемикання.
+fn forget(last: &mut Option<String>, previous: &mut Option<String>, id: &str) {
+    if previous.as_deref() == Some(id) {
+        *previous = None;
+    }
+    if last.as_deref() == Some(id) {
+        *last = previous.take();
+    }
 }
 
 impl Default for Settings {
@@ -121,6 +168,7 @@ impl Default for SoundSettings {
             // Сусідня клавіша над крапкою: усі чотири дії під однією рукою.
             hotkey_compare: "ctrl+alt+;".into(),
             osd: true,
+            devices: Vec::new(),
         }
     }
 }
@@ -145,21 +193,50 @@ impl SoundSettings {
     /// Запам'ятовує щойно ввімкнений пресет; той, що грав перед ним, лишається
     /// для A/B-порівняння. «Без обробки» не запам'ятовується: з нього повертає обхід.
     pub fn remember(&mut self, id: &str) {
-        if id == FLAT || self.last_preset.as_deref() == Some(id) {
-            return;
-        }
-        self.previous_preset = self.last_preset.replace(id.to_string());
+        remember(&mut self.last_preset, &mut self.previous_preset, id);
     }
 
     /// Прибирає видалений пресет з обраних і з пам'яті перемикання.
     pub fn forget(&mut self, id: &str) {
         self.favorites.retain(|f| f != id);
-        if self.previous_preset.as_deref() == Some(id) {
-            self.previous_preset = None;
+        forget(&mut self.last_preset, &mut self.previous_preset, id);
+        for device in &mut self.devices {
+            forget(&mut device.last_preset, &mut device.previous_preset, id);
+            // Закріплення лишається, але грати видалений пресет пристрій не може.
+            if device.preset == id {
+                device.preset = FLAT.to_string();
+            }
         }
-        if self.last_preset.as_deref() == Some(id) {
-            self.last_preset = self.previous_preset.take();
+    }
+
+    /// Закріплений пристрій за ідентифікатором (регістр літер неважливий).
+    pub fn device(&self, id: &str) -> Option<&DeviceSound> {
+        self.devices.iter().find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn device_mut(&mut self, id: &str) -> Option<&mut DeviceSound> {
+        self.devices.iter_mut().find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Закріплює пресет за пристроєм; для вже закріпленого — змінює пресет.
+    pub fn pin(&mut self, id: &str, name: &str, preset: &str) {
+        if self.device(id).is_none() {
+            self.devices.push(DeviceSound {
+                id: id.to_string(),
+                name: name.to_string(),
+                preset: preset.to_string(),
+                last_preset: None,
+                previous_preset: None,
+            });
         }
+        if let Some(device) = self.device_mut(id) {
+            device.play(preset);
+        }
+    }
+
+    /// Знімає закріплення: пристрій знову грає загальний пресет.
+    pub fn unpin(&mut self, id: &str) {
+        self.devices.retain(|d| !d.id.eq_ignore_ascii_case(id));
     }
 
     /// Додає пресет до обраних або прибирає його. Повертає новий стан.
@@ -295,6 +372,127 @@ mod tests {
         let mut s = SoundSettings::default();
         s.forget("bass");
         assert!(!s.is_favorite("bass"));
+    }
+
+    const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
+    const SPEAKERS: &str = "{0.0.0.00000000}.{3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}";
+
+    fn pinned(pairs: &[(&str, &str)]) -> SoundSettings {
+        let mut s = SoundSettings::default();
+        for (device, preset) in pairs {
+            s.pin(device, "Пристрій", preset);
+        }
+        s
+    }
+
+    #[test]
+    fn settings_file_from_before_devices_has_none_pinned() {
+        let path = temp_file("no-devices");
+        fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+        fs::write(&path, r#"{"sound":{"favorites":["bass"],"last_preset":"bass"}}"#).expect("запис");
+        assert!(Settings::load(&path).sound.devices.is_empty());
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn settings_without_pinned_devices_do_not_write_the_field() {
+        let text = serde_json::to_string(&Settings::default()).expect("серіалізація");
+        assert!(!text.contains("devices"), "{text}");
+    }
+
+    #[test]
+    fn pinned_devices_survive_a_save_and_load() {
+        let path = temp_file("devices");
+        let mut settings = Settings::default();
+        settings.sound.pin(HEADPHONES, "Навушники", "voice");
+        settings.sound.device_mut(HEADPHONES).expect("закріплено").play("bass");
+        settings.save(&path).expect("запис");
+        assert_eq!(Settings::load(&path), settings);
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn pinned_device_plays_its_preset() {
+        let s = pinned(&[(HEADPHONES, "voice")]);
+        assert_eq!(s.device(HEADPHONES).map(|d| d.preset.as_str()), Some("voice"));
+    }
+
+    #[test]
+    fn pinned_device_keeps_the_name_it_had() {
+        let mut s = SoundSettings::default();
+        s.pin(HEADPHONES, "Навушники (USB Audio)", "voice");
+        assert_eq!(s.device(HEADPHONES).map(|d| d.name.as_str()), Some("Навушники (USB Audio)"));
+    }
+
+    #[test]
+    fn pinning_a_device_again_changes_its_preset_instead_of_adding_a_copy() {
+        let s = pinned(&[(HEADPHONES, "voice"), (HEADPHONES, "bass")]);
+        assert_eq!(s.devices.iter().map(|d| d.preset.as_str()).collect::<Vec<_>>(), vec!["bass"]);
+    }
+
+    #[test]
+    fn device_is_found_whatever_the_letter_case_of_its_id() {
+        let s = pinned(&[(HEADPHONES, "voice")]);
+        assert!(s.device(&HEADPHONES.to_uppercase()).is_some());
+    }
+
+    #[test]
+    fn unpinned_device_is_gone() {
+        let mut s = pinned(&[(HEADPHONES, "voice"), (SPEAKERS, "bass")]);
+        s.unpin(HEADPHONES);
+        assert_eq!(s.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), vec![SPEAKERS]);
+    }
+
+    #[test]
+    fn device_remembers_its_own_pair_for_comparison() {
+        let mut s = pinned(&[(HEADPHONES, "voice")]);
+        s.device_mut(HEADPHONES).expect("закріплено").play("bass");
+        let d = s.device(HEADPHONES).expect("закріплено");
+        assert_eq!(
+            (d.preset.as_str(), d.last_preset.as_deref(), d.previous_preset.as_deref()),
+            ("bass", Some("bass"), Some("voice"))
+        );
+    }
+
+    #[test]
+    fn bypass_on_a_device_keeps_the_preset_to_return_to() {
+        let mut s = pinned(&[(HEADPHONES, "voice")]);
+        s.device_mut(HEADPHONES).expect("закріплено").play(FLAT);
+        let d = s.device(HEADPHONES).expect("закріплено");
+        assert_eq!((d.preset.as_str(), d.last_preset.as_deref()), (FLAT, Some("voice")));
+    }
+
+    #[test]
+    fn playing_on_a_device_does_not_touch_the_general_memory() {
+        let mut s = heard(&["rock", "jazz"]);
+        s.pin(HEADPHONES, "Навушники", "voice");
+        s.device_mut(HEADPHONES).expect("закріплено").play("bass");
+        assert_eq!((s.last_preset.as_deref(), s.previous_preset.as_deref()), (Some("jazz"), Some("rock")));
+    }
+
+    #[test]
+    fn playing_on_one_device_does_not_touch_another() {
+        let mut s = pinned(&[(HEADPHONES, "voice"), (SPEAKERS, "rock")]);
+        let before = s.device(SPEAKERS).cloned();
+        s.device_mut(HEADPHONES).expect("закріплено").play("bass");
+        assert_eq!(s.device(SPEAKERS).cloned(), before);
+    }
+
+    #[test]
+    fn device_playing_a_deleted_preset_falls_back_to_flat() {
+        let mut s = pinned(&[(HEADPHONES, "voice")]);
+        s.forget("voice");
+        let d = s.device(HEADPHONES).expect("закріплення лишається");
+        assert_eq!((d.preset.as_str(), d.last_preset.as_deref()), (FLAT, None));
+    }
+
+    #[test]
+    fn deleted_preset_leaves_the_compare_pair_of_a_device() {
+        let mut s = pinned(&[(HEADPHONES, "voice")]);
+        s.device_mut(HEADPHONES).expect("закріплено").play("bass");
+        s.forget("voice");
+        let d = s.device(HEADPHONES).expect("закріплено");
+        assert_eq!((d.preset.as_str(), d.previous_preset.as_deref()), ("bass", None));
     }
 
     #[test]
