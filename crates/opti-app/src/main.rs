@@ -33,6 +33,7 @@ mod generated {
 }
 pub use generated::*;
 
+use opti_core::tray::Command;
 use opti_win::bg::{self, Event};
 use opti_win::system;
 use state::Action;
@@ -137,25 +138,34 @@ fn on_event(event: Event) {
         app.announce(&outcome, true);
         ui::request_refresh();
     };
+    let quit = || {
+        let _ = slint::quit_event_loop();
+    };
     match event {
-        Event::Open | Event::External(bg::EXTERNAL_SHOW) | Event::Menu(state::MENU_OPEN) => ui::request_show(),
-        Event::Hotkey(state::HOTKEY_NEXT) | Event::Menu(state::MENU_NEXT) => act(Action::Step(1)),
-        Event::Hotkey(state::HOTKEY_PREV) | Event::Menu(state::MENU_PREV) => act(Action::Step(-1)),
-        Event::Hotkey(state::HOTKEY_BYPASS) | Event::Menu(state::MENU_BYPASS) => act(Action::Bypass),
-        Event::Menu(state::MENU_QUIT) | Event::External(bg::EXTERNAL_QUIT) => {
-            let _ = slint::quit_event_loop();
-        }
-        Event::Menu(id) if id >= state::MENU_SCENE => {
-            let scene = app.settings().scenes.get((id - state::MENU_SCENE) as usize).map(|s| s.id.clone());
-            if let Some(id) = scene {
-                play::toggle_scene(&id);
+        Event::Open | Event::External(bg::EXTERNAL_SHOW) => ui::request_show(),
+        Event::Hotkey(state::HOTKEY_NEXT) => act(Action::Step(1)),
+        Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
+        Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),
+        Event::External(bg::EXTERNAL_QUIT) => quit(),
+        Event::Menu(id) => match Command::from_id(id) {
+            Some(Command::Open) => ui::request_show(),
+            Some(Command::Quit) => quit(),
+            Some(Command::Next) => act(Action::Step(1)),
+            Some(Command::Prev) => act(Action::Step(-1)),
+            Some(Command::Bypass) => act(Action::Bypass),
+            Some(Command::Favorite(index)) => {
+                if let Some(preset) = app.favorites().get(index) {
+                    act(Action::Apply(preset.clone()));
+                }
             }
-        }
-        Event::Menu(id) if id >= state::MENU_FAVORITE => {
-            if let Some(preset) = app.favorites().get((id - state::MENU_FAVORITE) as usize) {
-                act(Action::Apply(preset.clone()));
+            Some(Command::Scene(index)) => {
+                let scene = app.settings().scenes.get(index).map(|s| s.id.clone());
+                if let Some(id) = scene {
+                    play::toggle_scene(&id);
+                }
             }
-        }
+            None => {}
+        },
         Event::External(bg::EXTERNAL_REFRESH) => {
             app.reload_settings();
             let current = app.engine().and_then(|e| e.current());

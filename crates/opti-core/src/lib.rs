@@ -12,4 +12,5 @@ pub mod play;
 pub mod settings;
 pub mod startup;
 pub mod system;
+pub mod tray;
 pub mod tweaks;

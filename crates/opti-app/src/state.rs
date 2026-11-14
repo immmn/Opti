@@ -4,6 +4,7 @@
 use opti_core::audio::library::{delete_custom, save_custom};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::settings::Settings;
+use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
 use opti_win::apo;
 use opti_win::bg::{self, MenuItem};
@@ -14,16 +15,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 pub const HOTKEY_NEXT: i32 = 1;
 pub const HOTKEY_PREV: i32 = 2;
 pub const HOTKEY_BYPASS: i32 = 3;
-
-pub const MENU_OPEN: u32 = 1;
-pub const MENU_BYPASS: u32 = 2;
-pub const MENU_QUIT: u32 = 3;
-pub const MENU_NEXT: u32 = 4;
-pub const MENU_PREV: u32 = 5;
-/// Пункти обраних пресетів: `MENU_FAVORITE + номер у списку`.
-pub const MENU_FAVORITE: u32 = 100;
-/// Пункти сцен: `MENU_SCENE + номер сцени`.
-pub const MENU_SCENE: u32 = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -190,10 +181,8 @@ impl App {
 
     /// Від якого пресета рахувати «наступний»: в обході — від того, що грав перед ним.
     pub fn cycle_base(&self, current: Option<&str>, order: &[String]) -> Option<String> {
-        match current {
-            Some(FLAT) if !order.iter().any(|id| id == FLAT) => self.settings().sound.last_preset.clone(),
-            other => other.map(String::from),
-        }
+        let last = self.settings().sound.last_preset.clone();
+        switch::cycle_base(order, current, last.as_deref()).map(String::from)
     }
 
     fn apply(&self, engine: &Engine, id: &str) -> Outcome {
@@ -215,22 +204,18 @@ impl App {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         match action {
             Action::Apply(id) => self.apply(&engine, &id),
-            Action::Step(delta) => {
+            Action::Step(_) | Action::Bypass => {
+                // Куди перемикати, вирішує `switch` у ядрі — там це покрито тестами.
                 let order = self.favorites();
-                let base = self.cycle_base(engine.current().as_deref(), &order);
-                let target = switch::step(&order, base.as_deref(), delta).ok_or(Failure::NoFavorites)?.to_string();
-                self.apply(&engine, &target)
-            }
-            Action::Bypass => {
-                if engine.current().as_deref() != Some(FLAT) {
-                    return self.apply(&engine, FLAT);
-                }
+                let current = engine.current();
                 let last = self.settings().sound.last_preset.clone();
-                let back = last
-                    .filter(|id| self.preset(id).is_some())
-                    .or_else(|| self.favorites().into_iter().find(|id| id != FLAT))
-                    .ok_or(Failure::NoFavorites)?;
-                self.apply(&engine, &back)
+                let (current, last) = (current.as_deref(), last.as_deref());
+                let target = match action {
+                    Action::Step(delta) => switch::step_target(&order, current, last, delta),
+                    _ => switch::bypass_target(&order, current, last, |id| self.preset(id).is_some()),
+                };
+                let id = target.ok_or(Failure::NoFavorites)?.to_string();
+                self.apply(&engine, &id)
             }
             Action::Detach => {
                 engine.detach().map_err(Failure::from_io)?;
@@ -385,29 +370,29 @@ impl App {
 
     pub fn tray_menu(&self) -> Vec<MenuItem> {
         let current = self.engine().and_then(|e| e.current());
-        let is = |id: &str| current.as_deref() == Some(id);
-        let mut items: Vec<MenuItem> = self
-            .favorites()
-            .iter()
-            .enumerate()
-            .map(|(i, id)| MenuItem::new(MENU_FAVORITE + i as u32, self.name_of(id)).checked(is(id)))
-            .collect();
-        if !items.is_empty() {
-            items.push(MenuItem::separator());
-            items.push(MenuItem::new(MENU_NEXT, i18n::t("tray.next")));
-            items.push(MenuItem::new(MENU_PREV, i18n::t("tray.prev")));
-        }
-        items.push(MenuItem::new(MENU_BYPASS, i18n::t("tray.bypass")).checked(is(FLAT)));
-        items.push(MenuItem::separator());
+        let favorites = self.favorites();
+        let scenes = self.settings().scenes.clone();
+        let scene_ids: Vec<String> = scenes.iter().map(|s| s.id.clone()).collect();
         // Сцени: клік вмикає, повторний — повертає як було.
         let active = crate::play::active_scene();
-        for (i, scene) in self.settings().scenes.iter().enumerate() {
-            let label = format!("{} · {}", i18n::t("tray.scene"), crate::play::scene_name(scene));
-            items.push(MenuItem::new(MENU_SCENE + i as u32, label).checked(active.as_deref() == Some(scene.id.as_str())));
-        }
-        items.push(MenuItem::separator());
-        items.push(MenuItem::new(MENU_OPEN, i18n::t("tray.open")));
-        items.push(MenuItem::new(MENU_QUIT, i18n::t("tray.quit")));
-        items
+        let label = |command: Command| match command {
+            Command::Favorite(index) => favorites.get(index).map(|id| self.name_of(id)).unwrap_or_default(),
+            Command::Scene(index) => scenes
+                .get(index)
+                .map(|scene| format!("{} · {}", i18n::t("tray.scene"), crate::play::scene_name(scene)))
+                .unwrap_or_default(),
+            Command::Next => i18n::t("tray.next"),
+            Command::Prev => i18n::t("tray.prev"),
+            Command::Bypass => i18n::t("tray.bypass"),
+            Command::Open => i18n::t("tray.open"),
+            Command::Quit => i18n::t("tray.quit"),
+        };
+        tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref())
+            .into_iter()
+            .map(|entry| match entry.command {
+                Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
+                None => MenuItem::separator(),
+            })
+            .collect()
     }
 }
