@@ -41,7 +41,8 @@ fn with_draft<R>(f: impl FnOnce(&mut Draft) -> R) -> Option<R> {
 }
 
 fn current_active() -> Option<String> {
-    state::app().engine().and_then(|e| e.current())
+    // Що грає на цілі (закріплений пристрій чи загальний пресет): його й повертаємо після редагування.
+    state::app().sound_view().preset
 }
 
 // ---------------------------------------------------------------- початок і кінець

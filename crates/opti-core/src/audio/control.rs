@@ -6,7 +6,7 @@
 //! лише загальний пресет: закріплений сильніший.
 
 use super::apo::Layout;
-use super::{switch, Engine, Library, FLAT};
+use super::{switch, Engine, Library, Preset, FLAT};
 use crate::settings::SoundSettings;
 use std::io;
 
@@ -78,6 +78,38 @@ pub fn active(sound: &SoundSettings, general: Option<String>, playing: Option<&s
         }
         Target::General => (Target::General, general),
     }
+}
+
+/// Вмикає чернетку (пресет, якого може ще не бути в бібліотеці) на цілі, щоб чути зміни
+/// під час редагування. Налаштування й пам'ять перемикання не міняються.
+pub fn preview(
+    engine: &Engine,
+    library: &Library,
+    sound: &SoundSettings,
+    draft: &Preset,
+    devices: Devices,
+) -> Result<(), Failure> {
+    let target = target(sound, devices.playing);
+    let flat = library.get(FLAT);
+    let general_id = engine.current();
+    let general = match target {
+        Target::General => draft,
+        Target::Device(_) => {
+            general_id.as_deref().and_then(|id| library.get(id)).or(flat).ok_or(Failure::Unknown)?
+        }
+    };
+    let pinned = sound
+        .devices
+        .iter()
+        .filter_map(|d| {
+            let heard = match &target {
+                Target::Device(id) if d.id.eq_ignore_ascii_case(id) => draft,
+                _ => library.get(&d.preset).or(flat)?,
+            };
+            Some((d.id.as_str(), heard))
+        })
+        .collect();
+    engine.apply_layout(&Layout { general, pinned, rest: devices.all }).map_err(Failure::Io)
 }
 
 /// Виконує дію: вирішує, що ввімкнути, оновлює пам'ять перемикання в `sound`
@@ -376,5 +408,48 @@ mod tests {
         rig.act(Move::Bypass, Some(HEADPHONES)).expect("обхід");
         let (_, preset) = active(&rig.sound, rig.engine().current(), Some(HEADPHONES));
         assert_eq!(preset.as_deref(), Some(FLAT));
+    }
+
+    fn draft() -> Preset {
+        let mut draft = Library::builtin().get("bass").expect("є").clone();
+        draft.id = "custom_draft".into();
+        draft
+    }
+
+    #[test]
+    fn previewing_on_a_pinned_playing_device_changes_only_that_device() {
+        let rig = Rig::new();
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("custom_draft"));
+        assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
+        assert_eq!(rig.engine().current().as_deref(), Some("warm"));
+    }
+
+    #[test]
+    fn previewing_on_an_unpinned_device_changes_the_general_preset() {
+        let rig = Rig::new();
+        let devices = Devices { playing: Some(MONITOR), all: &rig.all };
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        assert_eq!(rig.engine().current().as_deref(), Some("custom_draft"));
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+    }
+
+    #[test]
+    fn previewing_changes_no_settings() {
+        let rig = Rig::new();
+        let before = rig.sound.clone();
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        assert_eq!(rig.sound, before);
+    }
+
+    #[test]
+    fn cancelling_a_preview_restores_the_device_preset() {
+        let mut rig = Rig::new();
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        rig.act(Move::Apply("voice".into()), Some(HEADPHONES)).expect("повернення");
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
     }
 }

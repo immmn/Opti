@@ -207,7 +207,9 @@ Filter 1: ON LSC Fc 105 Hz Gain 2.5 dB Q 0.7
 | 2 | `66d0acb` | `Engine::apply_layout`, `device_presets`; «керовано» в обох режимах |
 | 3 | `ef09f6d` | `SoundSettings::devices`, `pin` / `unpin`, `DeviceSound::play` |
 | 4 | `73e5ddc` | `audio::control` (`target`, `perform`), `Action::ApplyGeneral` для автоматики |
-| 5 | `09be80e`, далі | `opti-win::devices` (`list`, `playing`, `apo_ids`; `OPTI_PLAYING_DEVICE` підміняє пристрій), `control::active`, `App::sound_view` |
+| 5 | `09be80e`, `710303d` | `opti-win::devices` (`list`, `playing`, `apo_ids`; `OPTI_PLAYING_DEVICE` підміняє пристрій), `control::active`, `App::sound_view` |
+| 6 | `4f82b27` | рядок пристрою в картці «Швидке перемикання» (закріпити/зняти), нотатка про нові пристрої в картці «Рушій», заголовок у меню трею |
+| 7 | цей коміт | `control::preview` (чернетка редактора чути на цілі), повернення після редагування на ціль, підказка в OSD сцен і ігрового режиму про закріплений пристрій |
 
 Відхилення від початкового плану:
 

@@ -367,11 +367,18 @@ impl App {
         self.library().new_custom_id()
     }
 
-    /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), — щоб
+    /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), на цілі — щоб
     /// чути зміни під час редагування. Останній пресет не запам'ятовує.
     pub fn preview(&self, preset: &Preset) -> Result<(), Failure> {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
-        engine.apply(preset).map_err(Failure::from_io)
+        let library = self.library();
+        let settings = self.settings();
+        let (playing, all) = Self::device_snapshot(&settings);
+        let known = Devices { playing: playing.as_deref(), all: &all };
+        control::preview(&engine, &library, &settings.sound, preset, known).map_err(|failure| match failure {
+            control::Failure::Io(error) => Failure::from_io(error),
+            _ => Failure::Unknown,
+        })
     }
 
     /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним:
@@ -445,7 +452,11 @@ impl App {
     /// Підказка на екрані (ігровий режим, сцени). Без фонової служби — нічого.
     pub fn show_osd(&self, title: &str, text: &str) {
         if let Some(bg) = self.bg.get() {
-            bg.show_osd(title, text);
+            // Сцени й ігровий режим міняють лише загальний пресет: якщо грає закріплений пристрій, кажемо про це.
+            match self.sound_view().device {
+                Some(device) => bg.show_osd(title, &format!("{text} · {}", with_name("dev.auto_kept", &device))),
+                None => bg.show_osd(title, text),
+            }
         }
     }
 
