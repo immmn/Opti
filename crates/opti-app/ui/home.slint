@@ -403,7 +403,8 @@ component AdviceCard inherits Card {
                 alignment: start;
                 PillButton {
                     height: 30px;
-                    text: Tr.t("advice.open");
+                    // Порада про рушій веде на сторінку завантаження, решта — на розділ.
+                    text: row.page == "download-apo" ? Tr.t("engine.install") : Tr.t("advice.open");
                     clicked => { Home.open-page(row.page); }
                 }
             }
