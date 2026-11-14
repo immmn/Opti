@@ -8,7 +8,7 @@
 //! Імена файлів і маркер ті самі, що й у Python-версії Opti: активний пресет після
 //! оновлення програми лишається активним.
 
-use super::apo::{self, MARKER};
+use super::apo::{self, Layout, LAYOUT_MARKER, MARKER};
 use super::library::{canonical_id, Preset};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -18,6 +18,8 @@ pub const BACKUP_FILE: &str = "config.before-opti.txt";
 pub const CONFIG_FILE: &str = "config.txt";
 
 const INCLUDE_LINE: &str = "Include: opti-preset.txt";
+const CONFIG_HEAD: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
+                           # \"Restore my config\" in Opti brings them back.\n";
 const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
                            # \"Restore my config\" in Opti brings them back.\n\
                            Include: opti-preset.txt\n";
@@ -44,7 +46,7 @@ impl Engine {
 
     /// Чи керує Opti конфігом просто зараз.
     pub fn is_managed(&self) -> bool {
-        read(&self.path(CONFIG_FILE)).is_some_and(|text| text.lines().any(|l| l.trim() == INCLUDE_LINE))
+        read(&self.path(CONFIG_FILE)).is_some_and(|text| managed(&text))
     }
 
     /// Ідентифікатор активного пресета або `None`, якщо Opti конфігом не керує.
@@ -67,14 +69,36 @@ impl Engine {
 
     /// Вмикає пресет. Коли Opti підключається вперше, зберігає конфіг користувача.
     pub fn apply(&self, preset: &Preset) -> io::Result<()> {
+        self.apply_layout(&Layout { general: preset, pinned: Vec::new(), rest: &[] })
+    }
+
+    /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
+    /// Без закріплених пристроїв конфіг виходить таким самим, як після [`Engine::apply`].
+    pub fn apply_layout(&self, layout: &Layout) -> io::Result<()> {
         if !self.is_managed() && !self.path(BACKUP_FILE).exists() {
             let before = read(&self.path(CONFIG_FILE)).unwrap_or_default();
             write_atomic(&self.path(BACKUP_FILE), &before)?;
         }
-        write_atomic(&self.path(PRESET_FILE), &apo::render(preset))?;
+        // Файл загального пресета пишеться в обох режимах: за його першим рядком
+        // Opti (і стара Python-версія) впізнає, який пресет активний.
+        write_atomic(&self.path(PRESET_FILE), &apo::render(layout.general))?;
+        let sections = apo::render_layout(layout);
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
-        write_atomic(&self.path(CONFIG_FILE), CONFIG_TEXT)
+        if sections.is_empty() {
+            return write_atomic(&self.path(CONFIG_FILE), CONFIG_TEXT);
+        }
+        // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
+        write_atomic(&self.path(CONFIG_FILE), &format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}"))
+    }
+
+    /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
+    /// конфігом не керує або власних пресетів немає.
+    pub fn device_presets(&self) -> Vec<(String, String)> {
+        read(&self.path(CONFIG_FILE))
+            .filter(|text| text.lines().any(|l| l.trim() == LAYOUT_MARKER))
+            .map(|text| apo::parse_layout(&text))
+            .unwrap_or_default()
     }
 
     /// Повертає конфіг, який був до Opti. Резервну копію після цього прибирає,
@@ -91,6 +115,11 @@ impl Engine {
             _ => Ok(()),
         }
     }
+}
+
+/// Чи це конфіг, записаний Opti: звичайний (підключає файл пресета) або із секціями пристроїв.
+fn managed(text: &str) -> bool {
+    text.lines().map(str::trim).any(|l| l == INCLUDE_LINE || l == LAYOUT_MARKER)
 }
 
 /// Читає текст; BOM на початку (його лишає Блокнот) відкидає.
@@ -197,6 +226,111 @@ mod tests {
         dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
         dir.engine().detach().expect("запис");
         assert_eq!(dir.read(CONFIG_FILE), "new\n");
+    }
+
+    const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
+    const SPEAKERS: &str = "{0.0.0.00000000}.{3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}";
+
+    /// Загальний пресет + по одному закріпленому на кожну пару (пристрій, пресет).
+    fn apply_layout(dir: &TempDir, general: &str, pinned: &[(&str, &str)], rest: &[&str]) {
+        let lib = Library::builtin();
+        let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+        let layout = Layout {
+            general: lib.get(general).expect("є"),
+            pinned: pinned.iter().map(|(device, id)| (*device, lib.get(id).expect("є"))).collect(),
+            rest: &rest,
+        };
+        dir.engine().apply_layout(&layout).expect("запис");
+    }
+
+    #[test]
+    fn layout_without_pinned_devices_is_the_plain_config() {
+        let (plain, layout) = (TempDir::new(), TempDir::new());
+        plain.engine().apply(Library::builtin().get("bass").expect("є")).expect("запис");
+        apply_layout(&layout, "bass", &[], &[SPEAKERS]);
+        assert_eq!(layout.read(CONFIG_FILE), plain.read(CONFIG_FILE));
+        assert_eq!(layout.read(PRESET_FILE), plain.read(PRESET_FILE));
+    }
+
+    #[test]
+    fn layout_with_a_pinned_device_is_managed_by_opti() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        assert!(dir.engine().is_managed());
+    }
+
+    #[test]
+    fn general_preset_is_still_reported_under_a_layout() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        assert_eq!(dir.engine().current().as_deref(), Some("balanced"));
+    }
+
+    #[test]
+    fn pinned_devices_are_read_back_from_the_config() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass"), (SPEAKERS, "rock")], &[]);
+        let expected = vec![(HEADPHONES.to_string(), "bass".to_string()), (SPEAKERS.to_string(), "rock".to_string())];
+        assert_eq!(dir.engine().device_presets(), expected);
+    }
+
+    #[test]
+    fn layout_config_does_not_include_the_general_file() {
+        // Інакше загальний пресет наклався б на пристрої зі своїм пресетом.
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        assert!(!dir.read(CONFIG_FILE).contains("Include"), "{}", dir.read(CONFIG_FILE));
+    }
+
+    #[test]
+    fn first_layout_keeps_the_users_config() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n");
+    }
+
+    #[test]
+    fn switching_from_plain_to_layout_does_not_overwrite_the_backup() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
+        apply_layout(&dir, "balanced", &[], &[]);
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        apply_layout(&dir, "rock", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n");
+    }
+
+    #[test]
+    fn detach_from_a_layout_restores_the_users_config() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        dir.engine().detach().expect("запис");
+        assert_eq!(dir.read(CONFIG_FILE), "Include: peace.txt\n");
+    }
+
+    #[test]
+    fn detached_config_has_no_device_presets() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        dir.engine().detach().expect("запис");
+        assert_eq!(dir.engine().device_presets(), Vec::new());
+    }
+
+    #[test]
+    fn unpinning_the_last_device_returns_to_the_plain_config() {
+        let (plain, dir) = (TempDir::new(), TempDir::new());
+        plain.engine().apply(Library::builtin().get("balanced").expect("є")).expect("запис");
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        apply_layout(&dir, "balanced", &[], &[SPEAKERS]);
+        assert_eq!(dir.read(CONFIG_FILE), plain.read(CONFIG_FILE));
+    }
+
+    #[test]
+    fn someone_elses_config_is_not_read_as_device_presets() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(CONFIG_FILE), format!("{}{HEADPHONES} bass\n", apo::DEVICE_MARKER)).expect("запис");
+        assert_eq!(dir.engine().device_presets(), Vec::new());
     }
 
     #[test]
