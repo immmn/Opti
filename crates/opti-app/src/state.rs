@@ -219,8 +219,12 @@ impl App {
     }
 
     /// Перечитує налаштування з диска (їх могла змінити інша копія програми).
+    /// Не прочитався (зайнятий чи зіпсований) — лишаємо те, що в пам'яті, а не типові.
     pub fn reload_settings(&self) {
-        *self.settings() = Settings::load(&self.settings_path);
+        match Settings::load_checked(&self.settings_path) {
+            Some(settings) => *self.settings() = settings,
+            None => log("settings: reload skipped, the file could not be read"),
+        }
     }
 
     pub fn library(&self) -> RwLockReadGuard<'_, Library> {
@@ -334,7 +338,7 @@ impl App {
         if settings.sound.devices.is_empty() {
             return (None, Vec::new());
         }
-        (devices::playing(), devices::apo_ids(&devices::list()))
+        (devices::playing(), devices::apo_ids_all())
     }
 
     /// Пристрій, що грає, — лише коли є що закріплювати.

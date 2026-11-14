@@ -4,6 +4,7 @@
 //! невідомі їй ключі, тож спільний файл втрачав би нові налаштування.
 
 use crate::audio::FLAT;
+use crate::fsutil::Load;
 use crate::play::{scenes, AppRule, Scene};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -176,7 +177,17 @@ impl Default for SoundSettings {
 impl Settings {
     /// Читає налаштування; відсутній або зіпсований файл дає типові значення.
     pub fn load(path: &Path) -> Self {
-        crate::fsutil::read_json(path).unwrap_or_default()
+        Self::load_checked(path).unwrap_or_default()
+    }
+
+    /// `None` — файл є, але не прочитався (зайнятий чи зіпсований): тоді налаштування в пам'яті
+    /// краще не підміняти типовими, бо наступне збереження стерло б дані користувача.
+    pub fn load_checked(path: &Path) -> Option<Self> {
+        match crate::fsutil::load_json(path) {
+            Load::Ok(settings) => Some(settings),
+            Load::Missing => Some(Self::default()),
+            Load::Broken => None,
+        }
     }
 
     /// Зберігає файл цілком або ніяк (тимчасовий файл + перейменування).
@@ -258,6 +269,16 @@ mod tests {
 
     fn temp_file(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("opti-settings-{}-{name}", std::process::id())).join("settings.json")
+    }
+
+    #[test]
+    fn broken_file_is_not_replaced_by_defaults_on_reload() {
+        let path = temp_file("broken");
+        fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+        fs::write(&path, "{ \"sound\": ").expect("запис");
+        assert_eq!(Settings::load_checked(&path), None);
+        assert_eq!(Settings::load_checked(Path::new("Z:/no/such/settings.json")), Some(Settings::default()));
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
     }
 
     #[test]

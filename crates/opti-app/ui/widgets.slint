@@ -75,6 +75,8 @@ export component Chip inherits Rectangle {
     callback clicked();
 
     height: 28px;
+    // Назва пресета буває будь-якої довжини: чип не ширшає далі цього, текст обрізається.
+    max-width: 200px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     border-width: root.selected ? 0px : 1px;
@@ -96,6 +98,7 @@ export component Chip inherits Rectangle {
             font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: center;
+            overflow: elide;
         }
     }
 }

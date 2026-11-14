@@ -4,6 +4,7 @@
 //! оптимізація не застосувалась, осиротілий запис змусив би «відкат» відновлювати те,
 //! що ніколи не змінювалось.
 
+use crate::fsutil::Load;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,8 +18,17 @@ pub struct Journal {
 impl Journal {
     /// Читає журнал; відсутній або зіпсований файл — порожній журнал.
     pub fn load(path: &Path) -> Journal {
-        let entries = crate::fsutil::read_json::<BTreeMap<String, Value>>(path).unwrap_or_default();
-        Journal { entries }
+        Self::load_checked(path).unwrap_or_default()
+    }
+
+    /// `Err` — журнал є, але не прочитався: застосовувати зміни тоді не можна, бо збереження
+    /// порожнього журналу стерло б дані для відкату (зіпсований файл уже відкладено поруч).
+    pub fn load_checked(path: &Path) -> Result<Journal, String> {
+        match crate::fsutil::load_json::<BTreeMap<String, Value>>(path) {
+            Load::Ok(entries) => Ok(Journal { entries }),
+            Load::Missing => Ok(Journal::default()),
+            Load::Broken => Err(format!("journal unreadable: {}", path.display())),
+        }
     }
 
     /// Пише цілком або ніяк.
@@ -52,6 +62,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn broken_journal_is_refused_and_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("opti-journal-broken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        let path = dir.join("backup.json");
+        fs::write(&path, "{ not json").expect("запис");
+        assert!(Journal::load_checked(&path).is_err());
+        let aside = fs::read_dir(&dir).expect("тека").flatten();
+        assert!(aside.into_iter().any(|e| e.file_name().to_string_lossy().starts_with("backup.json.broken-")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn journal_survives_a_save_and_load() {

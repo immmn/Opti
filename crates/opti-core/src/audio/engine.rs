@@ -75,13 +75,16 @@ impl Engine {
     /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
     /// Без закріплених пристроїв конфіг виходить таким самим, як після [`Engine::apply`].
     pub fn apply_layout(&self, layout: &Layout) -> io::Result<()> {
-        if !self.is_managed() && !self.path(BACKUP_FILE).exists() {
-            let before = read(&self.path(CONFIG_FILE)).unwrap_or_default();
+        if !self.is_managed() {
+            // Конфіг не наш — отже, це найсвіжіший конфіг користувача: Opti підключається вперше
+            // або його переписала інша програма (Peace). Копіюємо байти як є, з будь-яким кодуванням
+            // і BOM; якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
+            let before = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
             write_atomic(&self.path(BACKUP_FILE), &before)?;
         }
         // Файл загального пресета пишеться в обох режимах: за його першим рядком
         // Opti (і стара Python-версія) впізнає, який пресет активний.
-        write_atomic(&self.path(PRESET_FILE), &apo::render(layout.general))?;
+        write_atomic(&self.path(PRESET_FILE), apo::render(layout.general))?;
         let sections = apo::render_layout(layout);
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
@@ -89,7 +92,7 @@ impl Engine {
             return write_atomic(&self.path(CONFIG_FILE), CONFIG_TEXT);
         }
         // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
-        write_atomic(&self.path(CONFIG_FILE), &format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}"))
+        write_atomic(&self.path(CONFIG_FILE), format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}"))
     }
 
     /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
@@ -107,7 +110,7 @@ impl Engine {
         if !self.is_managed() {
             return Ok(());
         }
-        let before = read(&self.path(BACKUP_FILE)).unwrap_or_default();
+        let before = read_bytes(&self.path(BACKUP_FILE))?.unwrap_or_default();
         write_atomic(&self.path(CONFIG_FILE), &before)?;
         write_atomic(&self.path(PRESET_FILE), DETACHED_TEXT)?;
         match fs::remove_file(self.path(BACKUP_FILE)) {
@@ -128,8 +131,17 @@ fn read(path: &Path) -> Option<String> {
     Some(text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text))
 }
 
+/// Байти файла як є; `None` — файла немає. Інші помилки (зайнятий, немає доступу) — `Err`.
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Пише файл цілком або ніяк: Equalizer APO не повинен побачити половину конфігу.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     let tmp = path.with_extension("opti-tmp");
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path).inspect_err(|_| {
@@ -192,6 +204,50 @@ mod tests {
         fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
         dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
         assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n");
+    }
+
+    #[test]
+    fn utf16_config_survives_attach_and_detach() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        let original = [0xFF, 0xFE, 0x61, 0x00, 0x0D, 0x00, 0x0A, 0x00];
+        fs::write(dir.0.join(CONFIG_FILE), original).expect("запис");
+        dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        assert_eq!(fs::read(dir.0.join(BACKUP_FILE)).expect("копія"), original);
+        dir.engine().detach().expect("від'єднання");
+        assert_eq!(fs::read(dir.0.join(CONFIG_FILE)).expect("конфіг"), original);
+    }
+
+    #[test]
+    fn bom_survives_attach_and_detach() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        let original = b"\xEF\xBB\xBFPreamp: -3 dB\r\n";
+        fs::write(dir.0.join(CONFIG_FILE), original).expect("запис");
+        dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        dir.engine().detach().expect("від'єднання");
+        assert_eq!(fs::read(dir.0.join(CONFIG_FILE)).expect("конфіг"), original);
+    }
+
+    #[test]
+    fn config_replaced_by_another_program_refreshes_the_backup() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        fs::write(dir.0.join(CONFIG_FILE), "A\n").expect("запис");
+        dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        // Інша програма (Peace) переписала конфіг, а давня копія лишилась.
+        fs::write(dir.0.join(CONFIG_FILE), "PEACE\n").expect("запис");
+        dir.engine().apply(lib.get("rock").expect("є")).expect("запис");
+        assert_eq!(dir.read(BACKUP_FILE), "PEACE\n");
+        dir.engine().detach().expect("від'єднання");
+        assert_eq!(dir.read(CONFIG_FILE), "PEACE\n");
+    }
+
+    #[test]
+    fn unreadable_config_is_never_overwritten() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        // Тека з іменем конфігу: прочитати її як файл не можна — як файл, зайнятий іншою програмою.
+        fs::create_dir_all(dir.0.join(CONFIG_FILE)).expect("тека");
+        assert!(dir.engine().apply(lib.get("bass").expect("є")).is_err());
+        assert!(!dir.0.join(BACKUP_FILE).exists());
+        assert!(!dir.0.join(PRESET_FILE).exists());
     }
 
     #[test]

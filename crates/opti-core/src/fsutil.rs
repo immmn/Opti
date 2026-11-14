@@ -15,6 +15,41 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// Що вийшло з читання файла даних.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Load<T> {
+    /// Файла немає — звичайний перший запуск.
+    Missing,
+    Ok(T),
+    /// Файл є, але його не вдалося прочитати (зайнятий) чи розібрати (зіпсований). Зіпсований
+    /// відкладено поруч як `<ім'я>.broken-<секунди>`, щоб наступне збереження не стерло дані.
+    Broken,
+}
+
+/// Читає JSON, розрізняючи «файла немає» і «файл зіпсований».
+pub fn load_json<T: DeserializeOwned>(path: &Path) -> Load<T> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Load::Missing,
+        Err(_) => return Load::Broken,
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Load::Ok(value),
+        Err(_) => {
+            set_aside(path);
+            Load::Broken
+        }
+    }
+}
+
+/// Перейменовує зіпсований файл на `<ім'я>.broken-<секунди>`.
+fn set_aside(path: &Path) {
+    let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".broken-{seconds}"));
+    let _ = fs::rename(path, path.with_file_name(name));
+}
+
 /// Пише JSON цілком або ніяк: у тимчасовий файл поруч, потім перейменування.
 /// Обрив посеред запису не лишає напівзаписаного файлу.
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
@@ -90,6 +125,27 @@ pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_json_is_moved_aside() {
+        let dir = std::env::temp_dir().join(format!("opti-broken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        let file = dir.join("settings.json");
+        fs::write(&file, b"{\"a\":").expect("файл");
+        assert_eq!(load_json::<serde_json::Value>(&file), Load::Broken);
+        assert!(!file.exists());
+        let aside: Vec<_> = fs::read_dir(&dir).expect("тека").flatten().map(|e| e.path()).collect();
+        assert_eq!(aside.len(), 1);
+        assert!(aside[0].to_string_lossy().contains("settings.json.broken-"));
+        assert_eq!(fs::read(&aside[0]).expect("копія"), b"{\"a\":");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_json_is_missing() {
+        assert_eq!(load_json::<serde_json::Value>(Path::new("Z:/no/such/file.json")), Load::Missing);
+    }
 
     #[test]
     fn walks_nested_folders_and_orders_dirs_deepest_first() {

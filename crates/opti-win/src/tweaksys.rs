@@ -193,8 +193,9 @@ pub fn env() -> Env {
 }
 
 /// Точка відновлення Windows перед змінами. Потрібні права адміністратора.
+/// `Ok` — номер точки: після змін її треба закрити [`end_restore_point`].
 /// `Err` — код помилки (наприклад, захист системи вимкнено).
-pub fn create_restore_point(description: &str) -> Result<(), u32> {
+pub fn create_restore_point(description: &str) -> Result<i64, u32> {
     use windows_sys::Win32::System::Restore::{
         SRSetRestorePointW, BEGIN_SYSTEM_CHANGE, MODIFY_SETTINGS, RESTOREPOINTINFOW, STATEMGRSTATUS,
     };
@@ -209,11 +210,26 @@ pub fn create_restore_point(description: &str) -> Result<(), u32> {
         info.szDescription = desc;
         let mut status: STATEMGRSTATUS = zeroed();
         if SRSetRestorePointW(&info, &mut status) != 0 {
-            Ok(())
+            Ok(status.llSequenceNumber)
         } else {
             let code = status.nStatus;
             Err(code)
         }
+    }
+}
+
+/// Закриває точку відновлення, почату [`create_restore_point`], — Windows цього вимагає.
+pub fn end_restore_point(sequence: i64) {
+    use windows_sys::Win32::System::Restore::{
+        SRSetRestorePointW, END_SYSTEM_CHANGE, RESTOREPOINTINFOW, STATEMGRSTATUS,
+    };
+    // SAFETY: структури повністю ініціалізовані.
+    unsafe {
+        let mut info: RESTOREPOINTINFOW = zeroed();
+        info.dwEventType = END_SYSTEM_CHANGE;
+        info.llSequenceNumber = sequence;
+        let mut status: STATEMGRSTATUS = zeroed();
+        SRSetRestorePointW(&info, &mut status);
     }
 }
 

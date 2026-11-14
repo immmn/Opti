@@ -125,8 +125,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     slint::run_event_loop_until_quit()?;
 
+    // Вихід з трею чи `--quit` не закриває вікно: незбережену чернетку редактора теж скасовуємо,
+    // інакше в Equalizer APO лишився б незбережений пресет.
+    editor::cancel();
     // Opti закривають посеред гри — повертаємо пріоритети й живлення одразу.
-    play::stop_game(true);
+    play::shutdown();
     if let Some(handle) = service {
         handle.shutdown();
     }

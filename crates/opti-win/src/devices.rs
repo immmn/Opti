@@ -38,6 +38,17 @@ pub struct Device {
 
 /// Усі підключені пристрої виводу, упорядковані за назвою. Без реєстру — порожньо.
 pub fn list() -> Vec<Device> {
+    endpoints(true)
+}
+
+/// Ідентифікатори всіх пристроїв виводу з Equalizer APO, зокрема вимкнених і від'єднаних:
+/// загальна секція конфігу має діяти й на пристрій, який підключать пізніше.
+pub fn apo_ids_all() -> Vec<String> {
+    apo_ids(&endpoints(false))
+}
+
+/// Пристрої виводу; `active_only` — лише ті, що зараз доступні.
+fn endpoints(active_only: bool) -> Vec<Device> {
     let Some(render) = reg::open(Hive::LocalMachine, RENDER, false) else { return Vec::new() };
     let with_apo: Vec<String> = reg::open(Hive::LocalMachine, CHILD_APOS, false)
         .map(|key| key.subkeys())
@@ -50,7 +61,7 @@ pub fn list() -> Vec<Device> {
         .into_iter()
         .filter_map(|guid| {
             let key = reg::open(Hive::LocalMachine, &format!(r"{RENDER}\{guid}"), false)?;
-            if !is_active(key.dword("DeviceState")?) {
+            if active_only && !is_active(key.dword("DeviceState")?) {
                 return None;
             }
             let props = reg::open(Hive::LocalMachine, &format!(r"{RENDER}\{guid}\Properties"), false)?;
@@ -226,6 +237,12 @@ mod tests {
         let device = |id: &str, apo| Device { id: id.into(), name: id.into(), apo };
         let all = [device("a", true), device("b", false), device("c", true)];
         assert_eq!(apo_ids(&all), ["a", "c"]);
+    }
+
+    #[test]
+    fn all_apo_devices_include_every_active_one() {
+        let all = apo_ids_all();
+        assert!(apo_ids(&list()).iter().all(|id| all.contains(id)));
     }
 
     #[test]

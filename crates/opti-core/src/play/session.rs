@@ -4,7 +4,7 @@
 //! вона впаде посеред гри, наступний запуск поверне пріоритети й схему живлення.
 //! Повертаємо лише те, що користувач не встиг змінити сам.
 
-use crate::fsutil::{read_json, write_json};
+use crate::fsutil::{load_json, write_json, Load};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -25,6 +25,26 @@ impl<T: PartialEq + Clone> Change<T> {
     /// Куди повертати: `Some(before)`, лише якщо зараз досі те, що поставили ми.
     pub fn back(&self, current: &T) -> Option<T> {
         (*current == self.after && self.before != self.after).then(|| self.before.clone())
+    }
+
+    /// Ця зміна закінчується, а `newer` уже поставила своє поверх неї: тепер `newer` має
+    /// повертати туди, куди повернула б ця, — інакше система лишилася б на проміжному значенні.
+    pub fn hand_over(&self, newer: &mut Change<T>) {
+        if newer.before == self.after {
+            newer.before = self.before.clone();
+        }
+    }
+}
+
+impl Undo {
+    /// Див. [`Change::hand_over`] — для звуку й живлення.
+    pub fn hand_over(&self, newer: &mut Undo) {
+        if let (Some(mine), Some(theirs)) = (&self.sound, &mut newer.sound) {
+            mine.hand_over(theirs);
+        }
+        if let (Some(mine), Some(theirs)) = (&self.power, &mut newer.power) {
+            mine.hand_over(theirs);
+        }
     }
 }
 
@@ -95,8 +115,26 @@ pub struct PlayState {
 }
 
 impl PlayState {
+    /// Сесія зі змінами `ending` закінчується (її вже прибрано зі стану): решта сесій
+    /// повертатимуть туди, куди повернула б вона.
+    pub fn hand_over(&mut self, ending: &Undo) {
+        if let Some(game) = &mut self.game {
+            ending.hand_over(&mut game.undo);
+        }
+        if let Some(scene) = &mut self.scene {
+            ending.hand_over(&mut scene.undo);
+        }
+        if let (Some(mine), Some(auto)) = (&ending.sound, &mut self.auto) {
+            mine.hand_over(&mut auto.change);
+        }
+    }
+
+    /// Зіпсований файл відкладається поруч (`*.broken-*`), а не затирається.
     pub fn load(path: &Path) -> Self {
-        read_json(path).unwrap_or_default()
+        match load_json(path) {
+            Load::Ok(state) => state,
+            Load::Missing | Load::Broken => Self::default(),
+        }
     }
 
     /// Порожній стан не тримаємо на диску.
@@ -114,6 +152,46 @@ impl PlayState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn power(before: &str, after: &str) -> Undo {
+        Undo { sound: None, power: Some(Change { before: before.into(), after: after.into() }) }
+    }
+
+    #[test]
+    fn power_returns_to_the_start_when_the_older_session_ends_first() {
+        // Сцена: Balanced → Saver; потім гра: Saver → High.
+        let scene = power("balanced", "saver");
+        let mut game = power("saver", "high");
+        // Сцену вимикають під час гри: самій їй повертати нічого (зараз High), а гра має
+        // тепер повернути на Balanced, не на Saver.
+        assert_eq!(scene.power.as_ref().and_then(|c| c.back(&"high".to_string())), None);
+        scene.hand_over(&mut game);
+        let back = game.power.as_ref().and_then(|c| c.back(&"high".to_string()));
+        assert_eq!(back.as_deref(), Some("balanced"));
+    }
+
+    #[test]
+    fn sound_hand_over_reaches_the_auto_rule() {
+        let ending =
+            Undo { sound: Some(Change { before: Some("flat".into()), after: Some("game".into()) }), power: None };
+        let mut state = PlayState {
+            auto: Some(AutoSession {
+                rule: "x.exe".into(),
+                change: Change { before: Some("game".into()), after: Some("voice".into()) },
+            }),
+            ..PlayState::default()
+        };
+        state.hand_over(&ending);
+        assert_eq!(state.auto.expect("правило").change.before.as_deref(), Some("flat"));
+    }
+
+    #[test]
+    fn hand_over_leaves_unrelated_values_alone() {
+        let ending = power("balanced", "saver");
+        let mut other = power("high", "ultimate");
+        ending.hand_over(&mut other);
+        assert_eq!(other, power("high", "ultimate"));
+    }
 
     #[test]
     fn change_goes_back_only_if_untouched() {

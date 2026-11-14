@@ -316,7 +316,23 @@ fn restore_game(session: &GameSession) {
 
 /// Завершує ігровий режим. `record` — записати гру в журнал.
 pub fn stop_game(record: bool) {
-    let Some(session) = rt().state.game.take() else { return };
+    finish_game(record, true);
+}
+
+/// Opti завершується: гру закінчуємо без повторної перевірки вікна — інакше ігровий режим
+/// увімкнувся б знову просто перед виходом і лишився б після нього.
+pub fn shutdown() {
+    finish_game(true, false);
+}
+
+/// `recheck` — після завершення перевірити, чи не гра зараз на передньому плані (заглушки запуску).
+fn finish_game(record: bool, recheck: bool) {
+    let session = {
+        let mut guard = rt();
+        let Some(session) = guard.state.game.take() else { return };
+        guard.state.hand_over(&session.undo);
+        session
+    };
     restore_game(&session);
     let seconds = now().saturating_sub(session.started);
     // Коротше за півхвилини — найчастіше заглушка запуску або випадковий клік, не гра.
@@ -333,7 +349,7 @@ pub fn stop_game(record: bool) {
     crate::ui::request_fill();
     // Деякі ігри запускаються через програму-заглушку, яка завершується, щойно відкрилося
     // вікно самої гри. Нової події «змінилося вікно» тоді не буде — перевіряємо самі.
-    if record && state::app().settings().game.enabled {
+    if recheck && record && state::app().settings().game.enabled {
         if let Some(fg) = procs::foreground(None) {
             on_event(Event::Foreground(fg));
         }
@@ -395,7 +411,12 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
 }
 
 fn deactivate_scene_quietly() -> Option<String> {
-    let session = rt().state.scene.take()?;
+    let session = {
+        let mut guard = rt();
+        let session = guard.state.scene.take()?;
+        guard.state.hand_over(&session.undo);
+        session
+    };
     undo(&session.undo);
     save(&rt());
     state::log(&format!("play: scene off: {}", session.id));
@@ -466,6 +487,8 @@ pub fn auto_decide(front: Option<&str>) {
     let next = match (session, target) {
         (None, None) => return,
         (Some(s), None) => {
+            // Правило перестало діяти: гра чи сцена над ним тепер повертають туди, куди повернуло б воно.
+            rt().state.hand_over(&Undo { sound: Some(s.change.clone()), power: None });
             undo_sound(&s.change);
             None
         }

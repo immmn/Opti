@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FLAG: &str = "--apply-tweaks";
+const REQUEST_FILE: &str = "tweak-request.json";
+const RESULT_FILE: &str = "tweak-result.json";
 
 #[derive(Debug, Clone)]
 pub struct TweakState {
@@ -71,23 +73,44 @@ impl Outcome {
     }
 }
 
+/// Запит до виконавця. Шляхів у ньому навмисно немає: файл лежить у теці користувача, і будь-яка
+/// його програма могла б підставити шлях, куди виконавець з правами адміністратора щось запише.
 #[derive(Debug, Serialize, Deserialize)]
 struct Request {
     changes: Vec<(String, bool)>,
     restore_point: bool,
-    journal: PathBuf,
-    result: PathBuf,
+}
+
+/// Журнал і файл результату для виконавця: лише поруч із запитом і лише в теці даних Opti
+/// (`data_dir` або будь-яка `…\Opti\v3` — у виконавця з іншим обліковим записом тека інша).
+fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let name_ok = request_file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(REQUEST_FILE));
+    let dir = request_file.parent()?;
+    let tail: Vec<String> =
+        dir.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let dir_ok = dir == data_dir || tail == ["v3", "opti"];
+    let journal_name = journal_path().file_name()?.to_os_string();
+    (name_ok && dir_ok).then(|| (dir.join(journal_name), dir.join(RESULT_FILE)))
 }
 
 /// Застосовує зміни тут-таки (без прав адміністратора або коли вони вже є).
 fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Path) -> Outcome {
     let env = tweaksys::env();
     let mut sys = tweaksys::sys();
-    let mut journal = Journal::load(journal_file);
     let mut outcome = Outcome::default();
+    // Журнал не прочитався — нічого не змінюємо: його перезапис стер би дані для відкату.
+    let mut journal = match Journal::load_checked(journal_file) {
+        Ok(journal) => journal,
+        Err(e) => {
+            outcome.errors = changes.iter().map(|(id, _)| (id.clone(), e.clone())).collect();
+            return outcome;
+        }
+    };
+    let mut point = None;
     if restore_point && !changes.is_empty() && !tweaksys::sandbox() {
-        if let Err(code) = tweaksys::create_restore_point("Opti") {
-            outcome.restore_error = Some(format!("{code}"));
+        match tweaksys::create_restore_point("Opti") {
+            Ok(sequence) => point = Some(sequence),
+            Err(code) => outcome.restore_error = Some(format!("{code}")),
         }
     }
     for (id, on) in changes {
@@ -104,6 +127,10 @@ fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Pa
             Err(e) => outcome.errors.push((id.clone(), e)),
         }
     }
+    // Точку відновлення закриваємо після всіх змін: так вимагає Windows.
+    if let Some(sequence) = point {
+        tweaksys::end_restore_point(sequence);
+    }
     state::log(&format!("tweaks: done {:?} errors {:?}", outcome.done, outcome.errors));
     outcome
 }
@@ -118,18 +145,19 @@ pub fn apply(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
     // Точку відновлення може створити лише адміністратор: або ми, або виконавець.
     let mut outcome = apply_here(&here, restore_point && env.admin, &journal);
     if !elevated.is_empty() {
-        outcome.merge(apply_elevated(elevated, restore_point, &journal));
+        outcome.merge(apply_elevated(elevated, restore_point));
     }
     outcome
 }
 
-fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool, journal: &Path) -> Outcome {
+/// Виконавець сам бере журнал поруч із запитом (див. [`helper_paths`]), тобто `journal_path()`.
+fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
     let dir = state::data_dir();
-    let request_file = dir.join("tweak-request.json");
-    let result_file = dir.join("tweak-result.json");
+    let request_file = dir.join(REQUEST_FILE);
+    let result_file = dir.join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
     let ids: Vec<(String, bool)> = changes.clone();
-    let request = Request { changes, restore_point, journal: journal.to_path_buf(), result: result_file.clone() };
+    let request = Request { changes, restore_point };
     let failed = |text: &str| Outcome {
         errors: ids.iter().map(|(id, _)| (id.clone(), text.to_string())).collect(),
         ..Default::default()
@@ -158,20 +186,37 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool, journal: &P
 
 /// Тіло виконавця (`Opti.exe --apply-tweaks <запит.json>`), запущеного з правами адміністратора.
 pub fn run_helper(request_file: &str) {
+    let Some((journal, result)) = helper_paths(Path::new(request_file), &state::data_dir()) else {
+        state::log(&format!("tweaks: helper refused a request outside the data folder: {request_file}"));
+        return;
+    };
     let Some(request) =
         std::fs::read_to_string(request_file).ok().and_then(|t| serde_json::from_str::<Request>(&t).ok())
     else {
         return;
     };
-    let outcome = apply_here(&request.changes, request.restore_point, &request.journal);
+    let outcome = apply_here(&request.changes, request.restore_point, &journal);
     if let Ok(text) = serde_json::to_string(&outcome) {
-        let _ = std::fs::write(&request.result, text);
+        let _ = std::fs::write(&result, text);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_paths_accept_only_the_data_folder() {
+        let data = Path::new(r"C:\Users\u\AppData\Local\Opti\v3");
+        let journal = journal_path().file_name().expect("ім'я").to_os_string();
+        let paths = helper_paths(&data.join(REQUEST_FILE), data).expect("тека даних");
+        assert_eq!(paths, (data.join(&journal), data.join(RESULT_FILE)));
+        // Тека даних іншого облікового запису (UAC з іншим адміністратором).
+        let other = Path::new(r"C:\Users\admin\AppData\Local\Opti\v3");
+        assert!(helper_paths(&other.join(REQUEST_FILE), data).is_some());
+        assert!(helper_paths(&data.join("evil.json"), data).is_none());
+        assert!(helper_paths(Path::new(r"C:\Windows\System32\tweak-request.json"), data).is_none());
+    }
 
     #[test]
     fn outcomes_merge_errors_and_cancellation() {
