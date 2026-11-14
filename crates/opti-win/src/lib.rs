@@ -3,6 +3,7 @@
 
 pub mod apo;
 pub mod bg;
+pub mod devices;
 pub mod dialogs;
 pub mod info;
 pub mod keys;
