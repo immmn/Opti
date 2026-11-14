@@ -1,6 +1,7 @@
 //! Бібліотека пресетів: вбудовані (з `data/presets.json`) і власні (JSON-файли в теці користувача).
 
 use super::apo;
+use super::edit;
 use super::filter::{auto_preamp, Filter};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -73,12 +74,17 @@ impl Preset {
         Preset {
             id: sanitize_id(id),
             category: Category::Custom,
-            filters: apo::parse(text).filters,
+            filters: sanitize_filters(apo::parse(text).filters),
             name: Some(name.to_string()),
             desc: None,
             builtin: false,
         }
     }
+}
+
+/// Відкидає фільтри з не-скінченними числами, решту вкладає в межі редактора.
+fn sanitize_filters(filters: Vec<Filter>) -> Vec<Filter> {
+    filters.into_iter().filter(|f| f.fc.is_finite() && f.gain.is_finite() && f.q.is_finite()).map(edit::clamp).collect()
 }
 
 /// Старі версії Opti називали пресет «Яскравий» як `music`.
@@ -136,6 +142,7 @@ impl Library {
             let Ok(text) = fs::read_to_string(&path) else { continue };
             let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
             preset.id = sanitize_id(&preset.id);
+            preset.filters = sanitize_filters(preset.filters);
             preset.category = Category::Custom;
             preset.builtin = false;
             if lib.get(&preset.id).is_none() {
@@ -211,6 +218,7 @@ pub fn import(id: &str, fallback_name: &str, text: &str) -> Option<Preset> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
         preset.id = id.to_string();
+        preset.filters = sanitize_filters(preset.filters);
         preset.category = Category::Custom;
         preset.builtin = false;
         preset.name = preset.name.filter(|n| !n.trim().is_empty()).or_else(|| Some(fallback_name.to_string()));
@@ -386,6 +394,31 @@ mod tests {
         assert_eq!(p.id, "custom_9");
         assert_eq!(p.name.as_deref(), Some("whatever"));
         assert!(!p.builtin);
+    }
+
+    #[test]
+    fn import_rejects_nan_and_clamps_extremes() {
+        let text = "Filter 1: ON PK Fc 1000 Hz Gain nan dB Q 1
+Filter 2: ON PK Fc 500 Hz Gain 1e300 dB Q 1
+";
+        let p = import("custom_1", "x", text).expect("другий фільтр лишився");
+        assert_eq!(p.filters.len(), 1);
+        assert_eq!(p.filters[0].gain, edit::MAX_GAIN);
+        assert!(import("custom_1", "x", "Filter 1: ON PK Fc 1000 Hz Gain nan dB Q 1
+").is_none());
+    }
+
+    #[test]
+    fn custom_json_presets_are_clamped_when_loaded() {
+        let dir = std::env::temp_dir().join(format!("opti-lib-nan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        let json = r#"{"id":"c1","filters":[{"kind":"peak","fc":1000.0,"gain":1e300,"q":1.0}]}"#;
+        fs::write(dir.join("c1.json"), json).expect("запис");
+        let lib = Library::with_custom(&dir);
+        let p = lib.get("c1").expect("пресет завантажено");
+        assert_eq!(p.filters[0].gain, edit::MAX_GAIN);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

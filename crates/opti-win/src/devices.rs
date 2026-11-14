@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn all_apo_devices_include_every_active_one() {
+    fn apo_ids_all_contains_every_active_apo_device() {
         let all = apo_ids_all();
         assert!(apo_ids(&list()).iter().all(|id| all.contains(id)));
     }
