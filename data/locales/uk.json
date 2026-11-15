@@ -240,6 +240,7 @@
   "procs.end": "Завершити",
   "procs.cancel": "Скасувати",
   "procs.ended": "Завершено: {name}",
+  "procs.closed": "{name} уже закрито",
   "procs.err.admin": "Частину процесів не завершено: потрібні права адміністратора",
   "procs.err.other": "Не вдалося завершити {name}",
   "clean.temp.name": "Тимчасові файли користувача",

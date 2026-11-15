@@ -19,13 +19,16 @@ export struct ProcRow {
     mem-share: float,
     protected: bool,
     can-open: bool,
+    // не захищена й хоч один процес відкрився (відомий час створення)
+    can-end: bool,
 }
 
 export global Procs {
     in property <[ProcRow]> rows;
     in property <string> sort: "cpu";
     callback set-sort(string);
-    in property <int> process-count;
+    // «—», поки першого виміру немає
+    in property <string> process-count;
     in property <string> cpu-total;
     in property <string> mem-total;
     in property <string> mem-detail;
@@ -40,7 +43,8 @@ export global Procs {
     callback cancel-end();
     callback open-folder(string);
     in property <string> status;
-    in property <bool> status-ok;
+    // "ok", "warn" або "" — нейтральний підсумок
+    in property <string> status-tone;
 }
 
 // Число зверху, смуга знизу; ширина стала — числа, що змінюються, нічого не зсувають.
@@ -61,10 +65,12 @@ component Meter inherits VerticalLayout {
         height: 4px;
         border-radius: 2px;
         background: Theme.raised;
+        // Коротша за свою висоту смуга з заокругленням — нерівна крапка: її не малюємо.
         Rectangle {
             x: 0;
             width: parent.width * root.share;
             height: parent.height;
+            visible: self.width >= self.height;
             border-radius: 2px;
             background: root.active ? Theme.text : Theme.text-3;
             animate width { duration: 250ms; easing: ease-out; }
@@ -155,7 +161,7 @@ component Row inherits Rectangle {
                     diameter: 30px;
                     glyph: 14px;
                     icon: @image-url("icons/x.svg");
-                    enabled: !root.item.protected;
+                    enabled: root.item.can-end;
                     clicked => { Procs.ask-end(root.item.key); }
                 }
             }
@@ -217,7 +223,9 @@ component ListCard inherits Card {
                 // Підсумок завершення стає на місце підзаголовка: нічого не зсувається.
                 Text {
                     text: Procs.status != "" ? Procs.status : Tr.t("procs.subtitle");
-                    color: Procs.status == "" ? Theme.text-3 : Procs.status-ok ? Theme.ok : Theme.warn;
+                    color: Procs.status == "" ? Theme.text-3
+                        : Procs.status-tone == "ok" ? Theme.ok
+                        : Procs.status-tone == "warn" ? Theme.warn : Theme.text-2;
                     font-size: 12px;
                     overflow: elide;
                 }

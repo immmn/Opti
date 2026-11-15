@@ -86,7 +86,7 @@ fn enter(page: &str) {
         "clean" => cleanpage::open(),
         "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
-        "procs" => procpage::open(),
+        "procs" => procpage::open(window().as_ref()),
         _ => {}
     }
 }

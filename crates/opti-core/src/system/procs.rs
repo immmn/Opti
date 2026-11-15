@@ -2,6 +2,7 @@
 //!
 //! Чиста логіка без WinAPI: знімок збирає `opti-win`, тут лише групування, відсотки й порядок.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 /// Один процес у знімку системи.
@@ -133,14 +134,16 @@ impl Table {
     }
 }
 
-/// Сортує за `by`, при рівності — за ключем.
-pub fn sort(groups: &mut [Group], by: Sort) {
-    groups.sort_by(|a, b| {
-        let ord = match by {
-            Sort::Cpu => b.cpu.total_cmp(&a.cpu),
-            Sort::Memory => b.memory.cmp(&a.memory),
+/// Сортує за `by`, при рівності — за показаною назвою (`title`, без огляду на регістр), далі
+/// за ключем. Процесор порівнюється з точністю, з якою його видно (0.1 %): інакше рядки з
+/// однаковим «0.1%» мінялися б місцями від виміру до виміру.
+pub fn sort(groups: &mut [Group], by: Sort, title: impl Fn(&Group) -> String) {
+    groups.sort_by_cached_key(|g| {
+        let load = match by {
+            Sort::Cpu => (g.cpu * 10.0).round() as u64,
+            Sort::Memory => g.memory,
         };
-        ord.then_with(|| a.key.cmp(&b.key))
+        (Reverse(load), title(g).to_lowercase(), g.key.clone())
     });
 }
 
@@ -292,10 +295,14 @@ mod tests {
         assert_eq!(t.prev.len(), 1);
     }
 
+    fn key_title(g: &Group) -> String {
+        g.key.clone()
+    }
+
     #[test]
     fn sort_by_cpu_then_name() {
         let mut v = vec![g("b", 5.0, 0), g("c", 9.0, 0), g("a", 5.0, 0)];
-        sort(&mut v, Sort::Cpu);
+        sort(&mut v, Sort::Cpu, key_title);
         let keys: Vec<_> = v.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, ["c", "a", "b"]);
     }
@@ -303,9 +310,41 @@ mod tests {
     #[test]
     fn sort_by_memory() {
         let mut v = vec![g("a", 0.0, 1), g("b", 0.0, 3), g("c", 0.0, 2)];
-        sort(&mut v, Sort::Memory);
+        sort(&mut v, Sort::Memory, key_title);
         let keys: Vec<_> = v.iter().map(|g| g.key.as_str()).collect();
         assert_eq!(keys, ["b", "c", "a"]);
+    }
+
+    /// Назви навмисно не в порядку ключів, а «beta»/«Charlie» перевіряють регістр.
+    fn title_of(g: &Group) -> String {
+        match g.key.as_str() {
+            "a.exe" => "Charlie",
+            "z.exe" => "beta",
+            _ => "Alpha",
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn equal_visible_cpu_is_ordered_by_title() {
+        // 0.01 % і 0.04 % на екрані однакові («0%»): порядок — за назвою, без огляду на регістр.
+        let mut v = vec![g("a.exe", 0.04, 0), g("z.exe", 0.01, 0), g("m.exe", 1.0, 0)];
+        sort(&mut v, Sort::Cpu, title_of);
+        let keys: Vec<_> = v.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["m.exe", "z.exe", "a.exe"], "1.0 % вище за 0.04 %, далі beta < Charlie");
+        // Наступний вимір з іншими дрібними значеннями — той самий порядок.
+        let mut v = vec![g("a.exe", 0.01, 0), g("z.exe", 0.04, 0), g("m.exe", 1.0, 0)];
+        sort(&mut v, Sort::Cpu, title_of);
+        let keys: Vec<_> = v.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["m.exe", "z.exe", "a.exe"]);
+    }
+
+    #[test]
+    fn equal_memory_is_ordered_by_title() {
+        let mut v = vec![g("a.exe", 0.0, 5), g("z.exe", 0.0, 5), g("m.exe", 0.0, 9)];
+        sort(&mut v, Sort::Memory, title_of);
+        let keys: Vec<_> = v.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["m.exe", "z.exe", "a.exe"]);
     }
 
     #[test]

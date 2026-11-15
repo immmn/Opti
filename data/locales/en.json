@@ -240,6 +240,7 @@
   "procs.end": "End",
   "procs.cancel": "Cancel",
   "procs.ended": "Ended: {name}",
+  "procs.closed": "{name} is already closed",
   "procs.err.admin": "Some processes were not ended: administrator rights are required",
   "procs.err.other": "Could not end {name}",
   "clean.temp.name": "User temporary files",

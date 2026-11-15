@@ -14,6 +14,7 @@ use opti_win::system;
 use slint::{ComponentHandle, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -25,7 +26,7 @@ const END_WAIT_MS: u32 = 3000;
 #[derive(Default)]
 struct Measured {
     groups: Vec<Group>,
-    /// Опис файлу за шляхом exe; порожній — опису немає. `describe` — один раз на шлях.
+    /// Опис файлу за шляхом exe; порожній — опису немає. Читається один раз на шлях.
     names: HashMap<String, String>,
     memory: Option<Memory>,
 }
@@ -36,6 +37,8 @@ struct Wake {
     on: bool,
     /// Виміряти зараз, не чекаючи інтервалу (після завершення програми).
     now: bool,
+    /// Вкладку відкрили наново: почати виміри спочатку, старий вимір не показувати.
+    fresh: bool,
 }
 
 struct Watch {
@@ -56,8 +59,8 @@ thread_local! {
     static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SORT: Cell<Sort> = const { Cell::new(Sort::Cpu) };
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
-    /// Підсумок завершення: (текст, чи це успіх). Порожній — показати підзаголовок.
-    static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+    /// Підсумок завершення: (текст, тон — `ok`, `warn` чи порожній). Порожній текст — підзаголовок.
+    static STATUS: RefCell<(String, &'static str)> = const { RefCell::new((String::new(), "")) };
 }
 
 static WATCH: OnceLock<Watch> = OnceLock::new();
@@ -108,19 +111,25 @@ fn sampler() {
                 s = w.wake.wait(s).unwrap_or_else(|e| e.into_inner());
             }
             s.now = false;
+            s.fresh = false;
         }
         // Після паузи все наново: інакше перший вимір усереднив би весь час сну.
         let interval = crate::home::tier().interval() * 2;
         let mut table = Table::default();
         let mut last: Option<Instant> = None;
-        // Другий вимір — через пів інтервалу, щоб відсотки з'явились швидко.
+        // Перший знімок лише запам'ятовує час процесора: його відсотки — нулі, і список
+        // переставився б із другим виміром. Показуємо з другого — через пів інтервалу.
         let mut pause = interval / 2;
         loop {
-            measure(&mut table, &mut last, cores, own);
-            let _ = slint::invoke_from_event_loop(crate::ui::refresh_procs);
+            let publish = last.is_some();
+            measure(&mut table, &mut last, cores, own, publish);
+            if publish {
+                let _ = slint::invoke_from_event_loop(crate::ui::refresh_procs);
+            }
             let s = wake_state(w);
-            let (mut s, _) = w.wake.wait_timeout_while(s, pause, |s| s.on && !s.now).unwrap_or_else(|e| e.into_inner());
-            if !s.on {
+            let (mut s, _) =
+                w.wake.wait_timeout_while(s, pause, |s| s.on && !s.now && !s.fresh).unwrap_or_else(|e| e.into_inner());
+            if !s.on || s.fresh {
                 break;
             }
             s.now = false;
@@ -129,12 +138,16 @@ fn sampler() {
     }
 }
 
-fn measure(table: &mut Table, last: &mut Option<Instant>, cores: u32, own: u32) {
+/// Знімок процесів; `publish` — показати його (інакше лише заготовка для наступного).
+fn measure(table: &mut Table, last: &mut Option<Instant>, cores: u32, own: u32, publish: bool) {
     let now = Instant::now();
     let samples = procs::snapshot();
     let elapsed = last.map_or(0, |t| (now - t).as_nanos() / 100) as u64;
     *last = Some(now);
     let groups = table.update(&samples, elapsed, cores, own);
+    if !publish {
+        return;
+    }
     let missing: Vec<String> = {
         let m = measured();
         groups.iter().filter_map(|g| g.path.clone()).filter(|p| !m.names.contains_key(p)).collect()
@@ -143,25 +156,36 @@ fn measure(table: &mut Table, last: &mut Option<Instant>, cores: u32, own: u32) 
     let described: Vec<(String, String)> = missing
         .into_iter()
         .map(|path| {
-            let name = procs::describe(&path).unwrap_or_default();
+            let name = procs::file_description(&path).unwrap_or_default();
             (path, name)
         })
         .collect();
     let memory = metrics::memory();
     let mut m = measured();
     m.names.extend(described);
+    // Поки вимірювали, вкладку відкрили наново (`open` уже все очистив): вимір застарів.
+    if WATCH.get().is_some_and(|w| wake_state(w).fresh) {
+        return;
+    }
     m.groups = groups;
     m.memory = memory;
 }
 
-/// Назва програми: опис файлу, інакше ім'я файлу без `.exe`.
+/// Назва програми: опис файлу, інакше ім'я файлу зі шляху без розширення (у його регістрі),
+/// інакше ключ без `.exe`.
 fn title(g: &Group, names: &HashMap<String, String>) -> String {
-    g.path
-        .as_ref()
-        .and_then(|p| names.get(p))
+    let path = g.path.as_deref();
+    path.and_then(|p| names.get(p))
         .filter(|n| !n.is_empty())
         .cloned()
+        .or_else(|| path.and_then(|p| Path::new(p).file_stem()).map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_else(|| g.key.strip_suffix(".exe").unwrap_or(&g.key).to_string())
+}
+
+/// Чи можна завершити: не захищена, і хоч один процес відкрився при вимірі (відомий час
+/// створення). Решту `terminate` однаково не чіпає — кнопка була б обіцянкою, якої не виконати.
+fn can_end(g: &Group) -> bool {
+    !g.protected && g.pids.iter().any(|&(_, created)| created != 0)
 }
 
 fn row(g: &Group, top_memory: u64, names: &HashMap<String, String>) -> ProcRow {
@@ -184,6 +208,7 @@ fn row(g: &Group, top_memory: u64, names: &HashMap<String, String>) -> ProcRow {
         mem_share: (g.memory as f64 / top_memory.max(1) as f64) as f32,
         protected: g.protected,
         can_open: g.path.is_some(),
+        can_end: can_end(g),
     }
 }
 
@@ -196,7 +221,7 @@ pub fn rows(
     frozen: Option<&[String]>,
     names: &HashMap<String, String>,
 ) -> (Vec<String>, Vec<ProcRow>) {
-    core::sort(&mut groups, sort);
+    core::sort(&mut groups, sort, |g| title(g, names));
     if let Some(order) = frozen {
         groups = core::keep_order(groups, order);
     }
@@ -205,10 +230,26 @@ pub fn rows(
     (groups.into_iter().map(|g| g.key).collect(), rows)
 }
 
-/// Викликається при відкритті вкладки: старий підсумок і незакритий діалог не потрібні.
-pub fn open() {
+/// Викликається при відкритті вкладки: старий підсумок і незакритий діалог не потрібні, а
+/// старий список не показується — інакше він переставився б із першим новим виміром. Поки
+/// нового виміру немає, сторінка показує «Вимірюю…» і «—» у картках.
+pub fn open(ui: Option<&MainWindow>) {
     STATUS.with(|s| s.borrow_mut().0.clear());
     PENDING.with(|p| p.borrow_mut().take());
+    // Спершу позначка для потоку вимірів, потім очищення: вимір, що саме йде, уже не запишеться.
+    if let Some(w) = WATCH.get() {
+        wake_state(w).fresh = true;
+        w.wake.notify_all();
+    }
+    {
+        let mut m = measured();
+        m.groups.clear();
+        m.memory = None;
+    }
+    ORDER.with(|o| o.borrow_mut().clear());
+    if let Some(ui) = ui {
+        ui.global::<Procs>().set_hovering(false);
+    }
 }
 
 pub fn connect(ui: &MainWindow) {
@@ -235,7 +276,7 @@ fn ask_end(key: &str) {
     let pending = {
         let m = measured();
         let Some(g) = m.groups.iter().find(|g| g.key == key) else { return };
-        if g.protected {
+        if !can_end(g) {
             return;
         }
         Pending { key: g.key.clone(), title: title(g, &m.names), pids: g.pids.clone() }
@@ -258,16 +299,24 @@ fn confirm_end() {
     });
 }
 
+/// Підсумок завершення: текст і тон (`ok`, `warn` або порожній — нейтральний).
+fn outcome(name: &str, ended: Ended) -> (String, &'static str) {
+    let name = [("name", name)];
+    if ended.denied > 0 {
+        (i18n::t("procs.err.admin"), "warn")
+    } else if ended.failed > 0 {
+        (i18n::tv("procs.err.other", &name), "warn")
+    } else if ended.ended == 0 {
+        // Ніхто не відмовив, але й завершувати не було кого: програма закрилась сама.
+        (i18n::tv("procs.closed", &name), "")
+    } else {
+        (i18n::tv("procs.ended", &name), "ok")
+    }
+}
+
 fn finished(p: &Pending, ended: Ended) {
     state::log(&format!("procs: end {} -> {ended:?}", p.key));
-    let name = [("name", p.title.as_str())];
-    let status = if ended.denied > 0 {
-        (i18n::t("procs.err.admin"), false)
-    } else if ended.failed > 0 {
-        (i18n::tv("procs.err.other", &name), false)
-    } else {
-        (i18n::tv("procs.ended", &name), true)
-    };
+    let status = outcome(&p.title, ended);
     STATUS.with(|s| *s.borrow_mut() = status);
     measure_now();
     crate::ui::refresh_procs();
@@ -276,7 +325,9 @@ fn finished(p: &Pending, ended: Ended) {
 pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Procs>();
     let sort = SORT.get();
-    let frozen = g.get_hovering().then(|| ORDER.with(|o| o.borrow().clone()));
+    // Порядок стоїть, поки курсор над списком або відкрито діалог підтвердження.
+    let dialog = PENDING.with(|p| p.borrow().is_some());
+    let frozen = (g.get_hovering() || dialog).then(|| ORDER.with(|o| o.borrow().clone()));
     let (order, list, processes, cpu, memory) = {
         let m = measured();
         let processes: usize = m.groups.iter().map(|g| g.pids.len()).sum();
@@ -287,7 +338,7 @@ pub fn fill(ui: &MainWindow) {
     ORDER.with(|o| *o.borrow_mut() = order);
     ROWS.with(|m| bind(m, list, || g.get_rows(), |v| g.set_rows(v)));
     g.set_sort(if sort == Sort::Memory { "memory" } else { "cpu" }.into());
-    g.set_process_count(processes as i32);
+    g.set_process_count(if processes == 0 { "—".into() } else { processes.to_string() }.into());
     g.set_cpu_total(if processes == 0 { "—".into() } else { format!("{:.0}%", cpu.min(100.0)) }.into());
     g.set_mem_total(memory.map_or_else(|| "—".into(), |m| format!("{:.0}%", m.used_pct)).into());
     g.set_mem_detail(
@@ -296,9 +347,9 @@ pub fn fill(ui: &MainWindow) {
             .unwrap_or_default()
             .into(),
     );
-    let (status, ok) = STATUS.with(|s| s.borrow().clone());
+    let (status, tone) = STATUS.with(|s| s.borrow().clone());
     g.set_status(status.into());
-    g.set_status_ok(ok);
+    g.set_status_tone(tone.into());
     PENDING.with(|p| {
         let p = p.borrow();
         g.set_confirm_key(p.as_ref().map(|p| p.key.clone()).unwrap_or_default().into());
@@ -349,7 +400,7 @@ mod tests {
     fn title_is_the_description_or_the_file_name() {
         let names = HashMap::from([(r"C:\Apps\code.exe".to_string(), "Visual Studio Code".to_string())]);
         let groups =
-            vec![g("code.exe", Some(r"C:\Apps\code.exe"), 3, 0.0, 1), g("tool.exe", Some(r"C:\tool.exe"), 1, 0.0, 1)];
+            vec![g("code.exe", Some(r"C:\Apps\code.exe"), 3, 0.0, 2), g("tool.exe", Some(r"C:\tool.exe"), 1, 0.0, 1)];
         let (_, r) = rows(groups, Sort::Memory, None, &names);
         assert_eq!(r[0].title, "Visual Studio Code");
         assert_eq!(r[0].letter, "V");
@@ -368,6 +419,47 @@ mod tests {
         assert!(r[0].protected);
         assert!(!r[0].can_open);
         assert_eq!(r[0].sub, format!("{} · PID 100", i18n::t("procs.protected")));
+    }
+
+    #[test]
+    fn unopened_group_shows_dashes_and_cannot_be_ended() {
+        // Чужий процес: Toolhelp дав лише ім'я й pid, час створення невідомий.
+        let mut foreign = g("secret.exe", None, 2, 0.0, 0);
+        foreign.pids = vec![(500, 0), (501, 0)];
+        let mut system = g("svchost.exe", Some(r"C:\Windows\System32\svchost.exe"), 1, 0.0, 1);
+        system.protected = true;
+        let own = g("notepad.exe", Some(r"C:\Windows\notepad.exe"), 1, 0.0, 1);
+        let (_, r) = rows(vec![foreign, system, own], Sort::Memory, None, &HashMap::new());
+        let by = |k: &str| r.iter().find(|r| r.key == k).expect("рядок є").clone();
+        let foreign = by("secret.exe");
+        assert_eq!(foreign.cpu_text, "—");
+        assert_eq!(foreign.mem_text, "—");
+        assert!(!foreign.can_end, "жоден процес не відкрився — завершити не вийде");
+        assert!(!foreign.protected, "не захищена, просто недоступна");
+        assert!(!by("svchost.exe").can_end);
+        assert!(by("notepad.exe").can_end);
+    }
+
+    #[test]
+    fn fallback_title_is_the_file_stem_in_its_case() {
+        let groups = vec![g("myapp.exe", Some(r"C:\Apps\MyApp.exe"), 1, 0.0, 2), g("other.exe", None, 1, 0.0, 1)];
+        let (_, r) = rows(groups, Sort::Memory, None, &HashMap::new());
+        assert_eq!(r[0].title, "MyApp");
+        assert_eq!(r[0].letter, "M");
+        assert_eq!(r[1].title, "other");
+    }
+
+    #[test]
+    fn end_outcome_texts_and_tones() {
+        let name = [("name", "Блокнот")];
+        let done = Ended { ended: 2, ..Ended::default() };
+        assert_eq!(outcome("Блокнот", done), (i18n::tv("procs.ended", &name), "ok"));
+        // Нічого не завершено й нічого не відмовило: програма вже закрилась сама.
+        assert_eq!(outcome("Блокнот", Ended::default()), (i18n::tv("procs.closed", &name), ""));
+        let denied = Ended { ended: 1, denied: 1, ..Ended::default() };
+        assert_eq!(outcome("Блокнот", denied), (i18n::t("procs.err.admin"), "warn"));
+        let failed = Ended { failed: 1, ..Ended::default() };
+        assert_eq!(outcome("Блокнот", failed), (i18n::tv("procs.err.other", &name), "warn"));
     }
 
     #[test]
