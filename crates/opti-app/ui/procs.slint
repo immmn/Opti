@@ -74,7 +74,7 @@ component Meter inherits VerticalLayout {
             border-radius: 2px;
             background: root.active ? Theme.text : Theme.text-3;
             // Без `animate width`: смуги оновлюються щосекунди, і кожен кадр анімації — це
-            // повний кадр на екран; заміряно 594 мс процесора за 10 с проти 109 без неї.
+            // повний кадр на екран; заміряно 594 мс процесора за 10 с проти 219 без неї.
         }
     }
 }
@@ -82,6 +82,8 @@ component Meter inherits VerticalLayout {
 // Віртуалізований список: компонент з ім'ям `ListView` і властивостями `visible-width/height`
 // компілятор Slint розпізнає й створює лише видимі рядки, а не всі ~150 (заміряно: 219 → 109 мс
 // процесора за 10 с, 10,4 → 8,1 МБ). Рядки — прямі діти, кожен сталої висоти.
+// Крихко: інша назва чи без однієї з цих властивостей — і без жодної помилки знову
+// створюються всі рядки; після змін тут переміряти процесор на вкладці.
 component ListView inherits Flickable {
     out property <length> visible-width: self.width;
     out property <length> visible-height: self.height;
