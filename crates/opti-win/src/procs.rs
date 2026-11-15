@@ -5,8 +5,8 @@ use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
-    WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
@@ -209,23 +209,34 @@ pub struct Ended {
 
 /// Завершує процеси (pid, created): лише ті, чий час створення збігається; чекає до `wait_ms`
 /// сумарно, поки вони зникнуть. Процес, що вже зник або має інший час створення (номер
-/// дістався іншому), не рахується ніде.
+/// дістався іншому), не рахується ніде; процес, що вийшов сам до завершення, — `ended`.
 pub fn terminate(pids: &[(u32, u64)], wait_ms: u32) -> Ended {
     let mut out = Ended::default();
     let mut waiting: Vec<Handle> = Vec::new();
     for &(pid, created) in pids {
-        // Час створення 0 — «невідомо»: такий запис не завершуємо ніколи.
+        // Час створення 0 — процес не відкрився при вимірі (чужий чи захищений): не завершуємо
+        // ніколи, бо не перевірити, що це той самий процес. Для людини це — відмова.
         if created == 0 {
+            out.denied += 1;
             continue;
         }
         let Some(h) = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION) else {
             // SAFETY: читає код помилки поточного потоку.
-            if unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
-                out.denied += 1;
+            match unsafe { GetLastError() } {
+                ERROR_ACCESS_DENIED => out.denied += 1,
+                // Такого pid уже немає — процес зник сам.
+                ERROR_INVALID_PARAMETER => {}
+                _ => out.failed += 1,
             }
             continue;
         };
         if created_of(&h) != Some(created) {
+            continue;
+        }
+        // Процес уже вийшов (дескриптор ще живий): TerminateProcess відмовив би, а це не відмова.
+        // SAFETY: дескриптор із правом SYNCHRONIZE; нульове очікування лише перевіряє стан.
+        if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+            out.ended += 1;
             continue;
         }
         // SAFETY: дескриптор із правом PROCESS_TERMINATE.
@@ -312,8 +323,19 @@ pub fn set_priority(pid: u32, created: u64, class: u32) -> bool {
     unsafe { SetPriorityClass(h.0, class) != 0 }
 }
 
-/// Опис файлу з його версії («Counter-Strike 2»), якщо є.
+/// Лише опис файлу (FileDescription), без назви продукту: інакше багато системних програм
+/// звалися б однаково — «Microsoft® Windows® Operating System».
+pub fn file_description(path: &str) -> Option<String> {
+    version_text(path, &["FileDescription"])
+}
+
+/// Опис файлу з його версії («Counter-Strike 2»), інакше назва продукту, якщо є.
 pub fn describe(path: &str) -> Option<String> {
+    version_text(path, &["FileDescription", "ProductName"])
+}
+
+/// Перше непорожнє з полів `fields` у версії файлу (перший переклад).
+fn version_text(path: &str, fields: &[&str]) -> Option<String> {
     let file = wide(path);
     // SAFETY: буфер версії розміром, який назвала система; вказівники з VerQueryValueW
     // ведуть усередину цього буфера й живуть, поки живе він.
@@ -335,7 +357,7 @@ pub fn describe(path: &str) -> Option<String> {
             return None;
         }
         let pair = std::slice::from_raw_parts(ptr as *const u16, 2);
-        for field in ["FileDescription", "ProductName"] {
+        for field in fields {
             let key = format!("\\StringFileInfo\\{:04x}{:04x}\\{field}", pair[0], pair[1]);
             let mut text = null_mut();
             let mut chars = 0u32;
@@ -405,10 +427,21 @@ mod tests {
     }
 
     #[test]
+    fn file_description_has_no_product_name_fallback() {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+        let cmd = format!(r"{windir}\System32\cmd.exe");
+        let d = file_description(&cmd).expect("опис cmd.exe");
+        assert!(!d.is_empty());
+        assert!(!d.contains("Operating System"), "назва продукту, а не опис файлу: {d}");
+        assert!(file_description(r"C:\no\such.exe").is_none());
+    }
+
+    #[test]
     fn terminate_ends_a_child_and_ignores_a_reused_pid() {
         use std::process::{Command, Stdio};
-        let mut child = Command::new("cmd.exe")
-            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+        // `ping` напряму, без `cmd /c`: завершення дочірнього не лишає сироти.
+        let mut child = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -418,6 +451,9 @@ mod tests {
             let made = created(pid).expect("час створення дочірнього");
             assert_eq!(terminate(&[(pid, made + 1)], 500), Ended::default());
             assert!(created(pid).is_some(), "процес з іншим часом створення не чіпаємо");
+            // Час створення невідомий (процес не відкрився при вимірі) — відмова, процес живий.
+            assert_eq!(terminate(&[(pid, 0)], 500), Ended { denied: 1, ..Ended::default() });
+            assert!(created(pid).is_some(), "процес з невідомим часом створення не чіпаємо");
             assert_eq!(terminate(&[(pid, made)], 3000).ended, 1);
         });
         let waited = child.try_wait();
