@@ -8,6 +8,7 @@
   "sound.presets": "Presets",
   "sound.search": "Search",
   "sound.empty": "Nothing found",
+  "sound.deleted": "Deleted preset",
   "sound.bypass": "Bypass — hear it unprocessed",
   "sound.bypass.restore": "Turn processing back on",
   "sound.apply": "Turn on",

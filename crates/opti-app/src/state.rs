@@ -288,7 +288,8 @@ impl App {
     }
 
     pub fn name_of(&self, id: &str) -> String {
-        self.preset(id).map(|p| self.preset_name(&p)).unwrap_or_else(|| id.to_string())
+        // Видалений пресет ще може згадуватися в сесії, що триває, — показуємо словами, а не `custom_N`.
+        self.preset(id).map(|p| self.preset_name(&p)).unwrap_or_else(|| i18n::t("sound.deleted"))
     }
 
     /// Обрані пресети, які справді є в бібліотеці, у порядку гортання.
@@ -748,6 +749,15 @@ mod tests {
         assert!(scene_combo_taken(&sound, &scenes, "game", "Ctrl + Alt + W"));
         assert!(!scene_combo_taken(&sound, &scenes, "work", "ctrl+alt+w"));
         assert!(!scene_combo_taken(&sound, &scenes, "game", "ctrl+alt+g"));
+    }
+
+    #[test]
+    fn deleted_preset_is_named_in_words_not_by_its_raw_id() {
+        // Сесія чи сцена може ще пам'ятати пресет, який уже видалили (`custom_N`).
+        let name = app().name_of("custom_999999");
+        assert_eq!(name, i18n::t("sound.deleted"));
+        assert_ne!(name, "sound.deleted", "ключа перекладу немає");
+        assert_eq!(app().name_of("flat"), app().preset_name(&app().preset("flat").expect("вбудований")));
     }
 
     #[test]
