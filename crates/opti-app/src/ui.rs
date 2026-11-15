@@ -6,7 +6,7 @@
 
 use crate::models::bind;
 use crate::state::{self, Action, Outcome};
-use crate::{cleanpage, editor, home, playpage, startpage, tweakpage};
+use crate::{cleanpage, editor, home, playpage, procpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav};
@@ -65,7 +65,7 @@ fn page() -> String {
     PAGE.with(|p| p.borrow().clone())
 }
 
-/// Відкриває розділ. Живі виміри Головної працюють, лише поки її видно.
+/// Відкриває розділ. Живі виміри Головної й «Процесів» працюють, лише поки їх видно.
 pub fn open_page(page: &str) {
     let Some(page) = nav::resolve(page, state::app().sound_available()) else {
         return;
@@ -73,6 +73,7 @@ pub fn open_page(page: &str) {
     PAGE.with(|p| *p.borrow_mut() = page.to_string());
     enter(page);
     home::watch(page == "home" && window().is_some());
+    procpage::watch(page == "procs" && window().is_some());
     if let Some(ui) = window() {
         ui.global::<Shell>().set_page(page.into());
         fill(&ui);
@@ -85,6 +86,7 @@ fn enter(page: &str) {
         "clean" => cleanpage::open(),
         "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
+        "procs" => procpage::open(),
         _ => {}
     }
 }
@@ -94,6 +96,15 @@ pub fn refresh_home() {
     if page() == "home" {
         if let Some(ui) = window() {
             home::fill(&ui);
+        }
+    }
+}
+
+/// Оновити «Процеси», якщо їх видно (викликається потоком вимірів і діями вкладки).
+pub fn refresh_procs() {
+    if page() == "procs" {
+        if let Some(ui) = window() {
+            procpage::fill(&ui);
         }
     }
 }
@@ -141,6 +152,7 @@ pub fn show() {
     let _ = ui.show();
     ui.window().set_minimized(false);
     home::watch(page() == "home");
+    procpage::watch(page() == "procs");
 }
 
 pub fn refresh() {
@@ -351,6 +363,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     tweaks.on_set_restore_point(tweakpage::set_restore_point);
     tweaks.on_set_only_recommended(tweakpage::set_only_recommended);
     playpage::connect(&ui);
+    procpage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -371,6 +384,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
         editor::cancel();
         home::watch(false);
+        procpage::watch(false);
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
@@ -426,6 +440,7 @@ fn fill(ui: &MainWindow) {
         PAGE.with(|p| *p.borrow_mut() = "home".into());
         ui.global::<Shell>().set_page("home".into());
         home::watch(true);
+        procpage::watch(false);
         ORDER_OPEN.with(|o| *o.borrow_mut() = false);
         editor::cancel();
     }
@@ -565,6 +580,7 @@ fn fill(ui: &MainWindow) {
         "startup" => startpage::fill(ui),
         "tweaks" => tweakpage::fill(ui),
         "play" => playpage::fill(ui),
+        "procs" => procpage::fill(ui),
         _ => {}
     }
 }

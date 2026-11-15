@@ -107,6 +107,15 @@ pub fn open(target: &str) -> bool {
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
 }
 
+/// Відкриває теку файлу в Провіднику з виділеним файлом.
+pub fn reveal(path: &str) -> bool {
+    let (verb, exe, params) = (wide("open"), wide("explorer.exe"), wide(&format!("/select,\"{path}\"")));
+    // SAFETY: рядки живі до завершення виклику.
+    unsafe {
+        ShellExecuteW(null_mut(), verb.as_ptr(), exe.as_ptr(), params.as_ptr(), null(), SW_SHOWNORMAL) as usize > 32
+    }
+}
+
 /// Значення `timeout_ms` «чекати без обмеження» (`INFINITE`).
 pub const WAIT_FOREVER: u32 = 0xFFFF_FFFF;
 

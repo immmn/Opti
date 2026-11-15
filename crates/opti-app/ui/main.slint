@@ -8,12 +8,13 @@ import { Clean, CleanPage, CleanRow } from "clean.slint";
 import { Startup, StartupPage, StartupRow } from "startup.slint";
 import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
+import { Procs, ProcsPage, ProcRow } from "procs.slint";
 
 export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
-export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
+export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
 
 export global Shell {
-    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks" або "startup".
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup" або "procs".
     in-out property <string> page: "home";
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
@@ -100,6 +101,10 @@ component Rail inherits Card {
             icon: @image-url("icons/power.svg");
             page: "startup";
         }
+        NavButton {
+            icon: @image-url("icons/activity.svg");
+            page: "procs";
+        }
 
         Rectangle { vertical-stretch: 1; }
 
@@ -143,7 +148,7 @@ export component MainWindow inherits Window {
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
 
-    // Видалений TextInput (редактор, пошук) забирає фокус із собою — повертаємо його на keys, щоб Ctrl+1…6 і цифри працювали.
+    // Видалений TextInput (редактор, пошук) забирає фокус із собою — повертаємо його на keys, щоб Ctrl+1…7 і цифри працювали.
     property <bool> sound-editing: Sound.editing;
     changed sound-editing => { keys.focus(); }
     property <int> focus-tick: Sound.focus-tick;
@@ -162,9 +167,10 @@ export component MainWindow inherits Window {
                 if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }
                 if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
                 if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
+                if (Shell.page == "procs" && Procs.confirm-key != "") { Procs.cancel-end(); return accept; }
                 keys.focus();
             }
-            // Ctrl+1…6 — розділи в порядку бічної панелі; нумерація стала: Ctrl+2 без рушія нічого не відкриває.
+            // Ctrl+1…7 — розділи в порядку бічної панелі; нумерація стала: Ctrl+2 без рушія нічого не відкриває.
             if (event.modifiers.control && !event.modifiers.alt) {
                 if (event.text == "1") { Shell.open-page("home"); return accept; }
                 if (event.text == "2") { if (Shell.sound-available) { Shell.open-page("sound"); } return accept; }
@@ -172,6 +178,7 @@ export component MainWindow inherits Window {
                 if (event.text == "4") { Shell.open-page("clean"); return accept; }
                 if (event.text == "5") { Shell.open-page("tweaks"); return accept; }
                 if (event.text == "6") { Shell.open-page("startup"); return accept; }
+                if (event.text == "7") { Shell.open-page("procs"); return accept; }
             }
             if (Shell.page != "sound") {
                 return reject;
@@ -198,6 +205,7 @@ export component MainWindow inherits Window {
             if Shell.page == "clean" : CleanPage { }
             if Shell.page == "tweaks" : TweaksPage { }
             if Shell.page == "startup" : StartupPage { }
+            if Shell.page == "procs" : ProcsPage { }
         }
     }
 }

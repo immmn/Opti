@@ -5,7 +5,7 @@
 //!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
 //!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
-//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup);
+//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs);
 //!                                 без Equalizer APO «sound» відкриває Головну
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
@@ -22,6 +22,7 @@ mod keycapture;
 mod models;
 mod play;
 mod playpage;
+mod procpage;
 mod startpage;
 mod state;
 mod tweakpage;

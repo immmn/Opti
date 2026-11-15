@@ -105,6 +105,11 @@ fn watch_state() -> &'static Watch {
     })
 }
 
+/// Рівень комп'ютера: від нього залежить частота вимірів.
+pub fn tier() -> Tier {
+    live().tier
+}
+
 /// Вмикає або присипляє виміри. Вмикати — коли Головну видно.
 pub fn watch(on: bool) {
     let w = watch_state();

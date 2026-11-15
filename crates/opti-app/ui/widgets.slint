@@ -15,6 +15,8 @@ export component IconButton inherits Rectangle {
     in property <length> diameter: 36px;
     in property <length> glyph: 18px;
     in property <bool> outlined;
+    // Вимкнена кнопка приглушена кольором і не реагує на клік.
+    in property <bool> enabled: true;
     callback clicked();
 
     width: root.diameter;
@@ -22,18 +24,19 @@ export component IconButton inherits Rectangle {
     border-radius: root.diameter / 2;
     border-width: root.outlined ? 1px : 0px;
     border-color: Theme.outline;
-    background: touch.pressed ? Theme.border : touch.has-hover ? Theme.raised : transparent;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.border : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 150ms; }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
     Image {
         source: root.icon;
         width: root.glyph;
         height: root.glyph;
-        colorize: root.tint;
+        colorize: root.enabled ? root.tint : Theme.disabled-fill;
     }
 }
 
