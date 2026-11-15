@@ -4,15 +4,20 @@ use crate::wide;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
+    WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
-    GetPriorityClass, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, PROCESS_ACCESS_RIGHTS,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    GetPriorityClass, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
+    WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
@@ -191,6 +196,102 @@ pub fn list() -> Vec<(u32, String)> {
     out
 }
 
+/// Результат завершення групи процесів.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// Процес справді зник.
+    pub ended: usize,
+    /// Відмовлено в доступі (процеси адміністратора чи інших користувачів).
+    pub denied: usize,
+    /// Інша помилка або процес не зник за відведений час.
+    pub failed: usize,
+}
+
+/// Завершує процеси (pid, created): лише ті, чий час створення збігається; чекає до `wait_ms`
+/// сумарно, поки вони зникнуть. Процес, що вже зник або має інший час створення (номер
+/// дістався іншому), не рахується ніде.
+pub fn terminate(pids: &[(u32, u64)], wait_ms: u32) -> Ended {
+    let mut out = Ended::default();
+    let mut waiting: Vec<Handle> = Vec::new();
+    for &(pid, created) in pids {
+        // Час створення 0 — «невідомо»: такий запис не завершуємо ніколи.
+        if created == 0 {
+            continue;
+        }
+        let Some(h) = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION) else {
+            // SAFETY: читає код помилки поточного потоку.
+            if unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+                out.denied += 1;
+            }
+            continue;
+        };
+        if created_of(&h) != Some(created) {
+            continue;
+        }
+        // SAFETY: дескриптор із правом PROCESS_TERMINATE.
+        if unsafe { TerminateProcess(h.0, 1) } != 0 {
+            waiting.push(h);
+        // SAFETY: читає код помилки поточного потоку.
+        } else if unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+            out.denied += 1;
+        } else {
+            out.failed += 1;
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(wait_ms));
+    for h in waiting {
+        let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+        // SAFETY: дескриптор із правом SYNCHRONIZE.
+        if unsafe { WaitForSingleObject(h.0, left) } == WAIT_OBJECT_0 {
+            out.ended += 1;
+        } else {
+            out.failed += 1;
+        }
+    }
+    out
+}
+
+/// Знімок усіх процесів: ім'я з Toolhelp, решта — з відкритого процесу. Те, що не відкрилося
+/// (чужі й захищені), має `created`, `cpu_time` і `memory` рівні 0 та `path = None`.
+/// «System Idle Process» (pid 0) пропускається.
+pub fn snapshot() -> Vec<opti_core::system::procs::Sample> {
+    use opti_core::system::procs::Sample;
+    list()
+        .into_iter()
+        .filter(|(pid, _)| *pid != 0)
+        .map(|(pid, name)| {
+            let mut s = Sample { pid, created: 0, name, path: None, cpu_time: 0, memory: 0 };
+            if let Some(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+                s.created = created_of(&h).unwrap_or_default();
+                s.path = exe_of(&h);
+                s.cpu_time = cpu_time_of(&h).unwrap_or_default();
+                s.memory = memory_of(&h).unwrap_or_default();
+            }
+            s
+        })
+        .collect()
+}
+
+/// Час процесора (ядро + користувач), одиниці 100 нс.
+fn cpu_time_of(h: &Handle) -> Option<u64> {
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    // SAFETY: усі чотири FILETIME — локальні змінні.
+    unsafe {
+        let (mut c, mut e, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
+        (GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) != 0).then(|| ticks(k) + ticks(u))
+    }
+}
+
+/// Робочий набір, байти.
+fn memory_of(h: &Handle) -> Option<u64> {
+    // SAFETY: структура ініціалізована нулями з правильним cb.
+    unsafe {
+        let mut m: PROCESS_MEMORY_COUNTERS = zeroed();
+        m.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        (K32GetProcessMemoryInfo(h.0, &mut m, m.cb) != 0).then_some(m.WorkingSetSize as u64)
+    }
+}
+
 /// Поточний клас пріоритету й час створення процесу.
 pub fn priority(pid: u32) -> Option<(u32, u64)> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
@@ -290,5 +391,41 @@ mod tests {
         let d = describe(&format!(r"{windir}\notepad.exe"));
         assert!(d.is_some_and(|d| !d.is_empty()));
         assert!(describe(r"C:\no\such.exe").is_none());
+    }
+
+    #[test]
+    fn snapshot_sees_this_process_with_memory_and_cpu_time() {
+        let me = std::process::id();
+        let all = snapshot();
+        let s = all.iter().find(|s| s.pid == me).expect("свій процес у знімку");
+        assert!(s.memory > 0);
+        assert!(s.created != 0);
+        assert_eq!(Some(s.created), created(me), "той самий запис часу створення");
+        assert!(s.path.as_deref().is_some_and(|p| p.to_lowercase().ends_with(".exe")));
+    }
+
+    #[test]
+    fn terminate_ends_a_child_and_ignores_a_reused_pid() {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cmd.exe")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("запуск дочірнього процесу");
+        let pid = child.id();
+        let result = std::panic::catch_unwind(|| {
+            let made = created(pid).expect("час створення дочірнього");
+            assert_eq!(terminate(&[(pid, made + 1)], 500), Ended::default());
+            assert!(created(pid).is_some(), "процес з іншим часом створення не чіпаємо");
+            assert_eq!(terminate(&[(pid, made)], 3000).ended, 1);
+        });
+        let waited = child.try_wait();
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+        assert!(matches!(waited, Ok(Some(_))), "дочірній процес завершено");
     }
 }
