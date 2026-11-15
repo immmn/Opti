@@ -1,5 +1,7 @@
 # Виправлення за повним рев'ю (14.11.2026) — план
 
+> **Стан (15.11.2026): виконано.** Задачі 1–8 — коміти `150ea48`, `303c421`…`b6e6690`; виправлення після фінального рев'ю — `ac47e1b`…`4830e8b`. Журнал — `docs/rewrite-plan.md`, розділ 14.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Виправити підтверджені знахідки повного рев'ю: не втрачати конфіг Equalizer APO й дані користувача, правильно повертати систему після ігрового режиму та сцен, закрити дірку в UAC-помічнику, прибрати дрібні вади WinAPI й інтерфейсу.
