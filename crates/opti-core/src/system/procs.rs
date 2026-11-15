@@ -51,18 +51,36 @@ pub struct Table {
 /// Системні процеси, які не можна завершувати.
 const PROTECTED: &[&str] = &[
     "system",
+    "idle",
     "registry",
-    "memcompression",
-    "smss.exe",
+    "memory compression",
+    "secure system",
     "csrss.exe",
     "wininit.exe",
     "winlogon.exe",
     "services.exe",
     "lsass.exe",
+    "lsaiso.exe",
+    "smss.exe",
     "svchost.exe",
-    "fontdrvhost.exe",
     "dwm.exe",
     "explorer.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "audiodg.exe",
+    "msmpeng.exe",
+    "spoolsv.exe",
+    "taskhostw.exe",
+    "conhost.exe",
+    "runtimebroker.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "securityhealthservice.exe",
+    "wudfhost.exe",
+    "dllhost.exe",
 ];
 
 /// Чи можна завершувати процес із таким ім'ям exe (без урахування pid).
@@ -220,6 +238,48 @@ mod tests {
         assert!(p("opti.exe"));
         assert!(p("weird.exe"));
         assert!(p("svchost.exe"));
+    }
+
+    #[test]
+    fn every_ruled_name_is_protected() {
+        let names: [&str; 31] = [
+            "system",
+            "idle",
+            "registry",
+            "memory compression",
+            "secure system",
+            "csrss.exe",
+            "wininit.exe",
+            "winlogon.exe",
+            "services.exe",
+            "lsass.exe",
+            "lsaiso.exe",
+            "smss.exe",
+            "svchost.exe",
+            "dwm.exe",
+            "explorer.exe",
+            "fontdrvhost.exe",
+            "sihost.exe",
+            "ctfmon.exe",
+            "audiodg.exe",
+            "msmpeng.exe",
+            "spoolsv.exe",
+            "taskhostw.exe",
+            "conhost.exe",
+            "runtimebroker.exe",
+            "searchhost.exe",
+            "startmenuexperiencehost.exe",
+            "shellexperiencehost.exe",
+            "textinputhost.exe",
+            "securityhealthservice.exe",
+            "wudfhost.exe",
+            "dllhost.exe",
+        ];
+        for n in names {
+            assert!(is_protected_name(n), "{n}");
+            assert!(is_protected_name(&n.to_uppercase()), "{n}");
+        }
+        assert!(is_protected_name("Memory Compression"));
     }
 
     #[test]
