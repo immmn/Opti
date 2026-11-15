@@ -265,6 +265,10 @@ fn on_event(event: Event) {
             if scene {
                 deactivate_scene();
             }
+            // Сесія, що закінчилась, могла бути єдиною причиною стежити (режим вимкнули під час гри).
+            if game || scene {
+                sync_watcher();
+            }
             // Могла закритися програма з правилом «поки працює».
             if auto_wanted() || rt().state.auto.is_some() {
                 let front = procs::foreground(None).map(|f| f.path);
@@ -751,6 +755,23 @@ mod tests {
         }
         assert_eq!(current_sound().as_deref(), Some("flat"));
         assert_eq!(power::active().as_deref(), Some(BALANCED));
+    }
+
+    #[test]
+    fn watcher_stops_when_the_last_app_session_ends() {
+        let _serial = setup();
+        // Стеження потрібне лише сцені, яку ввімкнула програма: ні ігрового режиму, ні правил.
+        state::app().update_settings(|s| {
+            s.game.enabled = false;
+            s.auto.enabled = false;
+        });
+        rt().state.scene =
+            Some(SceneSession { id: "work".into(), by_app: Some((4242, 7)), undo: Undo::default(), seq: 1 });
+        sync_watcher();
+        assert!(rt().watcher.is_some(), "сцена програми потребує стеження");
+        on_event(Event::Exited { pid: 4242, created: 7 });
+        assert!(rt().state.scene.is_none());
+        assert!(rt().watcher.is_none(), "після останньої сесії стеження не потрібне");
     }
 
     #[test]
