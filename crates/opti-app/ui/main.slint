@@ -155,7 +155,8 @@ export component MainWindow inherits Window {
             // Порядок перевірки — від верхнього до нижнього, як їх малює play.slint (пізніший — зверху).
             if (event.text == Key.Escape) {
                 // Поки вводять комбінацію, Esc скасовує саме введення, а не закриває редактор.
-                if (Play.edit-capturing || Sound.capturing >= 0) { return accept; }
+                // Play.edit-capturing оновлюється лише на своїй сторінці — тож і діє лише там.
+                if ((Shell.page == "play" && Play.edit-capturing) || Sound.capturing >= 0) { return accept; }
                 if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
                 if (Shell.page == "play" && Play.edit-id != "") { Play.edit-cancel(); return accept; }
                 if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }

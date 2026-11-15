@@ -225,7 +225,7 @@ component Hero inherits Card {
             for fav in Sound.editing ? [] : Sound.favorites : Chip {
                 text: fav.name;
                 selected: fav.active;
-                clicked => { Sound.apply(fav.id); }
+                clicked => { Sound.focus-tick += 1; Sound.apply(fav.id); }
             }
         }
 
@@ -692,7 +692,8 @@ component PresetList inherits Card {
                 for row in Sound.presets : PresetItem {
                     item: row;
                     enabled: !Sound.editing;
-                    activate => { Sound.apply(row.id); }
+                    // Клік по пресету забирає фокус із пошуку — щоб цифри знову перемикали пресети.
+                    activate => { Sound.focus-tick += 1; Sound.apply(row.id); }
                     star => { Sound.toggle-favorite(row.id); }
                 }
                 if Sound.presets.length == 0 : Text {
