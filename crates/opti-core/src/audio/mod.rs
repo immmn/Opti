@@ -2,6 +2,7 @@
 
 pub mod apo;
 pub mod control;
+pub mod denoise;
 pub mod edit;
 pub mod engine;
 pub mod filter;

@@ -334,7 +334,7 @@ impl App {
         let library = self.library();
         let mut settings = self.settings();
         let (playing, all) = Self::device_snapshot(&settings);
-        let known = Devices { playing: playing.as_deref(), all: &all };
+        let known = Devices { playing: playing.as_deref(), all: &all, mic_apo: false, plugin: None };
         let switched =
             control::perform(&engine, &library, &mut settings.sound, &step, known).map_err(
                 |failure| match failure {
@@ -440,7 +440,7 @@ impl App {
         let library = self.library();
         let settings = self.settings();
         let (playing, all) = Self::device_snapshot(&settings);
-        let known = Devices { playing: playing.as_deref(), all: &all };
+        let known = Devices { playing: playing.as_deref(), all: &all, mic_apo: false, plugin: None };
         control::preview(&engine, &library, &settings.sound, preset, known).map_err(|failure| match failure {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,

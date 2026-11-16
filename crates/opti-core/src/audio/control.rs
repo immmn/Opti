@@ -5,9 +5,10 @@
 //! загального пресета. Автоматика (сцени, ігровий режим, правила програм) міняє
 //! лише загальний пресет: закріплений сильніший.
 
-use super::apo::Layout;
+use super::apo::{Layout, Mic};
+use super::denoise::Level;
 use super::{switch, Engine, Library, Preset, FLAT};
-use crate::settings::SoundSettings;
+use crate::settings::{DeviceSound, SoundSettings};
 use std::io;
 
 /// Що зробити.
@@ -58,6 +59,52 @@ pub struct Devices<'a> {
     pub playing: Option<&'a str>,
     /// Усі пристрої виводу з Equalizer APO — щоб загальний пресет дістався незакріпленим.
     pub all: &'a [String],
+    /// Чи має хоч один пристрій вводу Equalizer APO: лише тоді в конфіг пишеться секція мікрофона.
+    pub mic_apo: bool,
+    /// Готовий рядок `VSTPlugin:` для поточного рівня шумоприглушення; `None` — без плагіна.
+    /// Чи є DLL, вирішує застосунок, ядро лише вставляє рядок.
+    pub plugin: Option<&'a str>,
+}
+
+/// Що зробити з мікрофоном.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MicMove {
+    /// Увімкнути пресет мікрофона.
+    Apply(String),
+    /// Перемикання між пресетом і «без обробки».
+    Bypass,
+    /// Змінити рівень шумоприглушення.
+    Denoise(Level),
+}
+
+/// Складає розкладку конфігу: вивід разом із секцією мікрофона (коли `devices.mic_apo`).
+/// Єдине місце, де вона збирається: запис виводу не губить мікрофон, а запис мікрофона — вивід.
+/// `device_draft` — закріплений пристрій, що грає чернетку; `mic_draft` — чернетка мікрофона.
+fn build_layout<'a>(
+    library: &'a Library,
+    sound: &'a SoundSettings,
+    devices: Devices<'a>,
+    general: &'a Preset,
+    device_draft: Option<(&str, &'a Preset)>,
+    mic_draft: Option<&'a Preset>,
+) -> Result<Layout<'a>, Failure> {
+    let flat = library.get(FLAT);
+    let heard = |d: &'a DeviceSound| match device_draft {
+        Some((id, draft)) if d.id.eq_ignore_ascii_case(id) => Some(draft),
+        _ => library.get(&d.preset).or(flat),
+    };
+    let mic = if devices.mic_apo {
+        let preset = mic_draft.or_else(|| library.get(&sound.mic.preset)).or(flat).ok_or(Failure::Unknown)?;
+        Some(Mic { preset, plugin: devices.plugin })
+    } else {
+        None
+    };
+    Ok(Layout {
+        general,
+        pinned: sound.devices.iter().filter_map(|d| Some((d.id.as_str(), heard(d)?))).collect(),
+        rest: devices.all,
+        mic,
+    })
 }
 
 /// Ціль дії: закріплений пристрій, що грає, інакше загальний пресет.
@@ -90,26 +137,17 @@ pub fn preview(
     devices: Devices,
 ) -> Result<(), Failure> {
     let target = target(sound, devices.playing);
-    let flat = library.get(FLAT);
     let general_id = engine.current();
-    let general = match target {
-        Target::General => draft,
-        Target::Device(_) => {
-            general_id.as_deref().and_then(|id| library.get(id)).or(flat).ok_or(Failure::Unknown)?
+    let (general, device_draft) = match &target {
+        Target::General => (draft, None),
+        Target::Device(id) => {
+            let general =
+                general_id.as_deref().and_then(|id| library.get(id)).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
+            (general, Some((id.as_str(), draft)))
         }
     };
-    let pinned = sound
-        .devices
-        .iter()
-        .filter_map(|d| {
-            let heard = match &target {
-                Target::Device(id) if d.id.eq_ignore_ascii_case(id) => draft,
-                _ => library.get(&d.preset).or(flat)?,
-            };
-            Some((d.id.as_str(), heard))
-        })
-        .collect();
-    engine.apply_layout(&Layout { general, pinned, rest: devices.all, mic: None }).map_err(Failure::Io)
+    let layout = build_layout(library, sound, devices, general, device_draft, None)?;
+    engine.apply_layout(&layout).map_err(Failure::Io)
 }
 
 /// Виконує дію: вирішує, що ввімкнути, оновлює пам'ять перемикання в `sound`
@@ -163,18 +201,74 @@ pub fn perform(
             general_now.unwrap_or_else(|| FLAT.to_string())
         }
     };
-    let flat = library.get(FLAT);
-    let layout = Layout {
-        general: library.get(&general_id).or(flat).ok_or(Failure::Unknown)?,
-        pinned: next.devices.iter().filter_map(|d| Some((d.id.as_str(), library.get(&d.preset).or(flat)?))).collect(),
-        rest: devices.all,
-        mic: None,
-    };
+    let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
+    let layout = build_layout(library, &next, devices, general, None, None)?;
     engine.apply_layout(&layout).map_err(Failure::Io)?;
 
     let switched = Switched { target, preset: preset.id.clone() };
     *sound = next;
     Ok(switched)
+}
+
+/// Виконує дію над мікрофоном і записує конфіг разом із закріпленим виводом.
+/// Повертає пресет, що тепер грає на мікрофоні. Без Equalizer APO на вводі — `Unknown`.
+/// Якщо конфіг записати не вдалося, `sound` не змінюється.
+pub fn perform_mic(
+    engine: &Engine,
+    library: &Library,
+    sound: &mut SoundSettings,
+    action: &MicMove,
+    devices: Devices,
+) -> Result<String, Failure> {
+    if !devices.mic_apo {
+        return Err(Failure::Unknown);
+    }
+    let mut next = sound.clone();
+    match action {
+        MicMove::Apply(id) => {
+            let preset = library.get(id).ok_or(Failure::Unknown)?;
+            next.mic.preset = preset.id.clone();
+        }
+        MicMove::Bypass => {
+            let current = sound.mic.preset.as_str();
+            if current != FLAT {
+                next.mic.last_preset = Some(current.to_string());
+                next.mic.preset = FLAT.to_string();
+            } else {
+                let back = sound.mic.last_preset.as_deref().ok_or(Failure::NoFavorites)?;
+                next.mic.preset = library.get(back).ok_or(Failure::NoFavorites)?.id.clone();
+            }
+        }
+        MicMove::Denoise(level) => next.mic.denoise = *level,
+    }
+    if next.mic.preset != FLAT {
+        next.mic.last_preset = Some(next.mic.preset.clone());
+    }
+    // Загальний пресет виводу лишається як є; Opti ще не керувала конфігом — без обробки.
+    let general_id = engine.current().unwrap_or_else(|| FLAT.to_string());
+    let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
+    let layout = build_layout(library, &next, devices, general, None, None)?;
+    engine.apply_layout(&layout).map_err(Failure::Io)?;
+    let playing = next.mic.preset.clone();
+    *sound = next;
+    Ok(playing)
+}
+
+/// Вмикає чернетку на мікрофоні, щоб чути зміни під час редагування. Налаштування не міняються.
+pub fn preview_mic(
+    engine: &Engine,
+    library: &Library,
+    sound: &SoundSettings,
+    draft: &Preset,
+    devices: Devices,
+) -> Result<(), Failure> {
+    if !devices.mic_apo {
+        return Err(Failure::Unknown);
+    }
+    let general_id = engine.current().unwrap_or_else(|| FLAT.to_string());
+    let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
+    let layout = build_layout(library, sound, devices, general, None, Some(draft))?;
+    engine.apply_layout(&layout).map_err(Failure::Io)
 }
 
 #[cfg(test)]
@@ -225,7 +319,7 @@ mod tests {
         }
 
         fn act(&mut self, action: Move, playing: Option<&str>) -> Result<Switched, Failure> {
-            let devices = Devices { playing, all: &self.all };
+            let devices = Devices { playing, all: &self.all, ..Default::default() };
             perform(&Engine::new(&self.dir), &self.library, &mut self.sound, &action, devices)
         }
 
@@ -420,7 +514,7 @@ mod tests {
     #[test]
     fn previewing_on_a_pinned_playing_device_changes_only_that_device() {
         let rig = Rig::new();
-        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
         preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("custom_draft"));
         assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
@@ -430,7 +524,7 @@ mod tests {
     #[test]
     fn previewing_on_an_unpinned_device_changes_the_general_preset() {
         let rig = Rig::new();
-        let devices = Devices { playing: Some(MONITOR), all: &rig.all };
+        let devices = Devices { playing: Some(MONITOR), all: &rig.all, ..Default::default() };
         preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
         assert_eq!(rig.engine().current().as_deref(), Some("custom_draft"));
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
@@ -440,7 +534,7 @@ mod tests {
     fn previewing_changes_no_settings() {
         let rig = Rig::new();
         let before = rig.sound.clone();
-        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
         preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
         assert_eq!(rig.sound, before);
     }
@@ -448,9 +542,132 @@ mod tests {
     #[test]
     fn cancelling_a_preview_restores_the_device_preset() {
         let mut rig = Rig::new();
-        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all };
+        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
         preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
         rig.act(Move::Apply("voice".into()), Some(HEADPHONES)).expect("повернення");
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+    }
+
+    // --- мікрофон ---
+
+    const PLUGIN: &str = "VSTPlugin: Library \"Opti/rnnoise_stereo.dll\"";
+
+    impl Rig {
+        fn mic_devices<'a>(&'a self, plugin: Option<&'a str>) -> Devices<'a> {
+            Devices { playing: None, all: &self.all, mic_apo: true, plugin }
+        }
+
+        fn mic_act(&mut self, action: MicMove) -> Result<String, Failure> {
+            let all = self.all.clone();
+            let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+            perform_mic(&Engine::new(&self.dir), &self.library, &mut self.sound, &action, devices)
+        }
+    }
+
+    #[test]
+    fn output_switch_writes_flat_mic_section_when_mic_has_apo() {
+        let mut rig = Rig::new();
+        rig.sound.unpin(HEADPHONES);
+        rig.sound.unpin(SPEAKERS);
+        let all = rig.all.clone();
+        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+        perform(&rig.engine(), &rig.library, &mut rig.sound, &Move::Apply("bass".into()), devices).expect("запис");
+        assert_eq!(rig.engine().mic_current().as_deref(), Some(FLAT));
+        let config = rig.config();
+        let (bass, capture) = (config.find("# Opti general: bass"), config.find("Stage: capture"));
+        assert!(bass.is_some() && capture.is_some() && bass < capture, "{config}");
+    }
+
+    #[test]
+    fn output_switch_keeps_mic_preset_and_plugin() {
+        let mut rig = Rig::new();
+        rig.sound.mic.preset = "mic_clean".into();
+        let all = rig.all.clone();
+        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: Some(PLUGIN) };
+        perform(&rig.engine(), &rig.library, &mut rig.sound, &Move::Step(1), devices).expect("запис");
+        assert_eq!(rig.engine().mic_current().as_deref(), Some("mic_clean"));
+        assert!(rig.config().contains(PLUGIN), "{}", rig.config());
+    }
+
+    #[test]
+    fn mic_switch_keeps_pinned_outputs() {
+        let mut rig = Rig::new();
+        let id = rig.mic_act(MicMove::Apply("mic_radio".into())).expect("запис");
+        assert_eq!(id, "mic_radio");
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+        assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
+        assert_eq!(rig.engine().current().as_deref(), Some("warm"));
+        assert_eq!(rig.engine().mic_current().as_deref(), Some("mic_radio"));
+        assert_eq!(rig.sound.mic.last_preset.as_deref(), Some("mic_radio"));
+    }
+
+    #[test]
+    fn mic_bypass_toggles_flat_and_back() {
+        let mut rig = Rig::new();
+        assert!(matches!(rig.mic_act(MicMove::Bypass), Err(Failure::NoFavorites)));
+        rig.mic_act(MicMove::Apply("mic_radio".into())).expect("запис");
+        assert_eq!(rig.mic_act(MicMove::Bypass).expect("обхід"), FLAT);
+        assert_eq!(rig.engine().mic_current().as_deref(), Some(FLAT));
+        assert_eq!(rig.mic_act(MicMove::Bypass).expect("повернення"), "mic_radio");
+        assert_eq!(rig.engine().mic_current().as_deref(), Some("mic_radio"));
+    }
+
+    #[test]
+    fn mic_denoise_changes_only_the_level_and_rewrites_the_plugin() {
+        let mut rig = Rig::new();
+        rig.mic_act(MicMove::Apply("mic_clean".into())).expect("запис");
+        let all = rig.all.clone();
+        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: Some(PLUGIN) };
+        let id = perform_mic(&rig.engine(), &rig.library, &mut rig.sound, &MicMove::Denoise(Level::Medium), devices)
+            .expect("запис");
+        assert_eq!((id.as_str(), rig.sound.mic.denoise), ("mic_clean", Level::Medium));
+        assert!(rig.config().contains(PLUGIN));
+    }
+
+    #[test]
+    fn mic_switch_without_mic_apo_fails_cleanly() {
+        let mut rig = Rig::new();
+        let (config, sound) = (rig.config(), rig.sound.clone());
+        let all = rig.all.clone();
+        let devices = Devices { playing: None, all: &all, mic_apo: false, plugin: None };
+        let action = MicMove::Apply("mic_radio".into());
+        let result = perform_mic(&rig.engine(), &rig.library, &mut rig.sound, &action, devices);
+        assert!(matches!(result, Err(Failure::Unknown)));
+        assert_eq!((rig.config(), rig.sound.clone()), (config, sound));
+    }
+
+    #[test]
+    fn unknown_mic_preset_changes_nothing() {
+        let mut rig = Rig::new();
+        let (config, sound) = (rig.config(), rig.sound.clone());
+        assert!(matches!(rig.mic_act(MicMove::Apply("nope".into())), Err(Failure::Unknown)));
+        assert_eq!((rig.config(), rig.sound.clone()), (config, sound));
+    }
+
+    #[test]
+    fn mic_preview_does_not_touch_memory() {
+        let rig = Rig::new();
+        let before = rig.sound.clone();
+        let mut draft = draft();
+        draft.id = "custom_mic".into();
+        preview_mic(&rig.engine(), &rig.library, &rig.sound, &draft, rig.mic_devices(None)).expect("запис");
+        assert_eq!(rig.engine().mic_current().as_deref(), Some("custom_mic"));
+        assert_eq!(rig.sound, before);
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+    }
+
+    #[test]
+    fn no_mic_apo_keeps_config_byte_identical() {
+        let mut rig = Rig::new();
+        rig.sound.unpin(HEADPHONES);
+        rig.sound.unpin(SPEAKERS);
+        rig.act(Move::Apply("bass".into()), None).expect("запис");
+        assert!(rig.config().ends_with(
+            "Include: opti-preset.txt
+"
+        ));
+        assert_eq!(rig.engine().mic_current(), None);
+        let text = fs::read_to_string(rig.dir.join("config.txt")).expect("config");
+        assert!(!text.contains("Stage:") && !text.contains("# Opti mic"), "{text}");
     }
 }

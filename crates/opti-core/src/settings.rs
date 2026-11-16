@@ -3,6 +3,7 @@
 //! Файл окремий від `settings.json` Python-версії: та під час збереження викидає
 //! невідомі їй ключі, тож спільний файл втрачав би нові налаштування.
 
+use crate::audio::denoise::Level;
 use crate::audio::FLAT;
 use crate::fsutil::Load;
 use crate::play::{scenes, AppRule, Scene};
@@ -94,6 +95,34 @@ pub struct SoundSettings {
     /// Пристрої виводу зі своїм пресетом. Решта грає загальний.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceSound>,
+    /// Мікрофон: один пресет на всі пристрої вводу.
+    #[serde(skip_serializing_if = "MicSound::is_default")]
+    pub mic: MicSound,
+}
+
+/// Звук мікрофона: що грає на вводі й чи ввімкнено шумоприглушення.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MicSound {
+    /// Пресет мікрофона; `flat` — без обробки.
+    pub preset: String,
+    /// Останній справжній пресет — до нього повертає вимкнення обходу. `flat` не запам'ятовується.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_preset: Option<String>,
+    #[serde(default)]
+    pub denoise: Level,
+}
+
+impl Default for MicSound {
+    fn default() -> Self {
+        MicSound { preset: FLAT.to_string(), last_preset: None, denoise: Level::Off }
+    }
+}
+
+impl MicSound {
+    /// Типовий стан у файл не пишеться.
+    pub fn is_default(&self) -> bool {
+        *self == MicSound::default()
+    }
 }
 
 /// Власний звук одного пристрою виводу: він не залежить ні від загального пресета,
@@ -170,6 +199,7 @@ impl Default for SoundSettings {
             hotkey_compare: "ctrl+alt+;".into(),
             osd: true,
             devices: Vec::new(),
+            mic: MicSound::default(),
         }
     }
 }
@@ -232,6 +262,12 @@ impl SoundSettings {
             if device.preset == id {
                 device.preset = FLAT.to_string();
             }
+        }
+        if self.mic.last_preset.as_deref() == Some(id) {
+            self.mic.last_preset = None;
+        }
+        if self.mic.preset == id {
+            self.mic.preset = FLAT.to_string();
         }
     }
 
@@ -355,6 +391,34 @@ mod tests {
         fs::write(&path, "{ not json").expect("запис");
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn old_settings_without_mic_load_with_flat() {
+        let path = temp_file("nomic");
+        fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+        fs::write(&path, r#"{"sound":{"osd":false}}"#).expect("запис");
+        let settings = Settings::load(&path);
+        assert_eq!((settings.sound.mic.preset.as_str(), settings.sound.mic.denoise), (FLAT, Level::Off));
+        let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn default_mic_is_not_written() {
+        let json = serde_json::to_string(&Settings::default()).expect("json");
+        assert!(!json.contains("\"mic\""), "{json}");
+        let mut settings = Settings::default();
+        settings.sound.mic.denoise = Level::Light;
+        assert!(serde_json::to_string(&settings).expect("json").contains("\"mic\""));
+    }
+
+    #[test]
+    fn forgetting_a_preset_resets_the_mic() {
+        let mut settings = Settings::default();
+        settings.sound.mic.preset = "custom_3".into();
+        settings.sound.mic.last_preset = Some("custom_3".into());
+        settings.forget_preset("custom_3");
+        assert_eq!((settings.sound.mic.preset.as_str(), settings.sound.mic.last_preset.clone()), (FLAT, None));
     }
 
     fn heard(ids: &[&str]) -> SoundSettings {
