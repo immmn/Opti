@@ -4,7 +4,7 @@
 //! натискання кнопки), а «Скасувати» повертає те, що грало до редагування.
 
 use crate::keycapture::{self, Captured};
-use crate::state::{self, Action};
+use crate::state::{self, Action, Outcome};
 use crate::{curve, HandleRow, MainWindow, Sound};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::fx::Flow;
@@ -40,6 +40,13 @@ thread_local! {
 
 pub fn active() -> bool {
     DRAFT.with(|d| d.borrow().is_some())
+}
+
+/// Що грало на мікрофоні до редагування — поки редагують чернетку, почату на «Ввід»
+/// (`Some(None)` — Opti тоді конфігом не керувала). `None` — такої чернетки немає.
+/// У конфігу на цей час може бути чернетка, якої ще немає в бібліотеці.
+pub fn mic_before() -> Option<Option<String>> {
+    DRAFT.with(|d| d.borrow().as_ref().filter(|d| d.flow == Flow::Capture).map(|d| d.restore.clone()))
 }
 
 fn with_draft<R>(f: impl FnOnce(&mut Draft) -> R) -> Option<R> {
@@ -128,24 +135,30 @@ fn back_move(flow: Flow, restore: Option<String>, skip: Option<&str>, exists: im
 }
 
 /// Вмикає пресет (чи повертає конфіг користувача) на вкладці кроку. Підказка в треї — лише про вивід.
-fn play(back: Back) {
+fn play(back: Back) -> Outcome {
     let app = state::app();
     match back {
         Back::Output(action) => {
             let outcome = app.perform(action);
             app.announce(&outcome, false);
+            outcome
         }
-        Back::Mic(action) => {
-            let _ = app.perform_mic(action);
-        }
-        Back::Nothing => {}
+        Back::Mic(action) => app.perform_mic(action),
+        Back::Nothing => Ok(None),
+    }
+}
+
+/// Показує під кривою, чому звук не ввімкнено.
+fn report(outcome: &Outcome) {
+    if let Err(failure) = outcome {
+        crate::ui::set_status(&i18n::t(failure.message_key()), false);
     }
 }
 
 /// Повертає звук, який грав до редагування, на вкладці чернетки.
 fn restore_sound(draft: &Draft, skip: Option<&str>) {
     let app = state::app();
-    play(back_move(draft.flow, draft.restore.clone(), skip, |id| app.preset(id).is_some()));
+    report(&play(back_move(draft.flow, draft.restore.clone(), skip, |id| app.preset(id).is_some())));
 }
 
 pub fn cancel() {
@@ -167,9 +180,13 @@ pub fn save(name: &str) {
     }
     DRAFT.with(|d| d.borrow_mut().take());
     // Збережений пресет одразу грає там, де його редагували: заради цього його й редагували.
-    play(back_move(flow, Some(preset.id.clone()), None, |_| true));
+    let outcome = play(back_move(flow, Some(preset.id.clone()), None, |_| true));
     crate::ui::view(&preset.id);
-    crate::ui::set_status(&i18n::t("edit.saved"), true);
+    // Збережено, але не ввімкнено — кажемо чому, а не «Збережено».
+    match &outcome {
+        Ok(_) => crate::ui::set_status(&i18n::t("edit.saved"), true),
+        Err(_) => report(&outcome),
+    }
 }
 
 pub fn delete() {
@@ -533,5 +550,30 @@ mod tests {
             assert_eq!(back_move(flow, Some("custom_9".into()), None, exists), Back::Nothing);
             assert_eq!(back_move(flow, Some("custom_3".into()), Some("custom_3"), exists), Back::Nothing);
         }
+    }
+
+    #[test]
+    fn mic_card_shows_what_played_before_a_mic_draft() {
+        let preset = Library::builtin().get("mic_clean").cloned().expect("вбудований");
+        let draft = |flow, restore: Option<&str>| Draft {
+            preset: preset.clone(),
+            selected: 0,
+            is_new: true,
+            restore: restore.map(str::to_string),
+            previewed: true,
+            flow,
+        };
+        let set = |d: Option<Draft>| DRAFT.with(|cell| *cell.borrow_mut() = d);
+
+        set(None);
+        assert_eq!(mic_before(), None);
+        set(Some(draft(Flow::Capture, Some("mic_quiet"))));
+        assert_eq!(mic_before(), Some(Some("mic_quiet".into())));
+        set(Some(draft(Flow::Capture, None)));
+        assert_eq!(mic_before(), Some(None));
+        // Чернетка виводу картку мікрофона не чіпає.
+        set(Some(draft(Flow::Render, Some("voice"))));
+        assert_eq!(mic_before(), None);
+        set(None);
     }
 }

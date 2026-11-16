@@ -248,6 +248,10 @@ component CardTitle inherits Text {
 // ---------------------------------------------------------------- крива пресета
 
 component Hero inherits Card {
+    // Вузьке вікно: ряд вибраного фільтра (тип, три значення, «+», «−») не вміщається в картку,
+    // тож «+» і «−» переходять у верхній ряд, а значення стають трохи вужчими.
+    property <bool> compact: Theme.window-width < 1120px;
+
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
@@ -295,6 +299,30 @@ component Hero inherits Card {
                 height: 28px;
                 value: Sound.sel-volume;
                 step(n) => { Sound.volume-step(n); }
+            }
+            // Окремо від «Гучності»: ці кнопки додають і прибирають фільтр, а не гучність.
+            if Sound.editing && root.compact && Sound.sel-volume != "" : Rectangle {
+                width: 10px;
+            }
+            if Sound.editing && root.compact : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 28px;
+                    glyph: 14px;
+                    icon: @image-url("icons/plus.svg");
+                    clicked => { Sound.add-filter(); }
+                }
+            }
+            if Sound.editing && root.compact : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    outlined: true;
+                    diameter: 28px;
+                    glyph: 14px;
+                    icon: @image-url("icons/minus.svg");
+                    clicked => { Sound.remove-filter(); }
+                }
             }
         }
 
@@ -345,9 +373,10 @@ component Hero inherits Card {
         }
 
         // Частотна характеристика: ±12 дБ по вертикалі, 20 Гц – 20 кГц по горизонталі.
+        // Мінімум — під редактор у найменшому вікні (980×640): там над графіком ще поле назви.
         Rectangle {
             vertical-stretch: 1;
-            min-height: 110px;
+            min-height: 80px;
             init => {
                 Sound.chart-width = self.width;
                 Sound.chart-height = self.height;
@@ -453,29 +482,34 @@ component Hero inherits Card {
         if Sound.editing : HorizontalLayout {
             spacing: 8px;
             height: 32px;
+            // Стала ширина: назва типу («Дзвін», «Полиця верхів») не зсуває значення праворуч.
             Chip {
+                width: 112px;
                 height: 32px;
                 text: Sound.sel-exists ? Sound.sel-kind : "—";
                 selected: true;
                 clicked => { Sound.sel-kind-next(); }
             }
             Stepper {
+                min-width: root.compact ? 116px : 128px;
                 value: Sound.sel-fc;
                 enabled: Sound.sel-exists;
                 step(n) => { Sound.sel-step("fc", n); }
             }
             Stepper {
+                min-width: root.compact ? 116px : 128px;
                 value: Sound.sel-has-gain ? Sound.sel-gain : "—";
                 enabled: Sound.sel-exists && Sound.sel-has-gain;
                 step(n) => { Sound.sel-step("gain", n); }
             }
             Stepper {
+                min-width: root.compact ? 116px : 128px;
                 value: "Q " + Sound.sel-q;
                 enabled: Sound.sel-exists;
                 step(n) => { Sound.sel-step("q", n); }
             }
             Rectangle { }
-            VerticalLayout {
+            if !root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
                     outlined: true;
@@ -485,7 +519,7 @@ component Hero inherits Card {
                     clicked => { Sound.add-filter(); }
                 }
             }
-            VerticalLayout {
+            if !root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
                     outlined: true;
@@ -500,7 +534,8 @@ component Hero inherits Card {
         HorizontalLayout {
             spacing: 8px;
             height: 36px;
-            Keycap { text: Sound.editing ? Tr.t("cat.custom") : Sound.view-category; }
+            // У редакторі категорія завжди «Свої» — місце потрібне кнопкам.
+            if !Sound.editing : Keycap { text: Sound.view-category; }
             Keycap { text: Sound.preamp; }
             Keycap { text: Sound.filters-label; }
             if Sound.status != "" : Text {
@@ -1586,7 +1621,8 @@ component MicCard inherits Card {
         if Sound.mic-apo : VerticalLayout {
             // Рівно чотири пігулки по 72 px із проміжками 4 px.
             width: 300px;
-            spacing: 8px;
+            // Щільніше, ніж зліва: без плагіна тут разом статус, ліцензія й попередження про 48 кГц.
+            spacing: 6px;
             HorizontalLayout {
                 height: 24px;
                 spacing: 8px;
@@ -1652,7 +1688,7 @@ component MicCard inherits Card {
             }
             // Ліцензія плагіна — посилання на сторінку проєкту. Адреса — окремим рядком:
             // перенесення по дефісах розірвало б її посередині.
-            if Sound.denoise-status == "" && !Sound.denoise-ready : Rectangle {
+            if !Sound.denoise-ready : Rectangle {
                 height: license.preferred-height;
                 license-touch := TouchArea {
                     mouse-cursor: pointer;

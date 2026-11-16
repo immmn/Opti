@@ -218,7 +218,9 @@ fn install_denoise() {
     DENOISE.with(|d| *d.borrow_mut() = (true, i18n::t("mic.dn.working")));
     refresh();
     std::thread::spawn(|| {
-        let result = denoiseplugin::install();
+        // Збій усередині не має лишити кнопку назавжди «зайнятою» (у збірках, де паніка розкручується).
+        let result = std::panic::catch_unwind(denoiseplugin::install)
+            .unwrap_or_else(|_| Err(denoiseplugin::Fail::Copy("panic in install".into())));
         let _ = slint::invoke_from_event_loop(move || {
             let text = match &result {
                 Ok(()) => i18n::t("mic.dn.done"),
@@ -593,13 +595,18 @@ fn fill(ui: &MainWindow) {
     let tab = sound.get_tab().to_string();
     let input = tab == TAB_INPUT;
     // Що грає на вкладці: на «Ввід» — пресет мікрофона (систему питаємо, лише коли його показують).
-    let mic = if SCREENSHOT_MIC.with(|m| m.get()) {
+    let mut mic = if SCREENSHOT_MIC.with(|m| m.get()) {
         screenshot_mic(&settings)
     } else if input && page() == "sound" {
         app.mic_view()
     } else {
         state::MicView::default()
     };
+    // Поки редагують чернетку мікрофона, у конфігу може бути вона (її ще немає в бібліотеці):
+    // показуємо те, що грало до редагування і куди повернуть «Скасувати».
+    if let Some(before) = editor::mic_before() {
+        mic.preset = before;
+    }
     let shown = if input { mic.preset.as_deref() } else { current };
     let remembered = if input { Some(settings.sound.mic.preset.clone()) } else { settings.sound.last_preset.clone() };
 
