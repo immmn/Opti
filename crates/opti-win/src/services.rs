@@ -10,7 +10,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, EnumDependentServicesW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
     StartServiceW, ENUM_SERVICE_STATUSW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACTIVE, SERVICE_CONTROL_STOP,
-    SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
+    SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
+    SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
 };
 
 /// Як часто питати, чи служба вже зупинилась.
@@ -28,19 +29,33 @@ pub fn restart(name: &str, timeout_ms: u32) -> Result<(), u32> {
     let access = SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS;
     let scm = Handle::scm()?;
     let service = scm.service(name, access | SERVICE_ENUMERATE_DEPENDENTS)?;
-    let mut stopped = Vec::new();
-    let stop = (|| {
-        for dependent in service.active_dependents()? {
-            let handle = scm.service(&dependent, access)?;
-            handle.stop(deadline)?;
-            stopped.push(handle);
+    let mut dependents = Vec::new();
+    let stop = stop_all(&scm, &service, access, deadline, &mut dependents);
+    // Запускаємо й після невдалої зупинки: служби не мають лишитися вимкненими. Служба, що
+    // не встигла зупинитись, отримує ще стільки ж часу (див. [`Handle::start`]).
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+    let start = service.start(deadline);
+    let started = dependents.iter().rev().map(|handle| handle.start(deadline)).fold(Ok(()), Result::and);
+    stop.and(start).and(started)
+}
+
+/// Зупиняє запущені залежні служби, потім саму службу. Кожна залежна потрапляє в `dependents`
+/// ще до зупинки: навіть якщо дочекатися не вдалося, її треба буде запустити знову
+/// (запуск служби, що працює, нічого не робить).
+fn stop_all(
+    scm: &Handle,
+    service: &Handle,
+    access: u32,
+    deadline: Instant,
+    dependents: &mut Vec<Handle>,
+) -> Result<(), u32> {
+    for name in service.active_dependents()? {
+        dependents.push(scm.service(&name, access)?);
+        if let Some(dependent) = dependents.last() {
+            dependent.stop(deadline)?;
         }
-        service.stop(deadline)
-    })();
-    // Запускаємо й після невдалої зупинки: служби не мають лишитися вимкненими.
-    let start = service.start();
-    let dependents = stopped.iter().rev().map(Handle::start).fold(Ok(()), Result::and);
-    stop.and(start).and(dependents)
+    }
+    service.stop(deadline)
 }
 
 /// Дескриптор диспетчера служб чи служби; закривається сам.
@@ -128,31 +143,37 @@ impl Handle {
     /// Зупиняє службу й чекає, поки вона зупиниться (до `deadline`).
     fn stop(&self, deadline: Instant) -> Result<(), u32> {
         let mut status = SERVICE_STATUS::default();
-        // SAFETY: дескриптор відкрито з правом SERVICE_STOP; статус — локальна змінна.
-        if unsafe { ControlService(self.0, SERVICE_CONTROL_STOP, &mut status) } == 0 {
+        loop {
+            // SAFETY: дескриптор відкрито з правом SERVICE_STOP; статус — локальна змінна.
+            if unsafe { ControlService(self.0, SERVICE_CONTROL_STOP, &mut status) } != 0 {
+                break;
+            }
             match last_error() {
                 ERROR_SERVICE_NOT_ACTIVE => return Ok(()),
-                // Уже зупиняється — просто чекаємо.
-                ERROR_SERVICE_CANNOT_ACCEPT_CTRL => {}
+                // Команд не приймає служба, що саме запускається або зупиняється. Запуск
+                // дочікуємо й просимо зупинитись знову; зупинку просто дочікуємо нижче.
+                ERROR_SERVICE_CANNOT_ACCEPT_CTRL => match self.settle(SERVICE_START_PENDING, deadline)? {
+                    SERVICE_STOP_PENDING | SERVICE_STOPPED => break,
+                    _ if Instant::now() >= deadline => return Err(ERROR_TIMEOUT),
+                    _ => std::thread::sleep(POLL),
+                },
                 error => return Err(error),
             }
         }
         loop {
-            // SAFETY: дескриптор відкрито з правом SERVICE_QUERY_STATUS.
-            if unsafe { QueryServiceStatus(self.0, &mut status) } == 0 {
-                return Err(last_error());
+            match self.settle(SERVICE_STOP_PENDING, deadline)? {
+                SERVICE_STOPPED => return Ok(()),
+                // Інший стан одразу після команди «зупинитись» — ще не встиг змінитися.
+                _ if Instant::now() >= deadline => return Err(ERROR_TIMEOUT),
+                _ => std::thread::sleep(POLL),
             }
-            if status.dwCurrentState == SERVICE_STOPPED {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(ERROR_TIMEOUT);
-            }
-            std::thread::sleep(POLL);
         }
     }
 
-    fn start(&self) -> Result<(), u32> {
+    /// Запускає службу. Службу, що ще зупиняється, спершу дочікує (до `deadline`): інакше
+    /// Windows відповіла б «уже працює», а служба за мить зупинилася б і лишилася вимкненою.
+    fn start(&self, deadline: Instant) -> Result<(), u32> {
+        self.settle(SERVICE_STOP_PENDING, deadline)?;
         // SAFETY: дескриптор відкрито з правом SERVICE_START; аргументів немає.
         if unsafe { StartServiceW(self.0, 0, null()) } != 0 {
             return Ok(());
@@ -160,6 +181,24 @@ impl Handle {
         match last_error() {
             ERROR_SERVICE_ALREADY_RUNNING => Ok(()),
             error => Err(error),
+        }
+    }
+
+    /// Чекає, поки служба вийде зі стану `pending` (до `deadline`), і повертає новий стан.
+    fn settle(&self, pending: u32, deadline: Instant) -> Result<u32, u32> {
+        let mut status = SERVICE_STATUS::default();
+        loop {
+            // SAFETY: дескриптор відкрито з правом SERVICE_QUERY_STATUS; статус — локальна змінна.
+            if unsafe { QueryServiceStatus(self.0, &mut status) } == 0 {
+                return Err(last_error());
+            }
+            if status.dwCurrentState != pending {
+                return Ok(status.dwCurrentState);
+            }
+            if Instant::now() >= deadline {
+                return Err(ERROR_TIMEOUT);
+            }
+            std::thread::sleep(POLL);
         }
     }
 }

@@ -129,6 +129,10 @@ fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), Strin
             root.describe(&device.key(&Key::Fx))
         ));
     }
+    // Це стерло б записи всіх пристроїв; план `fx` такого не складає — відмовляємо до будь-якого запису.
+    if ops.contains(&Op::DeleteKey(Key::ChildRoot)) {
+        return Err(format!("{}: видалення всього ключа заборонено", root.describe(CHILD_APOS)));
+    }
     ops.iter().try_for_each(|op| run(root, &device, op))
 }
 
@@ -425,6 +429,22 @@ mod tests {
         assert!(apply_at(&sandbox.root, Flow::Render, guid, &ops).is_err());
         assert_eq!(snapshot_at(&sandbox.root, Flow::Render, guid), s, "нічого не змінено");
         assert!(!sandbox.exists(CHILD_ROOT));
+    }
+
+    #[test]
+    fn deleting_the_whole_child_apos_key_is_refused_without_writing() {
+        let sandbox = Sandbox::new("child-root");
+        let other = format!(r"{CHILD_ROOT}\{{00000000-0000-0000-0000-0000000000b8}}");
+        sandbox.write(&other, "Version", REG_SZ, &sz("2"));
+        let guid = "{00000000-0000-0000-0000-0000000000a8}";
+        let ops = [
+            Op::CreateKey(Key::Child),
+            Op::SetString { key: Key::Child, name: "Version".into(), value: "2".into() },
+            Op::DeleteKey(Key::ChildRoot),
+        ];
+        assert!(apply_at(&sandbox.root, Flow::Render, guid, &ops).is_err());
+        assert!(sandbox.exists(&other), "запис іншого пристрою лишився");
+        assert!(!sandbox.exists(&format!(r"{CHILD_ROOT}\{guid}")), "жодна операція не виконана");
     }
 
     #[test]
