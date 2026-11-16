@@ -20,7 +20,7 @@ pub const CONFIG_FILE: &str = "config.txt";
 const INCLUDE_LINE: &str = "Include: opti-preset.txt";
 const CONFIG_HEAD: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
                            # \"Restore my config\" in Opti brings them back.\n";
-const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
+pub(crate) const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
                            # \"Restore my config\" in Opti brings them back.\n\
                            Include: opti-preset.txt\n";
 const DETACHED_TEXT: &str = "# Opti preset is off\n";

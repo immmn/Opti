@@ -662,12 +662,24 @@ mod tests {
         rig.sound.unpin(HEADPHONES);
         rig.sound.unpin(SPEAKERS);
         rig.act(Move::Apply("bass".into()), None).expect("запис");
-        assert!(rig.config().ends_with(
-            "Include: opti-preset.txt
-"
-        ));
+        assert_eq!(rig.config(), super::super::engine::CONFIG_TEXT);
         assert_eq!(rig.engine().mic_current(), None);
-        let text = fs::read_to_string(rig.dir.join("config.txt")).expect("config");
-        assert!(!text.contains("Stage:") && !text.contains("# Opti mic"), "{text}");
+    }
+
+    #[test]
+    fn mic_plugin_line_is_absent_without_plugin_and_follows_the_capture_stage() {
+        let mut rig = Rig::new();
+        rig.sound.mic.preset = "mic_clean".into();
+        let all = rig.all.clone();
+        let apply = |plugin| {
+            let devices = Devices { playing: None, all: &all, mic_apo: true, plugin };
+            let mut sound = rig.sound.clone();
+            perform(&Engine::new(&rig.dir), &rig.library, &mut sound, &Move::Step(1), devices).expect("запис");
+            fs::read_to_string(rig.dir.join("config.txt")).expect("config")
+        };
+        assert!(!apply(None).contains("VSTPlugin:"));
+        let config = apply(Some(PLUGIN));
+        let (capture, plugin) = (config.find("Stage: capture"), config.find("VSTPlugin:"));
+        assert!(capture.is_some() && plugin.is_some() && capture < plugin, "{config}");
     }
 }
