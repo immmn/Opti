@@ -6,6 +6,7 @@ pub mod denoise;
 pub mod edit;
 pub mod engine;
 pub mod filter;
+pub mod fx;
 pub mod library;
 pub mod switch;
 
