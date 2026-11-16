@@ -17,6 +17,7 @@ mod cleanpage;
 mod curve;
 mod editor;
 mod fxdevices;
+mod fxdialog;
 mod helper;
 mod home;
 mod keycapture;

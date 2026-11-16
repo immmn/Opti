@@ -5,9 +5,11 @@
 //! фонові служби. Наступне відкриття будує вікно заново.
 
 use crate::models::bind;
-use crate::state::{self, Action, Outcome};
-use crate::{cleanpage, editor, home, playpage, procpage, startpage, tweakpage};
+use crate::state::{self, Action, Outcome, TAB_INPUT, TAB_OUTPUT};
+use crate::{cleanpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
+use opti_core::audio::control::MicMove;
+use opti_core::audio::fx::Flow;
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav};
 use opti_win::{apo, system};
@@ -30,6 +32,8 @@ thread_local! {
     static ORDER_OPEN: RefCell<bool> = const { RefCell::new(false) };
     /// Повідомлення під кривою: (текст, чи це успіх). Порожній текст — нічого не показувати.
     static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+    /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
+    static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Показати вікно — з будь-якого потоку.
@@ -170,22 +174,39 @@ fn act(action: Action) {
     finish_with(state::app().perform(action), viewed);
 }
 
+/// Дія над мікрофоном із вікна. Підказка в треї — про вивід, тож її не чіпаємо.
+fn act_mic(action: MicMove) {
+    let viewed = match &action {
+        MicMove::Apply(id) => Some(id.clone()),
+        _ => None,
+    };
+    show_result(&state::app().perform_mic(action), viewed);
+}
+
 /// Показує результат дії, що вже виконана (закріплення пристрою).
 fn finish(outcome: Outcome) {
     finish_with(outcome, None);
 }
 
 fn finish_with(outcome: Outcome, viewed: Option<String>) {
-    let app = state::app();
+    state::app().announce(&outcome, false);
+    show_result(&outcome, viewed);
+}
+
+fn show_result(outcome: &Outcome, viewed: Option<String>) {
     VIEWED.with(|v| *v.borrow_mut() = viewed);
     STATUS.with(|s| {
-        *s.borrow_mut() = match &outcome {
+        *s.borrow_mut() = match outcome {
             Ok(_) => (String::new(), false),
             Err(failure) => (i18n::t(failure.message_key()), false),
         }
     });
-    app.announce(&outcome, false);
     refresh();
+}
+
+/// Чи відкрито вкладку «Ввід» сторінки «Звук».
+fn input_tab() -> bool {
+    window().is_some_and(|ui| ui.global::<Sound>().get_tab() == TAB_INPUT)
 }
 
 fn build() -> Result<MainWindow, slint::PlatformError> {
@@ -195,7 +216,29 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     ui.global::<Tr>().on_lookup(|key, lang| i18n::tl(&lang, &key).into());
 
     let sound = ui.global::<Sound>();
-    sound.on_apply(|id| act(Action::Apply(id.to_string())));
+    // Клік по пресету діє на вкладку, де по ньому клікнули: «Ввід» — на мікрофон, вивід не змінюється.
+    sound.on_apply(|id| {
+        if input_tab() {
+            act_mic(MicMove::Apply(id.to_string()));
+        } else {
+            act(Action::Apply(id.to_string()));
+        }
+    });
+    let weak = ui.as_weak();
+    sound.on_tab_changed(move || {
+        VIEWED.with(|v| v.borrow_mut().take());
+        STATUS.with(|s| s.borrow_mut().0.clear());
+        // Категорії у вкладок різні.
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Sound>().set_category("all".into());
+        }
+        refresh();
+    });
+    sound.on_open_devices(|| fxdialog::open(if input_tab() { Flow::Capture } else { Flow::Render }));
+    sound.on_toggle_device(|guid| fxdialog::toggle(&guid));
+    sound.on_apply_devices(fxdialog::apply);
+    sound.on_close_devices(fxdialog::close);
+    sound.on_open_device_selector(fxdialog::open_selector);
     // Поки пресет редагується, дії зі вікна не змінюють звук (клавіші й трей поза цим правилом).
     sound.on_apply_index(|index| match index {
         _ if editor::active() => {}
@@ -442,6 +485,7 @@ fn fill(ui: &MainWindow) {
         home::watch(true);
         procpage::watch(false);
         ORDER_OPEN.with(|o| *o.borrow_mut() = false);
+        fxdialog::forget();
         editor::cancel();
     }
     let settings = app.settings().clone();
@@ -454,14 +498,28 @@ fn fill(ui: &MainWindow) {
     ui.global::<Theme>().set_dark(settings.theme != "light");
     ui.global::<Tr>().set_lang(i18n::language().into());
     let sound = ui.global::<Sound>();
+    let tab = sound.get_tab().to_string();
+    let input = tab == TAB_INPUT;
+    // Що грає на вкладці: на «Ввід» — пресет мікрофона (систему питаємо, лише коли його показують).
+    let mic = if SCREENSHOT_MIC.with(|m| m.get()) {
+        state::MicView { apo: true, preset: Some(settings.sound.mic.preset.clone()) }
+    } else if input && page() == "sound" {
+        app.mic_view()
+    } else {
+        state::MicView::default()
+    };
+    let shown = if input { mic.preset.as_deref() } else { current };
+    let remembered = if input { Some(settings.sound.mic.preset.clone()) } else { settings.sound.last_preset.clone() };
 
-    // Що показує велика картка: розглянутий пресет, інакше активний, інакше останній.
-    let viewed_id = VIEWED
+    // Що показує велика картка: розглянутий пресет вкладки, інакше активний, інакше останній.
+    let on_tab = |id: &str| app.preset(id).filter(|p| state::listed(&tab, p));
+    let Some(viewed) = VIEWED
         .with(|v| v.borrow().clone())
-        .or_else(|| current.map(String::from))
-        .or_else(|| settings.sound.last_preset.clone())
-        .unwrap_or_else(|| FLAT.to_string());
-    let Some(viewed) = app.preset(&viewed_id).or_else(|| app.preset(FLAT)) else {
+        .and_then(|id| on_tab(&id))
+        .or_else(|| shown.and_then(on_tab))
+        .or_else(|| remembered.as_deref().and_then(on_tab))
+        .or_else(|| app.preset(FLAT))
+    else {
         return;
     };
     let viewed = &viewed;
@@ -471,7 +529,7 @@ fn fill(ui: &MainWindow) {
     sound.set_view_name(app.preset_name(viewed).into());
     sound.set_view_desc(app.preset_desc(viewed).into());
     sound.set_view_category(i18n::t(&format!("cat.{}", viewed.category.id())).into());
-    sound.set_view_active(current == Some(viewed.id.as_str()));
+    sound.set_view_active(shown == Some(viewed.id.as_str()));
     sound.set_preamp(format!("{}  {} {}", i18n::t("sound.preamp"), signed(viewed.preamp()), i18n::t("unit.db")).into());
     sound.set_filters_label(format!("{}  {}", i18n::t("sound.filters"), viewed.filters.len()).into());
     let (status, status_ok) = STATUS.with(|s| s.borrow().clone());
@@ -485,13 +543,13 @@ fn fill(ui: &MainWindow) {
     let rows: Vec<PresetRow> = library
         .all()
         .iter()
-        .filter(|p| category == "all" || p.category.id() == category)
+        .filter(|p| state::listed(&tab, p) && (category == "all" || p.category.id() == category))
         .filter(|p| {
             query.is_empty()
                 || app.preset_name(p).to_lowercase().contains(&query)
                 || app.preset_desc(p).to_lowercase().contains(&query)
         })
-        .map(|p| row(p, is_favorite(&p.id), current == Some(p.id.as_str()), p.id == viewed.id))
+        .map(|p| row(p, is_favorite(&p.id), shown == Some(p.id.as_str()), p.id == viewed.id))
         .collect();
     drop(library);
     sound.set_active_row(rows.iter().position(|r| r.active).map_or(-1, |i| i as i32));
@@ -545,7 +603,9 @@ fn fill(ui: &MainWindow) {
         sound.set_device_pinned(row.pinned);
         sound.set_device_can_pin(row.can_pin);
         sound.set_devices_note(row.any_pinned);
+        fxdialog::fill(&sound);
     }
+    sound.set_mic_apo(mic.apo);
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
 
@@ -599,6 +659,20 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ui) = window() {
             ui.window().set_size(slint::LogicalSize::new(w, h));
         }
+    }
+    // OPTI_SCREENSHOT_TAB=input — вкладка «Ввід»; OPTI_SCREENSHOT_DEVICES=output|input — ще й
+    // відкрите вікно «Пристрої» для пристроїв цієї вкладки; OPTI_SCREENSHOT_MIC=1 — вкладка «Ввід»
+    // зі списком пресетів, навіть коли справжній мікрофон не має Equalizer APO (лише показ).
+    SCREENSHOT_MIC.with(|m| m.set(std::env::var_os("OPTI_SCREENSHOT_MIC").is_some_and(|v| v == "1")));
+    let devices = std::env::var("OPTI_SCREENSHOT_DEVICES").ok();
+    if let Some(tab) = std::env::var("OPTI_SCREENSHOT_TAB").ok().or_else(|| devices.clone()) {
+        if let Some(ui) = window() {
+            ui.global::<Sound>().set_tab(if tab == TAB_INPUT { TAB_INPUT } else { TAB_OUTPUT }.into());
+            refresh();
+        }
+    }
+    if let Some(flow) = devices {
+        fxdialog::open(if flow == TAB_INPUT { Flow::Capture } else { Flow::Render });
     }
     if let Ok(id) = std::env::var("OPTI_SCREENSHOT_EDIT") {
         let weak = window().map(|ui| ui.as_weak());

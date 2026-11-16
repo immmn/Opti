@@ -59,7 +59,6 @@ const PLUGIN_DIR: &str = r"VSTPlugins\Opti";
 
 /// Виконує завдання: тут (є права або пісочниця), інакше — через виконавця з UAC.
 /// Блокує, тож викликати з фонового потоку.
-#[expect(dead_code, reason = "викличе сторінка «Звук» (задачі 7 і 9)")]
 pub fn run(task: Task) -> Outcome {
     let root = Root::current();
     let apo_override = std::env::var_os(apo::OVERRIDE_ENV).is_some();

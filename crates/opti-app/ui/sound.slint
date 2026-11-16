@@ -14,6 +14,14 @@ export struct PresetRow {
     viewed: bool,
 }
 
+// Рядок вікна «Пристрої»: `on` — стан після «Застосувати», `changed` — позначено зміну.
+export struct FxDeviceRow {
+    guid: string,
+    name: string,
+    on: bool,
+    changed: bool,
+}
+
 export struct HotkeyRow {
     label: string,
     keys: [string],
@@ -98,6 +106,19 @@ export global Sound {
     in-out property <string> category: "all";
     in-out property <string> query;
 
+    // Вкладка: "output" — вивід (типово), "input" — мікрофон. Між запусками не зберігається.
+    in-out property <string> tab: "output";
+    // Хоч один мікрофон має Equalizer APO: без нього вкладка «Ввід» лише підказує, як його ввімкнути.
+    in property <bool> mic-apo;
+    // Вікно «Пристрої»: Equalizer APO на пристроях вкладки.
+    in property <[FxDeviceRow]> fx-devices;
+    in property <bool> fx-open;
+    in property <bool> fx-busy;
+    // Є позначені зміни — «Застосувати» доступна.
+    in property <bool> fx-changed;
+    in property <string> fx-status;
+    in property <bool> fx-status-ok;
+
     callback apply(string);
     callback apply-index(int);
     callback toggle-favorite(string);
@@ -134,6 +155,14 @@ export global Sound {
     callback close-order();
     // Перетягнули обраний пресет на нове місце.
     callback move-favorite(string, int);
+
+    callback tab-changed();
+    callback open-devices();
+    // Позначити пристрій (guid); застосовує «Застосувати».
+    callback toggle-device(string);
+    callback apply-devices();
+    callback close-devices();
+    callback open-device-selector();
 }
 
 // Значення з кнопками «−» і «+» по боках.
@@ -222,7 +251,8 @@ component Hero inherits Card {
             }
             Rectangle { }
             // Обрані пресети — перемикання одним кліком.
-            for fav in Sound.editing ? [] : Sound.favorites : Chip {
+            // Обрані — пресети виводу: на вкладці «Ввід» їх немає.
+            for fav in Sound.editing || Sound.tab == "input" ? [] : Sound.favorites : Chip {
                 text: fav.name;
                 selected: fav.active;
                 clicked => { Sound.focus-tick += 1; Sound.apply(fav.id); }
@@ -493,6 +523,8 @@ component Hero inherits Card {
 component PresetItem inherits Rectangle {
     in property <PresetRow> item;
     in property <bool> enabled: true;
+    // Зірка «обраний» — лише для пресетів виводу (обрані гортають клавіші й трей).
+    in property <bool> starrable: true;
     callback activate();
     callback star();
 
@@ -513,7 +545,7 @@ component PresetItem inherits Rectangle {
     }
     HorizontalLayout {
         padding-left: 10px;
-        padding-right: 6px;
+        padding-right: root.starrable ? 6px : 14px;
         spacing: 10px;
         VerticalLayout {
             alignment: center;
@@ -549,7 +581,7 @@ component PresetItem inherits Rectangle {
                 overflow: elide;
             }
         }
-        VerticalLayout {
+        if root.starrable : VerticalLayout {
             alignment: center;
             IconButton {
                 diameter: 32px;
@@ -569,6 +601,11 @@ component PresetList inherits Card {
         { id: "games", key: "cat.games" },
         { id: "voice", key: "cat.voice" },
         { id: "fix", key: "cat.fix" },
+        { id: "custom", key: "cat.custom" }
+    ];
+    property <[{ id: string, key: string }]> input-categories: [
+        { id: "all", key: "cat.all" },
+        { id: "mic", key: "cat.mic" },
         { id: "custom", key: "cat.custom" }
     ];
 
@@ -668,7 +705,7 @@ component PresetList inherits Card {
 
         HorizontalLayout {
             spacing: 3px;
-            for item in root.categories : Chip {
+            for item in Sound.tab == "input" ? root.input-categories : root.categories : Chip {
                 height: 26px;
                 compact: true;
                 text: Tr.t(item.key);
@@ -692,6 +729,7 @@ component PresetList inherits Card {
                 for row in Sound.presets : PresetItem {
                     item: row;
                     enabled: !Sound.editing;
+                    starrable: Sound.tab != "input";
                     // Клік по пресету забирає фокус із пошуку — щоб цифри знову перемикали пресети.
                     activate => { Sound.focus-tick += 1; Sound.apply(row.id); }
                     star => { Sound.toggle-favorite(row.id); }
@@ -717,7 +755,8 @@ component PresetList inherits Card {
             }
         }
 
-        PillButton {
+        // Обхід — для виводу; обхід мікрофона — у задачі 10.
+        if Sound.tab != "input" : PillButton {
             height: 40px;
             primary: Sound.bypassed;
             text: Sound.bypassed ? Tr.t("sound.bypass.restore") : Tr.t("sound.bypass");
@@ -972,6 +1011,13 @@ component EngineCard inherits Card {
             spacing: 8px;
             CardTitle { text: Tr.t("engine.title"); }
             Rectangle { }
+            // На яких пристроях працює Equalizer APO — для вкладки, що відкрита.
+            if Sound.engine-found : Chip {
+                height: 24px;
+                compact: true;
+                text: Tr.t("fx.open");
+                clicked => { Sound.open-devices(); }
+            }
             VerticalLayout {
                 alignment: center;
                 Dot {
@@ -1139,15 +1185,292 @@ component FavoritesOrder inherits Card {
     }
 }
 
+// ---------------------------------------------------------------- вкладки й пристрої
+
+// Пігулка вкладки сталої ширини: ширина не залежить ні від мови, ні від вибору.
+component TabPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    // Поки пресет редагують, вкладку не змінити: чернетка належить вкладці, де її почали.
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 104px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: root.selected ? 0px : 1px;
+    border-color: Theme.outline;
+    background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
+        : touch.has-hover && root.enabled ? Theme.raised : transparent;
+    animate background { duration: 150ms; }
+
+    touch := TouchArea {
+        enabled: root.enabled && !root.selected;
+        mouse-cursor: root.enabled && !root.selected ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.text;
+        color: root.selected && root.enabled ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component SoundTabs inherits HorizontalLayout {
+    spacing: 6px;
+    height: 32px;
+    for item in [{ id: "output", key: "sound.tab.output" }, { id: "input", key: "sound.tab.input" }] : TabPill {
+        text: Tr.t(item.key);
+        selected: Sound.tab == item.id;
+        enabled: !Sound.editing;
+        clicked => {
+            Sound.tab = item.id;
+            Sound.tab-changed();
+        }
+    }
+    Rectangle { }
+}
+
+// Вкладка «Ввід», коли жоден мікрофон не має Equalizer APO: пресети нічого б не змінили.
+component MicEmpty inherits Card {
+    VerticalLayout {
+        alignment: center;
+        padding: 32px;
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                border-radius: 26px;
+                background: Theme.raised;
+                Image {
+                    source: @image-url("icons/mic.svg");
+                    width: 22px;
+                    height: 22px;
+                    colorize: Theme.text-2;
+                }
+            }
+        }
+        Text {
+            text: Tr.t("mic.none");
+            color: Theme.text;
+            font-size: 18px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                max-width: 340px;
+                text: Tr.t("mic.none_hint");
+                color: Theme.text-2;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 6px;
+            PillButton {
+                width: 160px;
+                primary: true;
+                text: Tr.t("fx.open");
+                clicked => { Sound.open-devices(); }
+            }
+        }
+    }
+}
+
+// Текстове посилання: підкреслене, під курсором — яскравіше.
+component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    min-width: label.preferred-width;
+    height: 36px;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: !root.enabled ? Theme.text-3 : touch.has-hover ? Theme.text : Theme.text-2;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: label.x;
+        y: (parent.height + label.preferred-height) / 2 - 1px;
+        width: label.preferred-width;
+        height: 1px;
+        background: touch.has-hover && root.enabled ? Theme.text-2 : Theme.outline;
+    }
+}
+
+// Вікно «Пристрої»: перемикачі лише позначають, змінює все разом «Застосувати».
+component DevicesDialog inherits Card {
+    property <length> row-height: 46px;
+    property <int> rows: Sound.fx-devices.length;
+    width: 500px;
+    height: body.preferred-height;
+    TouchArea { }
+    body := VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Sound.tab == "input" ? Tr.t("fx.title.input") : Tr.t("fx.title.output");
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                enabled: !Sound.fx-busy;
+                clicked => { Sound.close-devices(); }
+            }
+        }
+        Text {
+            text: Tr.t("fx.sub");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            // До шести рядків видно одразу, решту — коліщатком.
+            height: min(max(root.rows, 1), 6) * root.row-height + 8px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    for device in Sound.fx-devices : Rectangle {
+                        height: root.row-height;
+                        border-radius: 10px;
+                        background: row-touch.has-hover && !Sound.fx-busy ? Theme.raised : transparent;
+                        // Клік по всьому рядку — те саме, що по перемикачу.
+                        row-touch := TouchArea {
+                            enabled: !Sound.fx-busy;
+                            mouse-cursor: Sound.fx-busy ? default : pointer;
+                            clicked => { Sound.toggle-device(device.guid); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 1px;
+                                Text {
+                                    text: device.name;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    font-weight: device.changed ? 600 : 400;
+                                    overflow: elide;
+                                }
+                                if device.changed : Text {
+                                    text: device.on ? Tr.t("fx.will_on") : Tr.t("fx.will_off");
+                                    color: Theme.text-2;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked: device.on;
+                                    enabled: !Sound.fx-busy;
+                                    toggled(on) => { Sound.toggle-device(device.guid); }
+                                }
+                            }
+                        }
+                    }
+                    if root.rows == 0 : Text {
+                        height: root.row-height;
+                        text: Tr.t("fx.empty");
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 4px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+        Text {
+            text: Tr.t("fx.note");
+            color: Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if Sound.fx-status != "" : Text {
+            text: Sound.fx-status;
+            color: Sound.fx-busy ? Theme.text-2 : Sound.fx-status-ok ? Theme.ok : Theme.bad;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LinkText {
+                text: Tr.t("fx.selector");
+                enabled: !Sound.fx-busy;
+                clicked => { Sound.open-device-selector(); }
+            }
+            Rectangle { }
+            PillButton {
+                width: 116px;
+                text: Tr.t("fx.cancel");
+                enabled: !Sound.fx-busy;
+                clicked => { Sound.close-devices(); }
+            }
+            PillButton {
+                width: 128px;
+                // Як «Застосувати» в «Оптимізації»: кнопка-акцент — лише коли є що застосувати.
+                primary: Sound.fx-changed && !Sound.fx-busy;
+                text: Tr.t("fx.apply");
+                enabled: Sound.fx-changed && !Sound.fx-busy;
+                clicked => { Sound.apply-devices(); }
+            }
+        }
+    }
+}
+
 export component SoundPage inherits Rectangle {
     VerticalLayout {
         spacing: Theme.gap;
-        HorizontalLayout {
+        SoundTabs { }
+        if Sound.tab != "input" || Sound.mic-apo : HorizontalLayout {
             spacing: Theme.gap;
             vertical-stretch: 1;
             Hero { horizontal-stretch: 1; }
             PresetList { width: 340px; }
         }
+        if Sound.tab == "input" && !Sound.mic-apo : MicEmpty { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: Theme.gap;
             // Висота — під чотири рядки гарячих клавіш із підказкою під ними.
@@ -1165,6 +1488,15 @@ export component SoundPage inherits Rectangle {
         FavoritesOrder {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
+        }
+    }
+    // Вікно «Пристрої» з тим самим затемненням; поки зміни виконуються, не закривається.
+    if Sound.fx-open : Rectangle {
+        background: Theme.bg.with-alpha(0.72);
+        TouchArea { clicked => { Sound.close-devices(); } }
+        DevicesDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 2);
         }
     }
 }

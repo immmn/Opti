@@ -1,8 +1,8 @@
 //! Стан програми та дії над звуком. Усе тут можна викликати з будь-якого потоку:
 //! з вікна, з потоку трея й гарячих клавіш, з командного рядка.
 
-use opti_core::audio::control::{self, Devices, Move};
-use opti_core::audio::library::{delete_custom, save_custom};
+use opti_core::audio::control::{self, Devices, MicMove, Move};
+use opti_core::audio::library::{delete_custom, save_custom, Category};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::play::Scene;
@@ -139,6 +139,44 @@ pub fn device_row(playing: Option<&devices::Device>, sound: &SoundSettings) -> D
         Some(device) if sound.device(&device.id).is_some() => row(with_name("dev.pinned", &device.name), true, false),
         Some(device) if !device.apo => row(with_name("dev.noapo", &device.name), false, false),
         Some(device) => row(with_name("dev.all_playing", &device.name), false, true),
+    }
+}
+
+/// Вкладки сторінки «Звук» (`Sound.tab`).
+pub const TAB_OUTPUT: &str = "output";
+pub const TAB_INPUT: &str = "input";
+
+/// Чи показувати пресет на вкладці: на «Ввід» — `flat`, мікрофонні й свої (свій можна ввімкнути
+/// де завгодно), на «Вивід» — усе, крім мікрофонних.
+pub fn listed(tab: &str, preset: &Preset) -> bool {
+    if tab == TAB_INPUT {
+        preset.id == FLAT || matches!(preset.category, Category::Mic | Category::Custom)
+    } else {
+        preset.category != Category::Mic
+    }
+}
+
+/// Що грає на мікрофоні.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MicView {
+    /// Хоч один підключений мікрофон має Equalizer APO.
+    pub apo: bool,
+    /// Пресет секції мікрофона в конфігу; `None` — секції немає (Opti не керує конфігом
+    /// або ще не писала його відтоді, як на мікрофоні з'явився Equalizer APO).
+    pub preset: Option<String>,
+}
+
+/// Що відомо про пристрої в момент дії (див. [`App::device_snapshot`]).
+struct Known {
+    playing: Option<String>,
+    all: Vec<String>,
+    mic_apo: bool,
+}
+
+impl Known {
+    fn devices(&self) -> Devices<'_> {
+        // Шумоприглушення — у задачі 10.
+        Devices { playing: self.playing.as_deref(), all: &self.all, mic_apo: self.mic_apo, plugin: None }
     }
 }
 
@@ -333,29 +371,68 @@ impl App {
         // Що саме ввімкнути й на якому пристрої, вирішує `control` у ядрі — там це покрито тестами.
         let library = self.library();
         let mut settings = self.settings();
-        let (playing, all) = Self::device_snapshot(&settings);
-        let known = Devices { playing: playing.as_deref(), all: &all, mic_apo: false, plugin: None };
+        let known = Self::device_snapshot(&settings);
         let switched =
-            control::perform(&engine, &library, &mut settings.sound, &step, known).map_err(
-                |failure| match failure {
+            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(|failure| {
+                match failure {
                     control::Failure::NoFavorites => Failure::NoFavorites,
                     control::Failure::NoCompare => Failure::NoCompare,
                     control::Failure::Unknown => Failure::Unknown,
                     control::Failure::Io(error) => Failure::from_io(error),
-                },
-            )?;
+                }
+            })?;
         // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
         let _ = settings.save(&self.settings_path);
         Ok(Some(switched.preset))
     }
 
-    /// Який пристрій грає і які пристрої мають Equalizer APO. Поки нічого не закріплено,
-    /// система не опитується взагалі: тоді все як раніше — діє загальний пресет.
-    fn device_snapshot(settings: &Settings) -> (Option<String>, Vec<String>) {
+    /// Який пристрій грає, які пристрої виводу мають Equalizer APO і чи має його хоч один
+    /// мікрофон. Мікрофони перевіряються завжди (від цього залежить, чи є в конфігу секція
+    /// мікрофона), а вивід — лише коли щось закріплено: інакше все як раніше, діє загальний пресет.
+    fn device_snapshot(settings: &Settings) -> Known {
+        let mic_apo = devices::capture_apo_any();
         if settings.sound.devices.is_empty() {
-            return (None, Vec::new());
+            return Known { playing: None, all: Vec::new(), mic_apo };
         }
-        (devices::playing(), devices::apo_ids_all())
+        Known { playing: devices::playing(), all: devices::apo_ids_all(), mic_apo }
+    }
+
+    /// Що грає на мікрофоні. Опитує систему — викликати лише там, де це показують.
+    pub fn mic_view(&self) -> MicView {
+        let apo = devices::capture_apo_any();
+        let preset = if apo { self.engine().and_then(|e| e.mic_current()) } else { None };
+        MicView { apo, preset }
+    }
+
+    /// Дія над мікрофоном. Вивід лишається як є.
+    pub fn perform_mic(&self, action: MicMove) -> Outcome {
+        let outcome = self.run_mic(&action);
+        log(&format!("mic {action:?} -> {outcome:?}"));
+        outcome
+    }
+
+    fn run_mic(&self, action: &MicMove) -> Outcome {
+        let engine = self.engine().ok_or(Failure::NoEngine)?;
+        let library = self.library();
+        let mut settings = self.settings();
+        let known = Self::device_snapshot(&settings);
+        let playing = control::perform_mic(&engine, &library, &mut settings.sound, action, known.devices()).map_err(
+            |failure| match failure {
+                control::Failure::Io(error) => Failure::from_io(error),
+                _ => Failure::Unknown,
+            },
+        )?;
+        let _ = settings.save(&self.settings_path);
+        Ok(Some(playing))
+    }
+
+    /// Переписує конфіг тими самими пресетами — після зміни пристроїв: з'явився чи зник
+    /// мікрофон з Equalizer APO (секція мікрофона), новий вивід має отримати загальний пресет.
+    /// Поки Opti не керує конфігом, нічого не робить.
+    pub fn rewrite_config(&self) {
+        if let Some(general) = self.engine().and_then(|e| e.current()) {
+            let _ = self.perform(Action::ApplyGeneral(general));
+        }
     }
 
     /// Пристрій, що грає, — лише коли є що закріплювати.
@@ -439,9 +516,8 @@ impl App {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
         let settings = self.settings();
-        let (playing, all) = Self::device_snapshot(&settings);
-        let known = Devices { playing: playing.as_deref(), all: &all, mic_apo: false, plugin: None };
-        control::preview(&engine, &library, &settings.sound, preset, known).map_err(|failure| match failure {
+        let known = Self::device_snapshot(&settings);
+        control::preview(&engine, &library, &settings.sound, preset, known.devices()).map_err(|failure| match failure {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,
         })
@@ -671,12 +747,13 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
-            .into_iter()
-            .map(|entry| match entry.command {
-                Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
-                None => MenuItem::separator(),
-            });
+        let entries =
+            tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
+                .into_iter()
+                .map(|entry| match entry.command {
+                    Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
+                    None => MenuItem::separator(),
+                });
         header.into_iter().flatten().chain(entries).collect()
     }
 }
@@ -758,6 +835,29 @@ mod tests {
         assert_eq!(name, i18n::t("sound.deleted"));
         assert_ne!(name, "sound.deleted", "ключа перекладу немає");
         assert_eq!(app().name_of("flat"), app().preset_name(&app().preset("flat").expect("вбудований")));
+    }
+
+    #[test]
+    fn mic_tab_lists_flat_mic_and_custom_only() {
+        let library = app().library();
+        let by_id = |id: &str| library.get(id).cloned().expect("вбудований пресет");
+        let mut custom = by_id("voice");
+        custom.id = "custom_1".into();
+        custom.category = Category::Custom;
+        custom.builtin = false;
+        for (preset, input, output) in [
+            (by_id(FLAT), true, true),
+            (by_id("mic_clean"), true, false),
+            (by_id("mic_radio"), true, false),
+            (custom, true, true),
+            (by_id("voice"), false, true),
+            (by_id("balanced"), false, true),
+        ] {
+            assert_eq!(listed(TAB_INPUT, &preset), input, "{} на «Ввід»", preset.id);
+            assert_eq!(listed(TAB_OUTPUT, &preset), output, "{} на «Вивід»", preset.id);
+        }
+        // Невідома вкладка — як «Вивід»: мікрофонні пресети туди не потрапляють.
+        assert!(!listed("", &by_id("mic_clean")));
     }
 
     #[test]

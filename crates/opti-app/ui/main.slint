@@ -2,7 +2,7 @@
 
 import { Theme, Tr } from "theme.slint";
 import { Card, IconButton } from "widgets.slint";
-import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow } from "sound.slint";
+import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
 import { Startup, StartupPage, StartupRow } from "startup.slint";
@@ -10,7 +10,7 @@ import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Procs, ProcsPage, ProcRow } from "procs.slint";
 
-export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
+export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
 
 export global Shell {
@@ -167,6 +167,7 @@ export component MainWindow inherits Window {
                 if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }
                 if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
                 if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
+                if (Shell.page == "sound" && Sound.fx-open) { Sound.close-devices(); return accept; }
                 if (Shell.page == "procs" && Procs.confirm-key != "") { Procs.cancel-end(); return accept; }
                 keys.focus();
             }

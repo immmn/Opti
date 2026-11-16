@@ -1,0 +1,235 @@
+//! Вікно «Пристрої» сторінки «Звук»: на яких пристроях стоїть Equalizer APO.
+//!
+//! Перемикачі лише позначають зміни; «Застосувати» виконує їх у фоновому потоці через
+//! помічника з правами (`fxdevices`), а потім стан пристроїв перечитується з реєстру.
+
+use crate::fxdevices::{self, Change, Outcome, Task};
+use crate::models::bind;
+use crate::{state, FxDeviceRow, Sound};
+use opti_core::audio::fx::Flow;
+use opti_core::i18n;
+use opti_win::devices::{self, FlowDevice};
+use opti_win::{apo, system};
+use slint::VecModel;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct Dialog {
+    /// Напрямок пристроїв відкритого вікна; `None` — вікно закрите.
+    open: Option<Flow>,
+    devices: Vec<FlowDevice>,
+    /// Позначені пристрої (`guid`): «Застосувати» перемкне їх на протилежний стан.
+    marked: BTreeSet<String>,
+    busy: bool,
+    /// Підсумок останньої дії: (текст, чи все вдалося).
+    status: Option<(String, bool)>,
+}
+
+thread_local! {
+    static DIALOG: RefCell<Dialog> = RefCell::new(Dialog::default());
+    static ROWS: Rc<VecModel<FxDeviceRow>> = Rc::new(VecModel::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut Dialog) -> R) -> R {
+    DIALOG.with(|d| f(&mut d.borrow_mut()))
+}
+
+/// Відкриває вікно для пристроїв `flow`; стан пристроїв читається заново.
+pub fn open(flow: Flow) {
+    with(|d| {
+        // Поки зміни виконуються, вікно лише показується знову: список перечитає завершення.
+        if !d.busy {
+            d.devices = devices::list_flow(flow);
+            d.marked.clear();
+            d.status = None;
+        }
+        d.open = Some(flow);
+    });
+    crate::ui::refresh();
+}
+
+/// Закриває вікно. Поки зміни виконуються, вікно лишається: інакше їхній підсумок нікому показати.
+pub fn close() {
+    forget();
+    crate::ui::refresh();
+}
+
+/// Те саме без оновлення сторінки — коли сторінка «Звук» зникає посеред `fill`.
+pub fn forget() {
+    with(|d| {
+        if !d.busy {
+            d.open = None;
+        }
+    });
+}
+
+/// Позначає пристрій або знімає позначку.
+pub fn toggle(guid: &str) {
+    with(|d| {
+        if d.busy || !d.devices.iter().any(|device| device.guid == guid) {
+            return;
+        }
+        if !d.marked.remove(guid) {
+            d.marked.insert(guid.to_string());
+        }
+        d.status = None;
+    });
+    crate::ui::refresh();
+}
+
+/// Виконує позначені зміни у фоновому потоці (запит UAC, перезапуск аудіослужби — секунди).
+pub fn apply() {
+    let Some((flow, task)) = with(|d| {
+        let flow = d.open?;
+        let list = changes(flow, &d.devices, &d.marked);
+        if d.busy || list.is_empty() {
+            return None;
+        }
+        d.busy = true;
+        d.status = Some((i18n::t("fx.working"), true));
+        Some((flow, Task::Devices(list)))
+    }) else {
+        return;
+    };
+    crate::ui::refresh();
+    std::thread::spawn(move || {
+        let outcome = fxdevices::run(task);
+        let devices = devices::list_flow(flow);
+        let _ = slint::invoke_from_event_loop(move || {
+            let changed = !outcome.done.is_empty();
+            with(|d| {
+                d.busy = false;
+                d.status = Some(summary(&outcome, &devices));
+                // Стан — заново з реєстру, позначки знято: вікно показує, як є насправді.
+                d.devices = devices;
+                d.marked.clear();
+            });
+            if changed {
+                state::app().rewrite_config();
+            }
+            crate::ui::refresh();
+        });
+    });
+}
+
+/// Відкриває DeviceSelector з теки Equalizer APO (сам попросить права).
+pub fn open_selector() {
+    let opened = apo::install_dir()
+        .map(|dir| dir.join("DeviceSelector.exe"))
+        .filter(|exe| exe.is_file())
+        .is_some_and(|exe| system::open(&exe.to_string_lossy()));
+    if !opened {
+        with(|d| d.status = Some((i18n::t("fx.err.selector"), false)));
+        crate::ui::refresh();
+    }
+}
+
+pub fn fill(sound: &Sound) {
+    DIALOG.with(|d| {
+        let d = d.borrow();
+        sound.set_fx_open(d.open.is_some());
+        if d.open.is_none() {
+            return;
+        }
+        let rows: Vec<FxDeviceRow> = d
+            .devices
+            .iter()
+            .map(|device| {
+                let changed = d.marked.contains(&device.guid);
+                FxDeviceRow {
+                    guid: device.guid.as_str().into(),
+                    name: device.name.as_str().into(),
+                    on: device.apo != changed,
+                    changed,
+                }
+            })
+            .collect();
+        ROWS.with(|m| bind(m, rows, || sound.get_fx_devices(), |v| sound.set_fx_devices(v)));
+        sound.set_fx_busy(d.busy);
+        sound.set_fx_changed(!d.marked.is_empty());
+        let (text, ok) = d.status.clone().unwrap_or_default();
+        sound.set_fx_status(text.into());
+        sound.set_fx_status_ok(ok);
+    });
+}
+
+/// Що змінити: кожен позначений пристрій — на протилежний стан.
+fn changes(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec<Change> {
+    devices
+        .iter()
+        .filter(|device| marked.contains(&device.guid))
+        .map(|device| Change { flow, guid: device.guid.clone(), enable: !device.apo })
+        .collect()
+}
+
+/// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою.
+fn summary(outcome: &Outcome, devices: &[FlowDevice]) -> (String, bool) {
+    if outcome.cancelled {
+        return (i18n::t("fx.cancelled"), false);
+    }
+    if outcome.errors.is_empty() {
+        return (i18n::t("fx.done"), true);
+    }
+    let name = |guid: &str| {
+        devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid)).map_or_else(|| guid.to_string(), |d| d.name.clone())
+    };
+    let lines: Vec<String> = outcome.errors.iter().map(|(guid, key)| i18n::tv(key, &[("name", &name(guid))])).collect();
+    (lines.join("\n"), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fxdevices::{ERR_LEGACY, ERR_WRITE};
+    use opti_core::i18n;
+
+    fn device(guid: &str, name: &str, apo: bool) -> FlowDevice {
+        FlowDevice { guid: guid.into(), name: name.into(), flow: Flow::Capture, apo, sample_rate: None }
+    }
+
+    fn mics() -> Vec<FlowDevice> {
+        vec![device("{a}", "Fifine", false), device("{b}", "Гарнітура", true), device("{c}", "Камера", false)]
+    }
+
+    #[test]
+    fn marked_devices_flip_their_state() {
+        let marked: BTreeSet<String> = ["{b}", "{c}", "{gone}"].into_iter().map(String::from).collect();
+        let list = changes(Flow::Capture, &mics(), &marked);
+        let got: Vec<(&str, bool, Flow)> = list.iter().map(|c| (c.guid.as_str(), c.enable, c.flow)).collect();
+        // Пристрій, якого вже немає в списку, не змінюється.
+        assert_eq!(got, [("{b}", false, Flow::Capture), ("{c}", true, Flow::Capture)]);
+        assert!(changes(Flow::Capture, &mics(), &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn summary_names_failed_devices_and_says_when_nothing_changed() {
+        for key in ["fx.done", "fx.cancelled"] {
+            assert_ne!(i18n::t(key), key, "немає перекладу");
+        }
+        let done = Outcome { done: vec!["{a}".into()], restarted: true, ..Default::default() };
+        assert_eq!(summary(&done, &mics()), (i18n::t("fx.done"), true));
+
+        let cancelled = Outcome { cancelled: true, ..Default::default() };
+        assert_eq!(summary(&cancelled, &mics()), (i18n::t("fx.cancelled"), false));
+
+        // Помилка називає пристрій; невідомий — його `guid`, щоб було що шукати в DeviceSelector.
+        let failed = Outcome {
+            done: vec!["{a}".into()],
+            errors: vec![("{b}".into(), ERR_LEGACY.into()), ("{x}".into(), ERR_WRITE.into())],
+            ..Default::default()
+        };
+        let (text, ok) = summary(&failed, &mics());
+        assert!(!ok);
+        assert_eq!(
+            text,
+            format!(
+                "{}\n{}",
+                i18n::t(ERR_LEGACY).replace("{name}", "Гарнітура"),
+                i18n::t(ERR_WRITE).replace("{name}", "{x}")
+            )
+        );
+        assert!(!text.contains("fx."), "ключі перекладено: {text}");
+    }
+}
