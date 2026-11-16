@@ -69,7 +69,7 @@ impl Engine {
 
     /// Вмикає пресет. Коли Opti підключається вперше, зберігає конфіг користувача.
     pub fn apply(&self, preset: &Preset) -> io::Result<()> {
-        self.apply_layout(&Layout { general: preset, pinned: Vec::new(), rest: &[] })
+        self.apply_layout(&Layout { general: preset, pinned: Vec::new(), rest: &[], mic: None })
     }
 
     /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
@@ -104,6 +104,13 @@ impl Engine {
             .filter(|text| text.lines().any(|l| l.trim() == LAYOUT_MARKER))
             .map(|text| apo::parse_layout(&text))
             .unwrap_or_default()
+    }
+
+    /// Пресет мікрофона в чинному конфігу. `None`, якщо Opti конфігом не керує або секції немає.
+    pub fn mic_current(&self) -> Option<String> {
+        read(&self.path(CONFIG_FILE))
+            .filter(|text| text.lines().any(|l| l.trim() == LAYOUT_MARKER))
+            .and_then(|text| apo::parse_mic(&text))
     }
 
     /// Повертає конфіг, який був до Opti. Резервну копію після цього прибирає,
@@ -315,8 +322,36 @@ mod tests {
             general: lib.get(general).expect("є"),
             pinned: pinned.iter().map(|(device, id)| (*device, lib.get(id).expect("є"))).collect(),
             rest: &rest,
+            mic: None,
         };
         dir.engine().apply_layout(&layout).expect("запис");
+    }
+
+    #[test]
+    fn config_without_mic_is_byte_identical() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[], &[SPEAKERS]);
+        assert_eq!(dir.read(CONFIG_FILE), CONFIG_TEXT);
+    }
+
+    #[test]
+    fn config_with_mic_is_managed_and_reports_both_presets() {
+        let dir = TempDir::new();
+        let lib = Library::builtin();
+        let mut mic = lib.get("flat").expect("є").clone();
+        mic.id = "mic_clean".into();
+        let rest: Vec<String> = Vec::new();
+        let layout = Layout {
+            general: lib.get("balanced").expect("є"),
+            pinned: Vec::new(),
+            rest: &rest,
+            mic: Some(apo::Mic { preset: &mic, plugin: None }),
+        };
+        dir.engine().apply_layout(&layout).expect("запис");
+        assert!(dir.engine().is_managed());
+        assert_eq!(dir.engine().current().as_deref(), Some("balanced"));
+        assert_eq!(dir.engine().mic_current().as_deref(), Some("mic_clean"));
+        assert!(dir.read(CONFIG_FILE).contains(LAYOUT_MARKER));
     }
 
     #[test]

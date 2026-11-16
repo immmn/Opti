@@ -73,6 +73,16 @@ pub const LAYOUT_MARKER: &str = "# Opti layout: per-device";
 /// Коментар у секції пристрою: ідентифікатор пристрою і пресет, що на ньому грає.
 pub const DEVICE_MARKER: &str = "# Opti device: ";
 const GENERAL_MARKER: &str = "# Opti general: ";
+/// Коментар у секції мікрофона: ідентифікатор пресета, що грає на вводі.
+pub const MIC_MARKER: &str = "# Opti mic: ";
+
+/// Секція мікрофона: пресет і (необов'язково) готовий рядок плагіна шумоприглушення.
+#[derive(Debug, Clone, Copy)]
+pub struct Mic<'a> {
+    pub preset: &'a Preset,
+    /// Рядок `VSTPlugin: …`; пишеться першим у секції, щоб шум прибирався до фільтрів.
+    pub plugin: Option<&'a str>,
+}
 
 /// Що грає на яких пристроях. Пристрої — ідентифікатори кінцевих точок Windows
 /// (`{0.0.0.00000000}.{GUID}`).
@@ -85,6 +95,8 @@ pub struct Layout<'a> {
     /// Решта пристроїв виводу з Equalizer APO: команда `Device:` не вміє «усі, крім»,
     /// тому загальний пресет вмикається їх переліком.
     pub rest: &'a [String],
+    /// Пресет мікрофона: `None` — на вводі Equalizer APO немає, секції не буде.
+    pub mic: Option<Mic<'a>>,
 }
 
 /// Шаблон для команди `Device:` — GUID пристрою у фігурних дужках. Перевірено вживу на
@@ -102,7 +114,14 @@ pub fn device_pattern(endpoint_id: &str) -> Option<String> {
 /// Секції `Device:` для `config.txt`. Фільтри пишуться просто тут, а не в підключених
 /// файлах: довідка Equalizer APO не каже, чи діє вибір пристрою всередині `Include:`.
 pub fn render_layout(layout: &Layout) -> String {
+    if layout.pinned.is_empty() && layout.mic.is_none() {
+        return String::new();
+    }
     let mut out = String::new();
+    // Без `Stage:` пресет виводу діяв би й на мікрофон (типово обрані post-mix і capture).
+    if layout.mic.is_some() {
+        out.push_str("Stage: post-mix\n");
+    }
     let mut pinned_patterns = Vec::new();
     for (device, preset) in &layout.pinned {
         let Some(pattern) = device_pattern(device) else { continue };
@@ -115,6 +134,19 @@ pub fn render_layout(layout: &Layout) -> String {
     if !rest.is_empty() && !pinned_patterns.is_empty() {
         out.push_str(&format!("Device: {}\n{GENERAL_MARKER}{}\n", rest.join("; "), one_line(&layout.general.id)));
         out.push_str(&body(layout.general));
+    } else if pinned_patterns.is_empty() && layout.mic.is_some() {
+        // Закріплень немає: загальний пресет без `Device:` діє на весь вивід.
+        out.push_str(&format!("{GENERAL_MARKER}{}\n", one_line(&layout.general.id)));
+        out.push_str(&body(layout.general));
+    }
+    if let Some(mic) = &layout.mic {
+        // `Device: all` обов'язковий: інакше останній `Device:` виводу відсік би мікрофон.
+        out.push_str(&format!("Device: all\nStage: capture\n{MIC_MARKER}{}\n", one_line(&mic.preset.id)));
+        if let Some(plugin) = mic.plugin {
+            out.push_str(&one_line(plugin));
+            out.push('\n');
+        }
+        out.push_str(&body(mic.preset));
     }
     out
 }
@@ -131,6 +163,11 @@ pub fn parse_layout(text: &str) -> Vec<(String, String)> {
         .filter_map(|rest| rest.split_once(' '))
         .map(|(device, preset)| (device.to_string(), preset.trim().to_string()))
         .collect()
+}
+
+/// Пресет мікрофона в цьому `config.txt` (ідентифікатор із рядка `# Opti mic:`).
+pub fn parse_mic(text: &str) -> Option<String> {
+    text.lines().find_map(|line| line.trim().strip_prefix(MIC_MARKER)).map(|id| id.trim().to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -196,6 +233,89 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    fn mic_preset(id: &str) -> Preset {
+        let mut preset = Library::builtin().get("flat").expect("є").clone();
+        preset.id = id.to_string();
+        preset
+    }
+
+    #[test]
+    fn no_pins_and_no_mic_render_nothing() {
+        let lib = Library::builtin();
+        let layout = Layout { general: lib.get("balanced").expect("є"), pinned: vec![], rest: &[], mic: None };
+        assert_eq!(render_layout(&layout), "");
+    }
+
+    #[test]
+    fn mic_section_follows_output_and_selects_all_devices() {
+        let lib = Library::builtin();
+        let mic = mic_preset("mic_clean");
+        let layout = Layout {
+            general: lib.get("balanced").expect("є"),
+            pinned: vec![],
+            rest: &[],
+            mic: Some(Mic { preset: &mic, plugin: None }),
+        };
+        let text = render_layout(&layout);
+        assert!(text.starts_with("Stage: post-mix\n# Opti general: balanced\n"), "{text}");
+        assert!(text.contains("Device: all\nStage: capture\n# Opti mic: mic_clean\nPreamp: "), "{text}");
+        let capture = text.find("Stage: capture").expect("є");
+        let last_filter = text.rfind("Filter:").expect("є");
+        assert!(capture > last_filter, "{text}");
+    }
+
+    #[test]
+    fn mic_section_with_pins_keeps_device_sections() {
+        let lib = Library::builtin();
+        let mic = mic_preset("mic_clean");
+        let layout = Layout {
+            general: lib.get("balanced").expect("є"),
+            pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
+            rest: &[],
+            mic: Some(Mic { preset: &mic, plugin: None }),
+        };
+        let text = render_layout(&layout);
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle}: {text}"));
+        let order = [at("Stage: post-mix"), at("Device: {2671aa9f"), at("Device: all"), at("Stage: capture")];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
+    }
+
+    #[test]
+    fn plugin_line_goes_first_in_the_mic_section() {
+        let lib = Library::builtin();
+        let mic = mic_preset("mic_clean");
+        let plugin = "VSTPlugin: Library \"Opti\\x.dll\" ChunkData \"QUJD\"";
+        let layout = Layout {
+            general: lib.get("balanced").expect("є"),
+            pinned: vec![],
+            rest: &[],
+            mic: Some(Mic { preset: &mic, plugin: Some(plugin) }),
+        };
+        let text = render_layout(&layout);
+        assert!(text.contains(&format!("# Opti mic: mic_clean\n{plugin}\nPreamp: ")), "{text}");
+    }
+
+    #[test]
+    fn mic_marker_cannot_inject_commands() {
+        let lib = Library::builtin();
+        let mic = mic_preset("mic\nInclude: evil.txt");
+        let layout = Layout {
+            general: lib.get("balanced").expect("є"),
+            pinned: vec![],
+            rest: &[],
+            mic: Some(Mic { preset: &mic, plugin: None }),
+        };
+        let text = render_layout(&layout);
+        assert!(!text.lines().any(|l| l.starts_with("Include:")), "{text}");
+        assert_eq!(parse_mic(&text).as_deref(), Some("micInclude: evil.txt"));
+    }
+
+    #[test]
+    fn parse_mic_reads_the_marker() {
+        assert_eq!(parse_mic("Device: all\n# Opti mic: mic_radio\nPreamp: 0 dB\n").as_deref(), Some("mic_radio"));
+        assert_eq!(parse_mic("Include: opti-preset.txt\n"), None);
+    }
+
     #[test]
     fn device_pattern_is_the_guid_of_the_endpoint_in_braces() {
         assert_eq!(device_pattern(HEADPHONES).as_deref(), Some("{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}"));
@@ -220,6 +340,7 @@ mod tests {
             general: lib.get("balanced").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
             rest: &rest,
+            mic: None,
         };
         let text = render_layout(&layout);
         let expected = format!(
@@ -237,6 +358,7 @@ mod tests {
             general: lib.get("flat").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
             rest: &rest,
+            mic: None,
         };
         let text = render_layout(&layout);
         let tail = "Device: {3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}; {49432f33-89ff-4d98-9469-519a79becc50}\n\
@@ -252,6 +374,7 @@ mod tests {
             general: lib.get("flat").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
             rest: &rest,
+            mic: None,
         };
         let text = render_layout(&layout);
         assert!(text.contains("\nDevice: {3dc975bb-cd7d-4a4e-ab23-97a6ccd3479b}\n"), "{text}");
@@ -264,6 +387,7 @@ mod tests {
             general: lib.get("balanced").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
             rest: &[],
+            mic: None,
         };
         let text = render_layout(&layout);
         assert_eq!(text.matches("Device:").count(), 1, "{text}");
@@ -277,6 +401,7 @@ mod tests {
             general: lib.get("balanced").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є"))],
             rest: &rest,
+            mic: None,
         };
         assert!(!render_layout(&layout).contains("Include"));
     }
@@ -288,6 +413,7 @@ mod tests {
             general: lib.get("flat").expect("є"),
             pinned: vec![("???", lib.get("bass").expect("є"))],
             rest: &[],
+            mic: None,
         };
         assert_eq!(render_layout(&layout), "");
     }
@@ -300,6 +426,7 @@ mod tests {
             general: lib.get("balanced").expect("є"),
             pinned: vec![(HEADPHONES, lib.get("bass").expect("є")), (SPEAKERS, lib.get("rock").expect("є"))],
             rest: &rest,
+            mic: None,
         };
         let pairs = parse_layout(&render_layout(&layout));
         assert_eq!(

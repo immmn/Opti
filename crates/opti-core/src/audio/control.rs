@@ -109,7 +109,7 @@ pub fn preview(
             Some((d.id.as_str(), heard))
         })
         .collect();
-    engine.apply_layout(&Layout { general, pinned, rest: devices.all }).map_err(Failure::Io)
+    engine.apply_layout(&Layout { general, pinned, rest: devices.all, mic: None }).map_err(Failure::Io)
 }
 
 /// Виконує дію: вирішує, що ввімкнути, оновлює пам'ять перемикання в `sound`
@@ -168,6 +168,7 @@ pub fn perform(
         general: library.get(&general_id).or(flat).ok_or(Failure::Unknown)?,
         pinned: next.devices.iter().filter_map(|d| Some((d.id.as_str(), library.get(&d.preset).or(flat)?))).collect(),
         rest: devices.all,
+        mic: None,
     };
     engine.apply_layout(&layout).map_err(Failure::Io)?;
 
