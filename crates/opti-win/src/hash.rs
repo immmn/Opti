@@ -46,10 +46,11 @@ impl Drop for Hasher {
     }
 }
 
-/// SHA-256 байтів. Якщо CNG відмовить (на Windows 10+ такого не буває), — нулі: вони не
-/// збігаються з жодним справжнім хешем, тож перевірка, що на них спирається, відмовить.
-pub fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Hasher::new().and_then(|mut hasher| hasher.update(bytes).and_then(|()| hasher.finish())).unwrap_or([0; 32])
+/// SHA-256 байтів; `None` — CNG відмовила (перевірка, що на нього спирається, має відмовити теж).
+pub fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
+    let mut hasher = Hasher::new()?;
+    hasher.update(bytes)?;
+    hasher.finish()
 }
 
 /// SHA-256 файлу (читається частинами); `None` — файл не прочитано.
@@ -89,9 +90,12 @@ mod tests {
         let big_digest = sha256_file(&file);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(digest.map(|d| hex(&d)).as_deref(), Some(ABC));
-        assert_eq!(big_digest, Some(sha256(&big)));
-        assert_eq!(hex(&sha256(b"abc")), ABC);
-        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(big_digest, sha256(&big));
+        assert_eq!(sha256(b"abc").map(|d| hex(&d)).as_deref(), Some(ABC));
+        assert_eq!(
+            sha256(b"").map(|d| hex(&d)).as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
         assert_eq!(sha256_file(&dir.join("немає.txt")), None);
     }
 }

@@ -4,7 +4,7 @@
 //! Архів звіряється з SHA-256 у коді ще до розпакування, а DLL — з власним SHA-256 у ту мить,
 //! коли її байти пишуться в теку (див. [`write_verified`]).
 
-use crate::{fxdevices, state};
+use crate::{fxdevices, state, tweakstate};
 use opti_core::audio::denoise::PLUGIN_FILE;
 use opti_win::{apo, hash, tweaksys};
 use std::path::{Path, PathBuf};
@@ -18,8 +18,9 @@ pub const DLL_IN_ZIP: &str = r"win-rnnoise\vst\rnnoise_stereo.dll";
 /// SHA-256 самої DLL — перевіряється щоразу, коли її байти пишуться в теку.
 pub const DLL_SHA256: &str = "b2cd23b388bd95cc7a1a3a084b0bd9873992c54f379eed8935e1dc1c3ad07bfe";
 
-/// Скільки можуть працювати `curl.exe` і `tar.exe`, поки їх не вб'ють.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Скільки можуть працювати `curl.exe` і `tar.exe`, поки їх не вб'ють. Завантаження, що
+/// застрягло, `curl.exe` обриває сам (див. `install_via`); це — крайня межа.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Чому плагін не встановлено.
 #[derive(Debug, PartialEq)]
@@ -47,10 +48,16 @@ pub fn installed() -> bool {
 /// Завантажує, перевіряє й установлює плагін. Блокує (до кількох хвилин), тож — із фонового потоку.
 #[expect(dead_code, reason = "кнопка «Завантажити» ще не додана")]
 pub fn install() -> Result<(), Fail> {
-    let temp = std::env::temp_dir().join(format!("opti-rnnoise-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp);
-    let result = install_via(&temp);
-    let _ = std::fs::remove_dir_all(&temp);
+    // Ім'я з випадковим хвостом і лише нова тека: чужа тека з передбаченим ім'ям не підійде.
+    let temp = std::env::temp_dir().join(format!("opti-rnnoise-{}-{}", std::process::id(), random_suffix()));
+    let result = match std::fs::create_dir(&temp) {
+        Ok(()) => {
+            let result = install_via(&temp);
+            let _ = std::fs::remove_dir_all(&temp);
+            result
+        }
+        Err(e) => Err(Fail::Copy(e.to_string())),
+    };
     if let Err(fail) = &result {
         state::log(&format!("denoise: plugin not installed: {fail:?}"));
     }
@@ -60,9 +67,13 @@ pub fn install() -> Result<(), Fail> {
 /// Кроки `install` у тимчасовій теці `temp` (її прибирає викликач).
 fn install_via(temp: &Path) -> Result<(), Fail> {
     let (zip, unpacked) = (temp.join("win-rnnoise.zip"), temp.join("unpacked"));
-    std::fs::create_dir_all(&unpacked).map_err(|e| Fail::Copy(e.to_string()))?;
+    std::fs::create_dir(&unpacked).map_err(|e| Fail::Copy(e.to_string()))?;
     let zip_text = zip.to_string_lossy();
-    tool("curl.exe", &["-L", "--fail", "--silent", "--show-error", "-o", &zip_text, URL]).ok_or(Fail::Download)?;
+    // Повільне, але живе завантаження не обривається; застрягле (менше 10 КБ/с 30 с) — так.
+    let stall = ["--connect-timeout", "15", "--speed-limit", "10000", "--speed-time", "30"];
+    let fixed = ["-L", "--fail", "--silent", "--show-error"];
+    let args: Vec<&str> = fixed.into_iter().chain(stall).chain(["-o", &zip_text, URL]).collect();
+    tool("curl.exe", &args).ok_or(Fail::Download)?;
     // Чужий архів не розпаковується зовсім.
     if !zip_matches(&zip, SHA256) {
         return Err(Fail::Hash);
@@ -119,16 +130,45 @@ pub(crate) fn verify_and_pick(zip: &Path, unpacked: &Path, expected: &str) -> Re
 }
 
 /// Читає DLL один раз, звіряє SHA-256 її байтів з `expected` і пише саме ці байти
-/// в `target_dir` під тим самим ім'ям (тека створюється). Перевіряються й пишуться ті самі
-/// байти в пам'яті: файл, підмінений між перевіркою й записом, у теку не потрапить.
+/// в `target_dir\PLUGIN_FILE` (тека створюється). Перевіряються й пишуться ті самі байти
+/// в пам'яті: файл, підмінений між перевіркою й записом, у теку не потрапить. Ім'я файлу —
+/// завжди [`PLUGIN_FILE`], хоч як зветься джерело: виконавець із правами бере джерело із запиту.
+///
+/// `target_dir` чи тека над нею — посилання: відмова, нічого не створюється й не пишеться.
+/// Запис — у новий тимчасовий файл поруч і перейменування поверх старого: перерваний запис
+/// не лишає зіпсованої DLL, а посилання на місці файлу просто замінюється.
 pub(crate) fn write_verified(source: &Path, target_dir: &Path, expected: &str) -> Result<(), Fail> {
-    let name = source.file_name().ok_or(Fail::Missing)?;
     let bytes = std::fs::read(source).map_err(|_| Fail::Missing)?;
-    if !hash::hex(&hash::sha256(&bytes)).eq_ignore_ascii_case(expected) {
+    if !hash::sha256(&bytes).is_some_and(|digest| hash::hex(&digest).eq_ignore_ascii_case(expected)) {
         return Err(Fail::Hash);
     }
+    let linked = || target_dir.ancestors().take(2).any(tweakstate::is_reparse_point);
+    if linked() {
+        return Err(Fail::Copy(format!("{target_dir:?} — посилання, а не тека")));
+    }
     std::fs::create_dir_all(target_dir).map_err(|e| Fail::Copy(e.to_string()))?;
-    std::fs::write(target_dir.join(name), &bytes).map_err(|e| Fail::Copy(e.to_string()))
+    // Ще раз — на випадок, якщо посилання підставили, поки тека створювалась.
+    if linked() {
+        return Err(Fail::Copy(format!("{target_dir:?} — посилання, а не тека")));
+    }
+    let temp = target_dir.join(format!(".{PLUGIN_FILE}.{}.tmp", random_suffix()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, target_dir.join(PLUGIN_FILE)));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(Fail::Copy(e.to_string()));
+    }
+    Ok(())
+}
+
+/// Непередбачуваний хвіст імені: ключі `RandomState` std бере з генератора випадкових чисел ОС.
+fn random_suffix() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
 /// Чи можна писати в теку (її буде створено): пробний файл створюється й одразу видаляється.
@@ -166,7 +206,7 @@ mod tests {
         let (zip, unpacked) = fake(&temp);
         assert_eq!(verify_and_pick(&zip, &unpacked, SHA256), Err(Fail::Hash));
         // Справжній хеш підставного архіву — DLL знайдено.
-        let right = hash::hex(&hash::sha256(b"PK fake archive"));
+        let right = hash::hex(&hash::sha256(b"PK fake archive").expect("хеш"));
         let dll = verify_and_pick(&zip, &unpacked, &right).expect("DLL");
         assert_eq!(dll, unpacked.join(DLL_IN_ZIP).canonicalize().expect("справжній шлях"));
 
@@ -174,7 +214,7 @@ mod tests {
         let target = temp.0.join("target");
         assert_eq!(write_verified(&dll, &target, DLL_SHA256), Err(Fail::Hash));
         assert!(!target.exists(), "нічого не скопійовано");
-        let right = hash::hex(&hash::sha256(b"MZ fake plugin"));
+        let right = hash::hex(&hash::sha256(b"MZ fake plugin").expect("хеш"));
         assert_eq!(write_verified(&dll, &target, &right), Ok(()));
         assert_eq!(std::fs::read(target.join(PLUGIN_FILE)).expect("копія"), b"MZ fake plugin");
     }
@@ -183,7 +223,7 @@ mod tests {
     fn dll_missing_or_outside_the_unpacked_folder_is_refused() {
         let temp = TempDir::new("denoise-pick");
         let (zip, unpacked) = fake(&temp);
-        let right = hash::hex(&hash::sha256(b"PK fake archive"));
+        let right = hash::hex(&hash::sha256(b"PK fake archive").expect("хеш"));
         // Тека з DLL — з'єднання з текою поза `unpacked`, де лежить DLL з тим самим ім'ям.
         let vst = unpacked.join(DLL_IN_ZIP).parent().expect("тека DLL").to_path_buf();
         std::fs::remove_dir_all(&vst).expect("тека DLL");
@@ -195,6 +235,55 @@ mod tests {
         // DLL немає зовсім.
         std::fs::remove_file(outside.join(PLUGIN_FILE)).expect("чужа DLL");
         assert_eq!(verify_and_pick(&zip, &unpacked, &right), Err(Fail::Missing));
+    }
+
+    /// Імена файлів у теці.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("тека")
+            .filter_map(|entry| entry.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn plugin_is_always_written_as_plugin_file() {
+        let temp = TempDir::new("denoise-name");
+        // Справжні байти під чужим ім'ям: у теці з'являється лише `PLUGIN_FILE`.
+        let source = temp.0.join("evil.dll");
+        std::fs::write(&source, b"MZ fake plugin").expect("джерело");
+        let right = hash::hex(&hash::sha256(b"MZ fake plugin").expect("хеш"));
+        let target = temp.0.join("target");
+        assert_eq!(write_verified(&source, &target, &right), Ok(()));
+        assert_eq!(names(&target), [PLUGIN_FILE]);
+        // Заміна наявного файлу — без тимчасових файлів поруч.
+        std::fs::write(&source, b"MZ newer").expect("джерело");
+        let newer = hash::hex(&hash::sha256(b"MZ newer").expect("хеш"));
+        assert_eq!(write_verified(&source, &target, &newer), Ok(()));
+        assert_eq!(std::fs::read(target.join(PLUGIN_FILE)).expect("копія"), b"MZ newer");
+        assert_eq!(names(&target), [PLUGIN_FILE]);
+        // Запис не вдався (на місці файлу — тека): тимчасовий файл прибрано.
+        let blocked = temp.0.join("blocked");
+        std::fs::create_dir_all(blocked.join(PLUGIN_FILE)).expect("тека замість файлу");
+        assert!(matches!(write_verified(&source, &blocked, &newer), Err(Fail::Copy(_))));
+        assert_eq!(names(&blocked), [PLUGIN_FILE]);
+    }
+
+    #[test]
+    fn link_in_the_target_path_is_refused() {
+        let temp = TempDir::new("denoise-link");
+        let source = temp.0.join("source.dll");
+        std::fs::write(&source, b"MZ fake plugin").expect("джерело");
+        let right = hash::hex(&hash::sha256(b"MZ fake plugin").expect("хеш"));
+        let elsewhere = temp.folder("elsewhere");
+        // З'єднання замість `VSTPlugins\Opti` і замість `VSTPlugins`.
+        let opti = temp.junction(r"a\VSTPlugins\Opti", &elsewhere);
+        temp.junction(r"b\VSTPlugins", &elsewhere);
+        for target in [opti, temp.0.join(r"b\VSTPlugins\Opti")] {
+            assert!(matches!(write_verified(&source, &target, &right), Err(Fail::Copy(_))), "{target:?}");
+        }
+        assert!(names(&elsewhere).is_empty(), "крізь посилання нічого не записано: {:?}", names(&elsewhere));
     }
 
     #[test]

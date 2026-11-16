@@ -398,12 +398,28 @@ mod tests {
         assert!(!target.exists(), "нічого не скопійовано");
 
         // Файл із теки даних із правильним хешем копіюється, тека `VSTPlugins\Opti` створюється.
+        // Ім'я в теці Equalizer APO — завжди `PLUGIN_FILE`, хоч яке ім'я в запиті.
         let dll = s.data().join("plugins").join("rnnoise.dll");
         std::fs::create_dir_all(s.data().join("plugins")).expect("тека плагінів");
         std::fs::write(&dll, b"MZ plugin").expect("плагін");
-        let right = opti_win::hash::hex(&opti_win::hash::sha256(b"MZ plugin"));
+        let right = opti_win::hash::hex(&opti_win::hash::sha256(b"MZ plugin").expect("хеш"));
         assert_eq!(install_plugin(&dll, &s.data(), Some(&s.apo()), &right), Ok(()));
-        assert_eq!(std::fs::read(target.join("rnnoise.dll")).expect("копія"), b"MZ plugin");
+        let written: Vec<_> =
+            std::fs::read_dir(&target).expect("тека").filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(written, [PLUGIN_FILE]);
+        assert_eq!(std::fs::read(target.join(PLUGIN_FILE)).expect("копія"), b"MZ plugin");
+
+        // З'єднання замість `VSTPlugins\Opti` — відмова, крізь нього нічого не записано.
+        let temp = TempDir::new("fx-plugin-link");
+        let elsewhere = temp.folder("elsewhere");
+        let apo = temp
+            .junction(r"apo\VSTPlugins\Opti", &elsewhere)
+            .parent()
+            .and_then(Path::parent)
+            .expect("тека")
+            .to_path_buf();
+        assert!(install_plugin(&dll, &s.data(), Some(&apo), &right).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).expect("тека").count(), 0);
 
         // Equalizer APO не знайдено — помилка.
         assert!(install_plugin(&dll, &s.data(), None, &right).is_err());
