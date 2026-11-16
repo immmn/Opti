@@ -111,6 +111,12 @@ pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     s
 }
 
+/// Чи є в реєстрі сам пристрій (`…\MMDevices\Audio\<Render|Capture>\{guid}`).
+/// Неправильний `guid` — `false`.
+pub fn endpoint_exists_at(root: &Root, flow: Flow, guid: &str) -> bool {
+    Device::new(flow, guid).is_some_and(|device| root.open(&device.path).is_some())
+}
+
 fn has_value(key: &reg::Key, name: &str) -> bool {
     key.values().iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }

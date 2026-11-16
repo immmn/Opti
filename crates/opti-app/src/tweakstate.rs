@@ -81,16 +81,48 @@ struct Request {
     restore_point: bool,
 }
 
+/// Атрибут `FILE_ATTRIBUTE_REPARSE_POINT`: з'єднання (junction) або символьне посилання.
+const REPARSE_POINT: u32 = 0x400;
+/// Скільки останніх тек шляху запиту перевіряти на посилання: `v3`, `Opti`, `Local`, `AppData`
+/// і сам профіль — усе, що користувач може підмінити без прав адміністратора.
+const CHECKED_LEVELS: usize = 5;
+
 /// Тека запиту до виконавця з правами — спільна перевірка для всіх виконавців: файл зветься
 /// `name` і лежить у теці даних Opti (`data_dir` або будь-яка `…\Opti\v3` — у виконавця
-/// з іншим обліковим записом тека інша). Інакше `None`.
-pub(crate) fn request_dir<'a>(request_file: &'a Path, name: &str, data_dir: &Path) -> Option<&'a Path> {
+/// з іншим обліковим записом тека інша). Повертає справжній шлях теки, інакше `None`.
+///
+/// Тека належить користувачеві, тож будь-яка його програма могла б підмінити її посиланням
+/// (наприклад, на `\RPC Control`), і виконавець записав би результат і резервні копії
+/// куди завгодно. Тому жодна з останніх тек шляху не може бути посиланням, а справжній шлях
+/// після розкриття — так само тека даних.
+pub(crate) fn request_dir(request_file: &Path, name: &str, data_dir: &Path) -> Option<PathBuf> {
     let name_ok = request_file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
     let dir = request_file.parent()?;
+    if !name_ok || dir.ancestors().take(CHECKED_LEVELS).any(is_reparse_point) {
+        return None;
+    }
+    let real = dir.canonicalize().ok()?;
     let tail: Vec<String> =
-        dir.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
-    let dir_ok = dir == data_dir || tail == ["v3", "opti"];
-    (name_ok && dir_ok).then_some(dir)
+        real.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let dir_ok = data_dir.canonicalize().is_ok_and(|data| data == real) || tail == ["v3", "opti"];
+    dir_ok.then_some(real)
+}
+
+/// Чи це з'єднання або символьне посилання (а не звичайна тека чи файл).
+pub(crate) fn is_reparse_point(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & REPARSE_POINT != 0)
+}
+
+/// Пише файл виконавця з правами наново: старий файл (або посилання на його місці) видаляється,
+/// а новий лише створюється — запис не піде за посиланням, підставленим замість файлу.
+pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(text.as_bytes())
 }
 
 /// Журнал і файл результату для виконавця: лише поруч із запитом (див. [`request_dir`]).
@@ -206,25 +238,103 @@ pub fn run_helper(request_file: &str) {
     };
     let outcome = apply_here(&request.changes, request.restore_point, &journal);
     if let Ok(text) = serde_json::to_string(&outcome) {
-        let _ = std::fs::write(&result, text);
+        let _ = write_new(&result, &text);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Тимчасова тека тесту; прибирається й тоді, коли тест упав.
+    pub(crate) struct TempDir(pub(crate) PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(test: &str) -> TempDir {
+            let dir = std::env::temp_dir().join(format!("opti-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("тимчасова тека");
+            TempDir(dir)
+        }
+
+        /// Тека всередині (створюється разом із проміжними).
+        pub(crate) fn folder(&self, path: &str) -> PathBuf {
+            let dir = self.0.join(path);
+            std::fs::create_dir_all(&dir).expect("тека");
+            dir
+        }
+
+        /// З'єднання (junction) `link` → `target`: його може створити будь-яка програма без прав.
+        pub(crate) fn junction(&self, link: &str, target: &Path) -> PathBuf {
+            let link = self.0.join(link);
+            std::fs::create_dir_all(link.parent().expect("батьківська тека")).expect("тека");
+            let status = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .expect("mklink");
+            assert!(status.success(), "mklink /J {link:?}");
+            link
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            // `remove_dir_all` прибирає з'єднання, не заходячи в них.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn helper_paths_accept_only_the_data_folder() {
-        let data = Path::new(r"C:\Users\u\AppData\Local\Opti\v3");
+        let temp = TempDir::new("tweak-helper-paths");
+        let data = temp.folder(r"u\AppData\Local\Opti\v3");
+        let real = data.canonicalize().expect("справжній шлях");
         let journal = journal_path().file_name().expect("ім'я").to_os_string();
-        let paths = helper_paths(&data.join(REQUEST_FILE), data).expect("тека даних");
-        assert_eq!(paths, (data.join(&journal), data.join(RESULT_FILE)));
+        let paths = helper_paths(&data.join(REQUEST_FILE), &data).expect("тека даних");
+        assert_eq!(paths, (real.join(&journal), real.join(RESULT_FILE)));
         // Тека даних іншого облікового запису (UAC з іншим адміністратором).
-        let other = Path::new(r"C:\Users\admin\AppData\Local\Opti\v3");
-        assert!(helper_paths(&other.join(REQUEST_FILE), data).is_some());
-        assert!(helper_paths(&data.join("evil.json"), data).is_none());
-        assert!(helper_paths(Path::new(r"C:\Windows\System32\tweak-request.json"), data).is_none());
+        let other = temp.folder(r"admin\AppData\Local\Opti\v3");
+        assert!(helper_paths(&other.join(REQUEST_FILE), &data).is_some());
+        assert!(helper_paths(&data.join("evil.json"), &data).is_none());
+        assert!(helper_paths(Path::new(r"C:\Windows\System32\tweak-request.json"), &data).is_none());
+        // Теки немає.
+        assert!(helper_paths(&temp.0.join(r"x\Opti\v3").join(REQUEST_FILE), &data).is_none());
+    }
+
+    #[test]
+    fn request_dir_rejects_reparse_points() {
+        let temp = TempDir::new("tweak-reparse");
+        let target = temp.folder("target");
+        // Звичайна тека з довільним ім'ям проходить, лише коли це сама тека даних.
+        assert_eq!(request_dir(&target.join(REQUEST_FILE), REQUEST_FILE, &target), target.canonicalize().ok());
+        let other = temp.folder("other");
+        assert!(request_dir(&target.join(REQUEST_FILE), REQUEST_FILE, &other).is_none());
+        // З'єднання замість `v3`, замість `Opti` (тоді `v3` — звичайна тека за ним) і замість самої теки даних.
+        for (link, below) in [(r"a\Opti\v3", ""), (r"b\Opti", "v3"), ("c", "")] {
+            let link = temp.junction(link, &target);
+            let dir = if below.is_empty() { link } else { link.join(below) };
+            std::fs::create_dir_all(&dir).expect("тека за посиланням");
+            for data in [&dir, &target] {
+                assert!(request_dir(&dir.join(REQUEST_FILE), REQUEST_FILE, data).is_none(), "{dir:?} / {data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn write_new_replaces_the_old_file_and_refuses_a_link() {
+        let temp = TempDir::new("tweak-write-new");
+        let file = temp.0.join(RESULT_FILE);
+        std::fs::write(&file, "старий").expect("старий файл");
+        write_new(&file, "новий").expect("запис");
+        assert_eq!(std::fs::read_to_string(&file).expect("файл"), "новий");
+        // На місці файлу — з'єднання з текою: запис не проходить крізь нього.
+        let target = temp.folder("target");
+        let link = temp.junction("link.json", &target);
+        assert!(write_new(&link, "x").is_err());
+        assert_eq!(std::fs::read_dir(&target).expect("тека").count(), 0);
     }
 
     #[test]

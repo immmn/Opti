@@ -14,6 +14,12 @@ pub fn install_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(OVERRIDE_ENV).map(PathBuf::from) {
         return dir.parent().filter(|parent| parent.is_dir()).map(PathBuf::from);
     }
+    registered_install_dir()
+}
+
+/// Тека встановлення лише з реєстру (`HKLM\SOFTWARE\EqualizerAPO\InstallPath`), без
+/// [`OVERRIDE_ENV`] — для виконавця з правами адміністратора, якому змінні середовища не указ.
+pub fn registered_install_dir() -> Option<PathBuf> {
     [false, true]
         .into_iter()
         .filter_map(|view32| read_hklm_string(r"SOFTWARE\EqualizerAPO", "InstallPath", view32))
