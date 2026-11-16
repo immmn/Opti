@@ -373,14 +373,14 @@ impl App {
         let mut settings = self.settings();
         let known = Self::device_snapshot(&settings);
         let switched =
-            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(|failure| {
-                match failure {
+            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(
+                |failure| match failure {
                     control::Failure::NoFavorites => Failure::NoFavorites,
                     control::Failure::NoCompare => Failure::NoCompare,
                     control::Failure::Unknown => Failure::Unknown,
                     control::Failure::Io(error) => Failure::from_io(error),
-                }
-            })?;
+                },
+            )?;
         // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
         let _ = settings.save(&self.settings_path);
         Ok(Some(switched.preset))
@@ -747,13 +747,12 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries =
-            tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
-                .into_iter()
-                .map(|entry| match entry.command {
-                    Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
-                    None => MenuItem::separator(),
-                });
+        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
+            .into_iter()
+            .map(|entry| match entry.command {
+                Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
+                None => MenuItem::separator(),
+            });
         header.into_iter().flatten().chain(entries).collect()
     }
 }

@@ -113,6 +113,8 @@ export global Sound {
     // Вікно «Пристрої»: Equalizer APO на пристроях вкладки.
     in property <[FxDeviceRow]> fx-devices;
     in property <bool> fx-open;
+    // Заголовок — за пристроями, для яких вікно відкрили (не за вкладкою: вікно програми могли перебудувати).
+    in property <string> fx-title;
     in property <bool> fx-busy;
     // Є позначені зміни — «Застосувати» доступна.
     in property <bool> fx-changed;
@@ -1329,7 +1331,7 @@ component DevicesDialog inherits Card {
         HorizontalLayout {
             Text {
                 horizontal-stretch: 1;
-                text: Sound.tab == "input" ? Tr.t("fx.title.input") : Tr.t("fx.title.output");
+                text: Sound.fx-title;
                 color: Theme.text;
                 font-size: 16px;
                 font-weight: 600;
@@ -1428,11 +1430,26 @@ component DevicesDialog inherits Card {
             font-size: 11px;
             wrap: word-wrap;
         }
-        if Sound.fx-status != "" : Text {
-            text: Sound.fx-status;
-            color: Sound.fx-busy ? Theme.text-2 : Sound.fx-status-ok ? Theme.ok : Theme.bad;
-            font-size: 12px;
-            wrap: word-wrap;
+        // Текст — звичайним кольором (кольорові дрібні літери на світлому тлі нечіткі),
+        // стан — кольоровою точкою.
+        // Без вкладеного ряду: у ньому висота тексту з переносами рахувалась би без ширини
+        // і довгий підсумок вилазив би за картку.
+        if Sound.fx-status != "" : Rectangle {
+            height: status.preferred-height;
+            Dot {
+                x: 0;
+                y: 5px;
+                background: Sound.fx-busy ? Theme.text-3 : Sound.fx-status-ok ? Theme.ok : Theme.bad;
+            }
+            status := Text {
+                x: 16px;
+                y: 0;
+                width: parent.width - 16px;
+                text: Sound.fx-status;
+                color: Theme.text-2;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
         }
         HorizontalLayout {
             spacing: 8px;

@@ -426,6 +426,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     ui.window().on_close_requested(|| {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
         editor::cancel();
+        // Вікно «Пристрої» — теж, якщо зміни не виконуються: нове вікно програми почне з «Виводу».
+        fxdialog::forget();
         home::watch(false);
         procpage::watch(false);
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
@@ -673,6 +675,10 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(flow) = devices {
         fxdialog::open(if flow == TAB_INPUT { Flow::Capture } else { Flow::Render });
+        // OPTI_SCREENSHOT_FX=ok|error — ще й позначений пристрій і підсумок під списком.
+        if let Ok(kind) = std::env::var("OPTI_SCREENSHOT_FX") {
+            fxdialog::screenshot_state(&kind);
+        }
     }
     if let Ok(id) = std::env::var("OPTI_SCREENSHOT_EDIT") {
         let weak = window().map(|ui| ui.as_weak());

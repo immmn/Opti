@@ -3,7 +3,7 @@
 //! Перемикачі лише позначають зміни; «Застосувати» виконує їх у фоновому потоці через
 //! помічника з правами (`fxdevices`), а потім стан пристроїв перечитується з реєстру.
 
-use crate::fxdevices::{self, Change, Outcome, Task};
+use crate::fxdevices::{self, Change, Outcome, Task, ERR_LEGACY, ERR_WRITE};
 use crate::models::bind;
 use crate::{state, FxDeviceRow, Sound};
 use opti_core::audio::fx::Flow;
@@ -106,7 +106,9 @@ pub fn apply() {
                 d.devices = devices;
                 d.marked.clear();
             });
-            if changed {
+            // Поки редагують пресет, у конфігу — чернетка: її не затираємо. Конфіг і так
+            // перепишеться з новим станом пристроїв, щойно редактор щось увімкне чи закриється.
+            if changed && !crate::editor::active() {
                 state::app().rewrite_config();
             }
             crate::ui::refresh();
@@ -114,15 +116,49 @@ pub fn apply() {
     });
 }
 
-/// Відкриває DeviceSelector з теки Equalizer APO (сам попросить права).
+/// Відкриває DeviceSelector з теки Equalizer APO (сам попросить права). Немає файлу — про це
+/// каже вікно; відмову в запиті UAC — ні: користувач і так знає, що відмовився.
 pub fn open_selector() {
-    let opened = apo::install_dir()
-        .map(|dir| dir.join("DeviceSelector.exe"))
-        .filter(|exe| exe.is_file())
-        .is_some_and(|exe| system::open(&exe.to_string_lossy()));
-    if !opened {
-        with(|d| d.status = Some((i18n::t("fx.err.selector"), false)));
-        crate::ui::refresh();
+    match apo::install_dir().map(|dir| dir.join("DeviceSelector.exe")).filter(|exe| exe.is_file()) {
+        Some(exe) => {
+            system::open(&exe.to_string_lossy());
+        }
+        None => {
+            with(|d| d.status = Some((i18n::t("fx.err.selector"), false)));
+            crate::ui::refresh();
+        }
+    }
+}
+
+/// Лише для знімків (`OPTI_SCREENSHOT_FX=marked|ok|error`): `marked` — перший пристрій позначено;
+/// `ok`/`error` — підсумок під списком, ніби «Застосувати» вже натиснули (`error` — помилки
+/// на перших двох пристроях).
+pub fn screenshot_state(kind: &str) {
+    with(|d| {
+        let Some(first) = d.devices.first() else { return };
+        if kind == "marked" {
+            d.marked.insert(first.guid.clone());
+            return;
+        }
+        let mut outcome = Outcome::default();
+        if kind == "error" {
+            outcome.errors = d
+                .devices
+                .iter()
+                .zip([ERR_WRITE, ERR_LEGACY])
+                .map(|(dev, key)| (dev.guid.clone(), key.into()))
+                .collect();
+        }
+        d.status = Some(summary(&outcome, &d.devices));
+    });
+    crate::ui::refresh();
+}
+
+/// Ключ заголовка вікна — за напрямком відкритого вікна, а не за вкладкою.
+fn title_key(flow: Flow) -> &'static str {
+    match flow {
+        Flow::Capture => "fx.title.input",
+        Flow::Render => "fx.title.output",
     }
 }
 
@@ -130,9 +166,8 @@ pub fn fill(sound: &Sound) {
     DIALOG.with(|d| {
         let d = d.borrow();
         sound.set_fx_open(d.open.is_some());
-        if d.open.is_none() {
-            return;
-        }
+        let Some(flow) = d.open else { return };
+        sound.set_fx_title(i18n::t(title_key(flow)).into());
         let rows: Vec<FxDeviceRow> = d
             .devices
             .iter()
@@ -182,7 +217,6 @@ fn summary(outcome: &Outcome, devices: &[FlowDevice]) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fxdevices::{ERR_LEGACY, ERR_WRITE};
     use opti_core::i18n;
 
     fn device(guid: &str, name: &str, apo: bool) -> FlowDevice {
@@ -191,6 +225,17 @@ mod tests {
 
     fn mics() -> Vec<FlowDevice> {
         vec![device("{a}", "Fifine", false), device("{b}", "Гарнітура", true), device("{c}", "Камера", false)]
+    }
+
+    #[test]
+    fn title_follows_the_dialog_flow_not_the_tab() {
+        // Вікно, відкрите для мікрофонів, лишається вікном мікрофонів і тоді, коли вікно програми
+        // перебудували з вкладкою «Вивід».
+        assert_eq!(title_key(Flow::Capture), "fx.title.input");
+        assert_eq!(title_key(Flow::Render), "fx.title.output");
+        for flow in [Flow::Capture, Flow::Render] {
+            assert_ne!(i18n::t(title_key(flow)), title_key(flow), "немає перекладу");
+        }
     }
 
     #[test]
