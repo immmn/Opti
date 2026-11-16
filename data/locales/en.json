@@ -495,5 +495,10 @@
   "dev.note": "A device connected later stays unprocessed until the next preset switch.",
   "tray.dev_pinned": "Device: {name}",
   "tray.dev_general": "Applies to the general preset",
-  "dev.auto_kept": "{name} keeps its own preset"
+  "dev.auto_kept": "{name} keeps its own preset",
+  "fx.err.legacy": "{name}: Equalizer APO was installed in the old format — change this device in DeviceSelector",
+  "fx.err.newer": "{name}: Equalizer APO was installed by a newer version — change this device in DeviceSelector",
+  "fx.err.unusual": "{name}: the driver has non-standard settings — change this device in DeviceSelector",
+  "fx.err.write": "Could not change the device: {name}. Try DeviceSelector",
+  "fx.err.plugin": "Could not install the noise suppression plugin into the Equalizer APO folder"
 }

@@ -8,6 +8,19 @@ pub const DOWNLOAD_URL: &str = "https://sourceforge.net/projects/equalizerapo/";
 /// Змінна середовища для розробки й тестів: тека, яку вважати текою `config`.
 pub const OVERRIDE_ENV: &str = "OPTI_APO_DIR";
 
+/// Тека встановлення Equalizer APO (`InstallPath`; у ній `VSTPlugins`, `DeviceSelector.exe`).
+/// З [`OVERRIDE_ENV`] — батьківська тека підставної `config`. `None` — теки немає.
+pub fn install_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(OVERRIDE_ENV).map(PathBuf::from) {
+        return dir.parent().filter(|parent| parent.is_dir()).map(PathBuf::from);
+    }
+    [false, true]
+        .into_iter()
+        .filter_map(|view32| read_hklm_string(r"SOFTWARE\EqualizerAPO", "InstallPath", view32))
+        .map(PathBuf::from)
+        .find(|dir| dir.is_dir())
+}
+
 /// Тека `config` Equalizer APO або `None`, якщо його не встановлено.
 pub fn locate() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(OVERRIDE_ENV).map(PathBuf::from) {

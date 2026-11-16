@@ -1,0 +1,495 @@
+//! Equalizer APO на пристроях і плагін шумоприглушення — зміни, яким потрібні права адміністратора.
+//!
+//! Їх виконує окремий процес — той самий `Opti.exe --fx-devices <запит.json>`, запущений через UAC,
+//! як і виконавець оптимізацій (`tweakstate`). У запиті — лише що змінити; план змін у реєстрі
+//! виконавець складає сам зі знімка пристрою, тож підставлений файл запиту не продиктує йому записи.
+//! У пісочниці (`OPTI_FX_SANDBOX=1`) усе виконується тут-таки, без UAC і без перезапуску служби.
+
+use crate::{state, tweakstate};
+use opti_core::audio::fx::{self, Flow, Refusal};
+use opti_win::fxreg::{self, Root};
+use opti_win::{apo, services, system};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const FLAG: &str = "--fx-devices";
+const REQUEST_FILE: &str = "fx-request.json";
+const RESULT_FILE: &str = "fx-result.json";
+
+pub const ERR_LEGACY: &str = "fx.err.legacy";
+pub const ERR_NEWER: &str = "fx.err.newer";
+pub const ERR_UNUSUAL: &str = "fx.err.unusual";
+pub const ERR_WRITE: &str = "fx.err.write";
+pub const ERR_PLUGIN: &str = "fx.err.plugin";
+
+/// Увімкнути (`enable`) чи вимкнути Equalizer APO на пристрої.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Change {
+    pub flow: Flow,
+    /// `{guid}` кінцевої точки, як у реєстрі.
+    pub guid: String,
+    pub enable: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Task {
+    Devices(Vec<Change>),
+    /// Скопіювати файл із теки даних у `<InstallPath>\VSTPlugins\Opti\`.
+    InstallPlugin {
+        from: PathBuf,
+    },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Outcome {
+    /// Пристрої (`guid`), стан яких тепер такий, як просили; для плагіна — ім'я файлу.
+    pub done: Vec<String>,
+    /// Помилки: (`guid` або ім'я файлу плагіна, ключ перекладу `fx.err.*`).
+    pub errors: Vec<(String, String)>,
+    /// Користувач відмовився в запиті UAC — нічого не змінено.
+    pub cancelled: bool,
+    /// Аудіослужбу перезапущено.
+    pub restarted: bool,
+}
+
+/// Резервні копії ключів пристроїв перед зміною (Ruling 6) — підтека теки даних.
+const BACKUP_DIR: &str = "fx-backup";
+/// Тека плагінів Opti всередині теки встановлення Equalizer APO.
+const PLUGIN_DIR: &str = r"VSTPlugins\Opti";
+
+/// Виконує завдання: тут (є права або пісочниця), інакше — через виконавця з UAC.
+/// Блокує, тож викликати з фонового потоку.
+#[expect(dead_code, reason = "викличе сторінка «Звук» (задачі 7 і 9)")]
+pub fn run(task: Task) -> Outcome {
+    let root = Root::current();
+    let apo_override = std::env::var_os(apo::OVERRIDE_ENV).is_some();
+    if needs_uac(&task, &root, apo_override, system::is_admin()) {
+        run_elevated(task)
+    } else {
+        run_at(&root, &state::data_dir(), apo::install_dir().as_deref(), &task)
+    }
+}
+
+/// Тіло виконавця (`Opti.exe --fx-devices <запит.json>`), запущеного з правами адміністратора.
+pub fn run_helper(request_file: &str) {
+    let Some((dir, result)) = helper_paths(Path::new(request_file), &state::data_dir()) else {
+        state::log(&format!("fx: helper refused a request outside the data folder: {request_file}"));
+        return;
+    };
+    let Some(task) = std::fs::read_to_string(request_file).ok().and_then(|t| serde_json::from_str::<Task>(&t).ok())
+    else {
+        return;
+    };
+    // Тека даних — тека запиту: у виконавця з іншим обліковим записом `state::data_dir()` інша.
+    let outcome = run_at(&Root::current(), &dir, apo::install_dir().as_deref(), &task);
+    if let Ok(text) = serde_json::to_string(&outcome) {
+        let _ = std::fs::write(&result, text);
+    }
+}
+
+/// Тека даних і файл результату для виконавця: лише поруч із запитом (див. [`tweakstate::request_dir`]).
+fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dir = tweakstate::request_dir(request_file, REQUEST_FILE, data_dir)?;
+    Some((dir.to_path_buf(), dir.join(RESULT_FILE)))
+}
+
+/// Чи потрібен запит UAC: без прав адміністратора — лише для справжнього реєстру й справжньої
+/// теки Equalizer APO (`apo_override` — підставна тека з `OPTI_APO_DIR`).
+fn needs_uac(task: &Task, root: &Root, apo_override: bool, admin: bool) -> bool {
+    let real = match task {
+        Task::Devices(_) => *root == Root::Real,
+        Task::InstallPlugin { .. } => !apo_override,
+    };
+    real && !admin
+}
+
+/// Через виконавця з UAC: запит і результат — у теці даних (див. [`helper_paths`]).
+fn run_elevated(task: Task) -> Outcome {
+    let dir = state::data_dir();
+    let (request_file, result_file) = (dir.join(REQUEST_FILE), dir.join(RESULT_FILE));
+    let _ = std::fs::remove_file(&result_file);
+    let asked = match &task {
+        Task::Devices(changes) => changes.clone(),
+        Task::InstallPlugin { .. } => Vec::new(),
+    };
+    let written = serde_json::to_string(&task)
+        .is_ok_and(|text| std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&request_file, text).is_ok());
+    let code = if written {
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let params = format!("{FLAG} \"{}\"", request_file.to_string_lossy());
+        state::log(&format!("fx: elevated {task:?}"));
+        // Без обмеження, як у виконавця оптимізацій: інакше інтерфейс сказав би про результат,
+        // поки виконавець ще працює.
+        system::run_elevated(&exe, &params, system::WAIT_FOREVER)
+    } else {
+        // Запит не записався — те саме, що виконавець, який нічого не сказав.
+        Some(1)
+    };
+    let result = std::fs::read_to_string(&result_file).ok();
+    let _ = std::fs::remove_file(&request_file);
+    let _ = std::fs::remove_file(&result_file);
+    let mut outcome = outcome_from(code, result.as_deref(), &asked);
+    if let Task::InstallPlugin { from } = &task {
+        if !outcome.cancelled && outcome.done.is_empty() && outcome.errors.is_empty() {
+            outcome.errors.push((plugin_id(from), ERR_PLUGIN.to_string()));
+        }
+    }
+    outcome
+}
+
+/// Підсумок виконавця з UAC. `code: None` — користувач відмовився, нічого не змінено.
+/// Виконавець завершився, а результату немає або він зіпсований — кожна зміна невдала:
+/// краще перечитати стан пристроїв, ніж сказати «Готово».
+fn outcome_from(code: Option<u32>, result: Option<&str>, asked: &[Change]) -> Outcome {
+    if code.is_none() {
+        return Outcome { cancelled: true, ..Default::default() };
+    }
+    result.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| Outcome {
+        errors: asked.iter().map(|change| (change.guid.clone(), ERR_WRITE.to_string())).collect(),
+        ..Default::default()
+    })
+}
+
+/// Виконує завдання тут-таки, у корені реєстру `root`. `data_dir` — тека даних (резервні копії
+/// пишуться в неї, і лише з неї береться плагін), `install_dir` — тека встановлення Equalizer APO.
+fn run_at(root: &Root, data_dir: &Path, install_dir: Option<&Path>, task: &Task) -> Outcome {
+    let mut outcome = Outcome::default();
+    match task {
+        Task::Devices(changes) => {
+            let mut changed = false;
+            for change in changes {
+                match change_device(root, data_dir, change) {
+                    Step::Changed => {
+                        changed = true;
+                        outcome.done.push(change.guid.clone());
+                    }
+                    Step::Refused(refusal) => refused(&mut outcome, &change.guid, refusal),
+                    Step::Failed(key) => outcome.errors.push((change.guid.clone(), key.to_string())),
+                }
+            }
+            // Нові APO аудіослужба бере лише під час запуску. У пісочниці служба ні до чого.
+            if changed && *root == Root::Real {
+                let restart = services::restart("Audiosrv", 10_000);
+                if let Err(code) = restart {
+                    state::log(&format!("fx: Audiosrv restart failed: {code}"));
+                }
+                outcome.restarted = restart.is_ok();
+            }
+        }
+        Task::InstallPlugin { from } => {
+            let id = plugin_id(from);
+            match install_plugin(from, data_dir, install_dir) {
+                Ok(()) => outcome.done.push(id),
+                Err(text) => {
+                    state::log(&format!("fx: plugin {from:?}: {text}"));
+                    outcome.errors.push((id, ERR_PLUGIN.to_string()));
+                }
+            }
+        }
+    }
+    state::log(&format!("fx: done {:?} errors {:?} restarted {}", outcome.done, outcome.errors, outcome.restarted));
+    outcome
+}
+
+/// Чим закінчилася зміна одного пристрою.
+enum Step {
+    Changed,
+    /// План не складено (див. [`refused`]).
+    Refused(Refusal),
+    /// Ключ перекладу помилки.
+    Failed(&'static str),
+}
+
+/// Одна зміна: знімок → план → резервна копія → запис. План складається тут, зі знімка.
+fn change_device(root: &Root, data_dir: &Path, change: &Change) -> Step {
+    let (flow, guid) = (change.flow, change.guid.as_str());
+    // `null` — неправильний `guid`: з таким нічого не читаємо й не пишемо.
+    let backup = fxreg::backup_at(root, flow, guid);
+    if backup.is_null() {
+        state::log(&format!("fx: invalid device id {guid:?}"));
+        return Step::Failed(ERR_WRITE);
+    }
+    let snapshot = fxreg::snapshot_at(root, flow, guid);
+    let plan = if change.enable { fx::install(flow, &snapshot) } else { fx::uninstall(flow, &snapshot) };
+    let ops = match plan {
+        Ok(ops) => ops,
+        Err(refusal) => return Step::Refused(refusal),
+    };
+    // Ruling F: такого пристрою `apply` не змінює — кажемо про це окремо, без резервної копії.
+    if fxreg::unusual_at(root, flow, guid) {
+        return Step::Failed(ERR_UNUSUAL);
+    }
+    if let Err(e) = write_backup(data_dir, guid, &backup) {
+        state::log(&format!("fx: backup of {guid} failed: {e}"));
+        return Step::Failed(ERR_WRITE);
+    }
+    match fxreg::apply_at(root, flow, guid, &ops) {
+        Ok(()) => Step::Changed,
+        Err(text) => {
+            state::log(&format!("fx: {text}"));
+            Step::Failed(ERR_WRITE)
+        }
+    }
+}
+
+/// План не складено: «уже так, як просили» — успіх, решта — помилка з ключем перекладу.
+fn refused(outcome: &mut Outcome, guid: &str, refusal: Refusal) {
+    let key = match refusal {
+        Refusal::AlreadyInstalled | Refusal::NotInstalled => return outcome.done.push(guid.to_string()),
+        Refusal::LegacyInstall => ERR_LEGACY,
+        Refusal::NewerVersion => ERR_NEWER,
+    };
+    outcome.errors.push((guid.to_string(), key.to_string()));
+}
+
+/// Резервна копія в `<тека даних>\fx-backup\<guid>-<РРРРММДД-ГГХХСС>.json`. Наявний файл
+/// не перезаписується: друга зміна за ту саму секунду отримує номер.
+fn write_backup(data_dir: &Path, guid: &str, backup: &serde_json::Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = data_dir.join(BACKUP_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let text = serde_json::to_string_pretty(backup)?;
+    let (guid, stamp) = (guid.to_ascii_lowercase(), system::local_stamp());
+    for n in 1..=100 {
+        let name = if n == 1 { format!("{guid}-{stamp}.json") } else { format!("{guid}-{stamp}-{n}.json") };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(name)) {
+            Ok(mut file) => return file.write_all(text.as_bytes()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Ім'я плагіна у звіті — ім'я файлу.
+fn plugin_id(from: &Path) -> String {
+    from.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Копіює плагін у `<install_dir>\VSTPlugins\Opti\` (тека створюється). Джерело — лише файл
+/// у теці даних; шляхи порівнюються після розкриття `..` і посилань.
+fn install_plugin(from: &Path, data_dir: &Path, install_dir: Option<&Path>) -> Result<(), String> {
+    let source = from.canonicalize().map_err(|e| e.to_string())?;
+    let data = data_dir.canonicalize().map_err(|e| e.to_string())?;
+    if !source.starts_with(&data) || !source.is_file() {
+        return Err("джерело — не файл у теці даних".into());
+    }
+    let name = source.file_name().ok_or("джерело без імені")?;
+    let target = install_dir.ok_or("Equalizer APO не знайдено")?.join(PLUGIN_DIR);
+    std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    std::fs::copy(&source, target.join(name)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opti_core::audio::fx::{PRE_MIX, SFX};
+    use opti_win::reg::{self, Hive};
+
+    /// `REG_SZ` з WinAPI.
+    const REG_SZ: u32 = 1;
+    const RENDER: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
+    const NV_SFX: &str = "{C9453E73-8C5C-4463-9984-AF8BAB2F5447}";
+
+    /// Власні пісочниця реєстру й тимчасова тека тесту (`data` — тека даних, `apo` — тека
+    /// встановлення Equalizer APO). Прибираються й тоді, коли тест упав.
+    struct Scratch {
+        key: String,
+        dir: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(test: &str) -> Scratch {
+            let pid = std::process::id();
+            let key = format!(r"{}\test-fxdevices-{test}-{pid}", fxreg::SANDBOX);
+            let dir = std::env::temp_dir().join(format!("opti-fxdevices-{test}-{pid}"));
+            reg::delete_tree(Hive::CurrentUser, &key).expect("старі залишки");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("data")).expect("тека даних");
+            std::fs::create_dir_all(dir.join("apo")).expect("тека Equalizer APO");
+            Scratch { key, dir }
+        }
+
+        fn root(&self) -> Root {
+            Root::Sandbox(self.key.clone())
+        }
+
+        fn data(&self) -> PathBuf {
+            self.dir.join("data")
+        }
+
+        fn apo(&self) -> PathBuf {
+            self.dir.join("apo")
+        }
+
+        /// Рядок у ключі пристрою: шлях `HKLM` → той самий шлях у пісочниці.
+        fn write(&self, path: &str, name: &str, text: &str) {
+            let data: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            reg::set_value(Hive::CurrentUser, &format!(r"{}\{path}", self.key), name, REG_SZ, &data)
+                .expect("запис у пісочницю");
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = reg::delete_tree(Hive::CurrentUser, &self.key);
+            // Спільний ключ пісочниці — лише якщо в ньому вже нічого немає (інші тести не зачіпаються).
+            let _ = reg::delete_key(Hive::CurrentUser, fxreg::SANDBOX);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn change(flow: Flow, guid: &str, enable: bool) -> Change {
+        Change { flow, guid: guid.to_string(), enable }
+    }
+
+    fn errors(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(id, key)| (id.to_string(), key.to_string())).collect()
+    }
+
+    #[test]
+    fn helper_paths_accept_only_the_data_folder() {
+        let data = Path::new(r"C:\Users\u\AppData\Local\Opti\v3");
+        let paths = helper_paths(&data.join(REQUEST_FILE), data).expect("тека даних");
+        assert_eq!(paths, (data.to_path_buf(), data.join(RESULT_FILE)));
+        // Тека даних іншого облікового запису (UAC з іншим адміністратором).
+        let other = Path::new(r"C:\Users\admin\AppData\Local\Opti\v3");
+        assert_eq!(helper_paths(&other.join(REQUEST_FILE), data).map(|p| p.0), Some(other.to_path_buf()));
+        assert!(helper_paths(&data.join("evil.json"), data).is_none());
+        // Запит виконавця оптимізацій — не цьому виконавцю.
+        assert!(helper_paths(&data.join("tweak-request.json"), data).is_none());
+        assert!(helper_paths(Path::new(r"C:\Windows\System32\fx-request.json"), data).is_none());
+    }
+
+    #[test]
+    fn plugin_source_must_be_inside_the_data_folder() {
+        let s = Scratch::new("plugin");
+        let target = s.apo().join("VSTPlugins").join("Opti");
+        let outside = s.dir.join("outside.dll");
+        std::fs::write(&outside, b"MZ").expect("файл поза текою даних");
+        for from in [
+            PathBuf::from(r"C:\Windows\x.dll"),
+            outside.clone(),
+            s.data().join("..").join("outside.dll"),
+            // Тека, а не файл.
+            s.data(),
+        ] {
+            let outcome = run_at(&s.root(), &s.data(), Some(&s.apo()), &Task::InstallPlugin { from: from.clone() });
+            assert!(outcome.done.is_empty(), "{from:?}");
+            assert_eq!(outcome.errors.len(), 1, "{from:?}");
+            assert_eq!(outcome.errors[0].1, ERR_PLUGIN, "{from:?}");
+        }
+        assert!(!target.exists(), "нічого не скопійовано");
+
+        // Файл із теки даних копіюється, тека `VSTPlugins\Opti` створюється.
+        let dll = s.data().join("plugins").join("rnnoise.dll");
+        std::fs::create_dir_all(s.data().join("plugins")).expect("тека плагінів");
+        std::fs::write(&dll, b"MZ plugin").expect("плагін");
+        let outcome = run_at(&s.root(), &s.data(), Some(&s.apo()), &Task::InstallPlugin { from: dll.clone() });
+        assert_eq!(outcome, Outcome { done: vec!["rnnoise.dll".into()], ..Default::default() });
+        assert_eq!(std::fs::read(target.join("rnnoise.dll")).expect("копія"), b"MZ plugin");
+
+        // Equalizer APO не знайдено — помилка.
+        let outcome = run_at(&s.root(), &s.data(), None, &Task::InstallPlugin { from: dll });
+        assert_eq!(outcome.errors, errors(&[("rnnoise.dll", ERR_PLUGIN)]));
+    }
+
+    #[test]
+    fn refusals_become_readable_errors() {
+        let mut outcome = Outcome::default();
+        refused(&mut outcome, "{a}", Refusal::LegacyInstall);
+        refused(&mut outcome, "{b}", Refusal::NewerVersion);
+        // Стан уже такий, як просили.
+        refused(&mut outcome, "{c}", Refusal::AlreadyInstalled);
+        refused(&mut outcome, "{d}", Refusal::NotInstalled);
+        assert_eq!(outcome.errors, errors(&[("{a}", ERR_LEGACY), ("{b}", ERR_NEWER)]));
+        assert_eq!(outcome.done, ["{c}", "{d}"]);
+        // Кожен ключ помилки має переклад.
+        for key in [ERR_LEGACY, ERR_NEWER, ERR_UNUSUAL, ERR_WRITE, ERR_PLUGIN] {
+            assert_ne!(opti_core::i18n::tl("uk", key), key);
+        }
+    }
+
+    #[test]
+    fn sandbox_runs_without_uac_and_without_service_restart() {
+        let s = Scratch::new("sandbox");
+        let fresh = "{00000000-0000-0000-0000-0000000000c1}";
+        let legacy = "{00000000-0000-0000-0000-0000000000c2}";
+        let missing = "{00000000-0000-0000-0000-0000000000c3}";
+        s.write(&format!(r"{RENDER}\{fresh}\FxProperties"), SFX, NV_SFX);
+        // Equalizer APO без запису в `Child APOs` — встановлено старим форматом.
+        s.write(&format!(r"{RENDER}\{legacy}\FxProperties"), SFX, PRE_MIX);
+        let task = Task::Devices(vec![
+            change(Flow::Render, fresh, true),
+            change(Flow::Render, legacy, false),
+            change(Flow::Capture, missing, false),
+        ]);
+        // Без прав: у пісочниці — тут-таки, у справжньому реєстрі — через UAC.
+        assert!(!needs_uac(&task, &s.root(), false, false));
+        assert!(needs_uac(&task, &Root::Real, false, false));
+        assert!(!needs_uac(&task, &Root::Real, false, true));
+
+        let outcome = run_at(&s.root(), &s.data(), None, &task);
+        assert_eq!(outcome.done, [fresh, missing]);
+        assert_eq!(outcome.errors, errors(&[(legacy, ERR_LEGACY)]));
+        assert!(!outcome.restarted && !outcome.cancelled);
+        assert!(fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, fresh)));
+
+        // Резервна копія — лише для зміненого пристрою і зі станом до зміни.
+        let backups: Vec<PathBuf> = std::fs::read_dir(s.data().join("fx-backup"))
+            .expect("тека резервних копій")
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let name = backups[0].file_name().expect("ім'я").to_string_lossy().into_owned();
+        assert!(name.starts_with(&format!("{fresh}-")) && name.ends_with(".json"), "{name}");
+        let backup: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&backups[0]).expect("копія")).expect("JSON");
+        assert_eq!(backup["guid"], fresh);
+        let values = backup["keys"][0]["values"].as_array().expect("значення FxProperties");
+        assert!(values.iter().any(|v| v["name"] == SFX && v["text"] == NV_SFX), "{values:?}");
+
+        // Вимкнення повертає пристрій як був; друга копія не затирає першу.
+        let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Render, fresh, false)]));
+        assert_eq!(outcome, Outcome { done: vec![fresh.into()], ..Default::default() });
+        assert!(!fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, fresh)));
+        assert_eq!(std::fs::read_dir(s.data().join("fx-backup")).expect("тека").count(), 2);
+
+        // Неправильний ідентифікатор — помилка, без резервної копії й без запису.
+        let bad = r"{00000000-0000-0000-0000-0000000000c1}\..\x";
+        let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Render, bad, false)]));
+        assert_eq!(outcome.errors, errors(&[(bad, ERR_WRITE)]));
+        assert!(outcome.done.is_empty());
+    }
+
+    #[test]
+    fn unusual_device_is_a_readable_error() {
+        let s = Scratch::new("unusual");
+        let guid = "{00000000-0000-0000-0000-0000000000c4}";
+        let path = format!(r"{}\{RENDER}\{guid}\FxProperties", s.key);
+        // SFX драйвера записано не рядком (Ruling F).
+        reg::set_value(Hive::CurrentUser, &path, SFX, 3, &[1, 2, 3]).expect("запис у пісочницю");
+        let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Render, guid, true)]));
+        assert_eq!(outcome.errors, errors(&[(guid, ERR_UNUSUAL)]));
+        assert!(!s.data().join("fx-backup").exists(), "без резервної копії — нічого не змінювали");
+    }
+
+    #[test]
+    fn cancelled_or_silent_helper_is_not_success() {
+        let asked = [change(Flow::Render, "{a}", true), change(Flow::Capture, "{b}", false)];
+        let real = Outcome { done: vec!["{a}".into(), "{b}".into()], restarted: true, ..Default::default() };
+        let text = serde_json::to_string(&real).expect("JSON");
+
+        // UAC скасовано: результат, навіть якщо файл лишився від когось іншого, не читається.
+        for result in [None, Some(text.as_str())] {
+            assert_eq!(outcome_from(None, result, &asked), Outcome { cancelled: true, ..Default::default() });
+        }
+        // Виконавець завершився, але результату немає або він зіпсований.
+        for result in [None, Some(""), Some("{зіпсовано")] {
+            let outcome = outcome_from(Some(0), result, &asked);
+            assert!(outcome.done.is_empty() && !outcome.cancelled, "{result:?}");
+            assert_eq!(outcome.errors, errors(&[("{a}", ERR_WRITE), ("{b}", ERR_WRITE)]), "{result:?}");
+        }
+        assert_eq!(outcome_from(Some(0), Some(&text), &asked), real);
+    }
+}

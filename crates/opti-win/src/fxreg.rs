@@ -15,11 +15,11 @@ use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ};
 /// Змінна середовища: `1` — працювати в пісочниці замість справжнього реєстру.
 pub const SANDBOX_ENV: &str = "OPTI_FX_SANDBOX";
 /// Пісочниця в `HKCU`: під нею повторюються шляхи `HKLM`.
-const SANDBOX: &str = r"Software\Opti\sandbox\fx";
+pub const SANDBOX: &str = r"Software\Opti\sandbox\fx";
 
 /// Де лежать ключі. Тести передають корінь явно й не чіпають змінних середовища.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Root {
+pub enum Root {
     Real,
     /// Шлях у `HKCU`, під яким повторюються шляхи `HKLM`.
     Sandbox(String),
@@ -27,7 +27,7 @@ pub(crate) enum Root {
 
 impl Root {
     /// Корінь за змінною [`SANDBOX_ENV`].
-    pub(crate) fn current() -> Root {
+    pub fn current() -> Root {
         if std::env::var_os(SANDBOX_ENV).is_some_and(|value| value == "1") {
             Root::Sandbox(SANDBOX.to_string())
         } else {
@@ -84,7 +84,7 @@ impl Device {
 }
 
 /// Знімок реєстру пристрою для плану `fx`. Неправильний `guid` — порожній знімок.
-pub(crate) fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
+pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     let Some(device) = Device::new(flow, guid) else { return Snapshot::default() };
     let mut s = Snapshot::default();
     if let Some(key) = root.open(&device.key(&Key::Fx)) {
@@ -121,7 +121,7 @@ pub fn apply(flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
     apply_at(&Root::current(), flow, guid, ops)
 }
 
-fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
+pub fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
     let device = Device::new(flow, guid).ok_or_else(|| format!("Неправильний ідентифікатор пристрою: {guid}"))?;
     if is_unusual(root, &device) {
         return Err(format!(
@@ -187,7 +187,7 @@ pub fn unusual(flow: Flow, guid: &str) -> bool {
     unusual_at(&Root::current(), flow, guid)
 }
 
-fn unusual_at(root: &Root, flow: Flow, guid: &str) -> bool {
+pub fn unusual_at(root: &Root, flow: Flow, guid: &str) -> bool {
     Device::new(flow, guid).is_some_and(|device| is_unusual(root, &device))
 }
 
@@ -203,7 +203,7 @@ pub fn backup(flow: Flow, guid: &str) -> serde_json::Value {
     backup_at(&Root::current(), flow, guid)
 }
 
-fn backup_at(root: &Root, flow: Flow, guid: &str) -> serde_json::Value {
+pub fn backup_at(root: &Root, flow: Flow, guid: &str) -> serde_json::Value {
     let Some(device) = Device::new(flow, guid) else { return serde_json::Value::Null };
     let keys: Vec<serde_json::Value> = [Key::Fx, Key::Child]
         .iter()

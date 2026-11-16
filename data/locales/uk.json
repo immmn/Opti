@@ -495,5 +495,10 @@
   "dev.note": "Пристрій, підключений пізніше, лишається без обробки до наступного перемикання пресета.",
   "tray.dev_pinned": "Пристрій: {name}",
   "tray.dev_general": "Діє на загальний пресет",
-  "dev.auto_kept": "{name} грає свій пресет"
+  "dev.auto_kept": "{name} грає свій пресет",
+  "fx.err.legacy": "{name}: Equalizer APO встановлено старим форматом — змініть пристрій у DeviceSelector",
+  "fx.err.newer": "{name}: Equalizer APO встановлено новішою версією — змініть пристрій у DeviceSelector",
+  "fx.err.unusual": "{name}: драйвер має нестандартні налаштування — змініть пристрій у DeviceSelector",
+  "fx.err.write": "Не вдалося змінити пристрій: {name}. Спробуйте DeviceSelector",
+  "fx.err.plugin": "Не вдалося встановити плагін шумоприглушення в теку Equalizer APO"
 }

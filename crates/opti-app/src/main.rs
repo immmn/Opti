@@ -16,6 +16,7 @@ mod chart;
 mod cleanpage;
 mod curve;
 mod editor;
+mod fxdevices;
 mod helper;
 mod home;
 mod keycapture;
@@ -57,6 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some(tweakstate::FLAG) {
         if let Some(request) = args.get(1) {
             tweakstate::run_helper(request);
+        }
+        return Ok(());
+    }
+    // Виконавець змін Equalizer APO на пристроях, запущений через UAC.
+    if args.first().map(String::as_str) == Some(fxdevices::FLAG) {
+        if let Some(request) = args.get(1) {
+            fxdevices::run_helper(request);
         }
         return Ok(());
     }

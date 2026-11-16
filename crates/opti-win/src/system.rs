@@ -33,6 +33,17 @@ pub fn local_hour() -> u32 {
     }
 }
 
+/// Місцевий час для імен файлів: `РРРРММДД-ГГХХСС`.
+pub fn local_stamp() -> String {
+    // SAFETY: структура заповнюється функцією.
+    let t = unsafe {
+        let mut time: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
+        time
+    };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
 /// Чітке зображення на моніторах із масштабом. Викликати до створення вікон.
 pub fn init_dpi() {
     // SAFETY: виклик без вказівників; помилка (старіша Windows) нічого не ламає.

@@ -81,16 +81,23 @@ struct Request {
     restore_point: bool,
 }
 
-/// Журнал і файл результату для виконавця: лише поруч із запитом і лише в теці даних Opti
-/// (`data_dir` або будь-яка `…\Opti\v3` — у виконавця з іншим обліковим записом тека інша).
-fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let name_ok = request_file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(REQUEST_FILE));
+/// Тека запиту до виконавця з правами — спільна перевірка для всіх виконавців: файл зветься
+/// `name` і лежить у теці даних Opti (`data_dir` або будь-яка `…\Opti\v3` — у виконавця
+/// з іншим обліковим записом тека інша). Інакше `None`.
+pub(crate) fn request_dir<'a>(request_file: &'a Path, name: &str, data_dir: &Path) -> Option<&'a Path> {
+    let name_ok = request_file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
     let dir = request_file.parent()?;
     let tail: Vec<String> =
         dir.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
     let dir_ok = dir == data_dir || tail == ["v3", "opti"];
+    (name_ok && dir_ok).then_some(dir)
+}
+
+/// Журнал і файл результату для виконавця: лише поруч із запитом (див. [`request_dir`]).
+fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dir = request_dir(request_file, REQUEST_FILE, data_dir)?;
     let journal_name = journal_path().file_name()?.to_os_string();
-    (name_ok && dir_ok).then(|| (dir.join(journal_name), dir.join(RESULT_FILE)))
+    Some((dir.join(journal_name), dir.join(RESULT_FILE)))
 }
 
 /// Застосовує зміни тут-таки (без прав адміністратора або коли вони вже є).
