@@ -6,6 +6,7 @@ pub mod bg;
 pub mod devices;
 pub mod dialogs;
 pub mod fxreg;
+pub mod hash;
 pub mod info;
 pub mod keys;
 pub mod metrics;

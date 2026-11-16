@@ -15,6 +15,7 @@
 mod chart;
 mod cleanpage;
 mod curve;
+mod denoiseplugin;
 mod editor;
 mod fxdevices;
 mod fxdialog;

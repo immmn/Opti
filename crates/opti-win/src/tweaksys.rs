@@ -62,7 +62,7 @@ impl Sys for RealSys {
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Запускає команду без вікна й чекає не довше `limit`: тоді процес вбивається, а результат — помилка.
-fn run_limited(program: &str, args: &[&str], limit: Duration) -> (i32, String) {
+pub fn run_limited(program: &str, args: &[&str], limit: Duration) -> (i32, String) {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;

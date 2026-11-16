@@ -16,7 +16,8 @@ pub enum Level {
 
 /// Підтека `VSTPlugins`, куди Opti кладе плагін шумоприглушення.
 pub const PLUGIN_DIR: &str = "Opti";
-/// Файл плагіна (RNNoise) усередині `PLUGIN_DIR`.
+/// Файл плагіна (RNNoise) усередині `PLUGIN_DIR` — так стерео-VST2-DLL зветься й в архіві v1.10
+/// (перевірено 16.11.2026, див. `denoiseplugin::DLL_IN_ZIP`).
 pub const PLUGIN_FILE: &str = "rnnoise_stereo.dll";
 
 impl Level {

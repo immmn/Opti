@@ -5,7 +5,7 @@
 //! виконавець складає сам зі знімка пристрою, тож підставлений файл запиту не продиктує йому записи.
 //! У пісочниці (`OPTI_FX_SANDBOX=1`) усе виконується тут-таки, без UAC і без перезапуску служби.
 
-use crate::{state, tweakstate};
+use crate::{denoiseplugin, state, tweakstate};
 use opti_core::audio::fx::{self, Flow, Refusal};
 use opti_win::fxreg::{self, Root};
 use opti_win::{apo, services, system};
@@ -55,7 +55,7 @@ pub struct Outcome {
 /// Резервні копії ключів пристроїв перед зміною (Ruling 6) — підтека теки даних.
 const BACKUP_DIR: &str = "fx-backup";
 /// Тека плагінів Opti всередині теки встановлення Equalizer APO.
-const PLUGIN_DIR: &str = r"VSTPlugins\Opti";
+pub(crate) const PLUGIN_DIR: &str = r"VSTPlugins\Opti";
 
 /// Виконує завдання: тут (є права або пісочниця), інакше — через виконавця з UAC.
 /// Блокує, тож викликати з фонового потоку.
@@ -181,7 +181,7 @@ fn run_at(root: &Root, data_dir: &Path, install_dir: Option<&Path>, task: &Task)
         }
         Task::InstallPlugin { from } => {
             let id = plugin_id(from);
-            match install_plugin(from, data_dir, install_dir) {
+            match install_plugin(from, data_dir, install_dir, denoiseplugin::DLL_SHA256) {
                 Ok(()) => outcome.done.push(id),
                 Err(text) => {
                     state::log(&format!("fx: plugin {from:?}: {text}"));
@@ -275,23 +275,23 @@ fn plugin_id(from: &Path) -> String {
 }
 
 /// Копіює плагін у `<install_dir>\VSTPlugins\Opti\` (тека створюється). Джерело — лише файл
-/// у теці даних; шляхи порівнюються після розкриття `..` і посилань.
-fn install_plugin(from: &Path, data_dir: &Path, install_dir: Option<&Path>) -> Result<(), String> {
+/// у теці даних; шляхи порівнюються після розкриття `..` і посилань. Пишуться лише байти
+/// з SHA-256 `expected` (див. [`denoiseplugin::write_verified`]).
+fn install_plugin(from: &Path, data_dir: &Path, install_dir: Option<&Path>, expected: &str) -> Result<(), String> {
     let source = from.canonicalize().map_err(|e| e.to_string())?;
     let data = data_dir.canonicalize().map_err(|e| e.to_string())?;
     if !source.starts_with(&data) || !source.is_file() {
         return Err("джерело — не файл у теці даних".into());
     }
-    let name = source.file_name().ok_or("джерело без імені")?;
     let target = install_dir.ok_or("Equalizer APO не знайдено")?.join(PLUGIN_DIR);
-    std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    std::fs::copy(&source, target.join(name)).map(|_| ()).map_err(|e| e.to_string())
+    denoiseplugin::write_verified(&source, &target, expected).map_err(|fail| format!("{fail:?}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tweakstate::tests::TempDir;
+    use opti_core::audio::denoise::PLUGIN_FILE;
     use opti_core::audio::fx::{PRE_MIX, SFX};
     use opti_win::reg::{self, Hive};
 
@@ -397,17 +397,28 @@ mod tests {
         }
         assert!(!target.exists(), "нічого не скопійовано");
 
-        // Файл із теки даних копіюється, тека `VSTPlugins\Opti` створюється.
+        // Файл із теки даних із правильним хешем копіюється, тека `VSTPlugins\Opti` створюється.
         let dll = s.data().join("plugins").join("rnnoise.dll");
         std::fs::create_dir_all(s.data().join("plugins")).expect("тека плагінів");
         std::fs::write(&dll, b"MZ plugin").expect("плагін");
-        let outcome = run_at(&s.root(), &s.data(), Some(&s.apo()), &Task::InstallPlugin { from: dll.clone() });
-        assert_eq!(outcome, Outcome { done: vec!["rnnoise.dll".into()], ..Default::default() });
+        let right = opti_win::hash::hex(&opti_win::hash::sha256(b"MZ plugin"));
+        assert_eq!(install_plugin(&dll, &s.data(), Some(&s.apo()), &right), Ok(()));
         assert_eq!(std::fs::read(target.join("rnnoise.dll")).expect("копія"), b"MZ plugin");
 
         // Equalizer APO не знайдено — помилка.
-        let outcome = run_at(&s.root(), &s.data(), None, &Task::InstallPlugin { from: dll });
-        assert_eq!(outcome.errors, errors(&[("rnnoise.dll", ERR_PLUGIN)]));
+        assert!(install_plugin(&dll, &s.data(), None, &right).is_err());
+    }
+
+    #[test]
+    fn plugin_with_a_wrong_hash_is_refused() {
+        let s = Scratch::new("plugin-hash");
+        let dll = s.data().join("plugins").join(PLUGIN_FILE);
+        std::fs::create_dir_all(s.data().join("plugins")).expect("тека плагінів");
+        std::fs::write(&dll, b"MZ not the real plugin").expect("плагін");
+        let outcome = run_at(&s.root(), &s.data(), Some(&s.apo()), &Task::InstallPlugin { from: dll });
+        assert_eq!(outcome.errors, errors(&[(PLUGIN_FILE, ERR_PLUGIN)]));
+        assert!(outcome.done.is_empty());
+        assert!(!s.apo().join("VSTPlugins").exists(), "у теці Equalizer APO нічого не з'явилося");
     }
 
     #[test]
