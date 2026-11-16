@@ -5,9 +5,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND,
-    RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
+    RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
 };
 
 /// Код помилки Windows «файл (ключ чи значення) не знайдено».
@@ -58,11 +58,37 @@ pub fn set_binary(hive: Hive, path: &str, name: &str, data: &[u8]) -> Result<(),
 
 /// Записує значення будь-якого типу як сирі байти (64-бітне представлення).
 pub fn set_value(hive: Hive, path: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), u32> {
-    let (path, name) = (wide(path), wide(name));
-    let mut key: HKEY = null_mut();
-    // SAFETY: рядки живі; ключ закривається нижче в будь-якому разі.
+    let key = create(hive, path)?;
+    let name = wide(name);
+    // SAFETY: рядок живий; ключ відкрито в `create` і закривається тут же.
     unsafe {
-        let status = RegCreateKeyExW(
+        let status = RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32);
+        RegCloseKey(key);
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(status)
+        }
+    }
+}
+
+/// Створює ключ разом із проміжними, якщо його немає. `Err` — код помилки Windows (5 — немає прав).
+pub fn create_key(hive: Hive, path: &str) -> Result<(), u32> {
+    let key = create(hive, path)?;
+    // SAFETY: ключ відкрито в `create` і закривається рівно раз.
+    unsafe {
+        RegCloseKey(key);
+    }
+    Ok(())
+}
+
+/// Відкриває ключ на запис значень, створюючи його, якщо треба; закриває викликач.
+fn create(hive: Hive, path: &str) -> Result<HKEY, u32> {
+    let path = wide(path);
+    let mut key: HKEY = null_mut();
+    // SAFETY: рядок живий; ключ пишеться в локальну змінну.
+    let status = unsafe {
+        RegCreateKeyExW(
             root_of(hive),
             path.as_ptr(),
             0,
@@ -72,17 +98,12 @@ pub fn set_value(hive: Hive, path: &str, name: &str, kind: u32, data: &[u8]) -> 
             null(),
             &mut key,
             null_mut(),
-        );
-        if status != ERROR_SUCCESS {
-            return Err(status);
-        }
-        let status = RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32);
-        RegCloseKey(key);
-        if status == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(status)
-        }
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(key)
+    } else {
+        Err(status)
     }
 }
 
@@ -182,6 +203,31 @@ pub fn delete_tree(hive: Hive, path: &str) -> Result<(), u32> {
     }
 }
 
+/// Видаляє ключ без підключів (значення зникають разом із ним); ключ із підключами
+/// лишається, і це помилка. Відсутній ключ — не помилка.
+pub fn delete_key(hive: Hive, path: &str) -> Result<(), u32> {
+    let Some((parent, leaf)) = path.rsplit_once('\\') else {
+        return Err(87); // ERROR_INVALID_PARAMETER: корінь вулика не видаляємо
+    };
+    let key = match open_for(hive, parent, KEY_READ) {
+        Ok(key) => key,
+        Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let leaf = wide(leaf);
+    // SAFETY: ключ відкрито вище й закривається тут же.
+    let status = unsafe {
+        let status = RegDeleteKeyExW(key, leaf.as_ptr(), KEY_WOW64_64KEY, 0);
+        RegCloseKey(key);
+        status
+    };
+    if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(status)
+    }
+}
+
 pub fn key_exists(hive: Hive, path: &str) -> bool {
     open(hive, path, false).is_some()
 }
@@ -197,7 +243,7 @@ pub fn open(hive: Hive, path: &str, view32: bool) -> Option<Key> {
     (status == ERROR_SUCCESS).then_some(Key(key))
 }
 
-fn utf16_string(data: &[u8]) -> String {
+pub(crate) fn utf16_string(data: &[u8]) -> String {
     let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let len = units.iter().position(|&u| u == 0).unwrap_or(units.len());
     String::from_utf16_lossy(&units[..len])
@@ -206,6 +252,24 @@ fn utf16_string(data: &[u8]) -> String {
 impl Key {
     /// Усі значення ключа: (ім'я, значення).
     pub fn values(&self) -> Vec<(String, Value)> {
+        self.raw_values()
+            .into_iter()
+            .map(|(name, kind, bytes)| {
+                let value = match kind {
+                    REG_SZ | REG_EXPAND_SZ => Value::Str(utf16_string(&bytes)),
+                    REG_DWORD if bytes.len() >= 4 => {
+                        Value::Dword(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                    }
+                    REG_BINARY => Value::Binary(bytes),
+                    _ => Value::Other,
+                };
+                (name, value)
+            })
+            .collect()
+    }
+
+    /// Усі значення ключа як є: (ім'я, тип, сирі байти).
+    pub fn raw_values(&self) -> Vec<(String, u32, Vec<u8>)> {
         let mut out = Vec::new();
         let mut name = vec![0u16; 16_384];
         let mut data = vec![0u8; 64 * 1024];
@@ -232,16 +296,7 @@ impl Key {
             if status != ERROR_SUCCESS {
                 break; // ERROR_NO_MORE_ITEMS або інша помилка
             }
-            let bytes = &data[..data_len as usize];
-            let value = match kind {
-                REG_SZ | REG_EXPAND_SZ => Value::Str(utf16_string(bytes)),
-                REG_DWORD if bytes.len() >= 4 => {
-                    Value::Dword(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                }
-                REG_BINARY => Value::Binary(bytes.to_vec()),
-                _ => Value::Other,
-            };
-            out.push((String::from_utf16_lossy(&name[..name_len as usize]), value));
+            out.push((String::from_utf16_lossy(&name[..name_len as usize]), kind, data[..data_len as usize].to_vec()));
         }
         out
     }
@@ -258,6 +313,29 @@ impl Key {
             Value::Dword(d) => Some(d),
             _ => None,
         })
+    }
+
+    /// Ні значень, ні підключів.
+    pub fn is_empty(&self) -> bool {
+        let (mut subkeys, mut values) = (0u32, 0u32);
+        // SAFETY: ключ відкритий; непотрібні поля — нульові вказівники, як дозволяє API.
+        let status = unsafe {
+            RegQueryInfoKeyW(
+                self.0,
+                null_mut(),
+                null_mut(),
+                null(),
+                &mut subkeys,
+                null_mut(),
+                null_mut(),
+                &mut values,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        status == ERROR_SUCCESS && subkeys == 0 && values == 0
     }
 
     /// Імена підключів.
@@ -334,6 +412,31 @@ mod tests {
         drop(key);
         delete_tree(Hive::CurrentUser, &path).expect("прибирання");
         assert_eq!(after, Some(("after".to_string(), Value::Binary(vec![5]))));
+    }
+
+    #[test]
+    fn keys_are_created_checked_for_emptiness_and_deleted_only_when_childless() {
+        let path = format!(r"Software\Opti\test-keys-{}", std::process::id());
+        let inner = format!(r"{path}\inner");
+        create_key(Hive::CurrentUser, &inner).expect("створення з проміжними");
+        assert!(open(Hive::CurrentUser, &path, false).is_some_and(|k| !k.is_empty()), "є підключ");
+        assert!(delete_key(Hive::CurrentUser, &path).is_err(), "ключ із підключем не видаляється");
+        assert!(open(Hive::CurrentUser, &inner, false).is_some_and(|k| k.is_empty()));
+        set_binary(Hive::CurrentUser, &inner, "v", &[1]).expect("запис");
+        assert!(open(Hive::CurrentUser, &inner, false).is_some_and(|k| !k.is_empty()), "є значення");
+        delete_key(Hive::CurrentUser, &inner).expect("ключ зі значенням, без підключів");
+        delete_key(Hive::CurrentUser, &inner).expect("повторне — не помилка");
+        delete_key(Hive::CurrentUser, &path).expect("тепер без підключів");
+        assert!(!key_exists(Hive::CurrentUser, &path));
+    }
+
+    #[test]
+    fn raw_values_keep_the_type() {
+        let path = format!(r"Software\Opti\test-rawvalues-{}", std::process::id());
+        set_value(Hive::CurrentUser, &path, "m", REG_EXPAND_SZ, &[b'a', 0, 0, 0]).expect("запис");
+        let raw = open(Hive::CurrentUser, &path, false).expect("ключ створено").raw_values();
+        delete_tree(Hive::CurrentUser, &path).expect("прибирання");
+        assert_eq!(raw, vec![("m".to_string(), REG_EXPAND_SZ, vec![b'a', 0, 0, 0])]);
     }
 
     #[test]

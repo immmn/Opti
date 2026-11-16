@@ -1,12 +1,14 @@
-//! Пристрої виводу звуку: який грає зараз і які взагалі є.
+//! Пристрої виводу й вводу звуку: який грає зараз і які взагалі є.
 //!
-//! Список береться з реєстру (`MMDevices\Audio\Render`), а які з пристроїв мають Equalizer APO —
-//! з його ключа `Child APOs`. «Що грає зараз» запитується в системи разово, у момент дії:
+//! Список береться з реєстру (`MMDevices\Audio\Render` і `…\Capture`), а які з пристроїв
+//! мають Equalizer APO — з його ключа `Child APOs`. «Що грає зараз» запитується в системи разово, у момент дії:
 //! два рукописні vtable (`IMMDeviceEnumerator`, `IMMDevice`) на наявному `windows-sys`,
 //! без нових залежностей. Запит коштує близько 0,3 МБ і не росте (замір — у
 //! `docs/sound-per-device-plan.md`).
 
+use crate::fxreg;
 use crate::reg::{self, Hive, Value};
+use opti_core::audio::fx::{Flow, Snapshot};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::core::GUID;
@@ -19,12 +21,15 @@ use windows_sys::Win32::System::Com::{
 pub const PLAYING_ENV: &str = "OPTI_PLAYING_DEVICE";
 
 const RENDER: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
-const CHILD_APOS: &str = r"SOFTWARE\EqualizerAPO\Child APOs";
+const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
+pub(crate) const CHILD_APOS: &str = r"SOFTWARE\EqualizerAPO\Child APOs";
 /// Початок ідентифікатора кінцевої точки виводу (`{0.0.1…}` — запис).
 const ENDPOINT_PREFIX: &str = "{0.0.0.00000000}.";
 /// Значення в `Properties`: опис («Динаміки») і назва адаптера («Realtek(R) Audio»).
 const PROP_DESCRIPTION: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},2";
 const PROP_ADAPTER: &str = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
+/// Значення в `Properties`: формат пристрою (`PKEY_AudioEngine_DeviceFormat`).
+const PROP_FORMAT: &str = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0";
 
 /// Пристрій виводу.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,43 +41,95 @@ pub struct Device {
     pub apo: bool,
 }
 
+/// Пристрій виводу чи вводу.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowDevice {
+    /// `{guid}` кінцевої точки, як у реєстрі.
+    pub guid: String,
+    pub name: String,
+    pub flow: Flow,
+    /// На пристрої встановлено Equalizer APO (є запис у `Child APOs`).
+    pub apo: bool,
+    /// Частота формату пристрою, Гц; `None` — Windows її не записала.
+    pub sample_rate: Option<u32>,
+}
+
 /// Усі підключені пристрої виводу, упорядковані за назвою. Без реєстру — порожньо.
 pub fn list() -> Vec<Device> {
-    endpoints(true)
+    render_devices(true)
 }
 
 /// Ідентифікатори всіх пристроїв виводу з Equalizer APO, зокрема вимкнених і від'єднаних:
 /// загальна секція конфігу має діяти й на пристрій, який підключать пізніше.
 pub fn apo_ids_all() -> Vec<String> {
-    apo_ids(&endpoints(false))
+    apo_ids(&render_devices(false))
 }
 
-/// Пристрої виводу; `active_only` — лише ті, що зараз доступні.
-fn endpoints(active_only: bool) -> Vec<Device> {
-    let Some(render) = reg::open(Hive::LocalMachine, RENDER, false) else { return Vec::new() };
+/// Підключені пристрої одного напрямку, упорядковані за назвою. Без реєстру — порожньо.
+pub fn list_flow(flow: Flow) -> Vec<FlowDevice> {
+    endpoints(flow, true)
+}
+
+/// Хоч один підключений мікрофон має Equalizer APO — тоді в конфігу є секція мікрофона.
+pub fn capture_apo_any() -> bool {
+    endpoints(Flow::Capture, true).iter().any(|d| d.apo)
+}
+
+/// Знімок реєстру пристрою для плану `opti_core::audio::fx` (у пісочниці — з неї,
+/// див. [`fxreg::SANDBOX_ENV`]). Неправильний `guid` — порожній знімок.
+pub fn snapshot(flow: Flow, guid: &str) -> Snapshot {
+    fxreg::snapshot_at(&fxreg::Root::current(), flow, guid)
+}
+
+/// Ключ реєстру з пристроями одного напрямку.
+pub(crate) fn flow_key(flow: Flow) -> &'static str {
+    match flow {
+        Flow::Render => RENDER,
+        Flow::Capture => CAPTURE,
+    }
+}
+
+fn render_devices(active_only: bool) -> Vec<Device> {
+    endpoints(Flow::Render, active_only)
+        .into_iter()
+        .map(|d| Device { id: endpoint_id(&d.guid), name: d.name, apo: d.apo })
+        .collect()
+}
+
+/// Пристрої одного напрямку; `active_only` — лише ті, що зараз доступні.
+fn endpoints(flow: Flow, active_only: bool) -> Vec<FlowDevice> {
+    let root = flow_key(flow);
+    let Some(devices_key) = reg::open(Hive::LocalMachine, root, false) else { return Vec::new() };
     let with_apo: Vec<String> = reg::open(Hive::LocalMachine, CHILD_APOS, false)
         .map(|key| key.subkeys())
         .unwrap_or_default()
         .iter()
         .map(|guid| guid.to_ascii_lowercase())
         .collect();
-    let mut devices: Vec<Device> = render
+    let mut devices: Vec<FlowDevice> = devices_key
         .subkeys()
         .into_iter()
         .filter_map(|guid| {
-            let key = reg::open(Hive::LocalMachine, &format!(r"{RENDER}\{guid}"), false)?;
+            let key = reg::open(Hive::LocalMachine, &format!(r"{root}\{guid}"), false)?;
             if active_only && !is_active(key.dword("DeviceState")?) {
                 return None;
             }
-            let props = reg::open(Hive::LocalMachine, &format!(r"{RENDER}\{guid}\Properties"), false)?;
-            let text = |name: &str| match props.values().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
-                Some((_, Value::Str(s))) => Some(s),
+            let props = reg::open(Hive::LocalMachine, &format!(r"{root}\{guid}\Properties"), false)?.values();
+            let find = |name: &str| props.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v);
+            let text = |name: &str| match find(name) {
+                Some(Value::Str(s)) => Some(s.as_str()),
                 _ => None,
             };
-            Some(Device {
-                id: endpoint_id(&guid),
-                name: display_name(text(PROP_DESCRIPTION).as_deref(), text(PROP_ADAPTER).as_deref()),
+            let sample_rate = match find(PROP_FORMAT) {
+                Some(Value::Binary(format)) => sample_rate(format),
+                _ => None,
+            };
+            Some(FlowDevice {
+                name: display_name(text(PROP_DESCRIPTION), text(PROP_ADAPTER)),
                 apo: with_apo.contains(&guid.to_ascii_lowercase()),
+                guid,
+                flow,
+                sample_rate,
             })
         })
         .collect();
@@ -83,6 +140,13 @@ fn endpoints(active_only: bool) -> Vec<Device> {
 /// Ідентифікатори пристроїв, що мають Equalizer APO: на них діє загальний пресет.
 pub fn apo_ids(devices: &[Device]) -> Vec<String> {
     devices.iter().filter(|d| d.apo).map(|d| d.id.clone()).collect()
+}
+
+/// Частота з формату пристрою: 8 байт заголовка, далі `WAVEFORMATEX`, де `nSamplesPerSec` —
+/// його байти 4..8. `None` — запис закороткий або частота нульова.
+fn sample_rate(format: &[u8]) -> Option<u32> {
+    let bytes: [u8; 4] = format.get(12..16)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes)).filter(|&rate| rate > 0)
 }
 
 /// Пристрій виводу за замовчуванням — той, що зараз грає. `None` — не вдалося дізнатись.
@@ -252,6 +316,40 @@ mod tests {
             assert!(device.id.starts_with(ENDPOINT_PREFIX), "{device:?}");
             assert!(!device.name.is_empty(), "{device:?}");
         }
+    }
+
+    #[test]
+    fn sample_rate_is_read_from_the_format() {
+        // Мікрофон цього ПК: 48000 Гц, 2 канали, 16 біт (WAVEFORMATEXTENSIBLE після 8 байт заголовка).
+        let format = [
+            0x41, 0, 0, 0, 1, 0, 0, 0, 0xFE, 0xFF, 2, 0, 0x80, 0xBB, 0, 0, 0, 0xEE, 2, 0, 4, 0, 16, 0, 22, 0, 16, 0, 3,
+            0, 0, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71,
+        ];
+        assert_eq!(sample_rate(&format), Some(48000));
+        assert_eq!(sample_rate(&format[..15]), None);
+        assert_eq!(sample_rate(&[]), None);
+        assert_eq!(sample_rate(&[0; 16]), None, "нульова частота — не частота");
+    }
+
+    #[test]
+    fn devices_of_both_flows_are_well_formed() {
+        // Лише читання справжнього реєстру: що б там не лежало, guid і назви придатні.
+        for flow in [Flow::Render, Flow::Capture] {
+            for device in list_flow(flow) {
+                assert_eq!(device.flow, flow);
+                assert!(opti_core::audio::apo::device_pattern(&device.guid).is_some(), "{device:?}");
+                assert!(!device.name.is_empty(), "{device:?}");
+            }
+        }
+        assert_eq!(capture_apo_any(), list_flow(Flow::Capture).iter().any(|d| d.apo));
+    }
+
+    #[test]
+    fn list_is_the_render_flow_with_endpoint_ids() {
+        let ids: Vec<(String, bool)> = list().into_iter().map(|d| (d.id, d.apo)).collect();
+        let flow: Vec<(String, bool)> =
+            list_flow(Flow::Render).into_iter().map(|d| (endpoint_id(&d.guid), d.apo)).collect();
+        assert_eq!(ids, flow);
     }
 
     #[test]

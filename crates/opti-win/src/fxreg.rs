@@ -1,0 +1,454 @@
+//! Equalizer APO на пристрої: знімок реєстру, виконання плану змін і резервна копія.
+//!
+//! План складає `opti_core::audio::fx`, тут — лише читання й запис. Ключі лежать у
+//! справжньому `HKLM` або, коли `OPTI_FX_SANDBOX=1`, у пісочниці
+//! `HKCU\Software\Opti\sandbox\fx\<той самий шлях без «HKLM\»>` — для розробки й тестів.
+//! Права на ключі Opti не змінює: не вдалося записати — повертає текст помилки.
+
+use crate::devices::{flow_key, CHILD_APOS};
+use crate::reg::{self, Hive, Value};
+use opti_core::audio::apo::device_pattern;
+use opti_core::audio::fx::{self, Flow, Key, Op, Snapshot};
+use serde_json::json;
+use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ};
+
+/// Змінна середовища: `1` — працювати в пісочниці замість справжнього реєстру.
+pub const SANDBOX_ENV: &str = "OPTI_FX_SANDBOX";
+/// Пісочниця в `HKCU`: під нею повторюються шляхи `HKLM`.
+const SANDBOX: &str = r"Software\Opti\sandbox\fx";
+
+/// Де лежать ключі. Тести передають корінь явно й не чіпають змінних середовища.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Root {
+    Real,
+    /// Шлях у `HKCU`, під яким повторюються шляхи `HKLM`.
+    Sandbox(String),
+}
+
+impl Root {
+    /// Корінь за змінною [`SANDBOX_ENV`].
+    pub(crate) fn current() -> Root {
+        if std::env::var_os(SANDBOX_ENV).is_some_and(|value| value == "1") {
+            Root::Sandbox(SANDBOX.to_string())
+        } else {
+            Root::Real
+        }
+    }
+
+    /// Шлях у `HKLM` → вулик і шлях у цьому корені.
+    fn locate(&self, path: &str) -> (Hive, String) {
+        match self {
+            Root::Real => (Hive::LocalMachine, path.to_string()),
+            Root::Sandbox(base) => (Hive::CurrentUser, format!(r"{base}\{path}")),
+        }
+    }
+
+    fn open(&self, path: &str) -> Option<reg::Key> {
+        let (hive, path) = self.locate(path);
+        reg::open(hive, &path, false)
+    }
+
+    /// Повний шлях для повідомлень і резервної копії.
+    fn describe(&self, path: &str) -> String {
+        match self.locate(path) {
+            (Hive::LocalMachine, path) => format!(r"HKLM\{path}"),
+            (Hive::CurrentUser, path) => format!(r"HKCU\{path}"),
+        }
+    }
+}
+
+/// Ключі одного пристрою з перевіреним `{guid}`.
+struct Device {
+    /// `…\MMDevices\Audio\<Render|Capture>\{guid}`.
+    path: String,
+    /// `{guid}` у нижньому регістрі.
+    guid: String,
+}
+
+impl Device {
+    /// `None` — `guid` не має вигляду `{xxxxxxxx-…}`: з таким не читаємо й не пишемо нічого.
+    fn new(flow: Flow, guid: &str) -> Option<Device> {
+        // Та сама умова, що й для рядка `Device:` у конфігу, але без префікса кінцевої точки:
+        // інакше `{x}\..\Run` чи `{0.0.1…}.{guid}` вказали б не на той ключ.
+        let guid = device_pattern(guid).filter(|pattern| pattern.eq_ignore_ascii_case(guid))?;
+        Some(Device { path: format!(r"{}\{guid}", flow_key(flow)), guid })
+    }
+
+    fn key(&self, key: &Key) -> String {
+        match key {
+            Key::Fx => format!(r"{}\FxProperties", self.path),
+            Key::Child => format!(r"{CHILD_APOS}\{}", self.guid),
+            Key::ChildRoot => CHILD_APOS.to_string(),
+        }
+    }
+}
+
+/// Знімок реєстру пристрою для плану `fx`. Неправильний `guid` — порожній знімок.
+pub(crate) fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
+    let Some(device) = Device::new(flow, guid) else { return Snapshot::default() };
+    let mut s = Snapshot::default();
+    if let Some(key) = root.open(&device.key(&Key::Fx)) {
+        s.fx_exists = true;
+        for (name, value) in key.values() {
+            let name = name.to_ascii_lowercase();
+            if let Value::Str(text) = value {
+                s.fx.insert(name.clone(), text);
+            }
+            s.fx_names.insert(name);
+        }
+    }
+    s.combined = root.open(&format!(r"{}\Properties", device.path)).is_some_and(|key| has_value(&key, fx::COMBINED));
+    s.child = root.open(&device.key(&Key::Child)).map(|key| {
+        key.values()
+            .into_iter()
+            .filter_map(|(name, value)| match value {
+                Value::Str(text) => Some((name, text)),
+                _ => None,
+            })
+            .collect()
+    });
+    s.legacy_child = root.open(CHILD_APOS).is_some_and(|key| has_value(&key, &device.guid));
+    s
+}
+
+fn has_value(key: &reg::Key, name: &str) -> bool {
+    key.values().iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+}
+
+/// Виконує план `fx` на пристрої. Перша помилка зупиняє виконання й повертає текст
+/// (зроблене до неї лишається — відкат робиться з резервної копії).
+pub fn apply(flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
+    apply_at(&Root::current(), flow, guid, ops)
+}
+
+fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
+    let device = Device::new(flow, guid).ok_or_else(|| format!("Неправильний ідентифікатор пристрою: {guid}"))?;
+    if is_unusual(root, &device) {
+        return Err(format!(
+            "{}: місце APO має нестандартний тип значення — змініть пристрій у DeviceSelector",
+            root.describe(&device.key(&Key::Fx))
+        ));
+    }
+    ops.iter().try_for_each(|op| run(root, &device, op))
+}
+
+fn run(root: &Root, device: &Device, op: &Op) -> Result<(), String> {
+    let (key, name) = match op {
+        Op::CreateKey(key) | Op::DeleteKey(key) | Op::DeleteKeyIfEmpty(key) => (key, None),
+        Op::SetString { key, name, .. } | Op::SetMulti { key, name, .. } | Op::DeleteValue { key, name } => {
+            (key, Some(name.as_str()))
+        }
+    };
+    let path = device.key(key);
+    let (hive, full) = root.locate(&path);
+    let result = match op {
+        Op::CreateKey(_) => reg::create_key(hive, &full),
+        Op::SetString { name, value, .. } => reg::set_value(hive, &full, name, REG_SZ, &utf16z(value)),
+        Op::SetMulti { name, values, .. } => reg::set_value(hive, &full, name, REG_MULTI_SZ, &multi_sz(values)),
+        Op::DeleteValue { name, .. } => reg::delete_value(hive, &full, name),
+        Op::DeleteKey(_) => reg::delete_tree(hive, &full),
+        Op::DeleteKeyIfEmpty(_) => {
+            if reg::open(hive, &full, false).is_some_and(|k| k.is_empty()) {
+                reg::delete_key(hive, &full)
+            } else {
+                Ok(())
+            }
+        }
+    };
+    result.map_err(|code| {
+        let place = match name {
+            Some(name) => format!("{} ({name})", root.describe(&path)),
+            None => root.describe(&path),
+        };
+        format!("{place}: {}", std::io::Error::from_raw_os_error(code as i32))
+    })
+}
+
+/// Рядок для `REG_SZ`: UTF-16 LE із завершальним нулем.
+fn utf16z(text: &str) -> Vec<u8> {
+    crate::wide(text).into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Список для `REG_MULTI_SZ`: рядки з нулями й ще один нуль у кінці.
+fn multi_sz(values: &[String]) -> Vec<u8> {
+    let mut data: Vec<u8> = values.iter().flat_map(|value| utf16z(value)).collect();
+    data.extend([0, 0]);
+    data
+}
+
+/// Нестандартний пристрій (Ruling F): якесь із п'яти місць APO має тип, відмінний від `REG_SZ`.
+/// План такого значення не бачить, і вимкнення стерло б значення драйвера, тому `apply`
+/// такий пристрій не змінює; інтерфейс може запитати це заздалегідь і відправити в DeviceSelector.
+pub fn unusual(flow: Flow, guid: &str) -> bool {
+    unusual_at(&Root::current(), flow, guid)
+}
+
+fn unusual_at(root: &Root, flow: Flow, guid: &str) -> bool {
+    Device::new(flow, guid).is_some_and(|device| is_unusual(root, &device))
+}
+
+fn is_unusual(root: &Root, device: &Device) -> bool {
+    let (hive, path) = root.locate(&device.key(&Key::Fx));
+    fx::APO_NAMES.iter().any(|name| reg::read_raw(hive, &path, name).is_some_and(|(kind, _)| kind != REG_SZ))
+}
+
+/// Резервна копія перед зміною (Ruling 6): усі значення `FxProperties` і `Child APOs\{guid}`
+/// з типом і сирими байтами; рядки — ще й текстом. `values: null` — ключа немає.
+/// Неправильний `guid` — `null`.
+pub fn backup(flow: Flow, guid: &str) -> serde_json::Value {
+    backup_at(&Root::current(), flow, guid)
+}
+
+fn backup_at(root: &Root, flow: Flow, guid: &str) -> serde_json::Value {
+    let Some(device) = Device::new(flow, guid) else { return serde_json::Value::Null };
+    let keys: Vec<serde_json::Value> = [Key::Fx, Key::Child]
+        .iter()
+        .map(|key| {
+            let path = device.key(key);
+            let values = root.open(&path).map(|key| {
+                key.raw_values()
+                    .into_iter()
+                    .map(|(name, kind, data)| {
+                        let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+                        let mut value = json!({ "name": name, "type": kind, "hex": hex });
+                        if kind == REG_SZ || kind == REG_EXPAND_SZ {
+                            value["text"] = reg::utf16_string(&data).into();
+                        }
+                        value
+                    })
+                    .collect::<Vec<_>>()
+            });
+            json!({ "path": root.describe(&path), "values": values })
+        })
+        .collect();
+    json!({ "flow": flow, "guid": device.guid, "keys": keys })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opti_core::audio::fx::{MFX, MODES, SFX};
+    use windows_sys::Win32::System::Registry::{REG_BINARY, REG_DWORD};
+
+    const NV_SFX: &str = "{C9453E73-8C5C-4463-9984-AF8BAB2F5447}";
+    const NV_MFX: &str = "{13AB3EBD-137E-4903-9D89-60BE8277FD17}";
+    const AUDIO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio";
+    const CHILD_ROOT: &str = r"SOFTWARE\EqualizerAPO\Child APOs";
+
+    /// Власне піддерево пісочниці для одного тесту: паралельні тести не заважають один одному.
+    /// Прибирається й тоді, коли тест упав.
+    struct Sandbox {
+        path: String,
+        root: Root,
+    }
+
+    impl Sandbox {
+        fn new(test: &str) -> Sandbox {
+            let path = format!(r"{SANDBOX}\test-{test}-{}", std::process::id());
+            reg::delete_tree(Hive::CurrentUser, &path).expect("старі залишки");
+            Sandbox { root: Root::Sandbox(path.clone()), path }
+        }
+
+        /// Шлях `HKLM` → шлях у цій пісочниці.
+        fn at(&self, path: &str) -> String {
+            format!(r"{}\{path}", self.path)
+        }
+
+        fn write(&self, path: &str, name: &str, kind: u32, data: &[u8]) {
+            reg::set_value(Hive::CurrentUser, &self.at(path), name, kind, data).expect("запис у пісочницю");
+        }
+
+        fn exists(&self, path: &str) -> bool {
+            reg::key_exists(Hive::CurrentUser, &self.at(path))
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = reg::delete_tree(Hive::CurrentUser, &self.path);
+            // Спільний ключ пісочниці — лише якщо в ньому вже нічого немає (інші тести не зачіпаються).
+            let _ = reg::delete_key(Hive::CurrentUser, SANDBOX);
+        }
+    }
+
+    fn sz(text: &str) -> Vec<u8> {
+        text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn device(flow: Flow, guid: &str) -> String {
+        let kind = if flow == Flow::Render { "Render" } else { "Capture" };
+        format!(r"{AUDIO}\{kind}\{guid}")
+    }
+
+    fn lower(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_ascii_lowercase()).collect()
+    }
+
+    #[test]
+    fn sandbox_round_trip_restores_the_device() {
+        let sandbox = Sandbox::new("round-trip");
+        // (напрям, guid, підготовка реєстру, режими, які лишає вимкнення)
+        type Setup = fn(&Sandbox, &str);
+        let cases: [(Flow, &str, Setup, &[&str]); 4] = [
+            // Вивід NVIDIA як у `backup_NVIDIA…reg`: SFX і MFX драйвера.
+            (
+                Flow::Render,
+                "{00000000-0000-0000-0000-0000000000a1}",
+                |s, fx_key| {
+                    s.write(fx_key, SFX, REG_SZ, &sz(NV_SFX));
+                    s.write(fx_key, MFX, REG_SZ, &sz(NV_MFX));
+                    s.write(fx_key, "{1b5c2483-0839-4523-ba87-95f89d27bd8c},3", REG_DWORD, &1u32.to_le_bytes());
+                },
+                &[MODES[0], MODES[2]],
+            ),
+            // Мікрофон цього ПК: ключ є, APO немає.
+            (
+                Flow::Capture,
+                "{00000000-0000-0000-0000-0000000000a2}",
+                |s, fx_key| s.write(fx_key, "{9e6136e0-57ab-4949-b57a-3627be142855},100", REG_SZ, &sz("SWD\\X")),
+                &[MODES[0]],
+            ),
+            // Ключа `FxProperties` немає зовсім.
+            (
+                Flow::Render,
+                "{00000000-0000-0000-0000-0000000000a3}",
+                |s, fx_key| {
+                    let properties = fx_key.replace("FxProperties", "Properties");
+                    s.write(&properties, "{a45c254e-df1c-4efd-8020-67d146a850e0},2", REG_SZ, &sz("Динаміки"));
+                },
+                &[],
+            ),
+            // Об'єднаний Bluetooth-пристрій: порожній `FxProperties`, `COMBINED` у `Properties`.
+            (
+                Flow::Render,
+                "{00000000-0000-0000-0000-0000000000a4}",
+                |s, fx_key| {
+                    reg::create_key(Hive::CurrentUser, &s.at(fx_key)).expect("порожній ключ");
+                    let properties = fx_key.replace("FxProperties", "Properties");
+                    s.write(&properties, fx::COMBINED, REG_BINARY, &[1, 0]);
+                },
+                &[MODES[0], MODES[1]],
+            ),
+        ];
+        for (flow, guid, setup, modes_left) in cases {
+            let fx_key = format!(r"{}\FxProperties", device(flow, guid));
+            setup(&sandbox, &fx_key);
+            let before = snapshot_at(&sandbox.root, flow, guid);
+            assert!(before.fx.keys().all(|name| before.fx_names.contains(name)), "{guid}");
+            assert!(!fx::installed(&before), "{guid}");
+
+            let ops = fx::install(flow, &before).expect("план увімкнення");
+            apply_at(&sandbox.root, flow, guid, &ops).expect("увімкнення в пісочниці");
+            let on = snapshot_at(&sandbox.root, flow, guid);
+            assert!(fx::installed(&on), "{guid}: {on:?}");
+            assert_eq!(on.child.as_ref().expect("запис у Child APOs")["Version"], fx::VERSION);
+            assert!(sandbox.exists(&format!(r"{CHILD_ROOT}\{guid}")), "{guid}");
+            // Режим обробки (у SFX / MFX / EFX) записано як REG_MULTI_SZ з одним рядком.
+            for mode in modes_left {
+                let written = reg::read_raw(Hive::CurrentUser, &sandbox.at(&fx_key), mode);
+                assert_eq!(written, Some((REG_MULTI_SZ, [sz(fx::DEFAULT_MODE), vec![0, 0]].concat())), "{guid}");
+            }
+
+            let ops = fx::uninstall(flow, &on).expect("план вимкнення");
+            apply_at(&sandbox.root, flow, guid, &ops).expect("вимкнення в пісочниці");
+            let after = snapshot_at(&sandbox.root, flow, guid);
+            assert_eq!(after.fx_exists, before.fx_exists, "{guid}");
+            assert_eq!(after.fx, before.fx, "{guid}");
+            assert_eq!(after.child, None, "{guid}");
+            assert_eq!(after.combined, before.combined, "{guid}");
+            // Як і `DeviceSelector`, вимкнення лишає додані режими обробки (задача 4).
+            let mut expected = before.fx_names.clone();
+            expected.extend(lower(modes_left));
+            assert_eq!(after.fx_names, expected, "{guid}");
+            assert!(!sandbox.exists(CHILD_ROOT), "порожній `Child APOs` прибрано");
+        }
+        let combined = snapshot_at(&sandbox.root, Flow::Render, "{00000000-0000-0000-0000-0000000000a4}");
+        assert!(combined.combined);
+        drop(sandbox);
+        assert!(!reg::key_exists(Hive::CurrentUser, &format!(r"{SANDBOX}\test-round-trip-{}", std::process::id())));
+    }
+
+    #[test]
+    fn snapshot_reads_names_in_lower_case_and_the_legacy_record() {
+        let sandbox = Sandbox::new("snapshot");
+        let guid = "{00000000-0000-0000-0000-0000000000B5}";
+        let fx_key = format!(r"{}\FxProperties", device(Flow::Capture, guid));
+        sandbox.write(&fx_key, "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},5", REG_SZ, &sz(NV_SFX));
+        sandbox.write(&fx_key, "{D3993A3F-99C2-4402-B5EC-A92A0367664B},5", REG_MULTI_SZ, &sz("a"));
+        sandbox.write(&format!(r"{CHILD_ROOT}\{guid}"), "Version", REG_SZ, &sz("2"));
+        sandbox.write(&format!(r"{CHILD_ROOT}\{guid}"), "Flag", REG_DWORD, &[0; 4]);
+        sandbox.write(CHILD_ROOT, &guid.to_ascii_lowercase(), REG_SZ, &sz("x"));
+
+        let s = snapshot_at(&sandbox.root, Flow::Capture, guid);
+        assert!(s.fx_exists);
+        assert_eq!(s.fx.get(&SFX.to_ascii_lowercase()).map(String::as_str), Some(NV_SFX));
+        assert_eq!(s.fx_names.iter().cloned().collect::<Vec<_>>(), lower(&[SFX, MODES[0]]));
+        // У записі `Child APOs` — лише рядки, імена як у реєстрі.
+        assert_eq!(s.child, Some([("Version".to_string(), "2".to_string())].into()));
+        assert!(s.legacy_child);
+        assert!(!s.combined);
+        // Інший напрям — інший ключ.
+        assert!(!snapshot_at(&sandbox.root, Flow::Render, guid).fx_exists);
+    }
+
+    #[test]
+    fn invalid_guid_is_rejected() {
+        let sandbox = Sandbox::new("invalid-guid");
+        let ops = [Op::CreateKey(Key::Fx), Op::SetString { key: Key::Child, name: "x".into(), value: "y".into() }];
+        for guid in [
+            "{x}\\..\\Run",
+            "{00000000-0000-0000-0000-0000000000a1}\\..\\x",
+            "{0.0.1.00000000}.{00000000-0000-0000-0000-0000000000a1}",
+            "00000000-0000-0000-0000-0000000000a1",
+            "",
+        ] {
+            assert!(apply_at(&sandbox.root, Flow::Render, guid, &ops).is_err(), "{guid}");
+            assert_eq!(snapshot_at(&sandbox.root, Flow::Render, guid), Snapshot::default(), "{guid}");
+            assert_eq!(backup_at(&sandbox.root, Flow::Render, guid), serde_json::Value::Null, "{guid}");
+        }
+        assert!(!reg::key_exists(Hive::CurrentUser, &sandbox.path), "у реєстрі нічого");
+    }
+
+    #[test]
+    fn unusual_apo_slot_type_is_refused_without_writing() {
+        let sandbox = Sandbox::new("unusual");
+        let guid = "{00000000-0000-0000-0000-0000000000a6}";
+        let fx_key = format!(r"{}\FxProperties", device(Flow::Render, guid));
+        sandbox.write(&fx_key, MFX, REG_SZ, &sz(NV_MFX));
+        assert!(!unusual_at(&sandbox.root, Flow::Render, guid));
+        // SFX драйвера записано не рядком: план його не бачить, а вимкнення стерло б.
+        sandbox.write(&fx_key, SFX, REG_BINARY, &[1, 2, 3]);
+        assert!(unusual_at(&sandbox.root, Flow::Render, guid));
+
+        let s = snapshot_at(&sandbox.root, Flow::Render, guid);
+        let ops = fx::install(Flow::Render, &s).expect("план увімкнення");
+        assert!(apply_at(&sandbox.root, Flow::Render, guid, &ops).is_err());
+        assert_eq!(snapshot_at(&sandbox.root, Flow::Render, guid), s, "нічого не змінено");
+        assert!(!sandbox.exists(CHILD_ROOT));
+    }
+
+    #[test]
+    fn backup_keeps_every_value_with_its_type() {
+        let sandbox = Sandbox::new("backup");
+        let guid = "{00000000-0000-0000-0000-0000000000a7}";
+        let fx_key = format!(r"{}\FxProperties", device(Flow::Render, guid));
+        sandbox.write(&fx_key, SFX, REG_SZ, &sz(NV_SFX));
+        sandbox.write(&fx_key, "flag", REG_DWORD, &7u32.to_le_bytes());
+
+        let backup = backup_at(&sandbox.root, Flow::Render, guid);
+        assert_eq!(backup["flow"], "Render");
+        assert_eq!(backup["guid"], guid);
+        let keys = backup["keys"].as_array().expect("ключі");
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0]["path"], format!(r"HKCU\{}", sandbox.at(&fx_key)));
+        let values = keys[0]["values"].as_array().expect("значення FxProperties");
+        let sfx = values.iter().find(|v| v["name"] == SFX).expect("SFX");
+        assert_eq!(sfx["type"], REG_SZ);
+        assert_eq!(sfx["text"], NV_SFX);
+        let flag = values.iter().find(|v| v["name"] == "flag").expect("flag");
+        assert_eq!((flag["type"].clone(), flag["hex"].clone()), (REG_DWORD.into(), "07000000".into()));
+        // Запису в `Child APOs` немає — `values: null`.
+        assert_eq!(keys[1]["path"], format!(r"HKCU\{}", sandbox.at(&format!(r"{CHILD_ROOT}\{guid}"))));
+        assert!(keys[1]["values"].is_null());
+    }
+}
