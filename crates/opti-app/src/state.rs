@@ -2,6 +2,8 @@
 //! з вікна, з потоку трея й гарячих клавіш, з командного рядка.
 
 use opti_core::audio::control::{self, Devices, MicMove, Move};
+use opti_core::audio::denoise::{self, Level};
+use opti_core::audio::fx::Flow;
 use opti_core::audio::library::{delete_custom, save_custom, Category};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::fsutil::{load_json_patiently, Load};
@@ -9,8 +11,9 @@ use opti_core::play::Scene;
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
-use opti_win::{apo, devices};
+use opti_win::apo;
 use opti_win::bg::{self, MenuItem};
+use opti_win::devices::{self, FlowDevice};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,6 +167,48 @@ pub struct MicView {
     /// Пресет секції мікрофона в конфігу; `None` — секції немає (Opti не керує конфігом
     /// або ще не писала його відтоді, як на мікрофоні з'явився Equalizer APO).
     pub preset: Option<String>,
+    /// Підключені мікрофони з Equalizer APO.
+    pub devices: Vec<FlowDevice>,
+}
+
+/// Рядок плагіна шумоприглушення для конфігу — лише коли DLL на місці.
+pub fn plugin_for(level: Level, installed: bool) -> Option<String> {
+    installed.then(|| denoise::config_line(level)).flatten()
+}
+
+/// Назви мікрофонів з Equalizer APO для картки «Мікрофон».
+pub fn mic_names(mics: &[FlowDevice]) -> String {
+    mics.iter().filter(|d| d.apo).map(|d| d.name.as_str()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Частота, на якій працює RNNoise.
+const DENOISE_RATE: u32 = 48_000;
+
+/// Хоч один мікрофон з Equalizer APO працює не на 48 кГц: шумоприглушення там не діє.
+pub fn rate_warning(mics: &[FlowDevice]) -> bool {
+    mics.iter().any(|d| d.apo && d.sample_rate.is_some_and(|rate| rate != DENOISE_RATE))
+}
+
+/// Чи розходиться конфіг із пристроями: секція мікрофона є, а мікрофона з Equalizer APO немає
+/// (чи навпаки). Чужий конфіг (`managed = false`) не чіпаємо.
+fn mic_out_of_sync(managed: bool, mic_apo: bool, mic_section: bool) -> bool {
+    managed && mic_apo != mic_section
+}
+
+/// Вмикає чернетку там, де її редагують: `Flow::Capture` — на мікрофоні, `Flow::Render` — на
+/// виводі (на цілі перемикання). Налаштування не міняються.
+pub(crate) fn audition(
+    engine: &Engine,
+    library: &Library,
+    sound: &SoundSettings,
+    draft: &Preset,
+    devices: Devices,
+    flow: Flow,
+) -> Result<(), control::Failure> {
+    match flow {
+        Flow::Capture => control::preview_mic(engine, library, sound, draft, devices),
+        Flow::Render => control::preview(engine, library, sound, draft, devices),
+    }
 }
 
 /// Що відомо про пристрої в момент дії (див. [`App::device_snapshot`]).
@@ -171,12 +216,18 @@ struct Known {
     playing: Option<String>,
     all: Vec<String>,
     mic_apo: bool,
+    /// Рядок плагіна шумоприглушення (див. [`plugin_for`]).
+    plugin: Option<String>,
 }
 
 impl Known {
     fn devices(&self) -> Devices<'_> {
-        // Шумоприглушення — у задачі 10.
-        Devices { playing: self.playing.as_deref(), all: &self.all, mic_apo: self.mic_apo, plugin: None }
+        Devices {
+            playing: self.playing.as_deref(),
+            all: &self.all,
+            mic_apo: self.mic_apo,
+            plugin: self.plugin.as_deref(),
+        }
     }
 }
 
@@ -371,7 +422,7 @@ impl App {
         // Що саме ввімкнути й на якому пристрої, вирішує `control` у ядрі — там це покрито тестами.
         let library = self.library();
         let mut settings = self.settings();
-        let known = Self::device_snapshot(&settings);
+        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
         let switched =
             control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(
                 |failure| match failure {
@@ -389,19 +440,38 @@ impl App {
     /// Який пристрій грає, які пристрої виводу мають Equalizer APO і чи має його хоч один
     /// мікрофон. Мікрофони перевіряються завжди (від цього залежить, чи є в конфігу секція
     /// мікрофона), а вивід — лише коли щось закріплено: інакше все як раніше, діє загальний пресет.
-    fn device_snapshot(settings: &Settings) -> Known {
+    /// `denoise` — рівень шумоприглушення, з яким писати секцію мікрофона.
+    fn device_snapshot(settings: &Settings, denoise: Level) -> Known {
         let mic_apo = devices::capture_apo_any();
+        let plugin = if mic_apo { plugin_for(denoise, crate::denoiseplugin::installed()) } else { None };
         if settings.sound.devices.is_empty() {
-            return Known { playing: None, all: Vec::new(), mic_apo };
+            return Known { playing: None, all: Vec::new(), mic_apo, plugin };
         }
-        Known { playing: devices::playing(), all: devices::apo_ids_all(), mic_apo }
+        Known { playing: devices::playing(), all: devices::apo_ids_all(), mic_apo, plugin }
+    }
+
+    /// Підключені мікрофони з Equalizer APO. Опитує систему — викликати лише там, де їх показують.
+    pub fn mic_devices(&self) -> Vec<FlowDevice> {
+        devices::list_flow(Flow::Capture).into_iter().filter(|d| d.apo).collect()
     }
 
     /// Що грає на мікрофоні. Опитує систему — викликати лише там, де це показують.
     pub fn mic_view(&self) -> MicView {
-        let apo = devices::capture_apo_any();
+        let devices = self.mic_devices();
+        let apo = !devices.is_empty();
         let preset = if apo { self.engine().and_then(|e| e.mic_current()) } else { None };
-        MicView { apo, preset }
+        MicView { apo, preset, devices }
+    }
+
+    /// Узгоджує секцію мікрофона в конфігу з пристроями: Equalizer APO на мікрофоні могли
+    /// ввімкнути чи вимкнути поза Opti (DeviceSelector). Пише конфіг, лише коли він розходиться.
+    pub fn sync_mic_section(&self) {
+        let Some(engine) = self.engine() else { return };
+        let managed = engine.current().is_some();
+        if mic_out_of_sync(managed, devices::capture_apo_any(), engine.mic_current().is_some()) {
+            log("mic: the config section does not match the devices, rewriting");
+            self.rewrite_config();
+        }
     }
 
     /// Дія над мікрофоном. Вивід лишається як є.
@@ -415,9 +485,16 @@ impl App {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
         let mut settings = self.settings();
-        let known = Self::device_snapshot(&settings);
+        // Новий рівень шумоприглушення пишеться в конфіг тією ж дією.
+        let denoise = match action {
+            MicMove::Denoise(level) => *level,
+            _ => settings.sound.mic.denoise,
+        };
+        let known = Self::device_snapshot(&settings, denoise);
         let playing = control::perform_mic(&engine, &library, &mut settings.sound, action, known.devices()).map_err(
             |failure| match failure {
+                // Обхід без пресета, до якого повертатися.
+                control::Failure::NoFavorites => Failure::NoFavorites,
                 control::Failure::Io(error) => Failure::from_io(error),
                 _ => Failure::Unknown,
             },
@@ -510,29 +587,31 @@ impl App {
         self.library().new_custom_id()
     }
 
-    /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), на цілі — щоб
-    /// чути зміни під час редагування. Останній пресет не запам'ятовує.
-    pub fn preview(&self, preset: &Preset) -> Result<(), Failure> {
+    /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), — щоб чути зміни
+    /// під час редагування: `Flow::Render` — на цілі виводу, `Flow::Capture` — на мікрофоні.
+    /// Останній пресет не запам'ятовує.
+    pub fn preview(&self, preset: &Preset, flow: Flow) -> Result<(), Failure> {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
         let settings = self.settings();
-        let known = Self::device_snapshot(&settings);
-        control::preview(&engine, &library, &settings.sound, preset, known.devices()).map_err(|failure| match failure {
+        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
+        audition(&engine, &library, &settings.sound, preset, known.devices(), flow).map_err(|failure| match failure {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,
         })
     }
 
-    /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним:
-    /// для того його й створюють — щоб перемикатися на нього.
-    pub fn save_preset(&self, preset: Preset) -> Result<(), Failure> {
+    /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним (коли
+    /// `favorite`): для того його й створюють — щоб перемикатися на нього. Обрані — пресети
+    /// виводу, тож пресет, створений для мікрофона, туди не додається.
+    pub fn save_preset(&self, preset: Preset, favorite: bool) -> Result<(), Failure> {
         save_custom(&self.presets_dir, &preset).map_err(Failure::from_io)?;
         let id = preset.id.clone();
         let is_new = self.preset(&id).is_none();
         if !self.library.write().unwrap_or_else(|e| e.into_inner()).upsert(preset) {
             return Err(Failure::Unknown); // ідентифікатор вбудованого пресета
         }
-        if is_new {
+        if is_new && favorite {
             self.update_settings(|s| {
                 if !s.sound.is_favorite(&id) {
                     s.sound.favorites.push(id.clone());
@@ -857,6 +936,46 @@ mod tests {
         }
         // Невідома вкладка — як «Вивід»: мікрофонні пресети туди не потрапляють.
         assert!(!listed("", &by_id("mic_clean")));
+    }
+
+    #[test]
+    fn plugin_line_only_when_dll_is_present() {
+        for level in [Level::Off, Level::Light, Level::Medium, Level::Strong] {
+            // Без DLL рядок `VSTPlugin:` у конфіг не потрапляє за жодного рівня.
+            assert_eq!(plugin_for(level, false), None, "{level:?} без DLL");
+            assert_eq!(plugin_for(level, true), denoise::config_line(level), "{level:?} з DLL");
+        }
+        assert!(plugin_for(Level::Medium, true).is_some_and(|line| line.starts_with("VSTPlugin:")));
+    }
+
+    fn mic(name: &str, apo: bool, rate: Option<u32>) -> FlowDevice {
+        FlowDevice { guid: format!("{{{name}}}"), name: name.into(), flow: Flow::Capture, apo, sample_rate: rate }
+    }
+
+    #[test]
+    fn mic_card_names_mics_with_apo_and_warns_when_one_is_not_48k() {
+        let fifine = mic("Fifine", true, Some(48_000));
+        let headset = mic("Гарнітура", true, Some(44_100));
+        let camera = mic("Камера", false, Some(16_000));
+        assert_eq!(mic_names(&[fifine.clone(), camera.clone(), headset.clone()]), "Fifine · Гарнітура");
+        assert_eq!(mic_names(std::slice::from_ref(&camera)), "");
+        // Попередження — лише про мікрофони, які Equalizer APO справді обробляє.
+        assert!(rate_warning(&[fifine.clone(), headset]));
+        assert!(!rate_warning(&[fifine.clone(), camera]));
+        // Частоту Windows не записала — не лякаємо даремно.
+        assert!(!rate_warning(&[mic("Без формату", true, None), fifine]));
+    }
+
+    #[test]
+    fn mic_section_is_rewritten_only_when_it_disagrees_with_devices() {
+        // Equalizer APO на мікрофоні ввімкнули поза Opti — секція має з'явитися; вимкнули — зникнути.
+        assert!(mic_out_of_sync(true, true, false));
+        assert!(mic_out_of_sync(true, false, true));
+        // Усе збігається — config.txt не переписуємо.
+        assert!(!mic_out_of_sync(true, true, true));
+        assert!(!mic_out_of_sync(true, false, false));
+        // Конфіг не Opti — не чіпаємо.
+        assert!(!mic_out_of_sync(false, true, false));
     }
 
     #[test]

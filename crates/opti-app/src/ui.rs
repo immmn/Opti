@@ -5,10 +5,11 @@
 //! фонові служби. Наступне відкриття будує вікно заново.
 
 use crate::models::bind;
-use crate::state::{self, Action, Outcome, TAB_INPUT, TAB_OUTPUT};
-use crate::{cleanpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
+use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
+use crate::{cleanpage, denoiseplugin, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
+use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav};
@@ -34,7 +35,12 @@ thread_local! {
     static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
     /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
     static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Завантаження плагіна шумоприглушення: (чи триває, текст перебігу чи підсумку).
+    static DENOISE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
 }
+
+/// Рівні шумоприглушення в порядку пігулок картки «Мікрофон» (`Sound.denoise-level`).
+const LEVELS: [Level; 4] = [Level::Off, Level::Light, Level::Medium, Level::Strong];
 
 /// Показати вікно — з будь-якого потоку.
 pub fn request_show() {
@@ -87,6 +93,7 @@ pub fn open_page(page: &str) {
 /// Підготувати дані розділу, який відкривається.
 fn enter(page: &str) {
     match page {
+        "sound" => sync_mic_section(),
         "clean" => cleanpage::open(),
         "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
@@ -180,7 +187,61 @@ fn act_mic(action: MicMove) {
         MicMove::Apply(id) => Some(id.clone()),
         _ => None,
     };
-    show_result(&state::app().perform_mic(action), viewed);
+    let outcome = state::app().perform_mic(action);
+    if outcome == Err(Failure::NoFavorites) {
+        // Обхід мікрофона, а повертатися нема до чого: загальний текст говорить про обрані виводу.
+        STATUS.with(|s| *s.borrow_mut() = (i18n::t("mic.err.nolast"), false));
+        refresh();
+    } else {
+        show_result(&outcome, viewed);
+    }
+}
+
+/// Секція мікрофона в конфігу — за пристроями (Equalizer APO на мікрофоні могли ввімкнути поза
+/// Opti). Поки редагують пресет, у конфігу чернетка: її не затираємо.
+fn sync_mic_section() {
+    if !editor::active() {
+        state::app().sync_mic_section();
+    }
+}
+
+/// Завантажує плагін шумоприглушення у фоновому потоці: одне завантаження за раз,
+/// наявний плагін не перевстановлюється.
+fn install_denoise() {
+    if DENOISE.with(|d| d.borrow().0) {
+        return;
+    }
+    if denoiseplugin::installed() {
+        refresh();
+        return;
+    }
+    DENOISE.with(|d| *d.borrow_mut() = (true, i18n::t("mic.dn.working")));
+    refresh();
+    std::thread::spawn(|| {
+        let result = denoiseplugin::install();
+        let _ = slint::invoke_from_event_loop(move || {
+            let text = match &result {
+                Ok(()) => i18n::t("mic.dn.done"),
+                Err(fail) => i18n::t(fail.message_key()),
+            };
+            DENOISE.with(|d| *d.borrow_mut() = (false, text));
+            // Плагін на місці — рядок шумоприглушення з'являється в конфігу з поточним рівнем.
+            // Поки редагують пресет, конфіг перепише сам редактор.
+            if result.is_ok() && !editor::active() {
+                state::app().rewrite_config();
+            }
+            refresh();
+        });
+    });
+}
+
+/// «Звук» Windows на вкладці «Запис» — там змінюють формат мікрофона.
+fn open_sound_settings() {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    if let Err(error) = std::process::Command::new(format!(r"{root}\System32\control.exe")).arg("mmsys.cpl,,1").spawn()
+    {
+        state::log(&format!("sound settings: control.exe not started: {error}"));
+    }
 }
 
 /// Показує результат дії, що вже виконана (закріплення пристрою).
@@ -205,7 +266,7 @@ fn show_result(outcome: &Outcome, viewed: Option<String>) {
 }
 
 /// Чи відкрито вкладку «Ввід» сторінки «Звук».
-fn input_tab() -> bool {
+pub(crate) fn input_tab() -> bool {
     window().is_some_and(|ui| ui.global::<Sound>().get_tab() == TAB_INPUT)
 }
 
@@ -228,20 +289,49 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_tab_changed(move || {
         VIEWED.with(|v| v.borrow_mut().take());
         STATUS.with(|s| s.borrow_mut().0.clear());
+        // Підсумок завантаження плагіна — теж, якщо воно вже скінчилось.
+        DENOISE.with(|d| {
+            let mut d = d.borrow_mut();
+            if !d.0 {
+                d.1.clear();
+            }
+        });
         // Категорії у вкладок різні.
         if let Some(ui) = weak.upgrade() {
             ui.global::<Sound>().set_category("all".into());
         }
+        if input_tab() {
+            sync_mic_section();
+        }
         refresh();
     });
+    sound.on_mic_bypass(|| {
+        if !editor::active() {
+            act_mic(MicMove::Bypass);
+        }
+    });
+    sound.on_set_denoise(|index| {
+        if let Some(level) = usize::try_from(index).ok().and_then(|i| LEVELS.get(i)) {
+            if !editor::active() {
+                act_mic(MicMove::Denoise(*level));
+            }
+        }
+    });
+    sound.on_install_denoise(install_denoise);
+    sound.on_open_denoise_page(|| {
+        system::open(denoiseplugin::PAGE_URL);
+    });
+    sound.on_open_sound_settings(open_sound_settings);
+    sound.on_volume_step(editor::step_volume);
     sound.on_open_devices(|| fxdialog::open(if input_tab() { Flow::Capture } else { Flow::Render }));
     sound.on_toggle_device(|guid| fxdialog::toggle(&guid));
     sound.on_apply_devices(fxdialog::apply);
     sound.on_close_devices(fxdialog::close);
     sound.on_open_device_selector(fxdialog::open_selector);
     // Поки пресет редагується, дії зі вікна не змінюють звук (клавіші й трей поза цим правилом).
+    // Цифри 1–9 і 0 — обрані й обхід виводу: на вкладці «Ввід» вони нічого не роблять.
     sound.on_apply_index(|index| match index {
-        _ if editor::active() => {}
+        _ if editor::active() || input_tab() => {}
         0 => act(Action::Bypass),
         n => {
             if let Some(id) = state::app().favorites().get(n as usize - 1) {
@@ -504,7 +594,7 @@ fn fill(ui: &MainWindow) {
     let input = tab == TAB_INPUT;
     // Що грає на вкладці: на «Ввід» — пресет мікрофона (систему питаємо, лише коли його показують).
     let mic = if SCREENSHOT_MIC.with(|m| m.get()) {
-        state::MicView { apo: true, preset: Some(settings.sound.mic.preset.clone()) }
+        screenshot_mic(&settings)
     } else if input && page() == "sound" {
         app.mic_view()
     } else {
@@ -608,6 +698,9 @@ fn fill(ui: &MainWindow) {
         fxdialog::fill(&sound);
     }
     sound.set_mic_apo(mic.apo);
+    if input {
+        fill_mic(&sound, &mic, &settings);
+    }
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
 
@@ -647,6 +740,41 @@ fn fill(ui: &MainWindow) {
     }
 }
 
+/// Картка «Мікрофон»: мікрофони, що грає, шумоприглушення.
+fn fill_mic(sound: &Sound, mic: &state::MicView, settings: &opti_core::settings::Settings) {
+    let app = state::app();
+    sound.set_mic_name(state::mic_names(&mic.devices).into());
+    // Секції мікрофона в конфігу ще немає (конфіг не Opti) — пресет невідомий.
+    sound.set_mic_preset_name(mic.preset.as_deref().map_or_else(|| "—".into(), |id| app.name_of(id)).into());
+    sound.set_mic_bypassed(mic.preset.as_deref() == Some(FLAT));
+    let level = LEVELS.iter().position(|l| *l == settings.sound.mic.denoise).unwrap_or(0);
+    sound.set_denoise_level(level as i32);
+    sound.set_denoise_ready(denoiseplugin::installed());
+    let (busy, status) = DENOISE.with(|d| d.borrow().clone());
+    sound.set_denoise_busy(busy);
+    sound.set_denoise_status(status.into());
+    sound.set_mic_rate_warning(state::rate_warning(&mic.devices));
+}
+
+/// Мікрофон для знімків (`OPTI_SCREENSHOT_MIC=1`): справжні назви мікрофонів, ніби на першому
+/// стоїть Equalizer APO; `OPTI_SCREENSHOT_MIC_RATE=<Гц>` — ще й інша частота формату.
+fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
+    let mut first = opti_win::devices::list_flow(Flow::Capture).into_iter().next().unwrap_or_else(|| {
+        opti_win::devices::FlowDevice {
+            guid: "{screenshot}".into(),
+            name: "Microphone".into(),
+            flow: Flow::Capture,
+            apo: true,
+            sample_rate: Some(48_000),
+        }
+    });
+    first.apo = true;
+    if let Some(rate) = std::env::var("OPTI_SCREENSHOT_MIC_RATE").ok().and_then(|v| v.parse().ok()) {
+        first.sample_rate = Some(rate);
+    }
+    state::MicView { apo: true, preset: Some(settings.sound.mic.preset.clone()), devices: vec![first] }
+}
+
 /// Службовий режим `--screenshot <файл.png>`: показує вікно, зберігає його знімок і виходить.
 /// `OPTI_SCREENSHOT_EDIT=<id>` — перед знімком відкрити редактор для цього пресета
 /// (`new` — новий пресет), щоб перевіряти вигляд редактора.
@@ -666,6 +794,15 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // відкрите вікно «Пристрої» для пристроїв цієї вкладки; OPTI_SCREENSHOT_MIC=1 — вкладка «Ввід»
     // зі списком пресетів, навіть коли справжній мікрофон не має Equalizer APO (лише показ).
     SCREENSHOT_MIC.with(|m| m.set(std::env::var_os("OPTI_SCREENSHOT_MIC").is_some_and(|v| v == "1")));
+    // OPTI_SCREENSHOT_DENOISE=busy|error — картка «Мікрофон» посеред завантаження плагіна чи після збою.
+    match std::env::var("OPTI_SCREENSHOT_DENOISE").as_deref() {
+        Ok("busy") => DENOISE.with(|d| *d.borrow_mut() = (true, i18n::t("mic.dn.working"))),
+        Ok("error") => {
+            let text = i18n::t(denoiseplugin::Fail::Download.message_key());
+            DENOISE.with(|d| *d.borrow_mut() = (false, text));
+        }
+        _ => {}
+    }
     let devices = std::env::var("OPTI_SCREENSHOT_DEVICES").ok();
     if let Some(tab) = std::env::var("OPTI_SCREENSHOT_TAB").ok().or_else(|| devices.clone()) {
         if let Some(ui) = window() {

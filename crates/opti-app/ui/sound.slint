@@ -121,6 +121,21 @@ export global Sound {
     in property <string> fx-status;
     in property <bool> fx-status-ok;
 
+    // Картка «Мікрофон» (вкладка «Ввід»): назви мікрофонів з Equalizer APO через « · »; порожньо — немає.
+    in property <string> mic-name;
+    in property <string> mic-preset-name;
+    in property <bool> mic-bypassed;
+    // Шумоприглушення: 0 — вимкнено, 1–3 — легке, середнє, сильне.
+    in property <int> denoise-level;
+    // Плагін RNNoise на місці.
+    in property <bool> denoise-ready;
+    in property <bool> denoise-busy;
+    in property <string> denoise-status;
+    // Хоч один мікрофон з Equalizer APO працює не на 48 кГц — RNNoise там не діє.
+    in property <bool> mic-rate-warning;
+    // Гучність чернетки («+9 дБ») — лише в редакторі, почутому на вкладці «Ввід»; порожньо — регулятора немає.
+    in property <string> sel-volume;
+
     callback apply(string);
     callback apply-index(int);
     callback toggle-favorite(string);
@@ -165,6 +180,15 @@ export global Sound {
     callback apply-devices();
     callback close-devices();
     callback open-device-selector();
+
+    callback mic-bypass();
+    callback set-denoise(int);
+    callback install-denoise();
+    // Сторінка плагіна (ліцензія GPL-3.0).
+    callback open-denoise-page();
+    // «Звук» Windows на вкладці «Запис»: `control mmsys.cpl,,1`.
+    callback open-sound-settings();
+    callback volume-step(int);
 }
 
 // Значення з кнопками «−» і «+» по боках.
@@ -258,6 +282,19 @@ component Hero inherits Card {
                 text: fav.name;
                 selected: fav.active;
                 clicked => { Sound.focus-tick += 1; Sound.apply(fav.id); }
+            }
+            // Гучність чернетки мікрофона: −20…+20 дБ, крок 1 дБ.
+            if Sound.editing && Sound.sel-volume != "" : Text {
+                text: Tr.t("edit.volume");
+                color: Theme.text-2;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if Sound.editing && Sound.sel-volume != "" : Stepper {
+                width: 128px;
+                height: 28px;
+                value: Sound.sel-volume;
+                step(n) => { Sound.volume-step(n); }
             }
         }
 
@@ -757,7 +794,7 @@ component PresetList inherits Card {
             }
         }
 
-        // Обхід — для виводу; обхід мікрофона — у задачі 10.
+        // Обхід виводу; обхід мікрофона — у картці «Мікрофон».
         if Sound.tab != "input" : PillButton {
             height: 40px;
             primary: Sound.bypassed;
@@ -1237,11 +1274,13 @@ component SoundTabs inherits HorizontalLayout {
 }
 
 // Вкладка «Ввід», коли жоден мікрофон не має Equalizer APO: пресети нічого б не змінили.
+// Стан і кнопку «Обрати мікрофон» показує картка «Мікрофон» під цією — тут лише пояснення,
+// щоб не повторювати їх двічі.
 component MicEmpty inherits Card {
     VerticalLayout {
         alignment: center;
         padding: 32px;
-        spacing: 10px;
+        spacing: 14px;
         HorizontalLayout {
             alignment: center;
             Rectangle {
@@ -1257,33 +1296,15 @@ component MicEmpty inherits Card {
                 }
             }
         }
-        Text {
-            text: Tr.t("mic.none");
-            color: Theme.text;
-            font-size: 18px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
         HorizontalLayout {
             alignment: center;
             Text {
-                max-width: 340px;
+                max-width: 360px;
                 text: Tr.t("mic.none_hint");
                 color: Theme.text-2;
                 font-size: 13px;
                 horizontal-alignment: center;
                 wrap: word-wrap;
-            }
-        }
-        HorizontalLayout {
-            alignment: center;
-            padding-top: 6px;
-            PillButton {
-                width: 160px;
-                primary: true;
-                text: Tr.t("fx.open");
-                clicked => { Sound.open-devices(); }
             }
         }
     }
@@ -1477,6 +1498,203 @@ component DevicesDialog inherits Card {
     }
 }
 
+// Пігулка рівня шумоприглушення: як вкладка, але вужча; ширина не залежить ні від мови, ні від вибору.
+component LevelPill inherits TabPill {
+    width: 72px;
+    height: 30px;
+    border-radius: 15px;
+}
+
+// Картка «Мікрофон» на вкладці «Ввід»: що грає на мікрофоні, обхід і шумоприглушення.
+component MicCard inherits Card {
+    property <[string]> levels: ["mic.dn.off", "mic.dn.light", "mic.dn.medium", "mic.dn.strong"];
+
+    HorizontalLayout {
+        padding: 18px;
+        spacing: 18px;
+
+        // Мікрофони й пресет.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            HorizontalLayout {
+                height: 24px;
+                CardTitle { text: Tr.t("mic.title"); }
+            }
+            // Текст — звичайним кольором, стан — кольоровою точкою.
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Dot { background: Sound.mic-apo ? Theme.ok : Theme.text-3; }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    min-width: 0px;
+                    text: Sound.mic-apo ? Sound.mic-name : Tr.t("mic.none");
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            if Sound.mic-apo : VerticalLayout {
+                spacing: 1px;
+                Text {
+                    text: Tr.t("mic.now");
+                    color: Theme.text-3;
+                    font-size: 11px;
+                }
+                Text {
+                    text: Sound.mic-preset-name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                padding-top: 4px;
+                // Поки пресет редагують, обхід не змінює звук: у конфігу — чернетка.
+                if Sound.mic-apo : PillButton {
+                    width: 184px;
+                    height: 34px;
+                    primary: Sound.mic-bypassed && !Sound.editing;
+                    enabled: !Sound.editing;
+                    text: Sound.mic-bypassed ? Tr.t("sound.bypass.restore") : Tr.t("mic.bypass");
+                    clicked => { Sound.mic-bypass(); }
+                }
+                if !Sound.mic-apo : PillButton {
+                    width: 184px;
+                    height: 34px;
+                    primary: true;
+                    text: Tr.t("mic.choose");
+                    clicked => { Sound.open-devices(); }
+                }
+                Rectangle { }
+            }
+        }
+
+        if Sound.mic-apo : Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        // Шумоприглушення RNNoise.
+        if Sound.mic-apo : VerticalLayout {
+            // Рівно чотири пігулки по 72 px із проміжками 4 px.
+            width: 300px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 24px;
+                spacing: 8px;
+                Text {
+                    text: Tr.t("mic.dn.title");
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { }
+                if Sound.mic-rate-warning : Chip {
+                    height: 24px;
+                    compact: true;
+                    text: Tr.t("mic.rate.open");
+                    clicked => { Sound.open-sound-settings(); }
+                }
+            }
+            if Sound.denoise-ready : HorizontalLayout {
+                spacing: 4px;
+                for key[index] in root.levels : LevelPill {
+                    text: Tr.t(key);
+                    selected: Sound.denoise-level == index;
+                    enabled: !Sound.editing;
+                    clicked => { Sound.set-denoise(index); }
+                }
+            }
+            if !Sound.denoise-ready : HorizontalLayout {
+                PillButton {
+                    width: 190px;
+                    height: 30px;
+                    primary: !Sound.denoise-busy;
+                    enabled: !Sound.denoise-busy;
+                    text: Tr.t("mic.dn.download");
+                    clicked => { Sound.install-denoise(); }
+                }
+                Rectangle { }
+            }
+            // Перебіг і підсумок завантаження: текст звичайним кольором, стан — точкою.
+            if Sound.denoise-status != "" : Rectangle {
+                height: status.preferred-height;
+                Dot {
+                    x: 0;
+                    y: 5px;
+                    background: Sound.denoise-busy ? Theme.text-3 : Sound.denoise-ready ? Theme.ok : Theme.bad;
+                }
+                status := Text {
+                    x: 16px;
+                    y: 0;
+                    width: parent.width - 16px;
+                    text: Sound.denoise-status;
+                    color: Theme.text-2;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            // Що робить плагін — коли він уже на місці.
+            if Sound.denoise-status == "" && Sound.denoise-ready : Text {
+                text: Tr.t("mic.dn.hint");
+                color: Theme.text-3;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            // Ліцензія плагіна — посилання на сторінку проєкту. Адреса — окремим рядком:
+            // перенесення по дефісах розірвало б її посередині.
+            if Sound.denoise-status == "" && !Sound.denoise-ready : Rectangle {
+                height: license.preferred-height;
+                license-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Sound.open-denoise-page(); }
+                }
+                license := VerticalLayout {
+                    spacing: 1px;
+                    Text {
+                        text: "RNNoise · GPL-3.0";
+                        color: Theme.text-3;
+                        font-size: 11px;
+                    }
+                    Text {
+                        text: "github.com/werman/noise-suppression-for-voice";
+                        color: license-touch.has-hover ? Theme.text : Theme.text-2;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+            }
+            if Sound.mic-rate-warning : Rectangle {
+                height: warning.preferred-height;
+                Dot {
+                    x: 0;
+                    y: 5px;
+                    background: Theme.warn;
+                }
+                warning := Text {
+                    x: 16px;
+                    y: 0;
+                    width: parent.width - 16px;
+                    text: Tr.t("mic.rate.warning");
+                    color: Theme.text-2;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
+
 export component SoundPage inherits Rectangle {
     VerticalLayout {
         spacing: Theme.gap;
@@ -1493,8 +1711,10 @@ export component SoundPage inherits Rectangle {
             // Висота — під чотири рядки гарячих клавіш із підказкою під ними.
             height: 188px;
             // У вузькому вікні бічні картки вужчі — інакше ряд не вміщається й сторінку обрізає.
-            QuickCard { horizontal-stretch: 1; }
-            HotkeyCard { width: Theme.window-width < 1060px ? 250px : 280px; }
+            // Обрані й гарячі клавіші — для виводу; на «Ввід» замість них картка мікрофона.
+            if Sound.tab != "input" : QuickCard { horizontal-stretch: 1; }
+            if Sound.tab != "input" : HotkeyCard { width: Theme.window-width < 1060px ? 250px : 280px; }
+            if Sound.tab == "input" : MicCard { horizontal-stretch: 1; }
             EngineCard { width: Theme.window-width < 1060px ? 240px : 320px; }
         }
     }

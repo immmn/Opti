@@ -10,6 +10,8 @@ use opti_win::{apo, hash, tweaksys};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Сторінка проєкту (ліцензія GPL-3.0) — посилання на картці «Мікрофон».
+pub const PAGE_URL: &str = "https://github.com/werman/noise-suppression-for-voice";
 pub const URL: &str = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.10/win-rnnoise.zip";
 /// SHA-256 архіву v1.10 (36 МБ), порахований 16.11.2026.
 pub const SHA256: &str = "e4dcc186102850f8dcebeb766ad1bf34c24f6280bd614ef84b72dae4783fc517";
@@ -39,14 +41,24 @@ pub enum Fail {
     Cancelled,
 }
 
+impl Fail {
+    /// Ключ короткого тексту для користувача. Подробиці `Copy` — лише для журналу.
+    pub fn message_key(&self) -> &'static str {
+        match self {
+            Fail::Download => "mic.dn.err.download",
+            Fail::Hash | Fail::Missing => "mic.dn.err.check",
+            Fail::Cancelled => "mic.dn.err.cancelled",
+            Fail::Unpack | Fail::Copy(_) => "mic.dn.err.install",
+        }
+    }
+}
+
 /// Чи плагін уже в `<InstallPath>\VSTPlugins\Opti\`.
-#[expect(dead_code, reason = "картка шумоприглушення ще не показує стан плагіна")]
 pub fn installed() -> bool {
     apo::install_dir().is_some_and(|dir| dir.join(fxdevices::PLUGIN_DIR).join(PLUGIN_FILE).is_file())
 }
 
 /// Завантажує, перевіряє й установлює плагін. Блокує (до кількох хвилин), тож — із фонового потоку.
-#[expect(dead_code, reason = "кнопка «Завантажити» ще не додана")]
 pub fn install() -> Result<(), Fail> {
     // Ім'я з випадковим хвостом і лише нова тека: чужа тека з передбаченим ім'ям не підійде.
     let temp = std::env::temp_dir().join(format!("opti-rnnoise-{}-{}", std::process::id(), random_suffix()));
@@ -188,6 +200,25 @@ fn writable(dir: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::tweakstate::tests::TempDir;
+    use opti_core::i18n;
+
+    #[test]
+    fn failures_have_short_texts_without_details() {
+        let expected = [
+            (Fail::Download, "mic.dn.err.download"),
+            (Fail::Hash, "mic.dn.err.check"),
+            (Fail::Missing, "mic.dn.err.check"),
+            (Fail::Cancelled, "mic.dn.err.cancelled"),
+            (Fail::Unpack, "mic.dn.err.install"),
+            (Fail::Copy(r"C:\secret\path: access denied".into()), "mic.dn.err.install"),
+        ];
+        for (fail, key) in expected {
+            assert_eq!(fail.message_key(), key, "{fail:?}");
+            let text = i18n::t(key);
+            assert_ne!(text, key, "немає перекладу");
+            assert!(!text.contains("secret"), "подробиці — лише в журнал");
+        }
+    }
 
     /// Підставний архів і розпакована тека з «DLL» на місці [`DLL_IN_ZIP`].
     fn fake(temp: &TempDir) -> (PathBuf, PathBuf) {
