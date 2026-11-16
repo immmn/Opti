@@ -8,6 +8,8 @@ pub const MAX_FC: f64 = 20_000.0;
 pub const MAX_GAIN: f64 = 12.0;
 pub const MIN_Q: f64 = 0.2;
 pub const MAX_Q: f64 = 10.0;
+/// Межі підсилення пресета (повзунок «Гучність»), дБ.
+pub const MAX_VOLUME: f64 = 20.0;
 /// Більше фільтрів не дає чутної різниці, а список стає некерованим.
 pub const MAX_FILTERS: usize = 20;
 
@@ -69,6 +71,21 @@ pub fn step_fc(fc: f64, steps: i32) -> f64 {
 /// Підсилення на `steps` кроків по пів децибела.
 pub fn step_gain(gain: f64, steps: i32) -> f64 {
     ((gain + 0.5 * f64::from(steps)) * 2.0).round() / 2.0
+}
+
+/// Підсилення пресета в межах ±`MAX_VOLUME`, без «−0».
+pub fn clamp_volume(gain: f64) -> f64 {
+    let gain = gain.clamp(-MAX_VOLUME, MAX_VOLUME);
+    if gain == 0.0 {
+        0.0
+    } else {
+        gain
+    }
+}
+
+/// Підсилення пресета на `steps` кроків по 1 дБ.
+pub fn step_volume(gain: f64, steps: i32) -> f64 {
+    clamp_volume((gain + f64::from(steps)).round())
 }
 
 /// Добротність на `steps` кроків: множник 1,25 — помітно, але без стрибків.
@@ -163,6 +180,13 @@ mod tests {
     fn gain_steps_snap_to_half_decibels() {
         assert_eq!(step_gain(1.2, 1), 1.5);
         assert_eq!(step_gain(0.0, -3), -1.5);
+    }
+
+    #[test]
+    fn step_volume_moves_by_one_db_and_stops_at_limits() {
+        assert_eq!(step_volume(0.0, 3), 3.0);
+        assert_eq!(step_volume(19.0, 5), 20.0);
+        assert_eq!(step_volume(-19.5, -1), -20.0);
     }
 
     #[test]

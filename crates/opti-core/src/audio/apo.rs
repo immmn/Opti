@@ -240,6 +240,13 @@ mod tests {
     }
 
     #[test]
+    fn preamp_line_includes_gain() {
+        let lib = Library::builtin();
+        assert!(render(lib.get("mic_quiet").expect("є")).contains("Preamp: 9 dB"));
+        assert!(render_export(lib.get("mic_quiet").expect("є"), "x").contains("Preamp: 9 dB"));
+    }
+
+    #[test]
     fn no_pins_and_no_mic_render_nothing() {
         let lib = Library::builtin();
         let layout = Layout { general: lib.get("balanced").expect("є"), pinned: vec![], rest: &[], mic: None };

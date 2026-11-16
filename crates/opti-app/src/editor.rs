@@ -61,6 +61,7 @@ pub fn start(id: &str) {
             category: Category::Custom,
             name: Some(format!("{} — {}", app.preset_name(&source), i18n::t("edit.copy"))),
             desc: None,
+            gain: source.gain,
             builtin: false,
             filters: source.filters.clone(),
         }
@@ -80,6 +81,7 @@ pub fn start_new() {
         category: Category::Custom,
         name: Some(format!("{} {number}", i18n::t("edit.new_name"))),
         desc: None,
+        gain: 0.0,
         builtin: false,
         filters: edit::graphic_eq(),
     };

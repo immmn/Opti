@@ -19,6 +19,7 @@ pub enum Category {
     Games,
     Voice,
     Fix,
+    Mic,
     Custom,
 }
 
@@ -30,6 +31,7 @@ impl Category {
             Category::Games => "games",
             Category::Voice => "voice",
             Category::Fix => "fix",
+            Category::Mic => "mic",
             Category::Custom => "custom",
         }
     }
@@ -51,14 +53,21 @@ pub struct Preset {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
+    /// Підсилення в дБ (−20…+20), додається до `Preamp`. Потрібне мікрофонним пресетам.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gain: f64,
     #[serde(skip)]
     pub builtin: bool,
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 impl Preset {
-    /// Попереднє послаблення, яке не дає звуку перевантажитись.
+    /// Рядок `Preamp`: послаблення, що не дає звуку перевантажитись, плюс підсилення пресета.
     pub fn preamp(&self) -> f64 {
-        auto_preamp(&self.filters)
+        auto_preamp(&self.filters) + self.gain
     }
 
     pub fn name_key(&self) -> String {
@@ -77,6 +86,7 @@ impl Preset {
             filters: sanitize_filters(apo::parse(text).filters),
             name: Some(name.to_string()),
             desc: None,
+            gain: 0.0,
             builtin: false,
         }
     }
@@ -143,6 +153,7 @@ impl Library {
             let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
             preset.id = sanitize_id(&preset.id);
             preset.filters = sanitize_filters(preset.filters);
+            preset.gain = edit::clamp_volume(preset.gain);
             preset.category = Category::Custom;
             preset.builtin = false;
             if lib.get(&preset.id).is_none() {
@@ -219,6 +230,7 @@ pub fn import(id: &str, fallback_name: &str, text: &str) -> Option<Preset> {
     if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
         preset.id = id.to_string();
         preset.filters = sanitize_filters(preset.filters);
+        preset.gain = edit::clamp_volume(preset.gain);
         preset.category = Category::Custom;
         preset.builtin = false;
         preset.name = preset.name.filter(|n| !n.trim().is_empty()).or_else(|| Some(fallback_name.to_string()));
@@ -244,6 +256,53 @@ mod tests {
         assert!(lib.all().iter().all(|p| p.builtin));
     }
 
+    const MIC_IDS: [&str; 7] =
+        ["mic_clean", "mic_rumble", "mic_hum", "mic_calls", "mic_radio", "mic_quiet", "mic_headset"];
+
+    #[test]
+    fn builtin_has_seven_mic_presets() {
+        let lib = Library::builtin();
+        let found: Vec<&str> =
+            lib.all().iter().filter(|p| p.category == Category::Mic).map(|p| p.id.as_str()).collect();
+        assert_eq!(found, MIC_IDS);
+        assert_eq!(Category::Mic.id(), "mic");
+    }
+
+    #[test]
+    fn gain_is_added_to_auto_preamp() {
+        let lib = Library::builtin();
+        assert_eq!(lib.get("mic_quiet").expect("є").preamp(), 9.0);
+        let boosted = Preset { gain: 2.0, ..custom("c", 6.0) };
+        assert_eq!(boosted.preamp(), -4.0);
+    }
+
+    #[test]
+    fn broken_gain_is_sanitized() {
+        let dir = std::env::temp_dir().join(format!("opti-lib-gain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        // 1e400 serde_json відхиляє ще на читанні числа: такий файл пропускається, як зіпсований.
+        fs::write(dir.join("a.json"), r#"{"id":"a","gain":1e400}"#).expect("запис");
+        fs::write(dir.join("b.json"), r#"{"id":"b","gain":50}"#).expect("запис");
+        let lib = Library::with_custom(&dir);
+        assert!(lib.get("a").is_none());
+        assert_eq!(lib.get("b").expect("є").gain, edit::MAX_VOLUME);
+        let imported =
+            import("custom_1", "x", r#"{"id":"z","gain":-50,"filters":[{"kind":"peak","fc":1000,"gain":1,"q":1}]}"#)
+                .expect("є фільтр");
+        assert_eq!(imported.gain, -edit::MAX_VOLUME);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_gain_is_not_written() {
+        let json = serde_json::to_string(&custom("c", 1.0)).expect("json");
+        let top: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert!(top.get("gain").is_none(), "{json}");
+        let loud = serde_json::to_value(Preset { gain: 3.0, ..custom("c", 1.0) }).expect("json");
+        assert_eq!(loud["gain"], 3.0);
+    }
+
     #[test]
     fn flat_preset_has_no_filters() {
         let lib = Library::builtin();
@@ -253,10 +312,12 @@ mod tests {
     #[test]
     fn every_builtin_filter_is_within_sane_limits() {
         for preset in Library::builtin().all() {
+            // Мікрофонним пресетам потрібні вузькі глибокі провали (гул) і підсилення.
+            let (max_gain, max_q) = if preset.category == Category::Mic { (12.0, 10.0) } else { (8.0, 5.0) };
             for f in &preset.filters {
                 assert!((20.0..=20_000.0).contains(&f.fc), "{}: fc {}", preset.id, f.fc);
-                assert!(f.gain.abs() <= 8.0, "{}: gain {}", preset.id, f.gain);
-                assert!((0.3..=5.0).contains(&f.q), "{}: q {}", preset.id, f.q);
+                assert!(f.gain.abs() <= max_gain, "{}: gain {}", preset.id, f.gain);
+                assert!((0.3..=max_q).contains(&f.q), "{}: q {}", preset.id, f.q);
                 if !f.has_gain() {
                     assert_eq!(f.gain, 0.0, "{}: зріз не має підсилення", preset.id);
                 }
@@ -268,7 +329,9 @@ mod tests {
     fn no_builtin_preset_needs_more_than_nine_db_of_preamp() {
         for preset in Library::builtin().all() {
             let preamp = preset.preamp();
-            assert!((-9.0..=0.0).contains(&preamp), "{}: preamp {}", preset.id, preamp);
+            // Підсилення мікрофона (`gain`) свідомо додається зверху.
+            let range = if preset.gain > 0.0 { -9.0..=preset.gain } else { -9.0..=0.0 };
+            assert!(range.contains(&preamp), "{}: preamp {}", preset.id, preamp);
         }
     }
 
@@ -297,6 +360,7 @@ mod tests {
             filters: vec![Filter::new(FilterKind::Peak, 1000.0, 2.0, 1.0)],
             name: Some("Мій".into()),
             desc: None,
+            gain: 0.0,
             builtin: false,
         };
         save_custom(&dir, &mine).expect("запис у тимчасову теку");
@@ -328,6 +392,7 @@ mod tests {
             filters: vec![Filter::new(FilterKind::Peak, 1000.0, gain, 1.0)],
             name: Some(id.into()),
             desc: None,
+            gain: 0.0,
             builtin: false,
         }
     }
@@ -404,8 +469,13 @@ Filter 2: ON PK Fc 500 Hz Gain 1e300 dB Q 1
         let p = import("custom_1", "x", text).expect("другий фільтр лишився");
         assert_eq!(p.filters.len(), 1);
         assert_eq!(p.filters[0].gain, edit::MAX_GAIN);
-        assert!(import("custom_1", "x", "Filter 1: ON PK Fc 1000 Hz Gain nan dB Q 1
-").is_none());
+        assert!(import(
+            "custom_1",
+            "x",
+            "Filter 1: ON PK Fc 1000 Hz Gain nan dB Q 1
+"
+        )
+        .is_none());
     }
 
     #[test]

@@ -108,5 +108,39 @@
 
   { "id": "soft_highs", "category": "fix", "filters": [
     { "kind": "peak", "fc": 3200, "gain": -3, "q": 1.4 },
-    { "kind": "peak", "fc": 6500, "gain": -3, "q": 2.5 } ] }
+    { "kind": "peak", "fc": 6500, "gain": -3, "q": 2.5 } ] },
+
+  { "id": "mic_clean", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 80, "q": 0.71 },
+    { "kind": "peak", "fc": 250, "gain": -2, "q": 1 },
+    { "kind": "peak", "fc": 3000, "gain": 3, "q": 1 } ] },
+
+  { "id": "mic_rumble", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 100, "q": 0.71 } ] },
+
+  { "id": "mic_hum", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 40, "q": 0.71 },
+    { "kind": "peak", "fc": 50, "gain": -12, "q": 10 },
+    { "kind": "peak", "fc": 100, "gain": -12, "q": 10 },
+    { "kind": "peak", "fc": 150, "gain": -9, "q": 10 } ] },
+
+  { "id": "mic_calls", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 100, "q": 0.71 },
+    { "kind": "peak", "fc": 200, "gain": -3, "q": 1 },
+    { "kind": "peak", "fc": 2500, "gain": 3, "q": 1 },
+    { "kind": "high_shelf", "fc": 8000, "gain": -2, "q": 0.71 } ] },
+
+  { "id": "mic_radio", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 300, "q": 0.71 },
+    { "kind": "low_pass", "fc": 3400, "q": 0.71 },
+    { "kind": "peak", "fc": 1500, "gain": 4, "q": 1 } ] },
+
+  { "id": "mic_quiet", "category": "mic", "gain": 9, "filters": [
+    { "kind": "high_pass", "fc": 80, "q": 0.71 } ] },
+
+  { "id": "mic_headset", "category": "mic", "filters": [
+    { "kind": "high_pass", "fc": 120, "q": 0.71 },
+    { "kind": "peak", "fc": 400, "gain": -3, "q": 1 },
+    { "kind": "peak", "fc": 3500, "gain": 4, "q": 1.2 },
+    { "kind": "high_shelf", "fc": 7000, "gain": 2, "q": 0.71 } ] }
 ]
