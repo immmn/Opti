@@ -126,6 +126,15 @@ pub fn greeting_key(hour: u32) -> &'static str {
     }
 }
 
+/// Ключ підсумку «N речей варто виправити» за українськими правилами множини.
+pub fn things_key(n: usize) -> &'static str {
+    match (n % 10, n % 100) {
+        (1, r) if r != 11 => "health.fix_one",
+        (2..=4, r) if !(12..=14).contains(&r) => "health.fix_few",
+        _ => "health.fix_many",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +189,24 @@ mod tests {
         assert_eq!(greeting_key(13), "home.day");
         assert_eq!(greeting_key(20), "home.evening");
         assert_eq!(greeting_key(2), "home.night");
+    }
+
+    #[test]
+    fn things_key_follows_ukrainian_plurals() {
+        let keys: Vec<_> = [1, 2, 5, 11, 12, 21, 22, 25, 111].iter().map(|&n| things_key(n)).collect();
+        assert_eq!(
+            keys,
+            [
+                "health.fix_one",
+                "health.fix_few",
+                "health.fix_many",
+                "health.fix_many",
+                "health.fix_many",
+                "health.fix_one",
+                "health.fix_few",
+                "health.fix_many",
+                "health.fix_many"
+            ]
+        );
     }
 }

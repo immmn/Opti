@@ -1,0 +1,759 @@
+//! «Стан ПК»: типи знімка й рішення над ними — що червоне, що жовте, що сіре.
+//!
+//! Збирають дані `opti-win` та сторінка; тут лише чисті правила, тому все перевіряється на вигаданих даних.
+//! Тексти знахідок — ключі перекладу (`health.*`); їхні змінні лежать у `Finding::vars`.
+
+use serde::{Deserialize, Serialize};
+
+/// Один продукт Центру безпеки (`productState`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Product {
+    pub name: String,
+    pub state: u32,
+}
+
+/// Профіль брандмауера (ключі реєстру Domain / Standard / Public).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Profile {
+    Domain,
+    Private,
+    Public,
+}
+
+/// Стан TPM; `Found` тримає покоління: 1 (1.2) або 2 (2.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Tpm {
+    Found(u8),
+    Missing,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Security {
+    /// `None` — запит не вдався.
+    pub antivirus: Option<Vec<Product>>,
+    /// Збій — порожньо, як у старій версії.
+    pub firewall_products: Vec<Product>,
+    /// Порожньо — не прочиталось.
+    pub firewall_profiles: Vec<(Profile, bool)>,
+    pub lua: Option<u32>,
+    pub consent: Option<u32>,
+    pub secure_boot: Option<bool>,
+    pub tpm: Tpm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Media {
+    Ssd,
+    Hdd,
+    Unknown,
+}
+
+/// `MediaType` фізичного диска: 4 — SSD, 3 — HDD.
+pub fn media_of(code: i64) -> Media {
+    match code {
+        4 => Media::Ssd,
+        3 => Media::Hdd,
+        _ => Media::Unknown,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bus {
+    Nvme,
+    Sata,
+    Usb,
+    Other,
+}
+
+/// `BusType` фізичного диска: 17 — NVMe, 11 — SATA, 7 — USB.
+pub fn bus_of(code: i64) -> Bus {
+    match code {
+        17 => Bus::Nvme,
+        11 => Bus::Sata,
+        7 => Bus::Usb,
+        _ => Bus::Other,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiskHealth {
+    Healthy,
+    Warning,
+    Unhealthy,
+    Unknown,
+}
+
+/// `HealthStatus` фізичного диска: 0 — справний, 1 — попередження, 2 — несправний.
+pub fn health_of(code: i64) -> DiskHealth {
+    match code {
+        0 => DiskHealth::Healthy,
+        1 => DiskHealth::Warning,
+        2 => DiskHealth::Unhealthy,
+        _ => DiskHealth::Unknown,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disk {
+    pub device_id: String,
+    pub name: String,
+    pub media: Media,
+    pub bus: Bus,
+    pub size: u64,
+    pub health: DiskHealth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    pub name: String,
+    pub code: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gpu {
+    pub name: String,
+    pub version: String,
+    /// Рік, місяць, день.
+    pub date: Option<(u16, u8, u8)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Battery {
+    pub designed: u32,
+    pub full: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub security: Security,
+    /// `None` — запит не вдався.
+    pub disks: Option<Vec<Disk>>,
+    /// `None` — SetupAPI не відповів.
+    pub problems: Option<Vec<Problem>>,
+    pub gpus: Vec<Gpu>,
+    pub activated: Option<bool>,
+    pub reboot: bool,
+    pub battery: Option<Battery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reliability {
+    pub device_id: String,
+    pub wear: Option<u8>,
+    pub temperature: Option<u16>,
+    pub hours: Option<u32>,
+    pub read_errors: Option<u64>,
+    pub write_errors: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub sequence: u32,
+    pub description: String,
+    /// «дд.мм.рррр гг:хх».
+    pub created: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Boot {
+    pub when: String,
+    pub ms: u32,
+}
+
+/// Підсумок спроби створити точку відновлення.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Created {
+    Done,
+    Skipped,
+    Failed(u32),
+}
+
+/// Повільні відомості, які збирає окремий процес.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Details {
+    /// `DETAILS_VERSION`.
+    pub version: u32,
+    pub reliability: Vec<Reliability>,
+    /// Новіші першими.
+    pub points: Option<Vec<Point>>,
+    /// До 5 останніх, новіші першими.
+    pub boots: Option<Vec<Boot>>,
+    /// Лише після `--restore-point`.
+    pub created: Option<Created>,
+}
+
+pub const DETAILS_VERSION: u32 = 1;
+
+/// `None` — текст зіпсовано або версія не збігається.
+pub fn parse_details(text: &str) -> Option<Details> {
+    let details: Details = serde_json::from_str(text).ok()?;
+    (details.version == DETAILS_VERSION).then_some(details)
+}
+
+/// Підсумок створення точки за найновішим `sequence` до й після.
+pub fn created(before: Option<u32>, after: Option<u32>, ok: Result<(), u32>) -> Created {
+    match ok {
+        Err(code) => Created::Failed(code),
+        // Найновіша точка не змінилась — Windows пропустила створення (раз на добу).
+        Ok(()) if after.is_some() && after == before => Created::Skipped,
+        Ok(()) => Created::Done,
+    }
+}
+
+/// «20261117153005.000000+120» → «17.11.2026 15:30».
+pub fn wmi_date(text: &str) -> Option<String> {
+    let digits = text.get(..12)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let part = |range: std::ops::Range<usize>| digits[range].parse::<u32>().ok();
+    let (year, month, day, hour, minute) = (part(0..4)?, part(4..6)?, part(6..8)?, part(8..10)?, part(10..12)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    Some(format!("{day:02}.{month:02}.{year} {hour:02}:{minute:02}"))
+}
+
+/// «03.05.2025».
+pub fn date_text(date: (u16, u8, u8)) -> String {
+    let (year, month, day) = date;
+    format!("{day:02}.{month:02}.{year}")
+}
+
+/// Ключ тексту для коду помилки пристрою; невідомі коди — `health.code_other`.
+pub fn problem_key(code: u32) -> &'static str {
+    match code {
+        28 => "health.code.no_driver",
+        1 => "health.code.bad_config",
+        3 => "health.code.broken",
+        10 => "health.code.not_started",
+        14 => "health.code.needs_reboot",
+        18 => "health.code.reinstall",
+        31 => "health.code.not_working",
+        37 => "health.code.no_start",
+        39 => "health.code.no_load",
+        43 => "health.code.reported_error",
+        48 => "health.code.blocked",
+        52 => "health.code.unsigned",
+        _ => "health.code_other",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Ok,
+    Warn,
+    Bad,
+    Unknown,
+    Info,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    Security,
+    Disks,
+    Devices,
+    Restore,
+    Boot,
+    System,
+}
+
+/// Що відкрити кнопкою: `windowsdefender:`, `firewall.cpl`, `UserAccountControlSettings.exe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Defender,
+    Firewall,
+    Uac,
+}
+
+/// `title` і `text` — ключі перекладу (`text` порожній, коли пояснення не потрібне).
+/// У `vars` є ключ `profiles` — ключі профілів через «,» (сторінка перекладає кожен окремо).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finding {
+    pub card: Card,
+    pub level: Level,
+    pub title: &'static str,
+    pub text: &'static str,
+    pub vars: Vec<(&'static str, String)>,
+    pub open: Option<Open>,
+}
+
+pub fn evaluate(snapshot: &Snapshot, details: Option<&Details>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    security(&snapshot.security, &mut findings);
+    disks(snapshot.disks.as_deref(), details, &mut findings);
+    devices(snapshot.problems.as_deref(), &mut findings);
+    system(snapshot, &mut findings);
+    findings
+}
+
+/// Лише `Warn` і `Bad`, `Bad` першими; усередині рівня — початковий порядок.
+pub fn to_fix(findings: &[Finding]) -> Vec<&Finding> {
+    let of = |level| findings.iter().filter(move |f| f.level == level);
+    of(Level::Bad).chain(of(Level::Warn)).collect()
+}
+
+fn finding(card: Card, level: Level, title: &'static str, text: &'static str) -> Finding {
+    Finding { card, level, title, text, vars: Vec::new(), open: None }
+}
+
+fn with(mut f: Finding, name: &'static str, value: String) -> Finding {
+    f.vars.push((name, value));
+    f
+}
+
+fn open(mut f: Finding, open: Open) -> Finding {
+    f.open = Some(open);
+    f
+}
+
+/// `productState` Центру безпеки: біт 0x1000 — увімкнено.
+fn product_on(state: u32) -> bool {
+    state & 0x1000 != 0
+}
+
+/// Біт 0x10 — бази застарілі.
+fn product_current(state: u32) -> bool {
+    state & 0x10 == 0
+}
+
+fn names(products: &[&Product]) -> String {
+    products.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn profile_key(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Domain => "health.p_domain",
+        Profile::Private => "health.p_private",
+        Profile::Public => "health.p_public",
+    }
+}
+
+fn security(s: &Security, out: &mut Vec<Finding>) {
+    out.push(antivirus(s.antivirus.as_deref()));
+    out.push(firewall(s));
+    out.push(uac(s.lua, s.consent));
+    out.push(secure_boot(s.secure_boot));
+    out.push(tpm(s.tpm));
+}
+
+fn antivirus(products: Option<&[Product]>) -> Finding {
+    let c = Card::Security;
+    let Some(products) = products else {
+        return finding(c, Level::Unknown, "health.av_unknown_t", "health.av_unknown_x");
+    };
+    let active: Vec<&Product> = products.iter().filter(|p| product_on(p.state)).collect();
+    let f = if active.is_empty() {
+        finding(c, Level::Bad, "health.av_off_t", "health.av_off_x")
+    } else if active.iter().any(|p| !product_current(p.state)) {
+        with(finding(c, Level::Warn, "health.av_title", "health.av_stale_x"), "names", names(&active))
+    } else {
+        with(finding(c, Level::Ok, "health.av_title", "health.av_ok_x"), "names", names(&active))
+    };
+    open(f, Open::Defender)
+}
+
+/// Сторонній брандмауер закриває вимкнений Windows-брандмауер.
+fn firewall(s: &Security) -> Finding {
+    let c = Card::Security;
+    let third: Vec<&Product> = s.firewall_products.iter().filter(|p| product_on(p.state)).collect();
+    if !third.is_empty() {
+        return with(finding(c, Level::Ok, "health.fw_title", "health.fw_on_x"), "names", names(&third));
+    }
+    if s.firewall_profiles.is_empty() {
+        return finding(c, Level::Unknown, "health.fw_unknown_t", "health.fw_unknown_x");
+    }
+    let off: Vec<&str> = s.firewall_profiles.iter().filter(|(_, on)| !on).map(|(p, _)| profile_key(*p)).collect();
+    let f = if off.is_empty() {
+        finding(c, Level::Ok, "health.fw_win_t", "health.fw_all_x")
+    } else {
+        with(finding(c, Level::Bad, "health.fw_win_t", "health.fw_off_x"), "profiles", off.join(","))
+    };
+    open(f, Open::Firewall)
+}
+
+fn uac(lua: Option<u32>, consent: Option<u32>) -> Finding {
+    let c = Card::Security;
+    if lua == Some(0) {
+        open(finding(c, Level::Bad, "health.uac_off_t", "health.uac_off_x"), Open::Uac)
+    } else if consent == Some(0) {
+        open(finding(c, Level::Warn, "health.uac_silent_t", "health.uac_silent_x"), Open::Uac)
+    } else if lua.is_none() && consent.is_none() {
+        // Ключ не прочитався — «невідомо», а не «усе гаразд».
+        finding(c, Level::Unknown, "health.uac_unknown_t", "health.uac_unknown_x")
+    } else {
+        finding(c, Level::Ok, "health.uac_title", "health.uac_ok_x")
+    }
+}
+
+fn secure_boot(state: Option<bool>) -> Finding {
+    let c = Card::Security;
+    match state {
+        Some(true) => finding(c, Level::Ok, "health.sb_title", "health.sb_on_x"),
+        Some(false) => finding(c, Level::Warn, "health.sb_title", "health.sb_off_x"),
+        None => finding(c, Level::Unknown, "health.sb_title", "health.sb_unknown_x"),
+    }
+}
+
+fn tpm(tpm: Tpm) -> Finding {
+    let c = Card::Security;
+    match tpm {
+        Tpm::Found(version) => {
+            let name = if version == 1 { "TPM 1.2" } else { "TPM 2.0" };
+            with(finding(c, Level::Ok, "health.tpm_title", "health.tpm_ok_x"), "name", name.to_string())
+        }
+        Tpm::Missing => finding(c, Level::Warn, "health.tpm_missing_t", "health.tpm_missing_x"),
+        Tpm::Unknown => finding(c, Level::Unknown, "health.tpm_unknown_t", "health.tpm_unknown_x"),
+    }
+}
+
+/// Знос диска у відсотках, з якого вважаємо, що ресурс майже вичерпано.
+const WORN_FROM: u8 = 90;
+
+fn disks(disks: Option<&[Disk]>, details: Option<&Details>, out: &mut Vec<Finding>) {
+    let c = Card::Disks;
+    let Some(disks) = disks else {
+        out.push(finding(c, Level::Unknown, "health.disk_unknown_t", "health.disk_unknown_x"));
+        return;
+    };
+    for disk in disks {
+        let worn = details
+            .and_then(|d| d.reliability.iter().find(|r| r.device_id == disk.device_id))
+            .and_then(|r| r.wear)
+            .is_some_and(|wear| wear >= WORN_FROM);
+        let (level, text) = match disk.health {
+            DiskHealth::Unhealthy => (Level::Bad, "health.disk_bad_x"),
+            DiskHealth::Warning | DiskHealth::Healthy if worn => (Level::Warn, "health.disk_worn_x"),
+            DiskHealth::Warning => (Level::Warn, "health.disk_warn_x"),
+            DiskHealth::Unknown => (Level::Unknown, "health.disk_state_unknown_x"),
+            DiskHealth::Healthy => (Level::Ok, "health.disk_ok_x"),
+        };
+        out.push(with(finding(c, level, "health.disk_t", text), "name", disk.name.clone()));
+    }
+}
+
+/// Усі пристрої з помилкою — одна знахідка з числом і переліком.
+fn devices(problems: Option<&[Problem]>, out: &mut Vec<Finding>) {
+    let c = Card::Devices;
+    out.push(match problems {
+        None => finding(c, Level::Unknown, "health.devices_unknown_t", "health.devices_unknown_x"),
+        Some([]) => finding(c, Level::Ok, "health.devices_ok_t", ""),
+        Some(list) => {
+            let names = list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+            let f = with(finding(c, Level::Bad, "health.devices_bad_t", ""), "n", list.len().to_string());
+            with(f, "list", names)
+        }
+    });
+}
+
+fn system(snapshot: &Snapshot, out: &mut Vec<Finding>) {
+    let c = Card::System;
+    out.push(match snapshot.activated {
+        Some(true) => finding(c, Level::Ok, "health.activated_t", ""),
+        Some(false) => finding(c, Level::Warn, "health.not_activated_t", ""),
+        None => finding(c, Level::Unknown, "health.activation_unknown_t", ""),
+    });
+    if snapshot.reboot {
+        out.push(finding(c, Level::Warn, "health.reboot_t", ""));
+    }
+    if let Some(battery) = &snapshot.battery {
+        out.push(if battery.designed == 0 {
+            finding(c, Level::Unknown, "health.battery_unknown_t", "")
+        } else {
+            let percent = u64::from(battery.full) * 100 / u64::from(battery.designed);
+            let (level, text) = if percent < 60 { (Level::Warn, "health.battery_weak_x") } else { (Level::Ok, "") };
+            with(finding(c, level, "health.battery_t", text), "percent", percent.to_string())
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn product(state: u32) -> Product {
+        Product { name: "AV".into(), state }
+    }
+
+    fn healthy() -> Snapshot {
+        Snapshot {
+            security: Security {
+                antivirus: Some(vec![product(0x1000)]),
+                firewall_products: vec![],
+                firewall_profiles: vec![(Profile::Domain, true), (Profile::Private, true), (Profile::Public, true)],
+                lua: Some(1),
+                consent: Some(5),
+                secure_boot: Some(true),
+                tpm: Tpm::Found(2),
+            },
+            disks: Some(vec![disk(DiskHealth::Healthy)]),
+            problems: Some(vec![]),
+            gpus: vec![],
+            activated: Some(true),
+            reboot: false,
+            battery: None,
+        }
+    }
+
+    fn disk(health: DiskHealth) -> Disk {
+        Disk { device_id: "0".into(), name: "Disk".into(), media: Media::Ssd, bus: Bus::Nvme, size: 1, health }
+    }
+
+    fn details(wear: Option<u8>) -> Details {
+        Details {
+            version: DETAILS_VERSION,
+            reliability: vec![Reliability {
+                device_id: "0".into(),
+                wear,
+                temperature: None,
+                hours: None,
+                read_errors: None,
+                write_errors: None,
+            }],
+            points: None,
+            boots: None,
+            created: None,
+        }
+    }
+
+    fn find<'a>(findings: &'a [Finding], title: &str) -> &'a Finding {
+        findings.iter().find(|f| f.title == title).unwrap_or_else(|| panic!("немає знахідки {title}: {findings:?}"))
+    }
+
+    fn level_of(snapshot: &Snapshot, title: &str) -> Level {
+        find(&evaluate(snapshot, None), title).level
+    }
+
+    #[test]
+    fn healthy_snapshot_has_nothing_to_fix() {
+        assert!(to_fix(&evaluate(&healthy(), None)).is_empty());
+    }
+
+    #[test]
+    fn failed_queries_are_unknown_not_ok() {
+        let mut s = healthy();
+        s.security.antivirus = None;
+        s.security.firewall_profiles = vec![];
+        s.security.lua = None;
+        s.security.consent = None;
+        s.disks = None;
+        s.problems = None;
+        s.activated = None;
+        let findings = evaluate(&s, None);
+        for title in [
+            "health.av_unknown_t",
+            "health.fw_unknown_t",
+            "health.uac_unknown_t",
+            "health.disk_unknown_t",
+            "health.devices_unknown_t",
+            "health.activation_unknown_t",
+        ] {
+            assert_eq!(find(&findings, title).level, Level::Unknown, "{title}");
+        }
+        assert!(to_fix(&findings).is_empty());
+    }
+
+    #[test]
+    fn disabled_antivirus_is_bad() {
+        let mut s = healthy();
+        s.security.antivirus = Some(vec![product(0)]);
+        assert_eq!(level_of(&s, "health.av_off_t"), Level::Bad);
+    }
+
+    #[test]
+    fn stale_antivirus_is_warn() {
+        let mut s = healthy();
+        s.security.antivirus = Some(vec![product(0x1000 | 0x10)]);
+        assert_eq!(level_of(&s, "health.av_title"), Level::Warn);
+    }
+
+    #[test]
+    fn third_party_antivirus_covers_disabled_defender() {
+        let mut s = healthy();
+        s.security.antivirus = Some(vec![product(0), Product { name: "Other".into(), state: 0x1000 }]);
+        let findings = evaluate(&s, None);
+        let av = find(&findings, "health.av_title");
+        assert_eq!(av.level, Level::Ok);
+        assert!(av.vars.contains(&("names", "Other".to_string())));
+    }
+
+    #[test]
+    fn firewall_off_without_third_party_is_bad() {
+        let mut s = healthy();
+        s.security.firewall_profiles = vec![(Profile::Domain, true), (Profile::Public, false)];
+        let findings = evaluate(&s, None);
+        let fw = find(&findings, "health.fw_win_t");
+        assert_eq!(fw.level, Level::Bad);
+        assert!(fw.vars.contains(&("profiles", "health.p_public".to_string())));
+    }
+
+    #[test]
+    fn third_party_firewall_is_ok() {
+        let mut s = healthy();
+        s.security.firewall_profiles = vec![(Profile::Public, false)];
+        s.security.firewall_products = vec![product(0x1000)];
+        assert_eq!(level_of(&s, "health.fw_title"), Level::Ok);
+    }
+
+    #[test]
+    fn uac_off_is_bad_and_silent_is_warn() {
+        let mut s = healthy();
+        s.security.lua = Some(0);
+        assert_eq!(level_of(&s, "health.uac_off_t"), Level::Bad);
+        s.security.lua = Some(1);
+        s.security.consent = Some(0);
+        assert_eq!(level_of(&s, "health.uac_silent_t"), Level::Warn);
+    }
+
+    #[test]
+    fn secure_boot_missing_key_is_unknown() {
+        let mut s = healthy();
+        s.security.secure_boot = None;
+        assert_eq!(level_of(&s, "health.sb_title"), Level::Unknown);
+        s.security.secure_boot = Some(false);
+        assert_eq!(level_of(&s, "health.sb_title"), Level::Warn);
+    }
+
+    #[test]
+    fn tpm_errors_other_than_not_found_are_unknown() {
+        let mut s = healthy();
+        s.security.tpm = Tpm::Unknown;
+        assert_eq!(level_of(&s, "health.tpm_unknown_t"), Level::Unknown);
+        s.security.tpm = Tpm::Missing;
+        assert_eq!(level_of(&s, "health.tpm_missing_t"), Level::Warn);
+        s.security.tpm = Tpm::Found(1);
+        let findings = evaluate(&s, None);
+        let tpm = find(&findings, "health.tpm_title");
+        assert_eq!(tpm.level, Level::Ok);
+        assert!(tpm.vars.contains(&("name", "TPM 1.2".to_string())));
+    }
+
+    #[test]
+    fn unhealthy_disk_is_bad_and_warning_is_warn() {
+        let mut s = healthy();
+        s.disks = Some(vec![disk(DiskHealth::Unhealthy)]);
+        assert_eq!(level_of(&s, "health.disk_t"), Level::Bad);
+        s.disks = Some(vec![disk(DiskHealth::Warning)]);
+        assert_eq!(level_of(&s, "health.disk_t"), Level::Warn);
+        s.disks = Some(vec![disk(DiskHealth::Unknown)]);
+        assert_eq!(level_of(&s, "health.disk_t"), Level::Unknown);
+    }
+
+    #[test]
+    fn worn_disk_is_warn_only_with_details() {
+        let s = healthy();
+        let worn = details(Some(95));
+        assert_eq!(find(&evaluate(&s, Some(&worn)), "health.disk_t").level, Level::Warn);
+        assert_eq!(find(&evaluate(&s, None), "health.disk_t").level, Level::Ok);
+        assert_eq!(find(&evaluate(&s, Some(&details(Some(89)))), "health.disk_t").level, Level::Ok);
+    }
+
+    #[test]
+    fn problem_devices_are_one_finding() {
+        let mut s = healthy();
+        s.problems = Some((0..3).map(|i| Problem { name: format!("D{i}"), code: 28 }).collect());
+        let findings = evaluate(&s, None);
+        let devices: Vec<_> = findings.iter().filter(|f| f.card == Card::Devices).collect();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].level, Level::Bad);
+        assert!(devices[0].vars.contains(&("n", "3".to_string())));
+        assert!(devices[0].vars.contains(&("list", "D0, D1, D2".to_string())));
+    }
+
+    #[test]
+    fn missing_battery_has_no_row() {
+        let findings = evaluate(&healthy(), None);
+        assert!(findings.iter().all(|f| !f.title.starts_with("health.battery")));
+    }
+
+    #[test]
+    fn weak_battery_is_warn() {
+        let mut s = healthy();
+        s.battery = Some(Battery { designed: 100, full: 59 });
+        assert_eq!(level_of(&s, "health.battery_t"), Level::Warn);
+        s.battery = Some(Battery { designed: 100, full: 60 });
+        assert_eq!(level_of(&s, "health.battery_t"), Level::Ok);
+        s.battery = Some(Battery { designed: 0, full: 0 });
+        assert_eq!(level_of(&s, "health.battery_unknown_t"), Level::Unknown);
+    }
+
+    #[test]
+    fn reboot_finding_only_when_needed() {
+        let mut s = healthy();
+        assert!(evaluate(&s, None).iter().all(|f| f.title != "health.reboot_t"));
+        s.reboot = true;
+        assert_eq!(level_of(&s, "health.reboot_t"), Level::Warn);
+    }
+
+    #[test]
+    fn bad_comes_before_warn_in_to_fix() {
+        let mut s = healthy();
+        s.security.secure_boot = Some(false); // Warn, раніше за диск
+        s.disks = Some(vec![disk(DiskHealth::Unhealthy)]); // Bad
+        let findings = evaluate(&s, None);
+        let levels: Vec<_> = to_fix(&findings).iter().map(|f| f.level).collect();
+        assert_eq!(levels, [Level::Bad, Level::Warn]);
+    }
+
+    #[test]
+    fn details_round_trip() {
+        let mut d = details(Some(3));
+        d.created = Some(Created::Failed(5));
+        d.boots = Some(vec![Boot { when: "17.11.2026 15:30".into(), ms: 1234 }]);
+        let text = serde_json::to_string(&d).expect("серіалізація");
+        assert_eq!(parse_details(&text), Some(d));
+    }
+
+    #[test]
+    fn details_with_another_version_are_rejected() {
+        let mut d = details(None);
+        d.version = 2;
+        let text = serde_json::to_string(&d).expect("серіалізація");
+        assert_eq!(parse_details(&text), None);
+    }
+
+    #[test]
+    fn broken_details_are_rejected() {
+        assert_eq!(parse_details(""), None);
+        assert_eq!(parse_details("{"), None);
+    }
+
+    #[test]
+    fn same_newest_point_means_skipped() {
+        assert_eq!(created(Some(7), Some(7), Ok(())), Created::Skipped);
+        assert_eq!(created(Some(7), Some(8), Ok(())), Created::Done);
+        assert_eq!(created(None, Some(1), Ok(())), Created::Done);
+        assert_eq!(created(Some(7), Some(7), Err(5)), Created::Failed(5));
+        assert_eq!(created(None, None, Err(5)), Created::Failed(5));
+    }
+
+    #[test]
+    fn wmi_date_is_readable() {
+        assert_eq!(wmi_date("20261117153005.000000+120").as_deref(), Some("17.11.2026 15:30"));
+        assert_eq!(wmi_date("сміття"), None);
+        assert_eq!(wmi_date(""), None);
+    }
+
+    #[test]
+    fn date_text_pads() {
+        assert_eq!(date_text((2025, 3, 5)), "05.03.2025");
+    }
+
+    #[test]
+    fn media_bus_and_health_codes() {
+        assert_eq!([media_of(4), media_of(3), media_of(0)], [Media::Ssd, Media::Hdd, Media::Unknown]);
+        assert_eq!([bus_of(17), bus_of(11), bus_of(7), bus_of(99)], [Bus::Nvme, Bus::Sata, Bus::Usb, Bus::Other]);
+        assert_eq!(
+            [health_of(0), health_of(1), health_of(2), health_of(5)],
+            [DiskHealth::Healthy, DiskHealth::Warning, DiskHealth::Unhealthy, DiskHealth::Unknown]
+        );
+    }
+
+    #[test]
+    fn known_problem_codes_have_texts() {
+        assert_eq!(problem_key(28), "health.code.no_driver");
+        assert_eq!(problem_key(999), "health.code_other");
+    }
+}

@@ -4,6 +4,7 @@
 
 pub mod advice;
 pub mod format;
+pub mod health;
 pub mod history;
 pub mod junk;
 pub mod procs;
