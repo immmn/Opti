@@ -364,8 +364,9 @@ component Hero inherits Card {
             Rectangle {
                 height: 46px;
                 border-radius: 12px;
-                border-width: 1px;
-                border-color: name-input.has-focus ? Theme.text-3 : Theme.outline;
+                // Поле видно за заливкою; рамка — лише поки в ньому курсор.
+                border-width: name-input.has-focus ? 1px : 0px;
+                border-color: Theme.text-3;
                 background: Theme.raised;
                 HorizontalLayout {
                     padding-left: 12px;
@@ -625,11 +626,9 @@ component PresetItem inherits Rectangle {
 
     height: 54px;
     border-radius: 14px;
-    border-width: root.item.viewed && !root.item.active ? 1px : 0px;
-    border-color: Theme.text-3;
     // Поки редагують пресет, список недоступний: приглушені кольори (не прозорість — див. Theme.disabled-fill).
     background: root.item.active ? (root.enabled ? Theme.invert : Theme.raised)
-        : touch.has-hover ? Theme.raised : transparent;
+        : root.item.viewed ? Theme.hover : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
     property <bool> lit: root.item.active && root.enabled;
 
@@ -1213,9 +1212,7 @@ component FavoritesOrder inherits Card {
                         dropped(to) => { Sound.move-favorite(p.id, to); }
                         Rectangle {
                             border-radius: 10px;
-                            border-width: slot.lifted ? 1px : 0px;
-                            border-color: Theme.outline;
-                            background: slot.lifted || slot.hovered ? Theme.raised : transparent;
+                            background: slot.lifted ? Theme.hover : slot.hovered ? Theme.raised : transparent;
                             HorizontalLayout {
                                 padding-left: 6px;
                                 padding-right: 4px;

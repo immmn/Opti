@@ -48,9 +48,8 @@ component CheckBox inherits Rectangle {
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    border-width: root.checked ? 0px : 1.5px;
-    border-color: root.enabled ? Theme.text-3 : Theme.disabled-fill;
-    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill) : transparent;
+    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
+        : root.enabled ? Theme.track : Theme.raised;
     animate background { duration: 120ms; }
     if root.checked : Image {
         source: @image-url("icons/check.svg");

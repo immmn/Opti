@@ -574,9 +574,8 @@ component ItemLine inherits Rectangle {
 
     height: 44px;
     border-radius: 12px;
-    background: root.lit ? Theme.raised : transparent;
-    border-width: Disk.selected == root.item.index ? 1px : 0px;
-    border-color: Theme.outline;
+    // Вибраний рядок — постійна заливка, світліша за наведення (без обведення).
+    background: Disk.selected == root.item.index ? Theme.hover : root.lit ? Theme.raised : transparent;
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { Disk.select-item(root.item.index); }

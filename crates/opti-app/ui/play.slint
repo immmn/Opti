@@ -969,9 +969,7 @@ component RuleLine inherits Rectangle {
     in property <bool> lifted;
     height: RuleMetrics.row;
     border-radius: 12px;
-    border-width: root.lifted ? 1px : 0px;
-    border-color: Theme.outline;
-    background: root.lifted || root.hover ? Theme.raised : transparent;
+    background: root.lifted ? Theme.hover : root.hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 4px;

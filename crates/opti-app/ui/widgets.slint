@@ -118,10 +118,8 @@ export component Toggle inherits Rectangle {
     width: 40px;
     height: 22px;
     border-radius: 11px;
-    border-width: 1px;
-    border-color: Theme.outline;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
-        : root.checked ? Theme.invert : Theme.raised;
+        : root.checked ? Theme.invert : Theme.track;
     animate background { duration: 150ms; }
 
     Rectangle {
@@ -131,7 +129,7 @@ export component Toggle inherits Rectangle {
         height: 16px;
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
-            : root.checked ? Theme.invert-text : Theme.text-2;
+            : root.checked ? Theme.invert-text : Theme.knob;
         animate x { duration: 150ms; easing: ease-out; }
     }
     TouchArea {
@@ -149,9 +147,7 @@ export component Keycap inherits Rectangle {
     min-width: 26px;
     horizontal-stretch: 0;
     border-radius: 6px;
-    border-width: 1px;
-    border-color: Theme.outline;
-    background: Theme.raised;
+    background: Theme.hover;
 
     HorizontalLayout {
         padding-left: 7px;
