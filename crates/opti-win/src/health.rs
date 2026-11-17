@@ -126,9 +126,15 @@ fn tpm() -> Tpm {
             (&raw mut info).cast(),
         )
     };
-    match status {
-        0 => u8::try_from(info.tpm_version).map_or(Tpm::Unknown, Tpm::Found),
-        s if s == windows_sys::Win32::Foundation::TBS_E_TPM_NOT_FOUND as u32 => Tpm::Missing,
+    tpm_of(status, info.tpm_version)
+}
+
+/// Результат `Tbsi_GetDeviceInfo` і покоління TPM → стан. Покоління 0 і невідомі — `Unknown`, не `Found`.
+fn tpm_of(status: u32, version: u32) -> Tpm {
+    match (status, version) {
+        (0, 1 | 2) => Tpm::Found(version as u8),
+        (0, _) => Tpm::Unknown,
+        (s, _) if s == windows_sys::Win32::Foundation::TBS_E_TPM_NOT_FOUND as u32 => Tpm::Missing,
         _ => Tpm::Unknown,
     }
 }
@@ -356,7 +362,21 @@ fn battery() -> Option<Battery> {
     let set = DeviceSet::open(Some(&BATTERY_INTERFACE), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)?;
     let path = interface_path(&set)?;
     let info = battery_information(&path)?;
-    (info.DesignedCapacity != 0).then_some(Battery { designed: info.DesignedCapacity, full: info.FullChargedCapacity })
+    battery_of(info.Capabilities, info.DesignedCapacity, info.FullChargedCapacity)
+}
+
+/// Батарея з відомою місткістю. `None` — немає справжньої батареї (нуль, або відносні одиниці, як у ДБЖ);
+/// невідома місткість (`0xFFFFFFFF`) — `designed: 0`, тобто «невідомо», а не «гаразд».
+fn battery_of(capabilities: u32, designed: u32, full: u32) -> Option<Battery> {
+    const RELATIVE: u32 = 0x4000_0000; // BATTERY_CAPACITY_RELATIVE
+    const UNKNOWN: u32 = u32::MAX; // BATTERY_UNKNOWN_CAPACITY
+    if capabilities & RELATIVE != 0 || designed == 0 {
+        None
+    } else if designed == UNKNOWN || full == UNKNOWN {
+        Some(Battery { designed: 0, full: 0 })
+    } else {
+        Some(Battery { designed, full })
+    }
 }
 
 fn interface_path(set: &DeviceSet) -> Option<Vec<u16>> {
@@ -458,6 +478,11 @@ fn boots() -> Option<Vec<Boot>> {
         let mut handles = [0isize; 5];
         let mut returned = 0u32;
         let found = EvtNext(results, handles.len() as u32, handles.as_mut_ptr(), 2000, 0, &mut returned) != 0;
+        // ERROR_NO_MORE_ITEMS (259) — подій немає; інша помилка — не вдалося прочитати.
+        if !found && std::io::Error::last_os_error().raw_os_error() != Some(259) {
+            EvtClose(results);
+            return None;
+        }
         let mut boots = Vec::new();
         for &event in handles.iter().take(if found { returned as usize } else { 0 }) {
             let (mut used, mut count) = (0u32, 0u32);
@@ -537,6 +562,25 @@ mod tests {
         for code in [28, 43] {
             assert!(is_problem(code), "{code}");
         }
+    }
+
+    #[test]
+    fn tpm_version_zero_or_unexpected_is_unknown() {
+        let not_found = windows_sys::Win32::Foundation::TBS_E_TPM_NOT_FOUND as u32;
+        assert_eq!(tpm_of(not_found, 0), Tpm::Missing);
+        assert_eq!(tpm_of(0x8028_0001, 2), Tpm::Unknown);
+        assert_eq!([tpm_of(0, 1), tpm_of(0, 2)], [Tpm::Found(1), Tpm::Found(2)]);
+        assert_eq!([tpm_of(0, 0), tpm_of(0, 3)], [Tpm::Unknown, Tpm::Unknown]);
+    }
+
+    #[test]
+    fn unknown_or_relative_battery_capacity_is_not_reported_as_ok() {
+        const RELATIVE: u32 = 0x4000_0000;
+        assert_eq!(battery_of(RELATIVE, 100, 90), None);
+        assert_eq!(battery_of(0, 0, 0), None);
+        assert_eq!(battery_of(0, 100, u32::MAX), Some(Battery { designed: 0, full: 0 }));
+        assert_eq!(battery_of(0, u32::MAX, 90), Some(Battery { designed: 0, full: 0 }));
+        assert_eq!(battery_of(0, 100, 90), Some(Battery { designed: 100, full: 90 }));
     }
 
     #[test]
