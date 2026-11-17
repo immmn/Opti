@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod clean;
+pub mod disk;
 pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;

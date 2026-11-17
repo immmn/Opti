@@ -39,6 +39,15 @@ impl Tier {
         (WINDOW_SECS * 1000 / self.interval().as_millis() as u64) as usize
     }
 
+    /// Скільки потоків віддати скануванню диска: Lite — один, Standard — половину ядер, Max — усі.
+    pub fn scan_threads(self, cores: usize) -> usize {
+        match self {
+            Tier::Lite => 1,
+            Tier::Standard => (cores / 2).max(1),
+            Tier::Max => cores.max(1),
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Tier::Lite => "tier.lite",
@@ -69,6 +78,14 @@ mod tests {
     fn everything_else_is_standard() {
         assert_eq!(Tier::detect(8 * GB, 4), Tier::Standard);
         assert_eq!(Tier::detect(16 * GB, 4), Tier::Standard);
+    }
+
+    #[test]
+    fn scan_threads_follow_the_tier() {
+        assert_eq!(Tier::Lite.scan_threads(8), 1);
+        assert_eq!(Tier::Standard.scan_threads(8), 4);
+        assert_eq!(Tier::Standard.scan_threads(1), 1);
+        assert_eq!(Tier::Max.scan_threads(8), 8);
     }
 
     #[test]
