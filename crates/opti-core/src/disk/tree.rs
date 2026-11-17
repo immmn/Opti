@@ -458,7 +458,7 @@ pub fn largest_files(dir: &Path, limit: usize) -> Vec<(String, u64)> {
         .flatten()
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
-            (!meta.is_dir()).then(|| (e.file_name().to_string_lossy().into_owned(), meta.len()))
+            (!meta.is_dir() && !is_link(&e, &meta)).then(|| (e.file_name().to_string_lossy().into_owned(), meta.len()))
         })
         .collect();
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -692,5 +692,24 @@ mod tests {
         tmp.file("sub/huge", 999);
         let list = largest_files(&tmp.0, 2);
         assert_eq!(list, [("b".to_string(), 50), ("c".to_string(), 20)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn largest_files_skips_junctions() {
+        let tmp = Tmp::new("largest-junction");
+        let outside = Tmp::new("largest-junction-outside");
+        tmp.file("real", 7);
+        let link = tmp.0.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside.0)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J не спрацював");
+        let list = largest_files(&tmp.0, 10);
+        let _ = fs::remove_dir(&link);
+        assert_eq!(list, [("real".to_string(), 7)]);
     }
 }
