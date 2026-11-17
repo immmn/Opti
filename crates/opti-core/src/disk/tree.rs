@@ -59,6 +59,8 @@ pub struct Tree {
     names: String,
     top: Vec<(u64, PathBuf)>,
     stats: Stats,
+    /// Шляхи (малими літерами), уже прибрані через `remove`: повторне видалення нічого не міняє.
+    removed: Vec<PathBuf>,
 }
 
 impl Tree {
@@ -150,22 +152,32 @@ impl Tree {
     /// Об'єкт переміщено в Кошик: тека — зникає разом із вмістом, файл — з top_files і files_size
     /// батька; `size` віднімається від усіх предків. Невідомий шлях — нічого не змінює.
     pub fn remove(&mut self, path: &Path, size: u64) {
+        let lower = PathBuf::from(path.to_string_lossy().to_lowercase());
+        // Повторний виклик для вже прибраного (чи вкладеного в прибране) — нічого не змінює.
+        if self.removed.iter().any(|gone| lower.starts_with(gone)) {
+            return;
+        }
         if let Some(id) = self.find(path) {
             if id == Self::ROOT {
                 return;
             }
             self.unlink(id);
             self.subtract_from(self.node(id).parent, size);
+            self.top.retain(|(_, p)| !PathBuf::from(p.to_string_lossy().to_lowercase()).starts_with(&lower));
+            self.removed.push(lower);
             return;
         }
         let Some(parent) = path.parent().and_then(|p| self.find(p)) else {
             return;
         };
-        let target = path.to_string_lossy().to_lowercase();
-        self.top.retain(|(_, p)| p.to_string_lossy().to_lowercase() != target);
-        let node = &mut self.nodes[parent as usize];
-        node.files_size = node.files_size.saturating_sub(size);
+        // Файла стільки в теці бути не могло — це не він, а помилковий виклик.
+        if size > self.node(parent).files_size {
+            return;
+        }
+        self.top.retain(|(_, p)| p.to_string_lossy().to_lowercase() != lower.to_string_lossy());
+        self.nodes[parent as usize].files_size -= size;
         self.subtract_from(parent, size);
+        self.removed.push(lower);
     }
 
     /// Відчіплює теку від списку підтек батька.
@@ -267,10 +279,12 @@ fn list_dir(
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
+        // Посилання й точки з'єднання не обходимо і не рахуємо.
+        if is_link(&entry, &meta) {
+            continue;
+        }
         if meta.is_dir() {
-            if !is_link(&entry, &meta) {
-                subdirs.push((entry.file_name().to_string_lossy().into_owned(), entry.path()));
-            }
+            subdirs.push((entry.file_name().to_string_lossy().into_owned(), entry.path()));
         } else {
             let len = meta.len();
             files_size += len;
@@ -431,6 +445,7 @@ pub fn scan(root: &Path, threads: usize, cancel: &AtomicBool, progress: &Progres
         names,
         top: top.into_sorted(),
         stats: Stats { files: counts.files, dirs, denied: counts.denied },
+        removed: Vec::new(),
     })
 }
 
@@ -536,6 +551,7 @@ mod tests {
         let _ = fs::remove_dir(&link);
         assert_eq!(tree.size(Tree::ROOT), 5);
         assert_eq!(tree.stats().dirs, 1);
+        assert_eq!(tree.stats().files, 1);
     }
 
     #[test]
@@ -602,6 +618,27 @@ mod tests {
         tree.remove(&tmp.0.join("nope").join("q"), 7);
         assert_eq!(tree.size(Tree::ROOT), 10);
         assert_eq!(tree.size(a), 0);
+    }
+
+    #[test]
+    fn removing_a_folder_drops_its_files_from_top_and_is_idempotent() {
+        let tmp = sample("remove-twice");
+        let mut tree = scan_with(&tmp.0, 1);
+        let a = tree.find(&tmp.0.join("a")).expect("a");
+        let b = tmp.0.join("a").join("b");
+        tree.remove(&b, 50);
+        assert!(!tree.top_files().iter().any(|(_, p)| p.ends_with("y")));
+        tree.remove(&b, 50);
+        assert_eq!((tree.size(a), tree.size(Tree::ROOT)), (100, 110));
+        tree.remove(&tmp.0.join("a").join("b").join("y"), 50);
+        assert_eq!((tree.size(a), tree.size(Tree::ROOT)), (100, 110));
+        let x = tmp.0.join("a").join("x");
+        tree.remove(&x, 100);
+        tree.remove(&x, 100);
+        assert_eq!((tree.size(a), tree.files_size(a), tree.size(Tree::ROOT)), (0, 0, 10));
+        // Розмір більший за те, що лишилось у теці, — це не наш файл.
+        tree.remove(&tmp.0.join("a").join("other"), 5);
+        assert_eq!(tree.size(Tree::ROOT), 10);
     }
 
     #[cfg(windows)]
