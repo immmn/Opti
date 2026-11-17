@@ -16,6 +16,7 @@ mod chart;
 mod cleanpage;
 mod curve;
 mod denoiseplugin;
+mod discord;
 mod diskpage;
 mod editor;
 mod fxdevices;

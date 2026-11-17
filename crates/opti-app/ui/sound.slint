@@ -144,6 +144,8 @@ export global Sound {
     in property <bool> mic-rate-warning;
     // На мікрофоні з Equalizer APO в Windows вимкнули ефекти — пресет мікрофона не діє.
     in property <bool> mic-effects-off;
+    // У Discord увімкнено «Bypass System Input Processing»: там пресет мікрофона не чути.
+    in property <bool> mic-discord-bypass;
     // Гучність чернетки («+9 дБ») — лише в редакторі, почутому на вкладці «Ввід»; порожньо — регулятора немає.
     in property <string> sel-volume;
 
@@ -1625,6 +1627,14 @@ component MicCard inherits Card {
                         clicked => { Sound.fix-mic-effects(); }
                     }
                 }
+            }
+            // Поки ефекти Windows вимкнено, пресет не діє ніде — спершу про це (і місця на картці
+            // на обидва повідомлення разом із «Зараз» не вистачає).
+            if Sound.mic-apo && Sound.mic-discord-bypass && !Sound.mic-effects-off : Text {
+                text: Tr.t("mic.discord_bypass");
+                color: Theme.text-2;
+                font-size: 11px;
+                wrap: word-wrap;
             }
             Rectangle { vertical-stretch: 1; }
             // Конфіг не Opti: замість «Зараз» — що зробити, щоб керувати мікрофоном.

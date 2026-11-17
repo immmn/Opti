@@ -6,7 +6,7 @@
 
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
-use crate::{cleanpage, denoiseplugin, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
+use crate::{cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
@@ -811,6 +811,9 @@ fn fill_mic(sound: &Sound, mic: &state::MicView, settings: &opti_core::settings:
     sound.set_denoise_status(status.into());
     sound.set_mic_rate_warning(state::rate_warning(&mic.devices));
     sound.set_mic_effects_off(state::effects_warning(&mic.devices));
+    // OPTI_SCREENSHOT_DISCORD=1 — лише для знімків: ніби в Discord увімкнено обхід обробки.
+    let discord = std::env::var_os("OPTI_SCREENSHOT_DISCORD").is_some() || discord::bypasses();
+    sound.set_mic_discord_bypass(discord);
 }
 
 /// Мікрофон для знімків (`OPTI_SCREENSHOT_MIC=1`): справжні назви мікрофонів, ніби на першому
