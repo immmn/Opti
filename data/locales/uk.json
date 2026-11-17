@@ -693,9 +693,9 @@
   "health.av_stale_c": "Бази антивірусу застаріли",
   "health.fw_off_c": "Брандмауер Windows вимкнено",
   "health.sb_off_c": "Secure Boot вимкнено",
-  "health.disk_bad_c": "Диск {name} несправний",
-  "health.disk_warn_c": "Диск {name}: Windows попереджає про проблеми",
-  "health.disk_worn_c": "Диск {name} майже зношений",
+  "health.disk_bad_c": "Диск несправний: {name}",
+  "health.disk_warn_c": "Проблеми з диском: {name}",
+  "health.disk_worn_c": "Диск майже зношений: {name}",
   "health.point_unconfirmed": "Windows прийняла запит, але перевірити, чи з'явилась точка, не вдалося — гляньте список точок",
   "health.unknown_device": "Невідомий пристрій"
 }

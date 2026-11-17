@@ -693,9 +693,9 @@
   "health.av_stale_c": "Antivirus definitions are outdated",
   "health.fw_off_c": "Windows Firewall is off",
   "health.sb_off_c": "Secure Boot is off",
-  "health.disk_bad_c": "Disk {name} is failing",
-  "health.disk_warn_c": "Disk {name}: Windows warns about problems",
-  "health.disk_worn_c": "Disk {name} is almost worn out",
+  "health.disk_bad_c": "Failing disk: {name}",
+  "health.disk_warn_c": "Disk problems: {name}",
+  "health.disk_worn_c": "Disk almost worn out: {name}",
   "health.point_unconfirmed": "Windows accepted the request, but we could not check whether the point appeared — look at the list of points",
   "health.unknown_device": "Unknown device"
 }
