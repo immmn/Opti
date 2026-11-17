@@ -112,6 +112,8 @@ export global Sound {
 
     // Вкладка: "output" — вивід (типово), "input" — мікрофон. Між запусками не зберігається.
     in-out property <string> tab: "output";
+    // Функцію мікрофона ввімкнено (`state::MIC`): без неї вкладок немає, лише вивід.
+    in property <bool> mic-shown;
     // Хоч один мікрофон має Equalizer APO: без нього вкладка «Ввід» лише підказує, як його ввімкнути.
     in property <bool> mic-apo;
     // На «Ввід», поки Opti не керує конфігом, дії мікрофона недоступні: перезапис конфігу
@@ -1803,7 +1805,7 @@ component MicCard inherits Card {
 export component SoundPage inherits Rectangle {
     VerticalLayout {
         spacing: Theme.gap;
-        SoundTabs { }
+        if Sound.mic-shown : SoundTabs { }
         if Sound.tab != "input" || Sound.mic-apo : HorizontalLayout {
             spacing: Theme.gap;
             vertical-stretch: 1;

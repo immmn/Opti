@@ -6,7 +6,9 @@
 
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
-use crate::{cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
+use crate::{
+    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage,
+};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
@@ -312,6 +314,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     ui.global::<Tr>().on_lookup(|key, lang| i18n::tl(&lang, &key).into());
 
     let sound = ui.global::<Sound>();
+    sound.set_mic_shown(state::MIC);
     // Клік по пресету діє на вкладку, де по ньому клікнули: «Ввід» — на мікрофон, вивід не змінюється.
     sound.on_apply(|id| {
         if input_tab() {
@@ -871,12 +874,13 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let devices = std::env::var("OPTI_SCREENSHOT_DEVICES").ok();
     if let Some(tab) = std::env::var("OPTI_SCREENSHOT_TAB").ok().or_else(|| devices.clone()) {
         if let Some(ui) = window() {
-            ui.global::<Sound>().set_tab(if tab == TAB_INPUT { TAB_INPUT } else { TAB_OUTPUT }.into());
+            let input = state::MIC && tab == TAB_INPUT;
+            ui.global::<Sound>().set_tab(if input { TAB_INPUT } else { TAB_OUTPUT }.into());
             refresh();
         }
     }
     if let Some(flow) = devices {
-        fxdialog::open(if flow == TAB_INPUT { Flow::Capture } else { Flow::Render });
+        fxdialog::open(if state::MIC && flow == TAB_INPUT { Flow::Capture } else { Flow::Render });
         // OPTI_SCREENSHOT_FX=ok|error — ще й позначений пристрій і підсумок під списком.
         if let Ok(kind) = std::env::var("OPTI_SCREENSHOT_FX") {
             fxdialog::screenshot_state(&kind);
