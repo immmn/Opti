@@ -11,6 +11,8 @@ export global Theme {
     out property <color> bg: dark ? #0b0b0c : #e9e9eb;
     out property <color> card: dark ? #141415 : #ffffff;
     out property <color> raised: dark ? #1f1f21 : #f0f0f2;
+    // Кнопка із заливкою під курсором: світліша за `raised` (у світлій темі темніша), як у YouTube.
+    out property <color> hover: dark ? #2a2a2d : #e4e4e8;
     out property <color> border: dark ? #ffffff14 : #00000014;
     // Обведення кнопок і перемикачів: тонка 1-піксельна лінія на 8 % зливається з тлом.
     out property <color> outline: dark ? #ffffff26 : #00000021;

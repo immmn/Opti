@@ -1295,10 +1295,8 @@ component TabPill inherits Rectangle {
     width: 104px;
     height: 32px;
     border-radius: 16px;
-    border-width: root.selected ? 0px : 1px;
-    border-color: Theme.outline;
     background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
-        : touch.has-hover && root.enabled ? Theme.raised : transparent;
+        : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
     animate background { duration: 150ms; }
 
     touch := TouchArea {

@@ -162,9 +162,7 @@ component SceneCard inherits Rectangle {
     property <color> fg-2: root.item.active ? Theme.invert-text.mix(Theme.invert, 0.7) : Theme.text-2;
 
     border-radius: 16px;
-    border-width: root.item.active ? 0px : 1px;
-    border-color: Theme.outline;
-    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
+    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
     animate background { duration: 150ms; }
 
     touch := TouchArea {
@@ -179,7 +177,8 @@ component SceneCard inherits Rectangle {
                 width: 34px;
                 height: 34px;
                 border-radius: 17px;
-                background: root.item.active ? Theme.invert-text : Theme.raised;
+                // Плитка залита `raised`, тож кружок — кольором картки, щоб не злитися з нею.
+                background: root.item.active ? Theme.invert-text : Theme.card;
                 SceneIcon {
                     id: root.item.id;
                     width: 16px;

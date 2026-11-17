@@ -151,9 +151,7 @@ component DriveButton inherits Rectangle {
     width: 120px;
     height: 40px;
     border-radius: 12px;
-    border-width: root.selected ? 0px : 1px;
-    border-color: Theme.outline;
-    background: root.selected ? Theme.invert : touch.has-hover && root.enabled ? Theme.raised : transparent;
+    background: root.selected ? Theme.invert : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
     animate background { duration: 150ms; }
     touch := TouchArea {
         enabled: root.enabled;

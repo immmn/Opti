@@ -313,9 +313,7 @@ component ProfileButton inherits Rectangle {
     in property <string> id;
     height: 52px;
     border-radius: 14px;
-    border-width: 1px;
-    border-color: Theme.outline;
-    background: touch.has-hover && !Tweaks.busy && !Tweaks.loading ? Theme.raised : transparent;
+    background: touch.has-hover && !Tweaks.busy && !Tweaks.loading ? Theme.hover : Theme.raised;
     animate background { duration: 120ms; }
     touch := TouchArea {
         enabled: !Tweaks.busy && !Tweaks.loading;

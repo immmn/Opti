@@ -14,6 +14,7 @@ export component IconButton inherits Rectangle {
     in property <color> tint: Theme.text-2;
     in property <length> diameter: 36px;
     in property <length> glyph: 18px;
+    // Кнопка помітна й без курсора: м'яка заливка замість обведення.
     in property <bool> outlined;
     // Вимкнена кнопка приглушена кольором і не реагує на клік.
     in property <bool> enabled: true;
@@ -22,9 +23,10 @@ export component IconButton inherits Rectangle {
     width: root.diameter;
     height: root.diameter;
     border-radius: root.diameter / 2;
-    border-width: root.outlined ? 1px : 0px;
-    border-color: Theme.outline;
-    background: !root.enabled ? transparent : touch.pressed ? Theme.border : touch.has-hover ? Theme.raised : transparent;
+    background: !root.enabled ? (root.outlined ? Theme.raised : transparent)
+        : touch.pressed ? Theme.border
+        : touch.has-hover ? (root.outlined ? Theme.hover : Theme.raised)
+        : root.outlined ? Theme.raised : transparent;
     animate background { duration: 150ms; }
 
     touch := TouchArea {
@@ -85,9 +87,7 @@ export component Chip inherits Rectangle {
     max-width: 200px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
-    border-width: root.selected ? 0px : 1px;
-    border-color: Theme.outline;
-    background: root.selected ? Theme.invert : touch.has-hover ? Theme.raised : transparent;
+    background: root.selected ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
     animate background { duration: 150ms; }
 
     touch := TouchArea {
