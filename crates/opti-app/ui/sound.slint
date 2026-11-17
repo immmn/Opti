@@ -123,6 +123,8 @@ export global Sound {
     in property <bool> fx-busy;
     // Є позначені зміни — «Застосувати» доступна.
     in property <bool> fx-changed;
+    // Позначено мікрофон, на якому Equalizer APO буде ввімкнено: ефекти Windows можуть зникнути.
+    in property <bool> fx-mic-effects;
     in property <string> fx-status;
     in property <bool> fx-status-ok;
 
@@ -1490,6 +1492,12 @@ component DevicesDialog inherits Card {
                 border-radius: 1.5px;
                 background: Theme.text-3.with-alpha(0.55);
             }
+        }
+        if Sound.fx-mic-effects : Text {
+            text: Tr.t("fx.mic_effects");
+            color: Theme.text-2;
+            font-size: 11px;
+            wrap: word-wrap;
         }
         Text {
             text: Tr.t("fx.note");

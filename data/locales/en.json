@@ -513,6 +513,7 @@
   "fx.selector": "Open DeviceSelector",
   "fx.empty": "No devices found",
   "fx.will_on": "will be turned on",
+  "fx.mic_effects": "Windows' own effects for this microphone, including noise reduction, may stop working — then turn on Noise suppression in Opti",
   "fx.will_off": "will be turned off",
   "fx.working": "Applying… Confirm the Windows prompt if it appears",
   "fx.done": "Done. If the sound has not changed, restart the PC",

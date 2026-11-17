@@ -184,6 +184,7 @@ pub fn fill(sound: &Sound) {
         ROWS.with(|m| bind(m, rows, || sound.get_fx_devices(), |v| sound.set_fx_devices(v)));
         sound.set_fx_busy(d.busy);
         sound.set_fx_changed(!d.marked.is_empty());
+        sound.set_fx_mic_effects(warns_mic_effects(flow, &d.devices, &d.marked));
         let (text, ok) = d.status.clone().unwrap_or_default();
         sound.set_fx_status(text.into());
         sound.set_fx_status_ok(ok);
@@ -197,6 +198,13 @@ fn changes(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec
         .filter(|device| marked.contains(&device.guid))
         .map(|device| Change { flow, guid: device.guid.clone(), enable: !device.apo })
         .collect()
+}
+
+/// Попереджати, що власні ефекти Windows для мікрофона (зокрема шумодав) можуть перестати діяти:
+/// у вікні мікрофонів позначено хоч один, на якому Equalizer APO буде ввімкнено. Жива перевірка
+/// 17.11.2026: з Equalizer APO шум мікрофона на 10–14 дБ голосніший.
+fn warns_mic_effects(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> bool {
+    flow == Flow::Capture && changes(flow, devices, marked).iter().any(|change| change.enable)
 }
 
 /// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою;
@@ -251,6 +259,21 @@ mod tests {
         // Пристрій, якого вже немає в списку, не змінюється.
         assert_eq!(got, [("{b}", false, Flow::Capture), ("{c}", true, Flow::Capture)]);
         assert!(changes(Flow::Capture, &mics(), &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn warns_about_windows_effects_only_when_a_mic_is_turned_on() {
+        assert_ne!(i18n::t("fx.mic_effects"), "fx.mic_effects", "немає перекладу");
+        let set = |guids: &[&str]| -> BTreeSet<String> { guids.iter().map(|g| g.to_string()).collect() };
+        // {a} і {c} — без Equalizer APO, {b} — з ним.
+        assert!(warns_mic_effects(Flow::Capture, &mics(), &set(&["{a}"])));
+        assert!(warns_mic_effects(Flow::Capture, &mics(), &set(&["{b}", "{c}"])));
+        // Лише вимкнення, нічого не позначено, зниклий пристрій — не попереджаємо.
+        assert!(!warns_mic_effects(Flow::Capture, &mics(), &set(&["{b}"])));
+        assert!(!warns_mic_effects(Flow::Capture, &mics(), &set(&[])));
+        assert!(!warns_mic_effects(Flow::Capture, &mics(), &set(&["{gone}"])));
+        // Пристрої виводу: шумодава Windows там немає.
+        assert!(!warns_mic_effects(Flow::Render, &mics(), &set(&["{a}"])));
     }
 
     #[test]
