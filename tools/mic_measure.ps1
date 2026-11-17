@@ -5,7 +5,8 @@
 # Без -Device — мікрофон за замовчуванням. -Raw — «сирий» потік (AUDCLNT_STREAMOPTIONS_RAW), як у
 # програм, що обходять обробку Windows (Discord: «Bypass System Audio Input Processing»).
 # Див. docs/sound-per-device-plan.md.
-param([double]$Seconds = 5, [string]$Device = "", [switch]$Raw)
+# -Category <n> — категорія потоку (AUDIO_STREAM_CATEGORY: 3 — дзвінки, як у месенджерів).
+param([double]$Seconds = 5, [string]$Device = "", [switch]$Raw, [int]$Category = 0)
 
 Add-Type -Language CSharp @"
 using System;
@@ -64,7 +65,7 @@ interface IAudioCaptureClient {
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
 
 public static class MicMeter {
-    public static string Run(double seconds, string guid, bool raw) {
+    public static string Run(double seconds, string guid, bool raw, int category) {
         var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         IMMDevice dev;
         if (guid.Length == 0) Check(en.GetDefaultAudioEndpoint(1, 0, out dev));
@@ -73,11 +74,11 @@ public static class MicMeter {
         Guid iid = typeof(IAudioClient).GUID; object o;
         Check(dev.Activate(ref iid, 23, IntPtr.Zero, out o));
         var client = (IAudioClient)o;
-        if (raw) {
-            // AudioClientProperties: cbSize, bIsOffload, eCategory (Other), Options (RAW) — до Initialize.
+        if (raw || category != 0) {
+            // AudioClientProperties: cbSize, bIsOffload, eCategory, Options (1 — RAW) — до Initialize.
             IntPtr props = Marshal.AllocHGlobal(16);
             Marshal.WriteInt32(props, 0, 16); Marshal.WriteInt32(props, 4, 0);
-            Marshal.WriteInt32(props, 8, 0); Marshal.WriteInt32(props, 12, 1);
+            Marshal.WriteInt32(props, 8, category); Marshal.WriteInt32(props, 12, raw ? 1 : 0);
             Check(((IAudioClient2)o).SetClientProperties(props));
             Marshal.FreeHGlobal(props);
         }
@@ -93,6 +94,10 @@ public static class MicMeter {
         // Ще й рівень вище ~200 Гц (фільтр першого порядку на першому каналі): низькочастотний
         // гул і зрізи пресетів нижче 200 Гц на нього майже не впливають.
         double a = 1.0 / (1.0 + 2 * Math.PI * 200.0 / rate), px = 0, py = 0, hsum = 0; long hn = 0;
+        // І вище ~1 кГц (три фільтри першого порядку підряд): форму спектра не вирівнює жодне
+        // автопідсилення, тож видно, чи потік пройшов крізь еквалайзер.
+        double b = 1.0 / (1.0 + 2 * Math.PI * 1000.0 / rate), ksum = 0;
+        double[] kx = new double[3], ky = new double[3];
         var buf = new float[0];
         Check(client.Start());
         // Перші 0,3 с не рахуємо: після старту потоку буває клацання.
@@ -116,6 +121,9 @@ public static class MicMeter {
                         if (i % ch == 0) {
                             py = a * (py + v - px); px = v;
                             hsum += py * py; hn++;
+                            double u = v;
+                            for (int s = 0; s < 3; s++) { double y = b * (ky[s] + u - kx[s]); kx[s] = u; ky[s] = y; u = y; }
+                            ksum += u * u;
                         }
                     }
                 }
@@ -126,8 +134,9 @@ public static class MicMeter {
         client.Stop();
         double rms = n > 0 ? Math.Sqrt(sum / n) : 0;
         double high = hn > 0 ? Math.Sqrt(hsum / hn) : 0;
-        return String.Format("format {0} Hz x{1}; RMS {2:F1} dBFS; above 200 Hz {3:F1} dBFS; peak {4:F1} dBFS",
-            rate, ch, Db(rms), Db(high), Db(peak));
+        double khz = hn > 0 ? Math.Sqrt(ksum / hn) : 0;
+        return String.Format("format {0} Hz x{1}; RMS {2:F1} dBFS; above 200 Hz {3:F1} dBFS; above 1 kHz {5:F1} dBFS; peak {4:F1} dBFS",
+            rate, ch, Db(rms), Db(high), Db(peak), Db(khz));
     }
 
     static double Db(double v) { return v > 0 ? 20 * Math.Log10(v) : -200; }
@@ -135,4 +144,4 @@ public static class MicMeter {
 }
 "@
 
-[MicMeter]::Run($Seconds, $Device, $Raw.IsPresent)
+[MicMeter]::Run($Seconds, $Device, $Raw.IsPresent, $Category)

@@ -1813,8 +1813,11 @@ export component SoundPage inherits Rectangle {
         if Sound.tab == "input" && !Sound.mic-apo : MicEmpty { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: Theme.gap;
-            // Висота — під чотири рядки гарячих клавіш із підказкою під ними.
-            height: 188px;
+            // Висота — під чотири рядки гарячих клавіш із підказкою під ними. На «Ввід» вища, лише
+            // коли картці мікрофона з попередженням інакше не вистачає місця (кнопку обрізало б).
+            min-height: 188px;
+            max-height: Sound.tab == "input" ? 320px : 188px;
+            vertical-stretch: 0;
             // У вузькому вікні бічні картки вужчі — інакше ряд не вміщається й сторінку обрізає.
             // Обрані й гарячі клавіші — для виводу; на «Ввід» замість них картка мікрофона.
             if Sound.tab != "input" : QuickCard { horizontal-stretch: 1; }

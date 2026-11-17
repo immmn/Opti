@@ -136,9 +136,10 @@ pub fn apply() {
 /// Відкриває DeviceSelector з теки Equalizer APO (сам попросить права). Немає файлу — про це
 /// каже вікно; відмову в запиті UAC — ні: користувач і так знає, що відмовився.
 pub fn open_selector() {
-    match apo::install_dir().map(|dir| dir.join("DeviceSelector.exe")).filter(|exe| exe.is_file()) {
-        Some(exe) => {
-            system::open(&exe.to_string_lossy());
+    let dir = apo::install_dir().filter(|dir| dir.join("DeviceSelector.exe").is_file());
+    match dir {
+        Some(dir) => {
+            system::open_in(&dir.join("DeviceSelector.exe").to_string_lossy(), &dir.to_string_lossy());
         }
         None => {
             with(|d| d.status = Some((i18n::t("fx.err.selector"), false)));
