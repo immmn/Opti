@@ -1,6 +1,7 @@
 //! Тонкий шар WMI: один запит — поля, які попросили, без PowerShell і `wmic`.
 //! Одна `Session` — один потік (COM ініціалізується для потоку, тип не `Send`).
 
+use std::cell::RefCell;
 use std::marker::PhantomData;
 
 use windows::core::{BSTR, PCWSTR};
@@ -12,8 +13,8 @@ use windows::Win32::System::Variant::{
     VariantClear, VARIANT, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I2, VT_I4, VT_I8, VT_NULL, VT_UI1, VT_UI2, VT_UI4,
 };
 use windows::Win32::System::Wmi::{
-    IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_TIMEDOUT,
+    IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_TIMEDOUT,
 };
 
 /// Скільки чекаємо наступний рядок результату, мс. Довше — помилка запиту, а не порожній список.
@@ -69,6 +70,8 @@ impl Row {
 pub struct Session {
     /// `Option`, щоб звільнити інтерфейс до `CoUninitialize`.
     locator: Option<IWbemLocator>,
+    /// Одне з'єднання на простір імен: повторні запити не під'єднуються наново.
+    services: RefCell<Vec<(String, IWbemServices)>>,
     /// Чи наш `CoInitializeEx` вдався (тоді `CoUninitialize` потрібен).
     owns_init: bool,
     /// Робить тип не `Send` і не `Sync`.
@@ -87,7 +90,9 @@ impl Session {
         let locator: windows::core::Result<IWbemLocator> =
             unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) };
         match locator {
-            Ok(locator) => Some(Session { locator: Some(locator), owns_init, _thread: PhantomData }),
+            Ok(locator) => {
+                Some(Session { locator: Some(locator), services: RefCell::default(), owns_init, _thread: PhantomData })
+            }
             Err(_) => {
                 if owns_init {
                     // SAFETY: парний до успішного `CoInitializeEx` вище.
@@ -98,13 +103,28 @@ impl Session {
         }
     }
 
-    /// `namespace` — напр. `root\SecurityCenter2`; `fields` — поля, які взяти з кожного рядка.
-    pub fn query(&self, namespace: &str, wql: &str, fields: &[&str]) -> Result<Vec<Row>, i32> {
+    /// З'єднання з простором імен: збережене або нове. `WBEM_FLAG_CONNECT_USE_MAX_WAIT` — служба,
+    /// що не відповідає, дає помилку за ~2 хв, а не висить без кінця.
+    fn services(&self, namespace: &str) -> Result<IWbemServices, i32> {
+        if let Some((_, services)) =
+            self.services.borrow().iter().find(|(name, _)| name.eq_ignore_ascii_case(namespace))
+        {
+            return Ok(services.clone());
+        }
         let locator = self.locator.as_ref().ok_or(ERR_TIMEOUT)?;
-        // SAFETY: усі виклики — звичайні методи COM на живих інтерфейсах цієї сесії.
-        unsafe {
-            let services: IWbemServices = locator
-                .ConnectServer(&BSTR::from(namespace), &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None)
+        // SAFETY: звичайні методи COM на живому локаторі цієї сесії.
+        let services: IWbemServices = unsafe {
+            let flags = WBEM_FLAG_CONNECT_USE_MAX_WAIT.0;
+            let services = locator
+                .ConnectServer(
+                    &BSTR::from(namespace),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    flags,
+                    &BSTR::new(),
+                    None,
+                )
                 .map_err(|e| e.code().0)?;
             CoSetProxyBlanket(
                 &services,
@@ -117,6 +137,23 @@ impl Session {
                 EOAC_NONE,
             )
             .map_err(|e| e.code().0)?;
+            services
+        };
+        self.services.borrow_mut().push((namespace.to_string(), services.clone()));
+        Ok(services)
+    }
+
+    /// Скільки з'єднань тримає сесія.
+    #[cfg(test)]
+    fn connections(&self) -> usize {
+        self.services.borrow().len()
+    }
+
+    /// `namespace` — напр. `root\SecurityCenter2`; `fields` — поля, які взяти з кожного рядка.
+    pub fn query(&self, namespace: &str, wql: &str, fields: &[&str]) -> Result<Vec<Row>, i32> {
+        let services = self.services(namespace)?;
+        // SAFETY: усі виклики — звичайні методи COM на живих інтерфейсах цієї сесії.
+        unsafe {
             let rows: IEnumWbemClassObject = services
                 .ExecQuery(
                     &BSTR::from("WQL"),
@@ -149,6 +186,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.services.get_mut().clear();
         self.locator = None;
         if self.owns_init {
             // SAFETY: парний до успішного `CoInitializeEx` у `start`, на тому ж потоці.
@@ -213,6 +251,15 @@ mod tests {
         assert!(rows[0].text("Caption").is_some_and(|c| c.contains("Windows")));
         assert!(rows[0].int("TotalVisibleMemorySize").is_some_and(|kb| kb > 0));
         // uint64 → рядок
+    }
+
+    #[test]
+    fn one_connection_per_namespace() {
+        let session = Session::start().expect("COM");
+        for _ in 0..3 {
+            session.query(r"root\cimv2", "SELECT Caption FROM Win32_OperatingSystem", &["Caption"]).expect("query");
+        }
+        assert_eq!(session.connections(), 1);
     }
 
     #[test]
