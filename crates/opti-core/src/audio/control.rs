@@ -211,7 +211,8 @@ pub fn perform(
 }
 
 /// Виконує дію над мікрофоном і записує конфіг разом із закріпленим виводом.
-/// Повертає пресет, що тепер грає на мікрофоні. Без Equalizer APO на вводі — `Unknown`.
+/// Повертає пресет, що тепер грає на мікрофоні. Без Equalizer APO на вводі або коли Opti
+/// не керує конфігом — `Unknown`: чужий конфіг не перебираємо, інакше вивід став би «flat».
 /// Якщо конфіг записати не вдалося, `sound` не змінюється.
 pub fn perform_mic(
     engine: &Engine,
@@ -220,9 +221,8 @@ pub fn perform_mic(
     action: &MicMove,
     devices: Devices,
 ) -> Result<String, Failure> {
-    if !devices.mic_apo {
-        return Err(Failure::Unknown);
-    }
+    // Загальний пресет виводу лишається як є.
+    let general_id = engine.current().filter(|_| devices.mic_apo).ok_or(Failure::Unknown)?;
     let mut next = sound.clone();
     match action {
         MicMove::Apply(id) => {
@@ -244,8 +244,6 @@ pub fn perform_mic(
     if next.mic.preset != FLAT {
         next.mic.last_preset = Some(next.mic.preset.clone());
     }
-    // Загальний пресет виводу лишається як є; Opti ще не керувала конфігом — без обробки.
-    let general_id = engine.current().unwrap_or_else(|| FLAT.to_string());
     let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
     let layout = build_layout(library, &next, devices, general, None, None)?;
     engine.apply_layout(&layout).map_err(Failure::Io)?;
@@ -255,6 +253,7 @@ pub fn perform_mic(
 }
 
 /// Вмикає чернетку на мікрофоні, щоб чути зміни під час редагування. Налаштування не міняються.
+/// Як і [`perform_mic`], лише коли Opti керує конфігом.
 pub fn preview_mic(
     engine: &Engine,
     library: &Library,
@@ -262,10 +261,7 @@ pub fn preview_mic(
     draft: &Preset,
     devices: Devices,
 ) -> Result<(), Failure> {
-    if !devices.mic_apo {
-        return Err(Failure::Unknown);
-    }
-    let general_id = engine.current().unwrap_or_else(|| FLAT.to_string());
+    let general_id = engine.current().filter(|_| devices.mic_apo).ok_or(Failure::Unknown)?;
     let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
     let layout = build_layout(library, sound, devices, general, None, Some(draft))?;
     engine.apply_layout(&layout).map_err(Failure::Io)
@@ -634,6 +630,30 @@ mod tests {
         let result = perform_mic(&rig.engine(), &rig.library, &mut rig.sound, &action, devices);
         assert!(matches!(result, Err(Failure::Unknown)));
         assert_eq!((rig.config(), rig.sound.clone()), (config, sound));
+    }
+
+    #[test]
+    fn mic_actions_leave_a_config_opti_does_not_manage_alone() {
+        // Конфіг користувача (наприклад, Peace): дія мікрофона переписала б і вивід — на «flat».
+        let dir = std::env::temp_dir().join(format!("opti-control-unmanaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тимчасова тека");
+        let mine = "Include: peace.txt\r\n";
+        fs::write(dir.join("config.txt"), mine).expect("config.txt");
+        let (engine, library, all) = (Engine::new(&dir), Library::builtin(), Vec::new());
+        assert_eq!(engine.current(), None);
+        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+        let mut sound = SoundSettings::default();
+        sound.mic.last_preset = Some("mic_clean".into());
+        let before = sound.clone();
+        for action in [MicMove::Apply("mic_radio".into()), MicMove::Bypass, MicMove::Denoise(Level::Medium)] {
+            let result = perform_mic(&engine, &library, &mut sound, &action, devices);
+            assert!(matches!(result, Err(Failure::Unknown)), "{action:?}: {result:?}");
+        }
+        assert!(preview_mic(&engine, &library, &sound, &draft(), devices).is_err());
+        let after = fs::read_to_string(dir.join("config.txt")).expect("config.txt");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((after.as_str(), &sound), (mine, &before), "нічого не змінено");
     }
 
     #[test]

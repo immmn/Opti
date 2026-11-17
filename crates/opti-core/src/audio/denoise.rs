@@ -14,7 +14,10 @@ pub enum Level {
     Strong,
 }
 
-/// Підтека `VSTPlugins`, куди Opti кладе плагін шумоприглушення.
+/// Тека плагінів у теці встановлення Equalizer APO: відносний шлях `Library` у рядку
+/// `VSTPlugin:` рахується від неї.
+pub const VST_DIR: &str = "VSTPlugins";
+/// Підтека [`VST_DIR`], куди Opti кладе плагін шумоприглушення.
 pub const PLUGIN_DIR: &str = "Opti";
 /// Файл плагіна (RNNoise) усередині `PLUGIN_DIR` — так стерео-VST2-DLL зветься й в архіві v1.10
 /// (перевірено 16.11.2026, див. `denoiseplugin::DLL_IN_ZIP`).

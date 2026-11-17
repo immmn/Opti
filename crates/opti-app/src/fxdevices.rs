@@ -6,6 +6,7 @@
 //! У пісочниці (`OPTI_FX_SANDBOX=1`) усе виконується тут-таки, без UAC і без перезапуску служби.
 
 use crate::{denoiseplugin, state, tweakstate};
+use opti_core::audio::denoise;
 use opti_core::audio::fx::{self, Flow, Refusal};
 use opti_win::fxreg::{self, Root};
 use opti_win::{apo, services, system};
@@ -50,12 +51,20 @@ pub struct Outcome {
     pub cancelled: bool,
     /// Аудіослужбу перезапущено.
     pub restarted: bool,
+    /// Справжні пристрої змінено, а аудіослужбу перезапустити не вдалося — нові APO запрацюють
+    /// після перезавантаження ПК. У пісочниці служба не чіпається, тож тут завжди `false`.
+    #[serde(default)]
+    pub restart_failed: bool,
 }
 
 /// Резервні копії ключів пристроїв перед зміною (Ruling 6) — підтека теки даних.
 const BACKUP_DIR: &str = "fx-backup";
-/// Тека плагінів Opti всередині теки встановлення Equalizer APO.
-pub(crate) const PLUGIN_DIR: &str = r"VSTPlugins\Opti";
+
+/// Тека плагінів Opti всередині теки встановлення Equalizer APO (`VSTPlugins\Opti`) —
+/// та сама, на яку вказує рядок `VSTPlugin:` у конфігу.
+pub(crate) fn plugin_dir(install_dir: &Path) -> PathBuf {
+    install_dir.join(denoise::VST_DIR).join(denoise::PLUGIN_DIR)
+}
 
 /// Виконує завдання: тут (є права або пісочниця), інакше — через виконавця з UAC.
 /// Блокує, тож викликати з фонового потоку.
@@ -170,13 +179,16 @@ fn run_at(root: &Root, data_dir: &Path, install_dir: Option<&Path>, task: &Task)
             }
             // Нові APO аудіослужба бере лише під час запуску. У пісочниці служба ні до чого.
             // Пристрій, на якому `apply_at` зупинився посередині, змінено частково, але зміною
-            // не вважається: служба заради нього не перезапускається, відкат — з резервної копії.
+            // не вважається: служба заради нього не перезапускається. Автоматичного відкату
+            // немає — резервна копія для відновлення вручну; запис у `Child APOs`, що лишився
+            // без Equalizer APO, прибирає вимкнення пристрою (`fx::uninstall`).
             if changed && *root == Root::Real {
                 let restart = services::restart("Audiosrv", 10_000);
                 if let Err(code) = restart {
                     state::log(&format!("fx: Audiosrv restart failed: {code}"));
                 }
                 outcome.restarted = restart.is_ok();
+                outcome.restart_failed = restart.is_err();
             }
         }
         Task::InstallPlugin { from } => {
@@ -283,7 +295,7 @@ fn install_plugin(from: &Path, data_dir: &Path, install_dir: Option<&Path>, expe
     if !source.starts_with(&data) || !source.is_file() {
         return Err("джерело — не файл у теці даних".into());
     }
-    let target = install_dir.ok_or("Equalizer APO не знайдено")?.join(PLUGIN_DIR);
+    let target = plugin_dir(install_dir.ok_or("Equalizer APO не знайдено")?);
     denoiseplugin::write_verified(&source, &target, expected).map_err(|fail| format!("{fail:?}"))
 }
 
@@ -482,7 +494,7 @@ mod tests {
         assert_eq!(outcome.done, [fresh, bare]);
         assert_eq!(outcome.errors, errors(&[(legacy, ERR_LEGACY), (absent, ERR_WRITE)]));
         assert!(!fxreg::endpoint_exists_at(&s.root(), Flow::Render, absent), "ключ пристрою не створено");
-        assert!(!outcome.restarted && !outcome.cancelled);
+        assert!(!outcome.restarted && !outcome.restart_failed && !outcome.cancelled);
         assert!(fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, fresh)));
 
         // Резервна копія — лише для зміненого пристрою і зі станом до зміни.
@@ -510,6 +522,24 @@ mod tests {
         let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Render, bad, false)]));
         assert_eq!(outcome.errors, errors(&[(bad, ERR_WRITE)]));
         assert!(outcome.done.is_empty());
+    }
+
+    #[test]
+    fn disabling_an_orphan_child_record_cleans_it_up() {
+        let s = Scratch::new("orphan");
+        let guid = "{00000000-0000-0000-0000-0000000000c7}";
+        s.write(&format!(r"{CAPTURE}\{guid}\FxProperties"), "{e4870e26-3cc5-4cd2-ba46-ca0a9a70ed04},0", "Мікрофон");
+        // Увімкнення зупинилося після запису в `Child APOs`: Equalizer APO в `FxProperties` немає.
+        let child = format!(r"SOFTWARE\EqualizerAPO\Child APOs\{guid}");
+        s.write(&child, "PreMixChild", "");
+        s.write(&child, "Version", "2");
+        assert!(!fxreg::installed_at(&s.root(), Flow::Capture, guid), "вікно покаже «вимкнено»");
+
+        let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Capture, guid, false)]));
+        assert_eq!(outcome, Outcome { done: vec![guid.into()], ..Default::default() });
+        let after = fxreg::snapshot_at(&s.root(), Flow::Capture, guid);
+        assert_eq!(after.child, None, "запис прибрано");
+        assert!(after.fx_exists && after.fx.len() == 1, "FxProperties не зачеплено: {after:?}");
     }
 
     #[test]

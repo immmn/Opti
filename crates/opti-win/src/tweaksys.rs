@@ -63,10 +63,20 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Запускає команду без вікна й чекає не довше `limit`: тоді процес вбивається, а результат — помилка.
 pub fn run_limited(program: &str, args: &[&str], limit: Duration) -> (i32, String) {
+    run_limited_in(program, args, None, limit)
+}
+
+/// Те саме з робочою текою `dir`: команді досить відносних імен, навіть коли в шляху до теки
+/// кирилиця, з якою сама команда могла б не впоратися.
+pub fn run_limited_in(program: &str, args: &[&str], dir: Option<&std::path::Path>, limit: Duration) -> (i32, String) {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    let spawned = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let spawned = command
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -291,6 +301,19 @@ mod tests {
         let (code, text) = run_limited("cmd", &["/c", "echo", "ok"], Duration::from_secs(20));
         assert_eq!(code, 0);
         assert!(text.contains("ok"));
+    }
+
+    #[test]
+    fn command_runs_in_the_given_folder_even_with_cyrillic_in_its_path() {
+        // Як `%TEMP%` користувача з кириличним ім'ям: команді — лише відносне ASCII-ім'я.
+        let dir = std::env::temp_dir().join(format!("opti-тека-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("тимчасова тека");
+        let (code, text) = run_limited_in("cmd", &["/c", "echo ok> out.txt"], Some(&dir), Duration::from_secs(20));
+        let written = std::fs::read_to_string(dir.join("out.txt")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(written.trim(), "ok");
     }
 
     #[test]

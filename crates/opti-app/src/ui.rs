@@ -182,7 +182,11 @@ fn act(action: Action) {
 }
 
 /// Дія над мікрофоном із вікна. Підказка в треї — про вивід, тож її не чіпаємо.
+/// Поки Opti не керує конфігом, нічого не робить (кнопки й так неактивні, див. [`mic_allowed`]).
 fn act_mic(action: MicMove) {
+    if !mic_allowed() {
+        return;
+    }
     let viewed = match &action {
         MicMove::Apply(id) => Some(id.clone()),
         _ => None,
@@ -195,6 +199,13 @@ fn act_mic(action: MicMove) {
     } else {
         show_result(&outcome, viewed);
     }
+}
+
+/// Дії мікрофона (пресети й редактор на «Ввід», обхід, шумоприглушення) — лише коли Opti керує
+/// конфігом: інакше перезапис конфігу поставив би виводу «flat» без попередження. Картка
+/// «Мікрофон» тоді каже, що зробити; ядро (`control::perform_mic`) теж відмовить.
+pub(crate) fn mic_allowed() -> bool {
+    state::app().engine().and_then(|e| e.current()).is_some()
 }
 
 /// Секція мікрофона в конфігу — за пристроями (Equalizer APO на мікрофоні могли ввімкнути поза
@@ -218,7 +229,8 @@ fn install_denoise() {
     DENOISE.with(|d| *d.borrow_mut() = (true, i18n::t("mic.dn.working")));
     refresh();
     std::thread::spawn(|| {
-        // Збій усередині не має лишити кнопку назавжди «зайнятою» (у збірках, де паніка розкручується).
+        // Збій усередині не має лишити кнопку назавжди «зайнятою». Діє лише в debug і тестах:
+        // у release `panic = "abort"` (Cargo.toml), і паніка там просто завершує програму.
         let result = std::panic::catch_unwind(denoiseplugin::install)
             .unwrap_or_else(|_| Err(denoiseplugin::Fail::Copy("panic in install".into())));
         let _ = slint::invoke_from_event_loop(move || {
@@ -566,6 +578,16 @@ fn signed(value: f64) -> String {
     apo_format::number(value).replace('-', "−")
 }
 
+/// Підсилення пресета для великої картки: «Гучність  +6 дБ»; порожньо, коли його немає.
+/// Його задають у редакторі на «Ввід», а діє воно й на виводі — тож видно на обох вкладках.
+fn gain_label(gain: f64) -> String {
+    if gain == 0.0 {
+        return String::new();
+    }
+    let plus = if gain > 0.0 { "+" } else { "" };
+    format!("{}  {plus}{} {}", i18n::t("edit.volume"), signed(gain), i18n::t("unit.db"))
+}
+
 fn fill(ui: &MainWindow) {
     let app = state::app();
     let sound_on = app.sound_available();
@@ -630,6 +652,7 @@ fn fill(ui: &MainWindow) {
     sound.set_view_category(i18n::t(&format!("cat.{}", viewed.category.id())).into());
     sound.set_view_active(shown == Some(viewed.id.as_str()));
     sound.set_preamp(format!("{}  {} {}", i18n::t("sound.preamp"), signed(viewed.preamp()), i18n::t("unit.db")).into());
+    sound.set_view_gain(gain_label(viewed.gain).into());
     sound.set_filters_label(format!("{}  {}", i18n::t("sound.filters"), viewed.filters.len()).into());
     let (status, status_ok) = STATUS.with(|s| s.borrow().clone());
     sound.set_status(status.into());
@@ -779,7 +802,9 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
     if let Some(rate) = std::env::var("OPTI_SCREENSHOT_MIC_RATE").ok().and_then(|v| v.parse().ok()) {
         first.sample_rate = Some(rate);
     }
-    state::MicView { apo: true, preset: Some(settings.sound.mic.preset.clone()), devices: vec![first] }
+    // У чужому конфігу секції мікрофона немає — як у `App::mic_view`.
+    let preset = mic_allowed().then(|| settings.sound.mic.preset.clone());
+    state::MicView { apo: true, preset, devices: vec![first] }
 }
 
 /// Службовий режим `--screenshot <файл.png>`: показує вікно, зберігає його знімок і виходить.
@@ -862,4 +887,17 @@ fn save_png(
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(buffer.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_is_shown_only_when_the_preset_has_it() {
+        assert_eq!(gain_label(0.0), "");
+        let (volume, db) = (i18n::t("edit.volume"), i18n::t("unit.db"));
+        assert_eq!(gain_label(6.0), format!("{volume}  +6 {db}"));
+        assert_eq!(gain_label(-3.0), format!("{volume}  −3 {db}"));
+    }
 }

@@ -23,6 +23,11 @@ pub const DLL_SHA256: &str = "b2cd23b388bd95cc7a1a3a084b0bd9873992c54f379eed8935
 /// Скільки можуть працювати `curl.exe` і `tar.exe`, поки їх не вб'ють. Завантаження, що
 /// застрягло, `curl.exe` обриває сам (див. `install_via`); це — крайня межа.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Архів і тека розпакування в тимчасовій теці. `curl.exe` і `tar.exe` запускаються в ній
+/// і отримують лише ці відносні ASCII-імена: з кирилицею в `%TEMP%` (ім'я користувача
+/// Windows) самі програми могли б не впоратися.
+const ZIP_NAME: &str = "win-rnnoise.zip";
+const UNPACKED: &str = "unpacked";
 
 /// Чому плагін не встановлено.
 #[derive(Debug, PartialEq)]
@@ -55,7 +60,7 @@ impl Fail {
 
 /// Чи плагін уже в `<InstallPath>\VSTPlugins\Opti\`.
 pub fn installed() -> bool {
-    apo::install_dir().is_some_and(|dir| dir.join(fxdevices::PLUGIN_DIR).join(PLUGIN_FILE).is_file())
+    apo::install_dir().is_some_and(|dir| fxdevices::plugin_dir(&dir).join(PLUGIN_FILE).is_file())
 }
 
 /// Завантажує, перевіряє й установлює плагін. Блокує (до кількох хвилин), тож — із фонового потоку.
@@ -78,26 +83,21 @@ pub fn install() -> Result<(), Fail> {
 
 /// Кроки `install` у тимчасовій теці `temp` (її прибирає викликач).
 fn install_via(temp: &Path) -> Result<(), Fail> {
-    let (zip, unpacked) = (temp.join("win-rnnoise.zip"), temp.join("unpacked"));
+    let (zip, unpacked) = (temp.join(ZIP_NAME), temp.join(UNPACKED));
     std::fs::create_dir(&unpacked).map_err(|e| Fail::Copy(e.to_string()))?;
-    let zip_text = zip.to_string_lossy();
-    // Повільне, але живе завантаження не обривається; застрягле (менше 10 КБ/с 30 с) — так.
-    let stall = ["--connect-timeout", "15", "--speed-limit", "10000", "--speed-time", "30"];
-    let fixed = ["-L", "--fail", "--silent", "--show-error"];
-    let args: Vec<&str> = fixed.into_iter().chain(stall).chain(["-o", &zip_text, URL]).collect();
-    tool("curl.exe", &args).ok_or(Fail::Download)?;
+    tool("curl.exe", &curl_args(), temp).ok_or(Fail::Download)?;
     // Чужий архів не розпаковується зовсім.
     if !zip_matches(&zip, SHA256) {
         return Err(Fail::Hash);
     }
-    tool("tar.exe", &["-xf", &zip_text, "-C", &unpacked.to_string_lossy()]).ok_or(Fail::Unpack)?;
+    tool("tar.exe", &tar_args(), temp).ok_or(Fail::Unpack)?;
     let dll = verify_and_pick(&zip, &unpacked, SHA256)?;
     // Копія в теці даних — джерело для виконавця з правами (він бере файли лише звідти).
     let plugins = state::data_dir().join("plugins");
     write_verified(&dll, &plugins, DLL_SHA256)?;
     let staged = plugins.join(PLUGIN_FILE);
     let target =
-        apo::install_dir().ok_or_else(|| Fail::Copy("Equalizer APO не знайдено".into()))?.join(fxdevices::PLUGIN_DIR);
+        fxdevices::plugin_dir(&apo::install_dir().ok_or_else(|| Fail::Copy("Equalizer APO не знайдено".into()))?);
     if writable(&target) {
         return write_verified(&staged, &target, DLL_SHA256);
     }
@@ -111,11 +111,24 @@ fn install_via(temp: &Path) -> Result<(), Fail> {
     }
 }
 
-/// Запускає програму з System32 без вікна консолі; `Some` — завершилась із кодом 0.
-fn tool(name: &str, args: &[&str]) -> Option<()> {
-    // Повний шлях: інакше Windows спершу шукала б програму в теці Opti.exe.
+/// Аргументи `curl.exe`: завантажити архів у [`ZIP_NAME`] робочої теки.
+fn curl_args() -> Vec<&'static str> {
+    // Повільне, але живе завантаження не обривається; застрягле (менше 10 КБ/с 30 с) — так.
+    let stall = ["--connect-timeout", "15", "--speed-limit", "10000", "--speed-time", "30"];
+    let fixed = ["-L", "--fail", "--silent", "--show-error"];
+    fixed.into_iter().chain(stall).chain(["-o", ZIP_NAME, URL]).collect()
+}
+
+/// Аргументи `tar.exe`: розпакувати [`ZIP_NAME`] у [`UNPACKED`] робочої теки.
+fn tar_args() -> [&'static str; 4] {
+    ["-xf", ZIP_NAME, "-C", UNPACKED]
+}
+
+/// Запускає програму з System32 без вікна консолі в теці `dir`; `Some` — завершилась із кодом 0.
+fn tool(name: &str, args: &[&str], dir: &Path) -> Option<()> {
+    // Повний шлях: інакше Windows спершу шукала б програму в теці Opti.exe (і в робочій теці).
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let (code, text) = tweaksys::run_limited(&format!(r"{root}\System32\{name}"), args, TOOL_TIMEOUT);
+    let (code, text) = tweaksys::run_limited_in(&format!(r"{root}\System32\{name}"), args, Some(dir), TOOL_TIMEOUT);
     if code != 0 {
         state::log(&format!("denoise: {name} exited with {code}: {}", text.trim()));
     }
@@ -315,6 +328,19 @@ mod tests {
             assert!(matches!(write_verified(&source, &target, &right), Err(Fail::Copy(_))), "{target:?}");
         }
         assert!(names(&elsewhere).is_empty(), "крізь посилання нічого не записано: {:?}", names(&elsewhere));
+    }
+
+    #[test]
+    fn tools_get_only_relative_ascii_names() {
+        // `curl.exe` і `tar.exe` працюють у тимчасовій теці: кирилиця в `%TEMP%` до них не доходить.
+        for arg in curl_args().into_iter().chain(tar_args()) {
+            assert!(arg.is_ascii(), "{arg}");
+            assert!(arg == URL || !(arg.contains('\\') || arg.contains('/') || arg.contains(':')), "{arg}");
+        }
+        let curl = curl_args();
+        let out = curl.iter().position(|a| *a == "-o").expect("-o");
+        assert_eq!((curl[out + 1], curl.last().copied()), (ZIP_NAME, Some(URL)));
+        assert_eq!(tar_args(), ["-xf", ZIP_NAME, "-C", UNPACKED]);
     }
 
     #[test]

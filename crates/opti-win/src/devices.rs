@@ -1,14 +1,14 @@
 //! Пристрої виводу й вводу звуку: який грає зараз і які взагалі є.
 //!
 //! Список береться з реєстру (`MMDevices\Audio\Render` і `…\Capture`), а які з пристроїв
-//! мають Equalizer APO — з його ключа `Child APOs`. «Що грає зараз» запитується в системи разово, у момент дії:
+//! мають Equalizer APO — з їхніх `FxProperties`. «Що грає зараз» запитується в системи разово, у момент дії:
 //! два рукописні vtable (`IMMDeviceEnumerator`, `IMMDevice`) на наявному `windows-sys`,
 //! без нових залежностей. Запит коштує близько 0,3 МБ і не росте (замір — у
 //! `docs/sound-per-device-plan.md`).
 
-use crate::fxreg;
-use crate::reg::{self, Hive, Value};
-use opti_core::audio::fx::{Flow, Snapshot};
+use crate::fxreg::{self, Root};
+use crate::reg::Value;
+use opti_core::audio::fx::Flow;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::core::GUID;
@@ -48,7 +48,8 @@ pub struct FlowDevice {
     pub guid: String,
     pub name: String,
     pub flow: Flow,
-    /// На пристрої встановлено Equalizer APO (є запис у `Child APOs`).
+    /// На пристрої встановлено Equalizer APO: його CLSID в одному з місць APO `FxProperties`
+    /// (див. [`fxreg::installed_at`]). Запис у `Child APOs` без нього — не рахується.
     pub apo: bool,
     /// Частота формату пристрою, Гц; `None` — Windows її не записала.
     pub sample_rate: Option<u32>,
@@ -75,12 +76,6 @@ pub fn capture_apo_any() -> bool {
     endpoints(Flow::Capture, true).iter().any(|d| d.apo)
 }
 
-/// Знімок реєстру пристрою для плану `opti_core::audio::fx` (у пісочниці — з неї,
-/// див. [`fxreg::SANDBOX_ENV`]). Неправильний `guid` — порожній знімок.
-pub fn snapshot(flow: Flow, guid: &str) -> Snapshot {
-    fxreg::snapshot_at(&fxreg::Root::current(), flow, guid)
-}
-
 /// Ключ реєстру з пристроями одного напрямку.
 pub(crate) fn flow_key(flow: Flow) -> &'static str {
     match flow {
@@ -96,25 +91,25 @@ fn render_devices(active_only: bool) -> Vec<Device> {
         .collect()
 }
 
-/// Пристрої одного напрямку; `active_only` — лише ті, що зараз доступні.
+/// Пристрої одного напрямку; `active_only` — лише ті, що зараз доступні. Завжди зі справжнього
+/// реєстру, навіть у пісочниці: читання нічого не змінює.
 fn endpoints(flow: Flow, active_only: bool) -> Vec<FlowDevice> {
-    let root = flow_key(flow);
-    let Some(devices_key) = reg::open(Hive::LocalMachine, root, false) else { return Vec::new() };
-    let with_apo: Vec<String> = reg::open(Hive::LocalMachine, CHILD_APOS, false)
-        .map(|key| key.subkeys())
-        .unwrap_or_default()
-        .iter()
-        .map(|guid| guid.to_ascii_lowercase())
-        .collect();
+    endpoints_at(&Root::Real, flow, active_only)
+}
+
+/// Те саме в корені `root` (тести — у пісочниці).
+pub(crate) fn endpoints_at(root: &Root, flow: Flow, active_only: bool) -> Vec<FlowDevice> {
+    let dir = flow_key(flow);
+    let Some(devices_key) = root.open(dir) else { return Vec::new() };
     let mut devices: Vec<FlowDevice> = devices_key
         .subkeys()
         .into_iter()
         .filter_map(|guid| {
-            let key = reg::open(Hive::LocalMachine, &format!(r"{root}\{guid}"), false)?;
+            let key = root.open(&format!(r"{dir}\{guid}"))?;
             if active_only && !is_active(key.dword("DeviceState")?) {
                 return None;
             }
-            let props = reg::open(Hive::LocalMachine, &format!(r"{root}\{guid}\Properties"), false)?.values();
+            let props = root.open(&format!(r"{dir}\{guid}\Properties"))?.values();
             let find = |name: &str| props.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v);
             let text = |name: &str| match find(name) {
                 Some(Value::Str(s)) => Some(s.as_str()),
@@ -126,7 +121,7 @@ fn endpoints(flow: Flow, active_only: bool) -> Vec<FlowDevice> {
             };
             Some(FlowDevice {
                 name: display_name(text(PROP_DESCRIPTION), text(PROP_ADAPTER)),
-                apo: with_apo.contains(&guid.to_ascii_lowercase()),
+                apo: fxreg::installed_at(root, flow, &guid),
                 guid,
                 flow,
                 sample_rate,

@@ -141,12 +141,16 @@ pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
     let originals = originals_in_fx(s);
     let render = flow == Flow::Render;
 
-    let mut ops = vec![Op::CreateKey(Key::ChildRoot), Op::CreateKey(Key::Child)];
+    let mut ops = Vec::new();
     if !s.fx_exists {
         // Права на ключ Opti не змінює: якщо створити не вдасться, виконавець скаже про це.
+        // Тому, на відміну від `DeviceSelector`, ключ створюється до запису в `Child APOs`:
+        // невдача тут не лишає запису без Equalizer APO. Кінцевий стан той самий.
         ops.push(Op::CreateKey(Key::Fx));
         ops.push(set(Key::Fx, TITLE, "Equalizer APO"));
     }
+    ops.push(Op::CreateKey(Key::ChildRoot));
+    ops.push(Op::CreateKey(Key::Child));
     for (name, original) in APO_NAMES.iter().zip(originals) {
         ops.push(set(Key::Child, name, original));
     }
@@ -201,20 +205,23 @@ pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
 /// План вимкнення: повернути драйверу його APO й прибрати запис у `Child APOs`.
 ///
 /// Напрям не потрібен (як і в `DeviceSelector`): усе потрібне записано в `Child APOs`.
+///
+/// Equalizer APO на пристрої немає, а запис у `Child APOs` лишився (увімкнення зупинилося
+/// посередині) — план лише прибирає цей запис, `FxProperties` не чіпає.
 pub fn uninstall(_flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
     if !installed(s) {
-        return Err(Refusal::NotInstalled);
+        return match &s.child {
+            Some(child) if !s.legacy_child && format(child) != Err(Refusal::NewerVersion) => {
+                Ok(vec![Op::DeleteKey(Key::Child), Op::DeleteKeyIfEmpty(Key::ChildRoot)])
+            }
+            _ => Err(Refusal::NotInstalled),
+        };
     }
     let child = match &s.child {
         Some(child) if !s.legacy_child => child,
         _ => return Err(Refusal::LegacyInstall),
     };
-    // Без `Version` це запис версії 1 — старий формат, як і без підключа.
-    match child_value(child, VERSION_NAME) {
-        None => return Err(Refusal::LegacyInstall),
-        Some(version) if version != VERSION => return Err(Refusal::NewerVersion),
-        Some(_) => {}
-    }
+    format(child)?;
     // Оригінал — із запису в `Child APOs`; якщо там його немає — з того, що зараз у ключі.
     let in_fx = originals_in_fx(s);
     let originals: Vec<&str> =
@@ -238,6 +245,18 @@ pub fn uninstall(_flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
     ops.push(Op::DeleteKey(Key::Child));
     ops.push(Op::DeleteKeyIfEmpty(Key::ChildRoot));
     Ok(ops)
+}
+
+/// Чи розуміє ця копія алгоритму запис у `Child APOs\{guid}`: `Ok` — лише версія [`VERSION`].
+/// Без `Version` це запис версії 1 — старий формат, як і без підключа; номер, менший за 2, — теж.
+/// Будь-що інше — новіша версія Equalizer APO.
+fn format(child: &BTreeMap<String, String>) -> Result<(), Refusal> {
+    match child_value(child, VERSION_NAME) {
+        Some(VERSION) => Ok(()),
+        None => Err(Refusal::LegacyInstall),
+        Some(version) if version.trim().parse::<u32>().is_ok_and(|n| n < 2) => Err(Refusal::LegacyInstall),
+        Some(_) => Err(Refusal::NewerVersion),
+    }
 }
 
 /// Які місця займає Equalizer APO.
@@ -561,10 +580,11 @@ mod tests {
         assert_eq!(
             ops,
             vec![
-                Op::CreateKey(Key::ChildRoot),
-                Op::CreateKey(Key::Child),
+                // Спершу ключ `FxProperties`: не вдалося створити — `Child APOs` ще не зачеплено.
                 Op::CreateKey(Key::Fx),
                 set(Key::Fx, TITLE, "Equalizer APO"),
+                Op::CreateKey(Key::ChildRoot),
+                Op::CreateKey(Key::Child),
                 set(Key::Child, LFX, NO_KEY),
                 set(Key::Child, GFX, NO_KEY),
                 set(Key::Child, SFX, NO_KEY),
@@ -602,7 +622,44 @@ mod tests {
         v1.child.as_mut().expect("запис у Child APOs").remove("Version");
         assert_eq!(uninstall(Flow::Render, &v1), Err(Refusal::LegacyInstall));
 
+        // Номер версії, менший за 2, — теж старий формат, а не новіший.
+        for old in ["0", "1"] {
+            let mut s = this_pc_speakers();
+            s.child.as_mut().expect("запис у Child APOs").insert("Version".to_string(), old.to_string());
+            assert_eq!(uninstall(Flow::Render, &s), Err(Refusal::LegacyInstall), "{old}");
+        }
+        let mut garbage = this_pc_speakers();
+        garbage.child.as_mut().expect("запис у Child APOs").insert("Version".to_string(), "x".to_string());
+        assert_eq!(uninstall(Flow::Render, &garbage), Err(Refusal::NewerVersion));
+
         assert_eq!(uninstall(Flow::Render, &this_pc_microphone()), Err(Refusal::NotInstalled));
+    }
+
+    #[test]
+    fn orphan_child_record_is_removed_without_touching_fx() {
+        // Увімкнення зупинилося після запису в `Child APOs`: Equalizer APO в `FxProperties` немає.
+        let mut orphan = this_pc_microphone();
+        let mut ops = install(Flow::Capture, &orphan).expect("план увімкнення");
+        ops.retain(|op| !matches!(op, Op::SetString { key: Key::Fx, .. } | Op::SetMulti { key: Key::Fx, .. }));
+        apply(&mut orphan, &ops);
+        assert!(!installed(&orphan));
+        assert!(orphan.child.is_some());
+
+        let ops = uninstall(Flow::Capture, &orphan).expect("план прибирання");
+        assert_eq!(ops, vec![Op::DeleteKey(Key::Child), Op::DeleteKeyIfEmpty(Key::ChildRoot)]);
+        let before = orphan.clone();
+        apply(&mut orphan, &ops);
+        assert_eq!(orphan.child, None);
+        assert_eq!((&orphan.fx, &orphan.fx_names), (&before.fx, &before.fx_names), "FxProperties не зачеплено");
+
+        // Запис старого формату чи новішої версії не прибираємо; без запису — нічого робити.
+        let mut legacy = before.clone();
+        legacy.legacy_child = true;
+        let mut newer = before.clone();
+        newer.child.as_mut().expect("запис").insert("Version".to_string(), "3".to_string());
+        for s in [legacy, newer, this_pc_microphone()] {
+            assert_eq!(uninstall(Flow::Capture, &s), Err(Refusal::NotInstalled), "{s:?}");
+        }
     }
 
     #[test]

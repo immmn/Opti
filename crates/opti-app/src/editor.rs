@@ -108,6 +108,10 @@ pub fn start_new() {
 
 fn begin(preset: Preset, is_new: bool) {
     let flow = if crate::ui::input_tab() { Flow::Capture } else { Flow::Render };
+    // На «Ввід» чернетка звучить на мікрофоні — лише в конфігу Opti (див. `ui::mic_allowed`).
+    if flow == Flow::Capture && !crate::ui::mic_allowed() {
+        return;
+    }
     let restore = current_active(flow);
     DRAFT.with(|d| *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, previewed: false, flow }));
     crate::ui::refresh();

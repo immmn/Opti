@@ -43,7 +43,7 @@ impl Root {
         }
     }
 
-    fn open(&self, path: &str) -> Option<reg::Key> {
+    pub(crate) fn open(&self, path: &str) -> Option<reg::Key> {
         let (hive, path) = self.locate(path);
         reg::open(hive, &path, false)
     }
@@ -87,16 +87,7 @@ impl Device {
 pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     let Some(device) = Device::new(flow, guid) else { return Snapshot::default() };
     let mut s = Snapshot::default();
-    if let Some(key) = root.open(&device.key(&Key::Fx)) {
-        s.fx_exists = true;
-        for (name, value) in key.values() {
-            let name = name.to_ascii_lowercase();
-            if let Value::Str(text) = value {
-                s.fx.insert(name.clone(), text);
-            }
-            s.fx_names.insert(name);
-        }
-    }
+    read_fx(root, &device, &mut s);
     s.combined = root.open(&format!(r"{}\Properties", device.path)).is_some_and(|key| has_value(&key, fx::COMBINED));
     s.child = root.open(&device.key(&Key::Child)).map(|key| {
         key.values()
@@ -111,6 +102,30 @@ pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     s
 }
 
+/// `FxProperties` пристрою → `fx_exists`, `fx`, `fx_names` знімка.
+fn read_fx(root: &Root, device: &Device, s: &mut Snapshot) {
+    let Some(key) = root.open(&device.key(&Key::Fx)) else { return };
+    s.fx_exists = true;
+    for (name, value) in key.values() {
+        let name = name.to_ascii_lowercase();
+        if let Value::Str(text) = value {
+            s.fx.insert(name.clone(), text);
+        }
+        s.fx_names.insert(name);
+    }
+}
+
+/// Чи стоїть Equalizer APO на пристрої ([`fx::installed`]) — та сама умова, що й у плані
+/// увімкнення/вимкнення. Читається лише `FxProperties`, тож це дешево й для списку пристроїв.
+/// Запис у `Child APOs` без Equalizer APO в `FxProperties` (увімкнення зупинилося посередині)
+/// — не встановлено. Неправильний `guid` — `false`.
+pub fn installed_at(root: &Root, flow: Flow, guid: &str) -> bool {
+    let Some(device) = Device::new(flow, guid) else { return false };
+    let mut s = Snapshot::default();
+    read_fx(root, &device, &mut s);
+    fx::installed(&s)
+}
+
 /// Чи є в реєстрі сам пристрій (`…\MMDevices\Audio\<Render|Capture>\{guid}`).
 /// Неправильний `guid` — `false`.
 pub fn endpoint_exists_at(root: &Root, flow: Flow, guid: &str) -> bool {
@@ -121,12 +136,10 @@ fn has_value(key: &reg::Key, name: &str) -> bool {
     key.values().iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
-/// Виконує план `fx` на пристрої. Перша помилка зупиняє виконання й повертає текст
-/// (зроблене до неї лишається — відкат робиться з резервної копії).
-pub fn apply(flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
-    apply_at(&Root::current(), flow, guid, ops)
-}
-
+/// Виконує план `fx` на пристрої. Перша помилка зупиняє виконання й повертає текст.
+/// Зроблене до неї лишається: автоматичного відкату немає, резервна копія — для відновлення
+/// вручну. План складено так, щоб невдача не лишила Equalizer APO без запису в `Child APOs`;
+/// запис без Equalizer APO прибирає вимкнення (див. [`fx::uninstall`]).
 pub fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
     let device = Device::new(flow, guid).ok_or_else(|| format!("Неправильний ідентифікатор пристрою: {guid}"))?;
     if is_unusual(root, &device) {
@@ -189,10 +202,6 @@ fn multi_sz(values: &[String]) -> Vec<u8> {
 /// Нестандартний пристрій (Ruling F): якесь із п'яти місць APO має тип, відмінний від `REG_SZ`.
 /// План такого значення не бачить, і вимкнення стерло б значення драйвера, тому `apply`
 /// такий пристрій не змінює; інтерфейс може запитати це заздалегідь і відправити в DeviceSelector.
-pub fn unusual(flow: Flow, guid: &str) -> bool {
-    unusual_at(&Root::current(), flow, guid)
-}
-
 pub fn unusual_at(root: &Root, flow: Flow, guid: &str) -> bool {
     Device::new(flow, guid).is_some_and(|device| is_unusual(root, &device))
 }
@@ -205,10 +214,6 @@ fn is_unusual(root: &Root, device: &Device) -> bool {
 /// Резервна копія перед зміною (Ruling 6): усі значення `FxProperties` і `Child APOs\{guid}`
 /// з типом і сирими байтами; рядки — ще й текстом. `values: null` — ключа немає.
 /// Неправильний `guid` — `null`.
-pub fn backup(flow: Flow, guid: &str) -> serde_json::Value {
-    backup_at(&Root::current(), flow, guid)
-}
-
 pub fn backup_at(root: &Root, flow: Flow, guid: &str) -> serde_json::Value {
     let Some(device) = Device::new(flow, guid) else { return serde_json::Value::Null };
     let keys: Vec<serde_json::Value> = [Key::Fx, Key::Child]
@@ -376,6 +381,57 @@ mod tests {
         assert!(combined.combined);
         drop(sandbox);
         assert!(!reg::key_exists(Hive::CurrentUser, &format!(r"{SANDBOX}\test-round-trip-{}", std::process::id())));
+    }
+
+    #[test]
+    fn orphan_child_record_is_listed_as_off_and_removed_by_uninstall() {
+        let sandbox = Sandbox::new("orphan");
+        let (orphan, on) = ("{00000000-0000-0000-0000-0000000000a9}", "{00000000-0000-0000-0000-0000000000aa}");
+        for (guid, name) in [(orphan, "Fifine"), (on, "Гарнітура")] {
+            let path = device(Flow::Capture, guid);
+            sandbox.write(&path, "DeviceState", REG_DWORD, &1u32.to_le_bytes());
+            sandbox.write(
+                &format!(r"{path}\Properties"),
+                "{a45c254e-df1c-4efd-8020-67d146a850e0},2",
+                REG_SZ,
+                &sz(name),
+            );
+            sandbox.write(
+                &format!(r"{path}\FxProperties"),
+                "{e4870e26-3cc5-4cd2-ba46-ca0a9a70ed04},0",
+                REG_SZ,
+                &sz(name),
+            );
+        }
+        // Гарнітура увімкнена повністю.
+        let ops = fx::install(Flow::Capture, &snapshot_at(&sandbox.root, Flow::Capture, on)).expect("план увімкнення");
+        apply_at(&sandbox.root, Flow::Capture, on, &ops).expect("увімкнення");
+        // Увімкнення мікрофона зупинилося після запису в `Child APOs`: у `FxProperties` нічого.
+        let ops = fx::install(Flow::Capture, &snapshot_at(&sandbox.root, Flow::Capture, orphan)).expect("план");
+        let child_only: Vec<Op> = ops
+            .into_iter()
+            .filter(|op| !matches!(op, Op::SetString { key: Key::Fx, .. } | Op::SetMulti { key: Key::Fx, .. }))
+            .collect();
+        apply_at(&sandbox.root, Flow::Capture, orphan, &child_only).expect("запис у Child APOs");
+        assert!(sandbox.exists(&format!(r"{CHILD_ROOT}\{orphan}")));
+
+        let listed: Vec<(String, bool)> = crate::devices::endpoints_at(&sandbox.root, Flow::Capture, true)
+            .into_iter()
+            .map(|d| (d.name, d.apo))
+            .collect();
+        assert_eq!(listed, [("Fifine".to_string(), false), ("Гарнітура".to_string(), true)]);
+        assert!(!installed_at(&sandbox.root, Flow::Capture, orphan));
+        assert!(installed_at(&sandbox.root, Flow::Capture, on));
+
+        // Вимкнення прибирає сирітський запис; `FxProperties` і запис гарнітури не зачеплено.
+        let before = snapshot_at(&sandbox.root, Flow::Capture, orphan);
+        let ops = fx::uninstall(Flow::Capture, &before).expect("план прибирання");
+        apply_at(&sandbox.root, Flow::Capture, orphan, &ops).expect("прибирання");
+        let after = snapshot_at(&sandbox.root, Flow::Capture, orphan);
+        assert_eq!(after.child, None);
+        assert_eq!((after.fx_exists, &after.fx, &after.fx_names), (before.fx_exists, &before.fx, &before.fx_names));
+        assert!(sandbox.exists(&format!(r"{CHILD_ROOT}\{on}")));
+        assert!(installed_at(&sandbox.root, Flow::Capture, on));
     }
 
     #[test]

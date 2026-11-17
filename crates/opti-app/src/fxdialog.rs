@@ -199,18 +199,23 @@ fn changes(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec
         .collect()
 }
 
-/// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою.
+/// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою;
+/// аудіослужбу не перезапущено — окремим рядком наприкінці.
 fn summary(outcome: &Outcome, devices: &[FlowDevice]) -> (String, bool) {
     if outcome.cancelled {
         return (i18n::t("fx.cancelled"), false);
     }
-    if outcome.errors.is_empty() {
+    if outcome.errors.is_empty() && !outcome.restart_failed {
         return (i18n::t("fx.done"), true);
     }
     let name = |guid: &str| {
         devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid)).map_or_else(|| guid.to_string(), |d| d.name.clone())
     };
-    let lines: Vec<String> = outcome.errors.iter().map(|(guid, key)| i18n::tv(key, &[("name", &name(guid))])).collect();
+    let mut lines: Vec<String> =
+        outcome.errors.iter().map(|(guid, key)| i18n::tv(key, &[("name", &name(guid))])).collect();
+    if outcome.restart_failed {
+        lines.push(i18n::t("fx.done.norestart"));
+    }
     (lines.join("\n"), false)
 }
 
@@ -276,5 +281,20 @@ mod tests {
             )
         );
         assert!(!text.contains("fx."), "ключі перекладено: {text}");
+    }
+
+    #[test]
+    fn summary_says_when_the_audio_service_was_not_restarted() {
+        assert_ne!(i18n::t("fx.done.norestart"), "fx.done.norestart", "немає перекладу");
+        // Справжні пристрої змінено, а Audiosrv не перезапустився — потрібне перезавантаження.
+        let stuck = Outcome { done: vec!["{a}".into()], restart_failed: true, ..Default::default() };
+        assert_eq!(summary(&stuck, &mics()), (i18n::t("fx.done.norestart"), false));
+        // Разом з помилками — останнім рядком.
+        let both = Outcome { errors: vec![("{b}".into(), ERR_LEGACY.into())], ..stuck };
+        let (text, ok) = summary(&both, &mics());
+        assert!(!ok && text.ends_with(&format!("\n{}", i18n::t("fx.done.norestart"))), "{text}");
+        // Пісочниця службу не чіпає — це не збій.
+        let sandbox = Outcome { done: vec!["{a}".into()], ..Default::default() };
+        assert_eq!(summary(&sandbox, &mics()), (i18n::t("fx.done"), true));
     }
 }

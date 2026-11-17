@@ -53,6 +53,8 @@ export global Sound {
     in property <bool> view-active;
     in property <bool> view-custom;
     in property <string> preamp;
+    // Підсилення пресета («Гучність  +6 дБ») — лише для читання; порожньо — його немає.
+    in property <string> view-gain;
     in property <string> filters-label;
     in property <string> curve-line;
     in property <string> curve-area;
@@ -110,6 +112,9 @@ export global Sound {
     in-out property <string> tab: "output";
     // Хоч один мікрофон має Equalizer APO: без нього вкладка «Ввід» лише підказує, як його ввімкнути.
     in property <bool> mic-apo;
+    // На «Ввід», поки Opti не керує конфігом, дії мікрофона недоступні: перезапис конфігу
+    // змінив би й вивід. Що зробити, каже картка «Мікрофон».
+    out property <bool> mic-locked: tab == "input" && !managed;
     // Вікно «Пристрої»: Equalizer APO на пристроях вкладки.
     in property <[FxDeviceRow]> fx-devices;
     in property <bool> fx-open;
@@ -537,6 +542,8 @@ component Hero inherits Card {
             // У редакторі категорія завжди «Свої» — місце потрібне кнопкам.
             if !Sound.editing : Keycap { text: Sound.view-category; }
             Keycap { text: Sound.preamp; }
+            // Підсилення входить у «Запас гучності»: без цієї мітки воно непомітне на виводі.
+            if !Sound.editing && Sound.view-gain != "" : Keycap { text: Sound.view-gain; }
             Keycap { text: Sound.filters-label; }
             if Sound.status != "" : Text {
                 text: Sound.status;
@@ -558,12 +565,14 @@ component Hero inherits Card {
             }
             if !Sound.editing && Sound.view-id != "flat" : PillButton {
                 horizontal-stretch: 0;
+                enabled: !Sound.mic-locked;
                 text: Sound.view-custom ? Tr.t("edit.edit") : Tr.t("edit.make_own");
                 clicked => { Sound.edit-start(Sound.view-id); }
             }
             if !Sound.editing && !Sound.view-active : PillButton {
                 horizontal-stretch: 0;
                 primary: true;
+                enabled: !Sound.mic-locked;
                 text: Tr.t("sound.apply");
                 clicked => { Sound.apply(Sound.view-id); }
             }
@@ -729,12 +738,14 @@ component PresetList inherits Card {
                 diameter: 28px;
                 glyph: 15px;
                 icon: @image-url("icons/import.svg");
+                enabled: !Sound.mic-locked;
                 clicked => { if (!Sound.editing) { Sound.import(); } }
             }
             IconButton {
                 diameter: 28px;
                 glyph: 16px;
                 icon: @image-url("icons/plus.svg");
+                enabled: !Sound.mic-locked;
                 clicked => { if (!Sound.editing) { Sound.edit-new(); } }
             }
         }
@@ -802,7 +813,7 @@ component PresetList inherits Card {
                 spacing: 2px;
                 for row in Sound.presets : PresetItem {
                     item: row;
-                    enabled: !Sound.editing;
+                    enabled: !Sound.editing && !Sound.mic-locked;
                     starrable: Sound.tab != "input";
                     // Клік по пресету забирає фокус із пошуку — щоб цифри знову перемикали пресети.
                     activate => { Sound.focus-tick += 1; Sound.apply(row.id); }
@@ -1575,7 +1586,14 @@ component MicCard inherits Card {
                 }
             }
             Rectangle { vertical-stretch: 1; }
-            if Sound.mic-apo : VerticalLayout {
+            // Конфіг не Opti: замість «Зараз» — що зробити, щоб керувати мікрофоном.
+            if Sound.mic-apo && Sound.mic-locked : Text {
+                text: Tr.t("mic.unmanaged");
+                color: Theme.text-2;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if Sound.mic-apo && !Sound.mic-locked : VerticalLayout {
                 spacing: 1px;
                 Text {
                     text: Tr.t("mic.now");
@@ -1596,8 +1614,8 @@ component MicCard inherits Card {
                 if Sound.mic-apo : PillButton {
                     width: 184px;
                     height: 34px;
-                    primary: Sound.mic-bypassed && !Sound.editing;
-                    enabled: !Sound.editing;
+                    primary: Sound.mic-bypassed && !Sound.editing && !Sound.mic-locked;
+                    enabled: !Sound.editing && !Sound.mic-locked;
                     text: Sound.mic-bypassed ? Tr.t("sound.bypass.restore") : Tr.t("mic.bypass");
                     clicked => { Sound.mic-bypass(); }
                 }
@@ -1646,7 +1664,7 @@ component MicCard inherits Card {
                 for key[index] in root.levels : LevelPill {
                     text: Tr.t(key);
                     selected: Sound.denoise-level == index;
-                    enabled: !Sound.editing;
+                    enabled: !Sound.editing && !Sound.mic-locked;
                     clicked => { Sound.set-denoise(index); }
                 }
             }
