@@ -12,13 +12,14 @@ use opti_core::system::format::{bytes, count, things_key};
 use opti_core::system::health::{
     self as model, Bus, Card, Created, Details, Disk, Finding, Level, Media, Open, Snapshot, Verdict,
 };
+use opti_win::system::Launch;
 use opti_win::{health, system};
 use serde::Deserialize;
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "--health-elevated";
@@ -34,6 +35,11 @@ const ELEVATED_TIMEOUT_MS: u32 = 60_000;
 const POINT_TIMEOUT_MS: u32 = 180_000;
 /// Скільки точок відновлення показувати.
 const POINTS_SHOWN: usize = 5;
+/// Чужий файл процесу з правами, старший за це, — залишок Opti, що закрилась посеред UAC.
+const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// Чи запускався в цьому сеансі процес з правами: лише тоді є що прибирати при закритті вікна.
+static HELPER_RAN: AtomicBool = AtomicBool::new(false);
 
 /// Тон підсумку під заголовком.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,26 +153,32 @@ fn helper_file_ok(path: &Path) -> bool {
     path.is_absolute() && name.and_then(temp_pid).is_some()
 }
 
-/// Файл, який міг лишити процес з правами цієї копії Opti, що пережив тайм-аут.
-fn is_stale_file(name: &str, pid: u32) -> bool {
-    temp_pid(name) == Some(pid.to_string().as_str())
+/// Залишок процесу з правами: файл цієї копії Opti (процес пережив тайм-аут) або будь-якої,
+/// старший за `STALE_AFTER` (`age` — скільки файлу; `None` — невідомо).
+fn is_stale_file(name: &str, pid: u32, age: Option<Duration>) -> bool {
+    temp_pid(name).is_some_and(|owner| owner == pid.to_string() || age.is_some_and(|age| age >= STALE_AFTER))
 }
 
-/// Прибрати з %TEMP% файли процесів з правами цієї копії Opti (ruling 10): процес, що пережив
-/// тайм-аут, пише свій файл уже після того, як вікно своє прибрало.
+/// Прибрати з %TEMP% залишки процесів з правами (ruling 10): процес, що пережив тайм-аут, пише
+/// свій файл уже після того, як вікно своє прибрало, а Opti, закрита посеред UAC, лишає свій.
 fn remove_stale() {
     let pid = std::process::id();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_str().is_some_and(|name| is_stale_file(name, pid)) {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if temp_pid(&name).is_none() {
+            continue;
+        }
+        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if is_stale_file(&name, pid, age) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// Вікно закривають: прибрати залишки, якщо зараз не чекаємо процесу з правами.
+/// Вікно закривають: прибрати залишки, якщо процес з правами запускався й зараз його не чекаємо.
 pub fn forget() {
-    if !with_page(|p| p.elevating) {
+    if HELPER_RAN.load(Ordering::Relaxed) && !with_page(|p| p.elevating) {
         remove_stale();
     }
 }
@@ -189,6 +201,7 @@ pub fn run_helper(file: &str, restore_point: bool) {
 /// Запускає процес з правами й чекає на нього. Блокує — лише з фонового потоку.
 fn run_elevated(restore_point: bool) -> Elevated {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+    HELPER_RAN.store(true, Ordering::Relaxed);
     remove_stale();
     let file = temp_file(&std::env::temp_dir(), std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
     let _ = std::fs::remove_file(&file);
@@ -199,14 +212,21 @@ fn run_elevated(restore_point: bool) -> Elevated {
         params.push_str(RESTORE_POINT);
     }
     let timeout = if restore_point { POINT_TIMEOUT_MS } else { ELEVATED_TIMEOUT_MS };
-    let code = system::run_elevated(&exe, &params, timeout);
-    state::log(&format!("health: elevated {}", code.map_or_else(|| "cancelled".to_string(), |c| c.to_string())));
+    let launch = system::launch_elevated(&exe, &params, timeout);
+    state::log(&format!("health: elevated {launch:?}"));
     // Файл видаляється в будь-якому разі, навіть зіпсований (ruling 10).
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_file(&file);
-    match code {
-        None => Elevated::Cancelled,
-        Some(_) => text.as_deref().and_then(model::parse_details).map_or(Elevated::Failed, Elevated::Got),
+    elevated_of(launch, text.as_deref())
+}
+
+/// Підсумок запуску й прочитаний файл → підсумок процесу з правами.
+fn elevated_of(launch: Launch, text: Option<&str>) -> Elevated {
+    match launch {
+        Launch::Exited(_) => text.and_then(model::parse_details).map_or(Elevated::Failed, Elevated::Got),
+        // «Скасовано» — лише відмова в UAC; інший збій запуску — «не вдалося».
+        Launch::Cancelled => Elevated::Cancelled,
+        Launch::Failed(_) => Elevated::Failed,
     }
 }
 
@@ -281,6 +301,8 @@ fn finish(result: Elevated, point: bool) {
 fn point_status(created: Option<Created>) -> (String, Tone) {
     match created {
         Some(Created::Done) => (i18n::t("health.point_done"), Tone::Ok),
+        // Не «створено» і не помилка: Windows прийняла запит, але точки ми не побачили.
+        Some(Created::Unconfirmed) => (i18n::t("health.point_unconfirmed"), Tone::Neutral),
         Some(Created::Skipped) => (i18n::t("health.point_skipped"), Tone::Ok),
         Some(Created::Failed(code)) => (i18n::tv("health.point_failed", &[("code", &code.to_string())]), Tone::Warn),
         None => (i18n::t("health.more_failed"), Tone::Warn),
@@ -494,8 +516,9 @@ fn button_key(open: Open) -> &'static str {
     }
 }
 
-/// Заголовок і текст знахідки. Профілі брандмауера в `vars` — ключі через «,»: перекладаємо кожен.
-fn texts(f: &Finding) -> (String, String) {
+/// Заголовок, текст і короткий заголовок для зведення. Профілі брандмауера в `vars` — ключі
+/// через «,»: перекладаємо кожен.
+fn texts(f: &Finding) -> (String, String, String) {
     let vars: Vec<(&str, String)> = f
         .vars
         .iter()
@@ -505,13 +528,15 @@ fn texts(f: &Finding) -> (String, String) {
         })
         .collect();
     let vars: Vec<(&str, &str)> = vars.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    let text = if f.text.is_empty() { String::new() } else { i18n::tv(f.text, &vars) };
-    (i18n::tv(f.title, &vars), text)
+    let tr = |key: &str| if key.is_empty() { String::new() } else { i18n::tv(key, &vars) };
+    let title = tr(f.title);
+    let chip = if f.chip.is_empty() { title.clone() } else { tr(f.chip) };
+    (title, tr(f.text), chip)
 }
 
 /// Рядок картки зі знахідки; кнопка — лише там, де є що вмикати (жовте чи червоне).
 fn line(f: &Finding) -> Line {
-    let (title, text) = texts(f);
+    let (title, text, _) = texts(f);
     let open = f.open.filter(|_| matches!(f.level, Level::Warn | Level::Bad));
     Line {
         level: level_name(f.level).into(),
@@ -522,16 +547,10 @@ fn line(f: &Finding) -> Line {
     }
 }
 
-/// Пункт зведення. Диск у зведенні — «Диск <назва>»: сама назва там нічого б не казала.
+/// Пункт зведення: короткий заголовок, що називає проблему («Диск X несправний», а не «X»).
 fn issue(f: &Finding) -> Issue {
-    let title = if f.card == Card::Disks {
-        let name = f.vars.iter().find(|(n, _)| *n == "name").map_or("", |(_, v)| v.as_str());
-        i18n::tv("health.disk_issue_t", &[("name", name)])
-    } else {
-        texts(f).0
-    };
     Issue {
-        title: title.into(),
+        title: texts(f).2.into(),
         level: level_name(f.level).into(),
         card: card_name(f.card).into(),
         open: open_name(f.open).into(),
@@ -587,10 +606,11 @@ fn disk_kind(media: Media, bus: Bus, size: Option<String>) -> String {
     [media, bus, size].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// «Realtek Audio — драйвер не встановлено».
+/// «Realtek Audio — драйвер не встановлено»; без назви — «Невідомий пристрій — …».
 fn problem_text(p: &model::Problem) -> String {
     let code = p.code.to_string();
-    format!("{} — {}", p.name, i18n::tv(model::problem_key(p.code), &[("code", &code)]))
+    let name = if p.name.trim().is_empty() { i18n::t("health.unknown_device") } else { p.name.clone() };
+    format!("{name} — {}", i18n::tv(model::problem_key(p.code), &[("code", &code)]))
 }
 
 fn gpu_line(gpu: &model::Gpu) -> Line {
@@ -633,14 +653,75 @@ mod tests {
     }
 
     #[test]
-    fn stale_files_match_only_own_pid() {
-        assert!(is_stale_file("opti-health-42-0.json", 42));
-        assert!(is_stale_file("opti-health-42-17.json", 42));
-        assert!(!is_stale_file("opti-health-420-1.json", 42));
-        assert!(!is_stale_file("opti-health-4-1.json", 42));
-        assert!(!is_stale_file("opti-health-42-1.json.tmp", 42));
-        assert!(!is_stale_file("opti-health-42-.json", 42));
-        assert!(!is_stale_file("other-42-1.json", 42));
+    fn stale_files_are_own_or_old() {
+        let (fresh, old) = (Some(Duration::from_secs(5 * 60)), Some(Duration::from_secs(11 * 60)));
+        // Свої — за будь-якого віку.
+        assert!(is_stale_file("opti-health-42-0.json", 42, fresh));
+        assert!(is_stale_file("opti-health-42-17.json", 42, None));
+        // Чужі — лише старші за 10 хв (Opti, що закрилась посеред UAC).
+        assert!(!is_stale_file("opti-health-420-1.json", 42, fresh));
+        assert!(!is_stale_file("opti-health-4-1.json", 42, None));
+        assert!(is_stale_file("opti-health-420-1.json", 42, old));
+        // Не наші назви — ніколи.
+        for name in ["opti-health-42-1.json.tmp", "opti-health-42-.json", "other-42-1.json", "opti-health-x-1.json"] {
+            assert!(!is_stale_file(name, 42, old), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_declined_prompt_is_cancelled() {
+        assert!(matches!(elevated_of(Launch::Cancelled, None), Elevated::Cancelled));
+        assert!(matches!(elevated_of(Launch::Failed(2), None), Elevated::Failed));
+        assert!(matches!(elevated_of(Launch::Exited(0), None), Elevated::Failed));
+        assert!(matches!(elevated_of(Launch::Exited(0), Some("{")), Elevated::Failed));
+        let text = serde_json::to_string(&Details {
+            version: model::DETAILS_VERSION,
+            reliability: vec![],
+            points: None,
+            boots: None,
+            created: None,
+        })
+        .expect("серіалізація");
+        assert!(matches!(elevated_of(Launch::Exited(0), Some(&text)), Elevated::Got(_)));
+    }
+
+    #[test]
+    fn unconfirmed_point_is_neutral() {
+        let (text, tone) = point_status(Some(Created::Unconfirmed));
+        assert_eq!(text, i18n::t("health.point_unconfirmed"));
+        assert!(tone == Tone::Neutral);
+    }
+
+    #[test]
+    fn unnamed_problem_device_has_a_name() {
+        for name in ["", "  "] {
+            let text = problem_text(&model::Problem { name: name.into(), code: 28 });
+            assert!(text.starts_with(&i18n::t("health.unknown_device")), "{text}");
+        }
+        assert!(problem_text(&model::Problem { name: "Audio".into(), code: 28 }).starts_with("Audio — "));
+    }
+
+    #[test]
+    fn chips_name_the_problem() {
+        let mut s = Snapshot::default();
+        s.security.antivirus = Some(vec![model::Product { name: "Defender".into(), state: 0x1010 }]);
+        s.disks = Some(vec![Disk {
+            device_id: "0".into(),
+            name: "Samsung".into(),
+            media: Media::Ssd,
+            bus: Bus::Nvme,
+            size: 1,
+            health: model::DiskHealth::Unhealthy,
+        }]);
+        let findings = model::evaluate(&s, None);
+        let chip = |title: &str| issue(findings.iter().find(|f| f.title == title).expect("знахідка")).title.to_string();
+        assert_eq!(chip("health.av_title"), i18n::t("health.av_stale_c"));
+        assert_eq!(chip("health.disk_t"), i18n::tv("health.disk_bad_c", &[("name", "Samsung")]));
+        // Заголовок, що вже називає проблему, лишається.
+        s.security.antivirus = Some(vec![]);
+        let findings = model::evaluate(&s, None);
+        let off = issue(findings.iter().find(|f| f.title == "health.av_off_t").expect("знахідка"));
+        assert_eq!(off.title.to_string(), i18n::t("health.av_off_t"));
     }
 
     #[test]

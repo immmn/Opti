@@ -168,6 +168,8 @@ pub enum Created {
     Done,
     Skipped,
     Failed(u32),
+    /// Windows прийняла запит, але список точок до чи після не прочитався — підтвердити не можемо.
+    Unconfirmed,
 }
 
 /// Повільні відомості, які збирає окремий процес.
@@ -192,13 +194,23 @@ pub fn parse_details(text: &str) -> Option<Details> {
     (details.version == DETAILS_VERSION).then_some(details)
 }
 
+/// Список точок відновлення не прочитався (на відміну від порожнього списку).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
+
 /// Підсумок створення точки за найновішим `sequence` до й після.
-pub fn created(before: Option<u32>, after: Option<u32>, ok: Result<(), u32>) -> Created {
-    match ok {
-        Err(code) => Created::Failed(code),
+pub fn created(
+    before: Result<Option<u32>, Unread>,
+    after: Result<Option<u32>, Unread>,
+    ok: Result<(), u32>,
+) -> Created {
+    match (ok, before, after) {
+        (Err(code), _, _) => Created::Failed(code),
+        // Не прочиталось до чи після, або після створення точок немає зовсім — «створено» було б здогадом.
+        (Ok(()), Err(Unread), _) | (Ok(()), _, Err(Unread) | Ok(None)) => Created::Unconfirmed,
         // Найновіша точка не змінилась — Windows пропустила створення (раз на добу).
-        Ok(()) if after.is_some() && after == before => Created::Skipped,
-        Ok(()) => Created::Done,
+        (Ok(()), Ok(before), Ok(after)) if after == before => Created::Skipped,
+        (Ok(()), Ok(_), Ok(Some(_))) => Created::Done,
     }
 }
 
@@ -278,6 +290,8 @@ pub struct Finding {
     pub text: &'static str,
     pub vars: Vec<(&'static str, String)>,
     pub open: Option<Open>,
+    /// Ключ короткого заголовка для зведення, коли `title` не називає проблему; порожній — `title`.
+    pub chip: &'static str,
 }
 
 pub fn evaluate(snapshot: &Snapshot, details: Option<&Details>) -> Vec<Finding> {
@@ -318,7 +332,7 @@ pub fn verdict(findings: &[Finding]) -> Verdict {
 }
 
 fn finding(card: Card, level: Level, title: &'static str, text: &'static str) -> Finding {
-    Finding { card, level, title, text, vars: Vec::new(), open: None }
+    Finding { card, level, title, text, vars: Vec::new(), open: None, chip: "" }
 }
 
 fn with(mut f: Finding, name: &'static str, value: String) -> Finding {
@@ -328,6 +342,11 @@ fn with(mut f: Finding, name: &'static str, value: String) -> Finding {
 
 fn open(mut f: Finding, open: Open) -> Finding {
     f.open = Some(open);
+    f
+}
+
+fn chip(mut f: Finding, chip: &'static str) -> Finding {
+    f.chip = chip;
     f
 }
 
@@ -370,7 +389,8 @@ fn antivirus(products: Option<&[Product]>) -> Finding {
     let f = if active.is_empty() {
         finding(c, Level::Bad, "health.av_off_t", "health.av_off_x")
     } else if active.iter().any(|p| !product_current(p.state)) {
-        with(finding(c, Level::Warn, "health.av_title", "health.av_stale_x"), "names", names(&active))
+        let f = with(finding(c, Level::Warn, "health.av_title", "health.av_stale_x"), "names", names(&active));
+        chip(f, "health.av_stale_c")
     } else {
         with(finding(c, Level::Ok, "health.av_title", "health.av_ok_x"), "names", names(&active))
     };
@@ -391,7 +411,8 @@ fn firewall(s: &Security) -> Finding {
     let f = if off.is_empty() {
         finding(c, Level::Ok, "health.fw_win_t", "health.fw_all_x")
     } else {
-        with(finding(c, Level::Bad, "health.fw_win_t", "health.fw_off_x"), "profiles", off.join(","))
+        let f = with(finding(c, Level::Bad, "health.fw_win_t", "health.fw_off_x"), "profiles", off.join(","));
+        chip(f, "health.fw_off_c")
     };
     open(f, Open::Firewall)
 }
@@ -414,8 +435,9 @@ fn secure_boot(state: Option<bool>) -> Finding {
     let c = Card::Security;
     match state {
         Some(true) => finding(c, Level::Ok, "health.sb_title", "health.sb_on_x"),
-        Some(false) => finding(c, Level::Warn, "health.sb_title", "health.sb_off_x"),
-        None => finding(c, Level::Unknown, "health.sb_title", "health.sb_unknown_x"),
+        Some(false) => chip(finding(c, Level::Warn, "health.sb_title", "health.sb_off_x"), "health.sb_off_c"),
+        // Ключа немає — ПК завантажується в старому режимі BIOS: це відомість, а не невдала перевірка.
+        None => finding(c, Level::Info, "health.sb_title", "health.sb_legacy_x"),
     }
 }
 
@@ -436,23 +458,25 @@ const WORN_FROM: u8 = 90;
 
 fn disks(disks: Option<&[Disk]>, details: Option<&Details>, out: &mut Vec<Finding>) {
     let c = Card::Disks;
-    let Some(disks) = disks else {
-        out.push(finding(c, Level::Unknown, "health.disk_unknown_t", "health.disk_unknown_x"));
-        return;
+    let disks = match disks {
+        None => return out.push(finding(c, Level::Unknown, "health.disk_unknown_t", "health.disk_unknown_x")),
+        // Жодного диска не буває: порожній список — не «усе гаразд».
+        Some([]) => return out.push(finding(c, Level::Unknown, "health.disk_unknown_t", "health.disk_none_x")),
+        Some(disks) => disks,
     };
     for disk in disks {
         let worn = details
             .and_then(|d| d.reliability.iter().find(|r| r.device_id == disk.device_id))
             .and_then(|r| r.wear)
             .is_some_and(|wear| wear >= WORN_FROM);
-        let (level, text) = match disk.health {
-            DiskHealth::Unhealthy => (Level::Bad, "health.disk_bad_x"),
-            DiskHealth::Warning | DiskHealth::Healthy if worn => (Level::Warn, "health.disk_worn_x"),
-            DiskHealth::Warning => (Level::Warn, "health.disk_warn_x"),
-            DiskHealth::Unknown => (Level::Unknown, "health.disk_state_unknown_x"),
-            DiskHealth::Healthy => (Level::Ok, "health.disk_ok_x"),
+        let (level, text, short) = match disk.health {
+            DiskHealth::Unhealthy => (Level::Bad, "health.disk_bad_x", "health.disk_bad_c"),
+            _ if worn => (Level::Warn, "health.disk_worn_x", "health.disk_worn_c"),
+            DiskHealth::Warning => (Level::Warn, "health.disk_warn_x", "health.disk_warn_c"),
+            DiskHealth::Unknown => (Level::Unknown, "health.disk_state_unknown_x", ""),
+            DiskHealth::Healthy => (Level::Ok, "health.disk_ok_x", ""),
         };
-        out.push(with(finding(c, level, "health.disk_t", text), "name", disk.name.clone()));
+        out.push(chip(with(finding(c, level, "health.disk_t", text), "name", disk.name.clone()), short));
     }
 }
 
@@ -630,12 +654,59 @@ mod tests {
     }
 
     #[test]
-    fn secure_boot_missing_key_is_unknown() {
+    fn secure_boot_missing_key_is_info_not_a_failed_check() {
         let mut s = healthy();
         s.security.secure_boot = None;
-        assert_eq!(level_of(&s, "health.sb_title"), Level::Unknown);
+        let findings = evaluate(&s, None);
+        let sb = find(&findings, "health.sb_title");
+        assert_eq!((sb.level, sb.text), (Level::Info, "health.sb_legacy_x"));
+        // Старий BIOS — не «не все вдалося перевірити».
+        assert_eq!(verdict(&findings), Verdict::AllOk);
         s.security.secure_boot = Some(false);
         assert_eq!(level_of(&s, "health.sb_title"), Level::Warn);
+    }
+
+    #[test]
+    fn zero_disks_are_unknown_not_ok() {
+        let mut s = healthy();
+        s.disks = Some(vec![]);
+        let findings = evaluate(&s, None);
+        let disk = find(&findings, "health.disk_unknown_t");
+        assert_eq!((disk.level, disk.text), (Level::Unknown, "health.disk_none_x"));
+        assert_eq!(findings.iter().filter(|f| f.card == Card::Disks).count(), 1);
+        assert_eq!(verdict(&findings), Verdict::Unchecked(1));
+    }
+
+    #[test]
+    fn unknown_disk_state_but_worn_is_warn() {
+        let mut s = healthy();
+        s.disks = Some(vec![disk(DiskHealth::Unknown)]);
+        let worn = details(Some(90));
+        let findings = evaluate(&s, Some(&worn));
+        let disk = find(&findings, "health.disk_t");
+        assert_eq!((disk.level, disk.text), (Level::Warn, "health.disk_worn_x"));
+        assert_eq!(find(&evaluate(&s, Some(&details(Some(10)))), "health.disk_t").level, Level::Unknown);
+    }
+
+    #[test]
+    fn summary_chips_name_the_problem() {
+        let chip_of = |s: &Snapshot, d: Option<&Details>, title: &str| find(&evaluate(s, d), title).chip;
+        let mut s = healthy();
+        s.security.antivirus = Some(vec![product(0x1000 | 0x10)]);
+        assert_eq!(chip_of(&s, None, "health.av_title"), "health.av_stale_c");
+        s.security.secure_boot = Some(false);
+        assert_eq!(chip_of(&s, None, "health.sb_title"), "health.sb_off_c");
+        s.security.firewall_profiles = vec![(Profile::Public, false)];
+        assert_eq!(chip_of(&s, None, "health.fw_win_t"), "health.fw_off_c");
+        s.disks = Some(vec![disk(DiskHealth::Unhealthy)]);
+        assert_eq!(chip_of(&s, None, "health.disk_t"), "health.disk_bad_c");
+        s.disks = Some(vec![disk(DiskHealth::Warning)]);
+        assert_eq!(chip_of(&s, None, "health.disk_t"), "health.disk_warn_c");
+        s.disks = Some(vec![disk(DiskHealth::Healthy)]);
+        assert_eq!(chip_of(&s, Some(&details(Some(95))), "health.disk_t"), "health.disk_worn_c");
+        // Заголовки, які вже називають проблему, свого короткого тексту не потребують.
+        s.security.tpm = Tpm::Missing;
+        assert_eq!(chip_of(&s, None, "health.tpm_missing_t"), "");
     }
 
     #[test]
@@ -758,11 +829,30 @@ mod tests {
 
     #[test]
     fn same_newest_point_means_skipped() {
-        assert_eq!(created(Some(7), Some(7), Ok(())), Created::Skipped);
-        assert_eq!(created(Some(7), Some(8), Ok(())), Created::Done);
-        assert_eq!(created(None, Some(1), Ok(())), Created::Done);
-        assert_eq!(created(Some(7), Some(7), Err(5)), Created::Failed(5));
-        assert_eq!(created(None, None, Err(5)), Created::Failed(5));
+        assert_eq!(created(Ok(Some(7)), Ok(Some(7)), Ok(())), Created::Skipped);
+        assert_eq!(created(Ok(Some(7)), Ok(Some(8)), Ok(())), Created::Done);
+        assert_eq!(created(Ok(None), Ok(Some(1)), Ok(())), Created::Done);
+        assert_eq!(created(Ok(Some(7)), Ok(Some(7)), Err(5)), Created::Failed(5));
+        assert_eq!(created(Ok(None), Ok(None), Err(5)), Created::Failed(5));
+    }
+
+    #[test]
+    fn unread_point_list_is_unconfirmed_not_done() {
+        assert_eq!(created(Err(Unread), Ok(Some(1)), Ok(())), Created::Unconfirmed);
+        assert_eq!(created(Err(Unread), Err(Unread), Ok(())), Created::Unconfirmed);
+        assert_eq!(created(Ok(Some(7)), Err(Unread), Ok(())), Created::Unconfirmed);
+        assert_eq!(created(Ok(None), Err(Unread), Ok(())), Created::Unconfirmed);
+        // Список прочитався, але точки після створення немає — теж не «створено».
+        assert_eq!(created(Ok(None), Ok(None), Ok(())), Created::Unconfirmed);
+        assert_eq!(created(Err(Unread), Err(Unread), Err(5)), Created::Failed(5));
+    }
+
+    #[test]
+    fn unconfirmed_round_trips() {
+        let mut d = details(None);
+        d.created = Some(Created::Unconfirmed);
+        let text = serde_json::to_string(&d).expect("серіалізація");
+        assert_eq!(parse_details(&text), Some(d));
     }
 
     #[test]

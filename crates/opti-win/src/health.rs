@@ -3,10 +3,12 @@
 
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use opti_core::system::health::{
     self as model, Battery, Boot, Bus, Created, Details, Disk, Gpu, Point, Problem, Product, Profile, Reliability,
-    Security, Snapshot, Tpm,
+    Security, Snapshot, Tpm, Unread,
 };
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -29,45 +31,89 @@ const BATTERY_INTERFACE: GUID = GUID::from_u128(0x72631e54_78a4_11d0_bcf7_00aa00
 const BOOT_CHANNEL: &str = "Microsoft-Windows-Diagnostics-Performance/Operational";
 const SYSTEM_POLICY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 
-/// Основне — без прав адміністратора. Блокує (до кількох секунд): лише з фонового потоку.
+/// Скільки чекаємо WMI в основному. Служба, що зависла, не тримає сторінку на «Перевіряю…»:
+/// після цього її частина — «не вдалося перевірити», а решта показується.
+const WMI_DEADLINE: Duration = Duration::from_secs(12);
+/// Те саме для WMI в детальному: детальне повертається за ~15 с.
+const DETAILS_DEADLINE: Duration = Duration::from_secs(13);
+
+/// `f` в окремому потоці; результат — з повернутого каналу. Не вдалося створити потік — канал порожній.
+fn background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (send, receive) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("opti-wmi".into()).spawn(move || {
+        let _ = send.send(f());
+    });
+    receive
+}
+
+/// Результат `f`, якщо він готовий за `deadline`; інакше `None` (потік доробить сам і завершиться).
+fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    background(f).recv_timeout(deadline).ok()
+}
+
+/// Те, що основне бере з WMI.
+#[derive(Default)]
+struct WmiPart {
+    antivirus: Option<Vec<Product>>,
+    firewall_products: Vec<Product>,
+    disks: Option<Vec<Disk>>,
+}
+
+fn wmi_part() -> WmiPart {
+    let Some(session) = Session::start() else { return WmiPart::default() };
+    WmiPart {
+        antivirus: products(&session, "AntiVirusProduct").ok(),
+        firewall_products: products(&session, "FirewallProduct").ok().unwrap_or_default(),
+        disks: disks(&session),
+    }
+}
+
+/// Основне — без прав адміністратора. Блокує (до `WMI_DEADLINE`): лише з фонового потоку.
 pub fn collect() -> Snapshot {
-    let session = Session::start();
-    let session = session.as_ref();
-    Snapshot {
-        security: security(session),
-        disks: session.and_then(disks),
+    // WMI — у своєму потоці (зі своєю сесією), поки тут читаються реєстр і SetupAPI.
+    let wmi = background(wmi_part);
+    let mut snapshot = Snapshot {
+        security: security(),
+        disks: None,
         problems: problems(),
         gpus: gpus(),
         activated: activated(),
         reboot: reboot_pending(),
         battery: battery(),
-    }
+    };
+    let wmi = wmi.recv_timeout(WMI_DEADLINE).unwrap_or_default();
+    snapshot.security.antivirus = wmi.antivirus;
+    snapshot.security.firewall_products = wmi.firewall_products;
+    snapshot.disks = wmi.disks;
+    snapshot
 }
 
-/// Детальне — потребує прав адміністратора. Блокує.
+/// Детальне — потребує прав адміністратора. Блокує (до `DETAILS_DEADLINE`).
 pub fn details() -> Details {
-    let session = Session::start();
-    let session = session.as_ref();
-    Details {
-        version: model::DETAILS_VERSION,
-        reliability: session.map(reliability).unwrap_or_default(),
-        points: session.and_then(points),
-        boots: boots(),
-        created: None,
-    }
+    let wmi = background(|| {
+        let session = Session::start();
+        (session.as_ref().map(reliability).unwrap_or_default(), session.as_ref().and_then(points))
+    });
+    let boots = boots();
+    let (reliability, points) = wmi.recv_timeout(DETAILS_DEADLINE).unwrap_or_default();
+    Details { version: model::DETAILS_VERSION, reliability, points, boots, created: None }
+}
+
+/// Найновіша точка відновлення; `Err` — список не прочитався (зокрема WMI не відповів).
+fn newest_point() -> Result<Option<u32>, Unread> {
+    let points = within(DETAILS_DEADLINE, || Session::start().and_then(|s| points(&s))).flatten();
+    points.map(|p| p.first().map(|p| p.sequence)).ok_or(Unread)
 }
 
 /// Створити точку відновлення й одразу закрити її; `Created` — за `health::created`.
 /// Викликати лише з правами адміністратора.
 pub fn create_point() -> Created {
-    let session = Session::start();
-    let newest = || session.as_ref().and_then(points).and_then(|p| p.first().map(|p| p.sequence));
-    let before = newest();
+    let before = newest_point();
     let result = crate::tweaksys::create_restore_point("Opti");
     if let Ok(sequence) = result {
         crate::tweaksys::end_restore_point(sequence);
     }
-    model::created(before, newest(), result.map(|_| ()))
+    model::created(before, newest_point(), result.map(|_| ()))
 }
 
 // ---- Реєстр ----
@@ -139,10 +185,11 @@ fn tpm_of(status: u32, version: u32) -> Tpm {
     }
 }
 
-fn security(session: Option<&Session>) -> Security {
+/// Безпека без WMI; антивірус і сторонні брандмауери дописує `collect`.
+fn security() -> Security {
     Security {
-        antivirus: session.and_then(|s| products(s, "AntiVirusProduct").ok()),
-        firewall_products: session.and_then(|s| products(s, "FirewallProduct").ok()).unwrap_or_default(),
+        antivirus: None,
+        firewall_products: Vec::new(),
         firewall_profiles: firewall_profiles(),
         lua: dword(SYSTEM_POLICY, "EnableLUA"),
         consent: dword(SYSTEM_POLICY, "ConsentPromptBehaviorAdmin"),
@@ -359,11 +406,25 @@ fn filetime_date(bytes: &[u8]) -> Option<(u16, u8, u8)> {
 // ---- Активація ----
 
 fn activated() -> Option<bool> {
-    use windows_sys::Win32::Security::Authentication::Identity::{SLIsGenuineLocal, SL_GEN_STATE_IS_GENUINE};
+    use windows_sys::Win32::Security::Authentication::Identity::SLIsGenuineLocal;
     let mut state = 0;
     // SAFETY: ідентифікатор і вихідна змінна — локальні; параметр інтерфейсу не потрібен.
     let result = unsafe { SLIsGenuineLocal(&WINDOWS_APP_ID, &mut state, null_mut()) };
-    (result >= 0).then_some(state == SL_GEN_STATE_IS_GENUINE)
+    activation_of(result, state)
+}
+
+/// Результат `SLIsGenuineLocal` і стан → активовано чи ні. `SL_GEN_STATE_OFFLINE` (3) і невідомі
+/// стани — `None`: Windows не змогла перевірити, а це не «не активовано».
+fn activation_of(result: i32, state: i32) -> Option<bool> {
+    use windows_sys::Win32::Security::Authentication::Identity::{
+        SL_GEN_STATE_INVALID_LICENSE, SL_GEN_STATE_IS_GENUINE, SL_GEN_STATE_TAMPERED,
+    };
+    match state {
+        _ if result < 0 => None,
+        SL_GEN_STATE_IS_GENUINE => Some(true),
+        SL_GEN_STATE_INVALID_LICENSE | SL_GEN_STATE_TAMPERED => Some(false),
+        _ => None,
+    }
 }
 
 // ---- Батарея ----
@@ -612,6 +673,28 @@ mod tests {
     fn boot_of_ignores_other_xml() {
         assert_eq!(boot_of("<Event><System><EventID>7</EventID></System></Event>"), None);
         assert_eq!(boot_of(""), None);
+    }
+
+    #[test]
+    fn within_gives_up_on_slow_work() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let slow = within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(3));
+            1
+        });
+        assert_eq!(slow, None);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
+    }
+
+    #[test]
+    fn offline_activation_state_is_unknown() {
+        assert_eq!(activation_of(0, 0), Some(true)); // SL_GEN_STATE_IS_GENUINE
+        assert_eq!(activation_of(0, 1), Some(false)); // INVALID_LICENSE
+        assert_eq!(activation_of(0, 2), Some(false)); // TAMPERED
+        assert_eq!(activation_of(0, 3), None); // OFFLINE — не перевірено, а не «не активовано»
+        assert_eq!(activation_of(-1, 0), None);
     }
 
     #[test]
