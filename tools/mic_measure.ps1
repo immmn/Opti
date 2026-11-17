@@ -2,8 +2,10 @@
 # шкали: середньоквадратичний (RMS) і піковий. Запис іде після Equalizer APO, тож видно, чи
 # обробка мікрофона працює (порівняти рівень із пресетом і без). Нічого не грає й не змінює.
 # Запуск: powershell -File tools\mic_measure.ps1 [-Seconds 5] [-Device "{guid}"]
-# Без -Device — мікрофон за замовчуванням. Див. docs/sound-per-device-plan.md.
-param([double]$Seconds = 5, [string]$Device = "")
+# Без -Device — мікрофон за замовчуванням. -Raw — «сирий» потік (AUDCLNT_STREAMOPTIONS_RAW), як у
+# програм, що обходять обробку Windows (Discord: «Обходити обробку звуку системою»).
+# Див. docs/sound-per-device-plan.md.
+param([double]$Seconds = 5, [string]$Device = "", [switch]$Raw)
 
 Add-Type -Language CSharp @"
 using System;
@@ -35,6 +37,24 @@ interface IAudioClient {
     int SetEventHandle(IntPtr h);
     int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
 }
+// IAudioClient2: ті самі методи IAudioClient, далі ще три — лише заради SetClientProperties.
+[ComImport, Guid("726778CD-F60A-4eda-82DE-E47610CD78AA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioClient2 {
+    int Initialize(int share, int flags, long buffer, long period, IntPtr format, IntPtr session);
+    int GetBufferSize(out uint frames);
+    int GetStreamLatency(out long l);
+    int GetCurrentPadding(out uint p);
+    int IsFormatSupported(int share, IntPtr f, out IntPtr closest);
+    int GetMixFormat(out IntPtr format);
+    int GetDevicePeriod(out long d, out long m);
+    int Start();
+    int Stop();
+    int Reset();
+    int SetEventHandle(IntPtr h);
+    int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    int IsOffloadCapable(int category, out int capable);
+    int SetClientProperties(IntPtr properties);
+}
 [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioCaptureClient {
     int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong pos, out ulong qpc);
@@ -44,7 +64,7 @@ interface IAudioCaptureClient {
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
 
 public static class MicMeter {
-    public static string Run(double seconds, string guid) {
+    public static string Run(double seconds, string guid, bool raw) {
         var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         IMMDevice dev;
         if (guid.Length == 0) Check(en.GetDefaultAudioEndpoint(1, 0, out dev));
@@ -53,6 +73,14 @@ public static class MicMeter {
         Guid iid = typeof(IAudioClient).GUID; object o;
         Check(dev.Activate(ref iid, 23, IntPtr.Zero, out o));
         var client = (IAudioClient)o;
+        if (raw) {
+            // AudioClientProperties: cbSize, bIsOffload, eCategory (Other), Options (RAW) — до Initialize.
+            IntPtr props = Marshal.AllocHGlobal(16);
+            Marshal.WriteInt32(props, 0, 16); Marshal.WriteInt32(props, 4, 0);
+            Marshal.WriteInt32(props, 8, 0); Marshal.WriteInt32(props, 12, 1);
+            Check(((IAudioClient2)o).SetClientProperties(props));
+            Marshal.FreeHGlobal(props);
+        }
         IntPtr fmt; Check(client.GetMixFormat(out fmt));
         int ch = Marshal.ReadInt16(fmt, 2), rate = Marshal.ReadInt32(fmt, 4), bits = Marshal.ReadInt16(fmt, 14);
         if (bits != 32) throw new Exception("mix format is not float32: " + bits);
@@ -107,4 +135,4 @@ public static class MicMeter {
 }
 "@
 
-[MicMeter]::Run($Seconds, $Device)
+[MicMeter]::Run($Seconds, $Device, $Raw.IsPresent)
