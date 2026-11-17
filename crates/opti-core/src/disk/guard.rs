@@ -1,6 +1,6 @@
 //! Захищені шляхи: що з вкладки «Диск» не можна перемістити в Кошик ні за яких умов.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Системні теки, обчислені один раз (у нижньому регістрі, без `\\?\` і кінцевого `\`).
 pub struct Protected {
@@ -65,20 +65,11 @@ impl Protected {
         }
     }
 
-    /// Чи можна перемістити шлях у Кошик (ruling 8). Не абсолютні шляхи й шляхи з `..` — ні.
+    /// Чи можна перемістити шлях у Кошик (ruling 8). Шлях збираємо з компонентів (`.` і подвійні `\`
+    /// зникають) і відмовляємо в усьому, що Win32 прочитав би інакше, ніж ми: `..`, компонент із
+    /// кінцевою крапкою чи пробілом (Win32 їх обрізає), `~` (короткі імена 8.3) і не-«X:\» шляхи.
     pub fn can_recycle(&self, path: &Path) -> bool {
-        if path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return false;
-        }
-        let p = normalize(path);
-        let b = p.as_bytes();
-        // Лише «буква:» і далі `\`: решту (відносні, UNC) не чіпаємо.
-        if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' || (b.len() > 2 && b[2] != b'\\') {
-            return false;
-        }
-        if b.len() == 2 {
-            return false; // корінь диска
-        }
+        let Some(p) = canonical(path) else { return false };
         let inside = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'));
         if inside(&self.windir) {
             return false;
@@ -95,6 +86,27 @@ impl Protected {
         let first = p[3..].split('\\').next().unwrap_or("");
         !ROOT_NAMES.contains(&first)
     }
+}
+
+/// «c:\a\b» із компонентів; `None` — шлях не абсолютний «буква:\…», це корінь диска або в ньому є
+/// компонент, якому не можна довіряти (див. `can_recycle`).
+fn canonical(path: &Path) -> Option<String> {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return None };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return None };
+    let Some(Component::RootDir) = parts.next() else { return None };
+    let mut out = format!("{}:", char::from(letter).to_ascii_lowercase());
+    for part in parts {
+        let Component::Normal(name) = part else { return None };
+        let name = name.to_string_lossy().to_lowercase();
+        if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || name.contains('~') {
+            return None;
+        }
+        out.push('\\');
+        out.push_str(&name);
+    }
+    // Корінь диска: жодного компонента після `C:\`.
+    (out.len() > 2).then_some(out)
 }
 
 #[cfg(test)]
@@ -132,6 +144,15 @@ mod tests {
             r"\\?\C:\Windows\",
             r"C:\Windows\",
             r"C:\Users\Admin\..\..\Windows",
+            r"C:\Users\.\Admin",
+            r"C:\Users\Admin\.",
+            r"C:\Program Files\.",
+            r"C:\ProgramData\.",
+            r"C:\\Windows\System32",
+            r"C:\Windows.",
+            r"C:\Windows ",
+            r"C:\PROGRA~1",
+            r"C:\Users\Admin\Downloads\.\..\..",
         ] {
             assert!(!g.can_recycle(Path::new(p)), "{p} має бути захищений");
         }

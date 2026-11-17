@@ -27,7 +27,7 @@ pub struct Settings {
     /// Звук за програмами.
     pub auto: AutoSettings,
     /// Рівень анімацій; `None` — за рівнем комп'ютера (див. `effective_motion`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_motion")]
     pub motion: Option<Motion>,
 }
 
@@ -41,6 +41,12 @@ pub enum Motion {
     Transitions,
     /// Переходи й жива анімація.
     Live,
+}
+
+/// Невідоме значення (`"fast"`, `"Live"`) — це `None`, а не помилка всього файлу налаштувань.
+fn lenient_motion<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Motion>, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Чинний рівень: явно заданий; без нього — `Off` на рівні Lite, інакше `Transitions`.
@@ -371,6 +377,11 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
         assert_eq!(settings.motion, None);
         assert!(!serde_json::to_string(&settings).expect("запис").contains("motion"));
+        for bad in [r#""fast""#, r#""Live""#, "3", "null"] {
+            let json = format!(r#"{{ "theme": "light", "motion": {bad} }}"#);
+            let loaded: Settings = serde_json::from_str(&json).expect("файл читається");
+            assert_eq!((loaded.motion, loaded.theme.as_str()), (None, "light"), "{bad}");
+        }
         let live = Settings { motion: Some(Motion::Live), ..Settings::default() };
         let json = serde_json::to_string(&live).expect("запис");
         assert!(json.contains(r#""motion":"live""#), "{json}");

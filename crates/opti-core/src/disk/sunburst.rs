@@ -119,17 +119,11 @@ fn expand(tree: &Tree, dir: DirId, start: f32, sweep: f32, ring: u8, first: usiz
     }
 }
 
-/// Кадр розгортання, `t` ∈ [0, 1] (уже з ease-out): сектори розкриваються від 12-ї години, а кільця
-/// запізнюються тим більше, чим далі від центру. `t = 1` — без змін, `t = 0` — усі `sweep = 0`.
+/// Кадр розгортання, `t` ∈ [0, 1] (уже з ease-out): сектори розкриваються від 12-ї години, усі кільця
+/// з одним множником (діти лишаються в куті батька). `t = 1` — без змін, `t = 0` — усі `sweep = 0`.
 pub fn unfold(segments: &[Segment], t: f32) -> Vec<Segment> {
     let t = t.clamp(0.0, 1.0);
-    segments
-        .iter()
-        .map(|s| {
-            let local = ((t - 0.2 * f32::from(s.ring - 1)) / 0.6).clamp(0.0, 1.0);
-            Segment { start: s.start * local, sweep: s.sweep * local, ..s.clone() }
-        })
-        .collect()
+    segments.iter().map(|s| Segment { start: s.start * t, sweep: s.sweep * t, ..s.clone() }).collect()
 }
 
 /// Центр — частка 0,22, кожне кільце — 0,13 (ruling 3). Сума 0,61 — це радіус, тож усе множимо на
@@ -158,32 +152,23 @@ fn point(size: f32, radius: f32, angle: f32) -> (f32, f32) {
 }
 
 /// SVG-команди `Path` сектора в квадраті `size`×`size` (центр — посередині). Від кута віднято проміжок
-/// (півпроміжку з кожного боку); якщо кут не більший за проміжок — майже нульовий, але коректний контур.
+/// (півпроміжку з кожного боку); сектор не ширший за проміжок (ранні кадри розгортання) — порожній рядок.
 pub fn path(segment: &Segment, size: f32) -> String {
+    if segment.sweep <= GAP {
+        return String::new();
+    }
     let (inner, outer) = radii(segment.ring.clamp(1, 3), size);
-    let sweep = (segment.sweep - GAP).clamp(0.01, 360.0);
-    let from = segment.start + (segment.sweep - sweep) / 2.0;
+    let sweep = segment.sweep - GAP;
+    let from = segment.start + GAP / 2.0;
     let to = from + sweep;
-    let start = point(size, outer, from);
-    let mut text = format!("M {:.2} {:.2} ", start.0, start.1);
-    // Повне коло однією дугою вироджується (початок = кінець): ділимо навпіл.
-    let parts = if sweep >= 359.99 { 2 } else { 1 };
-    for i in 1..=parts {
-        let a = from + sweep * i as f32 / parts as f32;
-        let e = point(size, outer, a);
-        let large = u8::from(sweep / parts as f32 > 180.0);
-        text += &format!("A {outer:.2} {outer:.2} 0 {large} 1 {:.2} {:.2} ", e.0, e.1);
-    }
-    let back = point(size, inner, to);
-    text += &format!("L {:.2} {:.2} ", back.0, back.1);
-    for i in (0..parts).rev() {
-        let a = from + sweep * i as f32 / parts as f32;
-        let p = point(size, inner, a);
-        let large = u8::from(sweep / parts as f32 > 180.0);
-        text += &format!("A {inner:.2} {inner:.2} 0 {large} 0 {:.2} {:.2} ", p.0, p.1);
-    }
-    text += "Z";
-    text
+    // Після віднімання проміжку кут ≤ 359,4°, тож одна дуга (з прапорцем великої) завжди коректна.
+    let large = u8::from(sweep > 180.0);
+    let (os, oe) = (point(size, outer, from), point(size, outer, to));
+    let (ie, is) = (point(size, inner, to), point(size, inner, from));
+    format!(
+        "M {:.2} {:.2} A {outer:.2} {outer:.2} 0 {large} 1 {:.2} {:.2} L {:.2} {:.2} A {inner:.2} {inner:.2} 0 {large} 0 {:.2} {:.2} Z",
+        os.0, os.1, oe.0, oe.1, ie.0, ie.1, is.0, is.1
+    )
 }
 
 /// Який сектор під курсором (`x`, `y` у тому самому квадраті); `None` — центр, проміжок або порожнеча.
@@ -335,8 +320,8 @@ mod tests {
         assert!(segs.iter().any(|s| s.ring == 2 && matches!(s.item, Item::Rest { count: 1, .. })));
     }
 
-    fn sample_segments() -> Vec<Segment> {
-        let tmp = Tmp::new("sample");
+    fn sample_segments(name: &str) -> Vec<Segment> {
+        let tmp = Tmp::new(name);
         tmp.file("a/b/f", 300);
         tmp.file("c/f", 100);
         let tree = scan_dir(&tmp.0);
@@ -346,11 +331,24 @@ mod tests {
 
     #[test]
     fn unfold_grows_from_nothing() {
-        let segs = sample_segments();
+        let segs = sample_segments("unfold");
         assert!(unfold(&segs, 0.0).iter().all(|s| s.sweep == 0.0));
         assert_eq!(unfold(&segs, 1.0), segs);
         for (half, full) in unfold(&segs, 0.5).iter().zip(&segs) {
             assert!(half.sweep > 0.0 && half.sweep < full.sweep, "{half:?}");
+        }
+    }
+
+    #[test]
+    fn unfolded_children_stay_inside_their_ancestor() {
+        let segs = sample_segments("children");
+        for t in [0.25, 0.5, 0.9] {
+            let frame = unfold(&segs, t);
+            for (i, s) in frame.iter().enumerate().filter(|(_, s)| s.ring > 1) {
+                let parent = frame.iter().find(|p| p.ring == 1 && p.first == s.first).expect("предок");
+                assert!(s.start >= parent.start - 0.01, "{i} t={t}");
+                assert!(s.start + s.sweep <= parent.start + parent.sweep + 0.01, "{i} t={t}");
+            }
         }
     }
 
@@ -422,7 +420,7 @@ mod tests {
 
     #[test]
     fn path_is_a_closed_arc() {
-        for sweep in [0.0, 0.3, 45.0, 200.0, 360.0] {
+        for sweep in [45.0, 200.0, 360.0] {
             let p = path(&seg(2, 0.0, sweep), SIZE);
             assert!(p.starts_with('M'), "{p}");
             assert!(p.ends_with('Z'), "{p}");
@@ -430,6 +428,9 @@ mod tests {
             assert!(!p.contains("NaN") && !p.contains("inf"), "{p}");
         }
         assert_eq!(path(&seg(1, 0.0, 90.0), SIZE).matches('A').count(), 2);
+        // сектор не ширший за проміжок — порожній контур
+        assert_eq!(path(&seg(1, 0.0, 0.0), SIZE), "");
+        assert_eq!(path(&seg(1, 0.0, 0.5), SIZE), "");
     }
 
     #[test]

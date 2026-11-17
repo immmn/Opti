@@ -122,6 +122,7 @@ fn recycle_buffer(path: &Path) -> Vec<u16> {
 }
 
 /// Переносить файл чи теку в Кошик (ruling 9). Відносні шляхи й посилання не чіпає.
+/// Захищені шляхи (`disk::guard`) тут НЕ перевіряються — це робить той, хто викликає.
 pub fn to_recycle_bin(path: &Path) -> Recycled {
     if !path.is_absolute() || path.symlink_metadata().is_err() || opti_core::fsutil::is_reparse_point(path) {
         return Recycled::Failed;
@@ -159,7 +160,7 @@ mod tests {
 
     #[test]
     fn recycle_refuses_relative_and_missing_paths() {
-        assert_eq!(to_recycle_bin(Path::new(r"relativeile.txt")), Recycled::Failed);
+        assert_eq!(to_recycle_bin(Path::new(r"relative\file.txt")), Recycled::Failed);
         assert_eq!(to_recycle_bin(&std::env::temp_dir().join("opti-no-such-file-xyz")), Recycled::Failed);
     }
 
