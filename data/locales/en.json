@@ -688,5 +688,6 @@
   "health.disk_wear": "wear {n}%",
   "health.disk_temp": "{n} °C",
   "health.disk_hours": "{n} h",
-  "health.disk_errors": "read/write errors: {read}/{write}"
+  "health.disk_errors": "read/write errors: {read}/{write}",
+  "health.unchecked": "No problems found, but some checks failed ({n})"
 }

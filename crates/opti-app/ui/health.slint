@@ -38,7 +38,7 @@ export global Health {
     in property <bool> elevating;
 
     in property <string> summary;
-    // "ok", "warn" або "bad"
+    // "ok", "warn", "bad" або "unknown" (виправляти нічого, але не все вдалося перевірити — сіре)
     in property <string> summary-level: "ok";
     in property <[Issue]> issues;
 
@@ -56,8 +56,8 @@ export global Health {
 
     in property <string> status;
     in property <bool> status-ok;
-    // Дія триває («Створюю точку відновлення…») — нейтральний колір.
-    in property <bool> status-busy;
+    // Дія триває або її скасовано — нейтральний колір.
+    in property <bool> status-neutral;
 
     callback refresh();
     callback more();
@@ -90,7 +90,7 @@ component TopCard inherits Card {
             // Підсумок дії стає на місце підзаголовка: нічого не зсувається.
             Text {
                 text: Health.status != "" ? Health.status : Tr.t("health.subtitle");
-                color: Health.status == "" ? Theme.text-3 : Health.status-busy ? Theme.text-2
+                color: Health.status == "" ? Theme.text-3 : Health.status-neutral ? Theme.text-2
                     : Health.status-ok ? Theme.ok : Theme.warn;
                 font-size: 12px;
                 overflow: elide;

@@ -10,7 +10,7 @@ use crate::{state, tweakstate, Health, Issue, Line, MainWindow};
 use opti_core::i18n;
 use opti_core::system::format::{bytes, count, things_key};
 use opti_core::system::health::{
-    self as model, Bus, Card, Created, Details, Disk, Finding, Level, Media, Open, Snapshot,
+    self as model, Bus, Card, Created, Details, Disk, Finding, Level, Media, Open, Snapshot, Verdict,
 };
 use opti_win::{health, system};
 use serde::Deserialize;
@@ -40,8 +40,9 @@ const POINTS_SHOWN: usize = 5;
 enum Tone {
     Ok,
     Warn,
-    /// Дія триває («Створюю точку відновлення…»).
-    Busy,
+    /// Без кольору: дія триває («Створюю точку відновлення…») або її скасовано (рішення 3 розробки:
+    /// відмова в UAC — не помилка).
+    Neutral,
 }
 
 struct Page {
@@ -131,14 +132,43 @@ fn temp_file(dir: &Path, pid: u32, n: u32) -> PathBuf {
     dir.join(format!("opti-health-{pid}-{n}.json"))
 }
 
+/// Номер процесу з назви, схожої на [`temp_file`]; `None` — назва інша.
+fn temp_pid(name: &str) -> Option<&str> {
+    let numbers = name.strip_prefix("opti-health-")?.strip_suffix(".json")?;
+    let (pid, n) = numbers.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n)).then_some(pid)
+}
+
 /// Процес з правами пише лише у файл, схожий на [`temp_file`], з повним шляхом: підставлений
 /// у командний рядок чужий шлях він не чіпає.
 fn helper_file_ok(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
-    let numbers = name.strip_prefix("opti-health-").and_then(|rest| rest.strip_suffix(".json"));
-    let Some((pid, n)) = numbers.and_then(|rest| rest.split_once('-')) else { return false };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    path.is_absolute() && digits(pid) && digits(n)
+    let name = path.file_name().and_then(|n| n.to_str());
+    path.is_absolute() && name.and_then(temp_pid).is_some()
+}
+
+/// Файл, який міг лишити процес з правами цієї копії Opti, що пережив тайм-аут.
+fn is_stale_file(name: &str, pid: u32) -> bool {
+    temp_pid(name) == Some(pid.to_string().as_str())
+}
+
+/// Прибрати з %TEMP% файли процесів з правами цієї копії Opti (ruling 10): процес, що пережив
+/// тайм-аут, пише свій файл уже після того, як вікно своє прибрало.
+fn remove_stale() {
+    let pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|name| is_stale_file(name, pid)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Вікно закривають: прибрати залишки, якщо зараз не чекаємо процесу з правами.
+pub fn forget() {
+    if !with_page(|p| p.elevating) {
+        remove_stale();
+    }
 }
 
 /// Тіло процесу з правами (`Opti.exe --health-elevated <файл> [--restore-point]`):
@@ -159,6 +189,7 @@ pub fn run_helper(file: &str, restore_point: bool) {
 /// Запускає процес з правами й чекає на нього. Блокує — лише з фонового потоку.
 fn run_elevated(restore_point: bool) -> Elevated {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
+    remove_stale();
     let file = temp_file(&std::env::temp_dir(), std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
     let _ = std::fs::remove_file(&file);
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -186,7 +217,7 @@ fn begin(busy_key: &str) -> bool {
             return false;
         }
         p.elevating = true;
-        p.status = (i18n::t(busy_key), Tone::Busy);
+        p.status = (i18n::t(busy_key), Tone::Neutral);
         true
     });
     if started {
@@ -235,7 +266,7 @@ fn finish(result: Elevated, point: bool) {
     with_page(|p| {
         p.elevating = false;
         p.status = match result {
-            Elevated::Cancelled => (i18n::t("health.cancelled"), Tone::Warn),
+            Elevated::Cancelled => (i18n::t("health.cancelled"), Tone::Neutral),
             Elevated::Failed => (i18n::t("health.more_failed"), Tone::Warn),
             Elevated::Got(details) => {
                 let status = if point { point_status(details.created) } else { (String::new(), Tone::Ok) };
@@ -331,7 +362,7 @@ pub fn fill(ui: &MainWindow) {
     g.set_elevating(elevating);
     g.set_status(status.0.into());
     g.set_status_ok(status.1 == Tone::Ok);
-    g.set_status_busy(status.1 == Tone::Busy);
+    g.set_status_neutral(status.1 == Tone::Neutral);
     g.set_summary(view.summary.into());
     g.set_summary_level(view.summary_level.into());
     ISSUES.with(|m| bind(m, view.issues, || g.get_issues(), |v| g.set_issues(v)));
@@ -350,13 +381,18 @@ pub fn fill(ui: &MainWindow) {
 fn view(snapshot: &Snapshot, details: Option<&Details>, admin: bool) -> View {
     let findings = model::evaluate(snapshot, details);
     let fix = model::to_fix(&findings);
+    let verdict = model::verdict(&findings);
     let mut v = View {
-        summary: if fix.is_empty() {
-            i18n::t("health.all_ok")
-        } else {
-            i18n::tv(things_key(fix.len()), &[("n", &fix.len().to_string())])
+        summary: match verdict {
+            Verdict::Fix(n, _) => i18n::tv(things_key(n), &[("n", &n.to_string())]),
+            Verdict::Unchecked(n) => i18n::tv("health.unchecked", &[("n", &n.to_string())]),
+            Verdict::AllOk => i18n::t("health.all_ok"),
         },
-        summary_level: fix.first().map_or("ok", |f| level_name(f.level)),
+        summary_level: match verdict {
+            Verdict::Fix(_, level) => level_name(level),
+            Verdict::Unchecked(_) => "unknown",
+            Verdict::AllOk => "ok",
+        },
         issues: fix.iter().copied().map(issue).collect(),
         ..View::default()
     };
@@ -594,6 +630,17 @@ mod tests {
         assert!(!helper_file_ok(Path::new(r"C:\Temp\opti-health-x-3.json")));
         assert!(!helper_file_ok(Path::new(r"C:\Temp\opti-health--3.json")));
         assert!(!helper_file_ok(Path::new("opti-health-42-3.json")));
+    }
+
+    #[test]
+    fn stale_files_match_only_own_pid() {
+        assert!(is_stale_file("opti-health-42-0.json", 42));
+        assert!(is_stale_file("opti-health-42-17.json", 42));
+        assert!(!is_stale_file("opti-health-420-1.json", 42));
+        assert!(!is_stale_file("opti-health-4-1.json", 42));
+        assert!(!is_stale_file("opti-health-42-1.json.tmp", 42));
+        assert!(!is_stale_file("opti-health-42-.json", 42));
+        assert!(!is_stale_file("other-42-1.json", 42));
     }
 
     #[test]

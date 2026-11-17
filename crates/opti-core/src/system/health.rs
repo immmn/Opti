@@ -295,6 +295,28 @@ pub fn to_fix(findings: &[Finding]) -> Vec<&Finding> {
     of(Level::Bad).chain(of(Level::Warn)).collect()
 }
 
+/// Підсумок зведення вгорі сторінки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Скільки варто виправити й найгірший рівень серед них (`Bad` або `Warn`).
+    Fix(usize, Level),
+    /// Виправляти нічого, але стільки перевірок не вдалося: сіре, а не «Усе гаразд».
+    Unchecked(usize),
+    /// Усе прочиталось і все гаразд.
+    AllOk,
+}
+
+pub fn verdict(findings: &[Finding]) -> Verdict {
+    let fix = to_fix(findings);
+    if let Some(worst) = fix.first() {
+        return Verdict::Fix(fix.len(), worst.level);
+    }
+    match findings.iter().filter(|f| f.level == Level::Unknown).count() {
+        0 => Verdict::AllOk,
+        n => Verdict::Unchecked(n),
+    }
+}
+
 fn finding(card: Card, level: Level, title: &'static str, text: &'static str) -> Finding {
     Finding { card, level, title, text, vars: Vec::new(), open: None }
 }
@@ -685,6 +707,20 @@ mod tests {
         assert!(evaluate(&s, None).iter().all(|f| f.title != "health.reboot_t"));
         s.reboot = true;
         assert_eq!(level_of(&s, "health.reboot_t"), Level::Warn);
+    }
+
+    #[test]
+    fn summary_is_grey_when_checks_failed() {
+        assert_eq!(verdict(&evaluate(&healthy(), None)), Verdict::AllOk);
+        let mut s = healthy();
+        s.security.tpm = Tpm::Unknown;
+        s.disks = None;
+        assert_eq!(verdict(&evaluate(&s, None)), Verdict::Unchecked(2));
+        // Те, що варто виправити, важливіше за невдалі перевірки.
+        s.security.secure_boot = Some(false);
+        assert_eq!(verdict(&evaluate(&s, None)), Verdict::Fix(1, Level::Warn));
+        s.security.lua = Some(0);
+        assert_eq!(verdict(&evaluate(&s, None)), Verdict::Fix(2, Level::Bad));
     }
 
     #[test]

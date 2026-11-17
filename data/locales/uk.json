@@ -688,5 +688,6 @@
   "health.disk_wear": "знос {n} %",
   "health.disk_temp": "{n} °C",
   "health.disk_hours": "{n} год",
-  "health.disk_errors": "помилок читання/запису: {read}/{write}"
+  "health.disk_errors": "помилок читання/запису: {read}/{write}",
+  "health.unchecked": "Проблем не знайдено, але не все вдалося перевірити ({n})"
 }

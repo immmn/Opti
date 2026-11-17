@@ -574,6 +574,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         procpage::watch(false);
         // Сканування диска скасовуємо, дерево звільняємо (ruling 6).
         diskpage::forget();
+        // Залишки процесу з правами «Стану ПК» у %TEMP% (ruling 10).
+        healthpage::forget();
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
