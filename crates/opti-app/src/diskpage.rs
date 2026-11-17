@@ -53,6 +53,8 @@ struct Pending {
     path: PathBuf,
     size: u64,
     title: String,
+    /// Тека: невдача могла лишити її переміщеною частково.
+    folder: bool,
 }
 
 /// Сканування, що триває: свій прапорець скасування й лічильники — старий потік, який ще
@@ -372,9 +374,12 @@ pub fn open() {
     });
 }
 
-/// Локальні диски; `OPTI_SCREENSHOT_DRIVES=<n>` — лише для знімків: n вигаданих дисків від C:.
+/// Локальні диски; `OPTI_SCREENSHOT_DRIVES=<n>` — лише в режимі знімків (`--screenshot`):
+/// n вигаданих дисків від C:.
 fn drives() -> Vec<Drive> {
-    if let Some(n) = std::env::var("OPTI_SCREENSHOT_DRIVES").ok().and_then(|v| v.parse::<u8>().ok()) {
+    let screenshot = std::env::args().any(|a| a == "--screenshot");
+    let fake = std::env::var("OPTI_SCREENSHOT_DRIVES").ok().and_then(|v| v.parse::<u8>().ok());
+    if let Some(n) = fake.filter(|_| screenshot) {
         return (0..n.min(24))
             .map(|i| {
                 let total = (256 + 256 * u64::from(i)) * GB;
@@ -508,9 +513,13 @@ fn scanned(generation: u64, letter: char, tree: Option<Tree>, elapsed: Duration)
         stats.denied,
         tree.size(Tree::ROOT)
     ));
-    let drive = metrics::fixed_drives().into_iter().find(|d| d.letter == letter);
+    // Свіжий список дисків: зайняте місце змінилось, поки йшло сканування.
+    let all = drives();
+    let drive = all.iter().find(|d| d.letter == letter);
+    let unseen_bytes = drive.map_or(0, |d| unseen(d.total, d.free, tree.size(Tree::ROOT)));
     with_page(|p| {
-        p.unseen = drive.map_or(0, |d| unseen(d.total, d.free, tree.size(Tree::ROOT)));
+        p.drives = all;
+        p.unseen = unseen_bytes;
         p.tree = Some(tree);
         p.phase = Phase::Done;
         p.scan = None;
@@ -552,23 +561,31 @@ fn open_item(index: i32) {
     }
 }
 
-fn chart_click(x: f32, y: f32) {
-    enum Click {
-        Up(DirId),
-        Open(DirId),
-        Select(i32),
-        Nothing,
+#[derive(Debug, PartialEq, Eq)]
+enum Click {
+    Up(DirId),
+    Open(DirId),
+    Select(i32),
+    Nothing,
+}
+
+/// Клік по сектору: тека — увійти; інше в першому кільці — вибрати рядок списку. «Файли» й «Інше»
+/// глибших кілець не мають свого рядка, а вибір їхнього предка в першому кільці лише збиває з пантелику.
+fn click_of(segment: &Segment) -> Click {
+    match segment {
+        Segment { item: Item::Dir(d), .. } => Click::Open(*d),
+        Segment { ring: 1, first, .. } => Click::Select(*first as i32),
+        _ => Click::Nothing,
     }
+}
+
+fn chart_click(x: f32, y: f32) {
     let click = with_page(|p| {
         let Some(tree) = &p.tree else { return Click::Nothing };
         if sunburst::is_center(p.side, x, y) {
             return tree.parent(p.dir).map_or(Click::Nothing, Click::Up);
         }
-        match sunburst::hit(&p.frame, p.side, x, y).map(|i| &p.frame[i]) {
-            Some(Segment { item: Item::Dir(d), .. }) => Click::Open(*d),
-            Some(s) => Click::Select(s.first as i32),
-            None => Click::Nothing,
-        }
+        sunburst::hit(&p.frame, p.side, x, y).map_or(Click::Nothing, |i| click_of(&p.frame[i]))
     });
     match click {
         Click::Up(d) | Click::Open(d) => open_dir(d),
@@ -634,7 +651,11 @@ fn ask_recycle(source: &str, index: i32) {
     if !Protected::from_env().can_recycle(&path) {
         return;
     }
-    with_page(|p| p.pending = Some(Pending { path, size, title }));
+    with_page(|p| {
+        // Теки — це вузли дерева; файли в ньому вузлів не мають.
+        let folder = p.tree.as_ref().is_some_and(|t| t.find(&path).is_some());
+        p.pending = Some(Pending { path, size, title, folder });
+    });
     crate::ui::refresh_disk();
 }
 
@@ -659,28 +680,42 @@ fn confirm_recycle() {
     });
     crate::ui::refresh_disk();
     let Some(generation) = generation else { return };
+    // Власник запитань Windows («Видалити назавжди?») — наше вікно; дізнаємось у потоці інтерфейсу.
+    let owner = info::own_foreground_window();
     std::thread::spawn(move || {
-        let result = info::to_recycle_bin(&pending.path);
+        let result = info::to_recycle_bin(&pending.path, owner);
         let _ = slint::invoke_from_event_loop(move || recycled(generation, &pending, result));
     });
 }
 
-/// Підсумок переміщення в Кошик (у потоці інтерфейсу): дерево змінюється лише після успіху.
+/// Ключ підсумку й тон: `gone` — шлях справді зник; `folder` — переміщували теку.
+fn recycle_status(result: Recycled, gone: bool, folder: bool) -> (&'static str, Tone) {
+    match result {
+        Recycled::Done if gone => ("disk.recycled", Tone::Ok),
+        // Не відновити з Кошика — тож не «зелене», а попередження.
+        Recycled::Deleted if gone => ("disk.deleted", Tone::Warn),
+        Recycled::Cancelled => ("disk.recycle.cancelled", Tone::Warn),
+        _ if folder => ("disk.recycle.failed.folder", Tone::Warn),
+        _ => ("disk.recycle.failed", Tone::Warn),
+    }
+}
+
+/// Підсумок переміщення в Кошик (у потоці інтерфейсу): дерево змінюється лише після успіху
+/// (зокрема, коли Windows видалила назавжди — місця так само поменшало).
 fn recycled(generation: u64, pending: &Pending, result: Recycled) {
-    let gone = result == Recycled::Done && pending.path.symlink_metadata().is_err();
-    let size = bytes(pending.size);
+    let gone = matches!(result, Recycled::Done | Recycled::Deleted) && pending.path.symlink_metadata().is_err();
     state::log(&format!("disk: recycle {} {} -> {result:?}", pending.path.display(), pending.size));
     if gone {
         state::log(&format!("disk: recycled {} {}", pending.path.display(), pending.size));
     }
-    let status = match result {
-        _ if gone => (i18n::tv("disk.recycled", &[("size", &size)]), Tone::Ok),
-        Recycled::Cancelled => (i18n::t("disk.recycle.cancelled"), Tone::Warn),
-        _ => (i18n::t("disk.recycle.failed"), Tone::Warn),
-    };
+    let (key, tone) = recycle_status(result, gone, pending.folder);
+    let status = (i18n::tv(key, &[("size", &bytes(pending.size))]), tone);
+    // Зайняте місце на дисках змінилось (Кошик теж на диску, а видалене назавжди — звільнило місце).
+    let all = drives();
     let rebuilt = with_page(|p| {
         p.status = status;
         p.recycling = false;
+        p.drives = all;
         if !gone || p.generation != generation {
             return false;
         }
@@ -981,6 +1016,40 @@ mod tests {
         assert_eq!(p.hover, 1);
         p.set_frame(0.0);
         assert_eq!(p.hover, -1);
+    }
+
+    #[test]
+    fn deeper_files_and_rest_sectors_do_not_change_the_selection() {
+        let at = |ring: u8, item: Item| Segment { ring, start: 0.0, sweep: 10.0, item, size: 1, first: 3 };
+        assert_eq!(click_of(&at(1, Item::Dir(5))), Click::Open(5));
+        assert_eq!(click_of(&at(2, Item::Dir(6))), Click::Open(6));
+        assert_eq!(click_of(&at(3, Item::Dir(7))), Click::Open(7));
+        assert_eq!(click_of(&at(1, Item::File { name: "x".into(), size: 1 })), Click::Select(3));
+        assert_eq!(click_of(&at(1, Item::Unseen(1))), Click::Select(3));
+        assert_eq!(click_of(&at(2, Item::Files(5))), Click::Nothing);
+        assert_eq!(click_of(&at(3, Item::Files(6))), Click::Nothing);
+        assert_eq!(click_of(&at(1, Item::Rest { size: 1, count: 2 })), Click::Select(3));
+        assert_eq!(click_of(&at(2, Item::Rest { size: 1, count: 2 })), Click::Nothing);
+        assert_eq!(click_of(&at(3, Item::Rest { size: 1, count: 2 })), Click::Nothing);
+    }
+
+    #[test]
+    fn recycle_status_tells_every_outcome_apart() {
+        let key = |result, gone, folder| recycle_status(result, gone, folder).0;
+        assert_eq!(key(Recycled::Done, true, false), "disk.recycled");
+        assert_eq!(key(Recycled::Done, true, true), "disk.recycled");
+        assert_eq!(key(Recycled::Deleted, true, false), "disk.deleted");
+        assert_eq!(key(Recycled::Cancelled, false, true), "disk.recycle.cancelled");
+        assert_eq!(key(Recycled::Failed, false, false), "disk.recycle.failed");
+        assert_eq!(key(Recycled::Failed, false, true), "disk.recycle.failed.folder");
+        // «Готово», а шлях на місці — не віримо: невдача.
+        assert_eq!(key(Recycled::Done, false, true), "disk.recycle.failed.folder");
+        assert_eq!(key(Recycled::Deleted, false, false), "disk.recycle.failed");
+        assert!(recycle_status(Recycled::Done, true, false).1 == Tone::Ok);
+        assert!(recycle_status(Recycled::Deleted, true, false).1 == Tone::Warn);
+        for (k, _) in [recycle_status(Recycled::Deleted, true, false), recycle_status(Recycled::Failed, false, true)] {
+            assert_ne!(i18n::t(k), k, "{k} є в словнику");
+        }
     }
 
     #[test]

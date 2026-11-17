@@ -170,10 +170,8 @@ impl Tree {
         let Some(parent) = path.parent().and_then(|p| self.find(p)) else {
             return;
         };
-        // Файла стільки в теці бути не могло — це не він, а помилковий виклик.
-        if size > self.node(parent).files_size {
-            return;
-        }
+        // Файл міг вирости після сканування: віднімаємо не більше, ніж за ним пораховано в теці.
+        let size = size.min(self.node(parent).files_size);
         self.top.retain(|(_, p)| p.to_string_lossy().to_lowercase() != lower.to_string_lossy());
         self.nodes[parent as usize].files_size -= size;
         self.subtract_from(parent, size);
@@ -639,6 +637,19 @@ mod tests {
         // Розмір більший за те, що лишилось у теці, — це не наш файл.
         tree.remove(&tmp.0.join("a").join("other"), 5);
         assert_eq!(tree.size(Tree::ROOT), 10);
+    }
+
+    #[test]
+    fn removing_a_file_that_grew_subtracts_what_was_counted() {
+        // Перше кільце бере розміри файлів наживо: файл міг вирости після сканування.
+        let tmp = sample("remove-grown");
+        let mut tree = scan_with(&tmp.0, 1);
+        let a = tree.find(&tmp.0.join("a")).expect("a");
+        tree.remove(&tmp.0.join("a").join("x"), 150);
+        assert_eq!((tree.files_size(a), tree.size(a), tree.size(Tree::ROOT)), (0, 50, 60));
+        // Повторно — нічого.
+        tree.remove(&tmp.0.join("a").join("x"), 150);
+        assert_eq!((tree.files_size(a), tree.size(a), tree.size(Tree::ROOT)), (0, 50, 60));
     }
 
     #[cfg(windows)]

@@ -289,6 +289,8 @@
   "disk.scan.failed": "Could not scan drive {drive}",
   "disk.recycle.refused": "This is a system item — it is not moved to the Recycle Bin",
   "disk.recycling": "Moving to the Recycle Bin…",
+  "disk.deleted": "Deleted permanently: {size}",
+  "disk.recycle.failed.folder": "Could not move everything — some of it may have moved; scan again",
   "clean.temp.name": "User temporary files",
   "clean.temp.desc": "%TEMP% — leftovers from installers and apps (older than 1 hour)",
   "clean.wintemp.name": "Windows temporary files",

@@ -19,7 +19,7 @@ fn normalize(path: &Path) -> String {
 }
 
 /// Системні файли й теки в корені диска; захищені разом із усім вмістом.
-const ROOT_NAMES: [&str; 8] = [
+const ROOT_NAMES: [&str; 16] = [
     "$recycle.bin",
     "system volume information",
     "recovery",
@@ -28,6 +28,14 @@ const ROOT_NAMES: [&str; 8] = [
     "hiberfil.sys",
     "swapfile.sys",
     "dumpstack.log.tmp",
+    "bootmgr",
+    "bootnxt",
+    "bootsect.bak",
+    "$winreagent",
+    "config.msi",
+    "$sysreset",
+    "$windows.~bt",
+    "$windows.~ws",
 ];
 
 impl Protected {
@@ -67,7 +75,8 @@ impl Protected {
 
     /// Чи можна перемістити шлях у Кошик (ruling 8). Шлях збираємо з компонентів (`.` і подвійні `\`
     /// зникають) і відмовляємо в усьому, що Win32 прочитав би інакше, ніж ми: `..`, компонент із
-    /// кінцевою крапкою чи пробілом (Win32 їх обрізає), `~` (короткі імена 8.3) і не-«X:\» шляхи.
+    /// кінцевою крапкою чи пробілом (Win32 їх обрізає), `~` (короткі імена 8.3), `:` (потоки
+    /// NTFS) і не-«X:\» шляхи.
     pub fn can_recycle(&self, path: &Path) -> bool {
         let Some(p) = canonical(path) else { return false };
         let inside = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'));
@@ -99,7 +108,8 @@ fn canonical(path: &Path) -> Option<String> {
     for part in parts {
         let Component::Normal(name) = part else { return None };
         let name = name.to_string_lossy().to_lowercase();
-        if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || name.contains('~') {
+        // `:` — потік NTFS: `C:\Windows::$INDEX_ALLOCATION` відкриває саму теку `Windows`.
+        if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || name.contains(['~', ':']) {
             return None;
         }
         out.push('\\');
@@ -153,6 +163,18 @@ mod tests {
             r"C:\Windows ",
             r"C:\PROGRA~1",
             r"C:\Users\Admin\Downloads\.\..\..",
+            r"C:\bootmgr",
+            r"C:\BOOTNXT",
+            r"C:\bootsect.bak",
+            r"C:\$WinREAgent",
+            r"C:\$WinREAgent\Scratch",
+            r"C:\Config.Msi",
+            r"C:\$SysReset",
+            r"C:\$Windows.~BT",
+            r"C:\$Windows.~WS",
+            r"C:\Windows::$INDEX_ALLOCATION",
+            r"C:\Users\Admin\Downloads\big.iso:Zone.Identifier",
+            r"D:\Games::$DATA",
         ] {
             assert!(!g.can_recycle(Path::new(p)), "{p} має бути захищений");
         }
@@ -168,6 +190,8 @@ mod tests {
             r"D:\Games\old",
             r"C:\Windows.old",
             r"C:\ProgramData\Some App",
+            r"D:\Games\bootmgr",
+            r"C:\Users\Admin\Downloads\Config.Msi",
         ] {
             assert!(g.can_recycle(Path::new(p)), "{p} має бути дозволений");
         }
