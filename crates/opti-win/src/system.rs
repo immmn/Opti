@@ -141,8 +141,37 @@ pub fn reveal(path: &str) -> bool {
 pub const WAIT_FOREVER: u32 = 0xFFFF_FFFF;
 
 /// Запускає програму з правами адміністратора (запит UAC) і чекає завершення, але не довше
-/// `timeout_ms`. Повертає код виходу або `None`, якщо користувач відмовився.
+/// `timeout_ms`. Повертає код виходу або `None`, якщо користувач відмовився чи запуск не вдався.
 pub fn run_elevated(exe: &str, params: &str, timeout_ms: u32) -> Option<u32> {
+    match launch_elevated(exe, params, timeout_ms) {
+        Launch::Exited(code) => Some(code),
+        Launch::Cancelled | Launch::Failed(_) => None,
+    }
+}
+
+/// Підсумок [`launch_elevated`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// Процес завершився (або минув тайм-аут) з цим кодом.
+    Exited(u32),
+    /// Користувач відмовився в запиті UAC.
+    Cancelled,
+    /// Запустити не вдалося з іншої причини (код `GetLastError`).
+    Failed(u32),
+}
+
+/// Помилка `ShellExecuteExW` → підсумок: лише `ERROR_CANCELLED` (1223) — відмова в UAC.
+fn launch_error(code: u32) -> Launch {
+    const ERROR_CANCELLED: u32 = 1223;
+    if code == ERROR_CANCELLED {
+        Launch::Cancelled
+    } else {
+        Launch::Failed(code)
+    }
+}
+
+/// Як [`run_elevated`], але відмову в UAC відрізняє від інших збоїв запуску.
+pub fn launch_elevated(exe: &str, params: &str, timeout_ms: u32) -> Launch {
     let (verb, exe, params) = (wide("runas"), wide(exe), wide(params));
     // SAFETY: структура повністю ініціалізована, рядки живі; дескриптор процесу закривається.
     unsafe {
@@ -153,14 +182,17 @@ pub fn run_elevated(exe: &str, params: &str, timeout_ms: u32) -> Option<u32> {
         info.lpFile = exe.as_ptr();
         info.lpParameters = params.as_ptr();
         info.nShow = SW_HIDE;
-        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
-            return None;
+        if ShellExecuteExW(&mut info) == 0 {
+            return launch_error(GetLastError());
+        }
+        if info.hProcess.is_null() {
+            return Launch::Failed(0);
         }
         WaitForSingleObject(info.hProcess, timeout_ms);
         let mut code: u32 = 1;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
-        Some(code)
+        Launch::Exited(code)
     }
 }
 
@@ -182,4 +214,16 @@ pub fn grant_modify(dir: &Path) -> Option<bool> {
     }
     let params = format!("\"{dir}\" /grant \"{user}:(OI)(CI)M\" /T /C /Q");
     run_elevated("icacls.exe", &params, 60_000).map(|code| code == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_declined_uac_prompt_is_cancelled() {
+        assert_eq!(launch_error(1223), Launch::Cancelled); // ERROR_CANCELLED
+        assert_eq!(launch_error(2), Launch::Failed(2)); // ERROR_FILE_NOT_FOUND
+        assert_eq!(launch_error(5), Launch::Failed(5));
+    }
 }
