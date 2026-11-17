@@ -176,6 +176,7 @@ export component MainWindow inherits Window {
                 if (Shell.page == "sound" && Sound.fx-open) { Sound.close-devices(); return accept; }
                 if (Shell.page == "procs" && Procs.confirm-key != "") { Procs.cancel-end(); return accept; }
                 if (Shell.page == "disk" && Disk.confirm-title != "") { Disk.cancel-recycle(); return accept; }
+                if (Shell.page == "disk" && Disk.drives-open) { Disk.drives-open = false; return accept; }
                 keys.focus();
             }
             // Ctrl+1…8 — розділи в порядку бічної панелі; нумерація стала: Ctrl+2 без рушія нічого не відкриває.

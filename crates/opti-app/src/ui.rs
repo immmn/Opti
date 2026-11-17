@@ -891,6 +891,14 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(folder) = std::env::var_os("OPTI_SCREENSHOT_DISK") {
         diskpage::screenshot_scan(std::path::Path::new(&folder));
     }
+    // OPTI_SCREENSHOT_DRIVES_OPEN=1 — ще й розгорнутий список дисків (разом з OPTI_SCREENSHOT_DRIVES=<n>).
+    if std::env::var_os("OPTI_SCREENSHOT_DRIVES_OPEN").is_some_and(|v| v == "1") {
+        slint::Timer::single_shot(Duration::from_millis(300), || {
+            if let Some(ui) = window() {
+                ui.global::<crate::Disk>().set_drives_open(true);
+            }
+        });
+    }
     let path = path.to_string();
     // OPTI_SCREENSHOT_DELAY=<мс> — почекати довше, щоб Головна встигла накопичити графік.
     let delay = std::env::var("OPTI_SCREENSHOT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(700);

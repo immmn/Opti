@@ -13,7 +13,7 @@ use opti_core::i18n;
 use opti_core::settings::{effective_motion, Motion};
 use opti_core::system::format::{bytes, count};
 use opti_core::system::tier::Tier;
-use opti_core::system::Drive;
+use opti_core::system::{Drive, GB};
 use opti_win::info::{self, Recycled};
 use opti_win::{metrics, system};
 use slint::{ComponentHandle, VecModel};
@@ -37,6 +37,15 @@ enum Phase {
     Idle,
     Scanning,
     Done,
+}
+
+/// Тон підсумку під заголовком.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Ok,
+    Warn,
+    /// Дія триває («Переміщую в кошик…»).
+    Busy,
 }
 
 /// Що збираються перемістити в Кошик: шлях і розмір — ті, що були при скануванні.
@@ -81,14 +90,19 @@ struct Page {
     arcs: Vec<ArcRow>,
     /// Сторона квадрата кілець, логічні пікселі.
     side: f32,
+    /// Сектор (індекс у `frame`) під курсором. Набір показаних секторів змінюється з кожним кадром
+    /// розгортання, тож пам'ятаємо сектор, а індекс в `arcs` виводимо з нього в `set_frame`.
+    hover_segment: Option<usize>,
     /// Індекс в `arcs` під курсором; −1 — немає.
     hover: i32,
     /// Індекс у `first`; −1 — нічого не вибрано.
     selected: i32,
     view: &'static str,
     pending: Option<Pending>,
-    /// Підсумок дії: (текст, чи успіх). Порожній текст — підзаголовок.
-    status: (String, bool),
+    /// Підсумок дії: (текст, тон). Порожній текст — підзаголовок.
+    status: (String, Tone),
+    /// Переміщення в Кошик триває: друге не починаємо, кнопки кошика вимкнені.
+    recycling: bool,
     animation: Option<Instant>,
 }
 
@@ -112,11 +126,13 @@ impl Page {
             shown: Vec::new(),
             arcs: Vec::new(),
             side: 0.0,
+            hover_segment: None,
             hover: -1,
             selected: -1,
             view: "rings",
             pending: None,
-            status: (String::new(), false),
+            status: (String::new(), Tone::Ok),
+            recycling: false,
             animation: None,
         }
     }
@@ -136,6 +152,7 @@ impl Page {
         self.frame = Vec::new();
         self.shown = Vec::new();
         self.arcs = Vec::new();
+        self.hover_segment = None;
         self.hover = -1;
         self.selected = -1;
         self.animation = None;
@@ -155,6 +172,7 @@ impl Page {
         self.dir = dir;
         self.files = tree::largest_files(&tree.path(dir), RING_LIMIT);
         self.selected = -1;
+        self.hover_segment = None;
         self.hover = -1;
         self.rebuild();
     }
@@ -177,6 +195,7 @@ impl Page {
             })
             .collect();
         self.shown = shown.into_iter().map(|s| s.0).collect();
+        self.hover = arc_of(&self.shown, self.hover_segment);
     }
 
     /// Шлях і розмір елемента першого кільця; `None` — це не файл і не тека.
@@ -342,12 +361,28 @@ fn frame() {
 
 /// Викликається при відкритті вкладки: свіжий список дисків, старий підсумок і діалог не потрібні.
 pub fn open() {
-    let drives = metrics::fixed_drives();
+    let drives = drives();
     with_page(|p| {
         p.drives = drives;
-        p.status.0.clear();
+        // «Переміщую в кошик…» лишається, доки не прийде підсумок.
+        if !p.recycling {
+            p.status.0.clear();
+        }
         p.pending = None;
     });
+}
+
+/// Локальні диски; `OPTI_SCREENSHOT_DRIVES=<n>` — лише для знімків: n вигаданих дисків від C:.
+fn drives() -> Vec<Drive> {
+    if let Some(n) = std::env::var("OPTI_SCREENSHOT_DRIVES").ok().and_then(|v| v.parse::<u8>().ok()) {
+        return (0..n.min(24))
+            .map(|i| {
+                let total = (256 + 256 * u64::from(i)) * GB;
+                Drive { letter: char::from(b'C' + i), label: String::new(), total, free: total / 3, system: i == 0 }
+            })
+            .collect();
+    }
+    metrics::fixed_drives()
 }
 
 /// Перебіг сканування оновлюється лише поки вкладку видно.
@@ -453,9 +488,13 @@ fn scanned(generation: u64, letter: char, tree: Option<Tree>, elapsed: Duration)
     }
     TICKER.with(slint::Timer::stop);
     let Some(tree) = tree else {
+        // Не скасовано (скасоване вже має інше покоління), а не прочиталось: корінь недоступний
+        // чи диск зник.
+        state::log(&format!("disk: scan {letter}: failed"));
         with_page(|p| {
             p.phase = Phase::Idle;
             p.scan = None;
+            p.status = (i18n::tv("disk.scan.failed", &[("drive", &format!("{letter}:"))]), Tone::Warn);
         });
         crate::ui::refresh_disk();
         return;
@@ -541,17 +580,19 @@ fn chart_click(x: f32, y: f32) {
 /// Курсор над кільцями: сектор під ним і текст підказки (лише коли сектор змінився).
 fn chart_move(ui: &MainWindow, x: f32, y: f32) {
     let changed = with_page(|p| {
-        let hover = arc_of(&p.shown, sunburst::hit(&p.frame, p.side, x, y));
-        if hover == p.hover {
+        let segment = sunburst::hit(&p.frame, p.side, x, y);
+        if segment == p.hover_segment {
             return None;
         }
-        p.hover = hover;
-        let index = usize::try_from(hover).ok().and_then(|h| p.shown.get(h));
-        let tip = p.tree.as_ref().zip(index).map(|(tree, &i)| {
+        p.hover_segment = segment;
+        p.hover = arc_of(&p.shown, segment);
+        // Підказка — за сектором, навіть якщо в цьому кадрі він ще не намальований: з'явиться
+        // наступним кадром уже з правильним текстом.
+        let tip = p.tree.as_ref().zip(segment).map(|(tree, i)| {
             let s = &p.frame[i];
             (title(tree, &s.item, s.ring), bytes(s.size))
         });
-        Some((hover, tip))
+        Some((p.hover, tip))
     });
     let Some((hover, tip)) = changed else { return };
     let g = ui.global::<Disk>();
@@ -568,7 +609,7 @@ fn chart_resized(side: f32) {
             return false;
         }
         p.side = side;
-        p.hover = -1;
+        p.hover_segment = None;
         // Розмір вікна змінюється без анімації: поточний кадр у новому розмірі.
         let t = p.t;
         p.set_frame(t);
@@ -588,7 +629,8 @@ fn reveal(source: &str, index: i32) {
 }
 
 fn ask_recycle(source: &str, index: i32) {
-    let Some((path, size, title)) = with_page(|p| p.target(source, index)) else { return };
+    let target = with_page(|p| if p.recycling { None } else { p.target(source, index) });
+    let Some((path, size, title)) = target else { return };
     if !Protected::from_env().can_recycle(&path) {
         return;
     }
@@ -598,12 +640,25 @@ fn ask_recycle(source: &str, index: i32) {
 
 fn confirm_recycle() {
     let Some(pending) = with_page(|p| p.pending.take()) else { return };
-    crate::ui::refresh_disk();
     // Ще раз: системне не чіпаємо, хоч би що було в діалозі.
-    if !Protected::from_env().can_recycle(&pending.path) {
-        return;
+    let allowed = Protected::from_env().can_recycle(&pending.path);
+    if !allowed {
+        state::log(&format!("disk: recycle refused {}", pending.path.display()));
     }
-    let generation = with_page(|p| p.generation);
+    let generation = with_page(|p| {
+        if !allowed {
+            p.status = (i18n::t("disk.recycle.refused"), Tone::Warn);
+            return None;
+        }
+        if p.recycling {
+            return None;
+        }
+        p.recycling = true;
+        p.status = (i18n::t("disk.recycling"), Tone::Busy);
+        Some(p.generation)
+    });
+    crate::ui::refresh_disk();
+    let Some(generation) = generation else { return };
     std::thread::spawn(move || {
         let result = info::to_recycle_bin(&pending.path);
         let _ = slint::invoke_from_event_loop(move || recycled(generation, &pending, result));
@@ -619,12 +674,13 @@ fn recycled(generation: u64, pending: &Pending, result: Recycled) {
         state::log(&format!("disk: recycled {} {}", pending.path.display(), pending.size));
     }
     let status = match result {
-        _ if gone => (i18n::tv("disk.recycled", &[("size", &size)]), true),
-        Recycled::Cancelled => (i18n::t("disk.recycle.cancelled"), false),
-        _ => (i18n::t("disk.recycle.failed"), false),
+        _ if gone => (i18n::tv("disk.recycled", &[("size", &size)]), Tone::Ok),
+        Recycled::Cancelled => (i18n::t("disk.recycle.cancelled"), Tone::Warn),
+        _ => (i18n::t("disk.recycle.failed"), Tone::Warn),
     };
     let rebuilt = with_page(|p| {
         p.status = status;
+        p.recycling = false;
         if !gone || p.generation != generation {
             return false;
         }
@@ -692,6 +748,18 @@ pub fn connect(ui: &MainWindow) {
     });
 }
 
+/// Чип диска: літера й «зайнято з усього»; диска немає в списку — лише літера.
+fn chip(drive: Option<&Drive>, letter: char) -> DriveChip {
+    DriveChip {
+        letter: letter.to_string().into(),
+        title: format!("{letter}:").into(),
+        sub: drive
+            .map(|d| i18n::tv("disk.drive.sub", &[("used", &bytes(d.used())), ("total", &bytes(d.total))]))
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
 /// Лише кільця й підсвітка — швидко, для кадрів розгортання й зміни розміру.
 fn fill_arcs(ui: &MainWindow) {
     let g = ui.global::<Disk>();
@@ -706,17 +774,9 @@ pub fn fill(ui: &MainWindow) {
     with_page(|p| {
         let letter = p.drive();
         if p.drives.is_empty() {
-            p.drives = metrics::fixed_drives();
+            p.drives = drives();
         }
-        let drives: Vec<DriveChip> = p
-            .drives
-            .iter()
-            .map(|d| DriveChip {
-                letter: d.letter.to_string().into(),
-                title: format!("{}:", d.letter).into(),
-                sub: i18n::tv("disk.drive.sub", &[("used", &bytes(d.used())), ("total", &bytes(d.total))]).into(),
-            })
-            .collect();
+        let drives: Vec<DriveChip> = p.drives.iter().map(|d| chip(Some(d), d.letter)).collect();
         DRIVES.with(|m| bind(m, drives, || g.get_drives(), |v| g.set_drives(v)));
         g.set_drive(letter.to_string().into());
         g.set_state(
@@ -736,7 +796,13 @@ pub fn fill(ui: &MainWindow) {
         g.set_tick(p.tick);
         g.set_view(p.view.into());
         g.set_status(p.status.0.as_str().into());
-        g.set_status_ok(p.status.1);
+        g.set_status_ok(p.status.1 == Tone::Ok);
+        g.set_status_busy(p.status.1 == Tone::Busy);
+        g.set_recycling(p.recycling);
+        // На рівні Lite вихід із вкладки скасовує сканування (ruling 6) — так і пишемо.
+        let lite = crate::home::tier() == Tier::Lite;
+        g.set_scan_note(i18n::t(if lite { "disk.scanning.note.lite" } else { "disk.scanning.note" }).into());
+        g.set_current(chip(p.drives.iter().find(|d| d.letter == letter), letter));
         match &p.pending {
             Some(pending) => {
                 g.set_confirm_title(i18n::t("disk.confirm.title").into());
@@ -899,6 +965,22 @@ mod tests {
 
     fn seg(start: f32, sweep: f32) -> Segment {
         Segment { ring: 1, start, sweep, item: Item::Unseen(1), size: 1, first: 0 }
+    }
+
+    #[test]
+    fn hover_follows_its_segment_across_frames() {
+        let mut p = Page::new();
+        p.side = 300.0;
+        p.segments = vec![seg(0.0, 2.0), seg(2.0, 100.0), seg(102.0, 200.0)];
+        p.hover_segment = Some(2);
+        p.set_frame(1.0);
+        assert_eq!(p.hover, 2);
+        // Перший сектор ще вужчий за проміжок і не малюється: третій — другий в `arcs`.
+        p.set_frame(0.25);
+        assert_eq!(p.shown, [1, 2]);
+        assert_eq!(p.hover, 1);
+        p.set_frame(0.0);
+        assert_eq!(p.hover, -1);
     }
 
     #[test]
