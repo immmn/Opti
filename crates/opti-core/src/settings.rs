@@ -7,6 +7,7 @@ use crate::audio::denoise::Level;
 use crate::audio::FLAT;
 use crate::fsutil::Load;
 use crate::play::{scenes, AppRule, Scene};
+use crate::system::tier::Tier;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -25,6 +26,29 @@ pub struct Settings {
     pub scenes: Vec<Scene>,
     /// Звук за програмами.
     pub auto: AutoSettings,
+    /// Рівень анімацій; `None` — за рівнем комп'ютера (див. `effective_motion`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
+}
+
+/// Рівень анімацій для всієї програми. Поки немає перемикача у вікні, міняється лише в `settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    /// Без анімації.
+    Off,
+    /// Лише переходи у відповідь на дію.
+    Transitions,
+    /// Переходи й жива анімація.
+    Live,
+}
+
+/// Чинний рівень: явно заданий; без нього — `Off` на рівні Lite, інакше `Transitions`.
+pub fn effective_motion(setting: Option<Motion>, tier: Tier) -> Motion {
+    setting.unwrap_or(match tier {
+        Tier::Lite => Motion::Off,
+        Tier::Standard | Tier::Max => Motion::Transitions,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +203,7 @@ impl Default for Settings {
             game: GameSettings::default(),
             scenes: scenes::defaults(),
             auto: AutoSettings::default(),
+            motion: None,
         }
     }
 }
@@ -330,6 +355,26 @@ mod tests {
         assert_eq!(Settings::load_checked(&path), None);
         assert_eq!(Settings::load_checked(Path::new("Z:/no/such/settings.json")), Some(Settings::default()));
         let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn motion_defaults_to_tier() {
+        assert_eq!(effective_motion(None, Tier::Lite), Motion::Off);
+        assert_eq!(effective_motion(None, Tier::Standard), Motion::Transitions);
+        assert_eq!(effective_motion(None, Tier::Max), Motion::Transitions);
+        assert_eq!(effective_motion(Some(Motion::Live), Tier::Lite), Motion::Live);
+        assert_eq!(effective_motion(Some(Motion::Off), Tier::Max), Motion::Off);
+    }
+
+    #[test]
+    fn settings_without_motion_still_load() {
+        let settings: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
+        assert_eq!(settings.motion, None);
+        assert!(!serde_json::to_string(&settings).expect("запис").contains("motion"));
+        let live = Settings { motion: Some(Motion::Live), ..Settings::default() };
+        let json = serde_json::to_string(&live).expect("запис");
+        assert!(json.contains(r#""motion":"live""#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").motion, Some(Motion::Live));
     }
 
     #[test]

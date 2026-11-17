@@ -3,7 +3,12 @@
 use crate::reg::{self, Hive};
 use crate::wide;
 use std::mem::{size_of, zeroed};
-use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use windows_sys::Win32::UI::Shell::{
+    SHFileOperationW, SHQueryRecycleBinW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW, SHQUERYRBINFO,
+};
 
 /// «Windows 11 Pro 24H2 (26100)».
 pub fn windows_name() -> String {
@@ -103,9 +108,70 @@ pub fn recycle_bin_bytes() -> u64 {
     }
 }
 
+/// Що вийшло з переміщення в Кошик.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recycled {
+    Done,
+    Cancelled,
+    Failed,
+}
+
+/// Шлях у UTF-16 для `SHFileOperationW`: список закінчується двома нулями.
+fn recycle_buffer(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0, 0]).collect()
+}
+
+/// Переносить файл чи теку в Кошик (ruling 9). Відносні шляхи й посилання не чіпає.
+pub fn to_recycle_bin(path: &Path) -> Recycled {
+    if !path.is_absolute() || path.symlink_metadata().is_err() || opti_core::fsutil::is_reparse_point(path) {
+        return Recycled::Failed;
+    }
+    let from = recycle_buffer(path);
+    // SAFETY: структура лишається на стеку, `from` живе до кінця виклику й має два нулі в кінці.
+    let (code, aborted) = unsafe {
+        let mut op: SHFILEOPSTRUCTW = zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI) as u16;
+        (SHFileOperationW(&mut op), op.fAnyOperationsAborted != 0)
+    };
+    // 0x75 — DE_OPCANCELLED: користувач відмовився на запитанні Windows.
+    if aborted || code == 0x75 {
+        Recycled::Cancelled
+    } else if code == 0 && path.symlink_metadata().is_err() {
+        Recycled::Done
+    } else {
+        Recycled::Failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycle_buffer_is_double_null_terminated() {
+        let buf = recycle_buffer(Path::new(r"C:\Тест\файл.txt"));
+        let text: Vec<u16> = r"C:\Тест\файл.txt".encode_utf16().collect();
+        assert_eq!(&buf[..text.len()], &text[..]);
+        assert_eq!(&buf[text.len()..], &[0, 0]);
+    }
+
+    #[test]
+    fn recycle_refuses_relative_and_missing_paths() {
+        assert_eq!(to_recycle_bin(Path::new(r"relativeile.txt")), Recycled::Failed);
+        assert_eq!(to_recycle_bin(&std::env::temp_dir().join("opti-no-such-file-xyz")), Recycled::Failed);
+    }
+
+    /// Справжнє переміщення: засмічує Кошик користувача, тож лише вручну (`--ignored`).
+    #[test]
+    #[ignore]
+    fn recycle_moves_a_real_file() {
+        let file = std::env::temp_dir().join(format!("opti-recycle-{}.txt", std::process::id()));
+        std::fs::write(&file, b"x").expect("файл");
+        assert_eq!(to_recycle_bin(&file), Recycled::Done);
+        assert!(!file.exists());
+    }
 
     #[test]
     fn windows_name_mentions_windows() {
