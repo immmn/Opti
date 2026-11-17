@@ -1,0 +1,73 @@
+{
+  "snapshot": {
+    "security": {
+      "antivirus": [
+        { "name": "Microsoft Defender Antivirus", "state": 393472 }
+      ],
+      "firewall_products": [],
+      "firewall_profiles": [["Domain", true], ["Private", true], ["Public", true]],
+      "lua": 1,
+      "consent": 0,
+      "secure_boot": true,
+      "tpm": "Unknown"
+    },
+    "disks": [
+      {
+        "device_id": "0",
+        "name": "Samsung SSD 980 1TB",
+        "media": "Ssd",
+        "bus": "Nvme",
+        "size": 1000204886016,
+        "health": "Healthy"
+      },
+      {
+        "device_id": "1",
+        "name": "WDC WD20EZAZ-00GGJB0",
+        "media": "Hdd",
+        "bus": "Sata",
+        "size": 2000398934016,
+        "health": "Warning"
+      }
+    ],
+    "problems": [
+      { "name": "Realtek PCIe GbE Family Controller", "code": 28 }
+    ],
+    "gpus": [
+      { "name": "NVIDIA GeForce RTX 3060", "version": "32.0.15.6094", "date": [2024, 8, 14] }
+    ],
+    "activated": true,
+    "reboot": false,
+    "battery": { "designed": 57000, "full": 30780 }
+  },
+  "details": {
+    "version": 1,
+    "reliability": [
+      {
+        "device_id": "0",
+        "wear": 3,
+        "temperature": 41,
+        "hours": 2310,
+        "read_errors": 0,
+        "write_errors": 0
+      },
+      {
+        "device_id": "1",
+        "wear": null,
+        "temperature": 38,
+        "hours": 18744,
+        "read_errors": 12,
+        "write_errors": 0
+      }
+    ],
+    "points": [
+      { "sequence": 42, "description": "Перед оптимізаціями Opti", "created": "16.11.2026 21:04" },
+      { "sequence": 41, "description": "Windows Update", "created": "12.11.2026 03:15" }
+    ],
+    "boots": [
+      { "when": "17.11.2026 09:12", "ms": 14230 },
+      { "when": "16.11.2026 08:57", "ms": 15870 },
+      { "when": "15.11.2026 10:03", "ms": 31420 }
+    ],
+    "created": null
+  }
+}

@@ -5,7 +5,8 @@
 //!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
 //!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
-//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs, disk);
+//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs, disk,
+//!                                 health);
 //!                                 без Equalizer APO «sound» відкриває Головну
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
@@ -21,6 +22,7 @@ mod diskpage;
 mod editor;
 mod fxdevices;
 mod fxdialog;
+mod healthpage;
 mod helper;
 mod home;
 mod keycapture;
@@ -69,6 +71,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some(fxdevices::FLAG) {
         if let Some(request) = args.get(1) {
             fxdevices::run_helper(request);
+        }
+        return Ok(());
+    }
+    // «Стан ПК»: детальне (і, за потреби, точка відновлення), запущене через UAC.
+    if args.first().map(String::as_str) == Some(healthpage::FLAG) {
+        if let Some(file) = args.get(1) {
+            healthpage::run_helper(file, args.iter().any(|a| a == healthpage::RESTORE_POINT));
         }
         return Ok(());
     }

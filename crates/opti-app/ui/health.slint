@@ -1,0 +1,430 @@
+// Сторінка «Стан ПК»: зведення «що варто виправити» і картки — безпека, накопичувачі, пристрої,
+// точки відновлення, завантаження, система. Тексти й рівні готує Rust (healthpage.rs).
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, Dot } from "widgets.slint";
+
+// Пункт зведення.
+export struct Issue {
+    title: string,
+    // "warn" або "bad"
+    level: string,
+    // картка, до якої прокрутити: "security", "disks", "devices", "restore", "boot", "system"
+    card: string,
+    // що відкрити замість прокрутки: "", "defender", "firewall", "uac"
+    open: string,
+}
+
+// Рядок картки.
+export struct Line {
+    // "ok", "warn", "bad", "unknown" або "info" (лише відомості, без позначки)
+    level: string,
+    title: string,
+    // пояснення, кілька рядків через "\n"; порожньо — немає
+    text: string,
+    // підпис кнопки праворуч; порожньо — без кнопки
+    button: string,
+    // що відкриває кнопка: "defender", "firewall", "uac"
+    open: string,
+}
+
+export global Health {
+    // "checking" — даних ще немає; "ready" — є (можливо, вже оновлюються).
+    in property <string> state: "checking";
+    // Новий збір триває, а на картках — попередні дані.
+    in property <bool> refreshing;
+    in property <bool> admin;
+    // Процес з правами або створення точки триває.
+    in property <bool> elevating;
+
+    in property <string> summary;
+    // "ok", "warn" або "bad"
+    in property <string> summary-level: "ok";
+    in property <[Issue]> issues;
+
+    in property <[Line]> security;
+    in property <[Line]> disks;
+    in property <[Line]> devices;
+    in property <[Line]> gpus;
+    in property <[Line]> points;
+    in property <[Line]> boots;
+    in property <[Line]> system;
+    // Сірий рядок під карткою («Детальніше — з правами адміністратора»); порожньо — немає.
+    in property <string> disks-note;
+    in property <string> points-note;
+    in property <string> boot-note;
+
+    in property <string> status;
+    in property <bool> status-ok;
+    // Дія триває («Створюю точку відновлення…») — нейтральний колір.
+    in property <bool> status-busy;
+
+    callback refresh();
+    callback more();
+    callback create-point();
+    callback open-target(string);
+
+    public pure function level-color(level: string) -> color {
+        return level == "ok" ? Theme.ok : level == "warn" ? Theme.warn : level == "bad" ? Theme.bad : Theme.text-3;
+    }
+}
+
+component TopCard inherits Card {
+    height: 68px;
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 20px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 120px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: Tr.t("health.title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            // Підсумок дії стає на місце підзаголовка: нічого не зсувається.
+            Text {
+                text: Health.status != "" ? Health.status : Tr.t("health.subtitle");
+                color: Health.status == "" ? Theme.text-3 : Health.status-busy ? Theme.text-2
+                    : Health.status-ok ? Theme.ok : Theme.warn;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        // «Оновлюю…» — у клітинці сталої ширини: кнопки не зсуваються.
+        Text {
+            width: 100px;
+            text: Health.refreshing ? Tr.t("health.refreshing") : "";
+            color: Theme.text-3;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        PillButton {
+            width: 120px;
+            height: 40px;
+            text: Tr.t("health.refresh");
+            enabled: Health.state == "ready" && !Health.refreshing;
+            clicked => { Health.refresh(); }
+        }
+        // З правами адміністратора детальне видно одразу — кнопки немає.
+        if !Health.admin : PillButton {
+            width: 200px;
+            height: 40px;
+            primary: !Health.elevating;
+            text: Tr.t("health.more");
+            enabled: !Health.elevating;
+            clicked => { Health.more(); }
+        }
+    }
+}
+
+// Пункт зведення: позначка рівня й назва. Клік відкриває вікно Windows або прокручує до картки.
+component IssueChip inherits Rectangle {
+    in property <Issue> issue;
+    callback clicked();
+
+    border-radius: self.height / 2;
+    background: touch.has-hover ? Theme.hover : Theme.raised;
+    animate background { duration: 150ms; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dot { background: Health.level-color(root.issue.level); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.issue.title;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/chevron-right.svg");
+                width: 14px;
+                height: 14px;
+                colorize: Theme.text-3;
+            }
+        }
+    }
+}
+
+component SummaryCard inherits Card {
+    callback goto(string);
+
+    // Пункти — сіткою з комірок однакової ширини: від 2 до 4 в ряд, щоб назви не обрізались.
+    property <length> chip-height: 30px;
+    property <length> chip-gap: 6px;
+    property <int> columns: max(2, min(4, Math.floor((grid.width + root.chip-gap) / (260px + root.chip-gap))));
+    property <length> chip-width: (grid.width - (root.columns - 1) * root.chip-gap) / root.columns;
+    property <int> rows: Math.ceil(Health.issues.length / root.columns);
+    property <bool> has-issues: Health.state == "ready" && Health.issues.length > 0;
+
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 20px;
+        padding-right: 16px;
+        // Без пунктів сітка нульової висоти — і без проміжку перед нею.
+        spacing: root.has-issues ? 12px : 0px;
+        HorizontalLayout {
+            spacing: 9px;
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    background: Health.state == "ready" ? Health.level-color(Health.summary-level) : Theme.text-3;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Health.state == "ready" ? Health.summary : Tr.t("health.checking");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+        grid := Rectangle {
+            height: root.has-issues ? root.rows * (root.chip-height + root.chip-gap) - root.chip-gap : 0px;
+            visible: root.has-issues;
+            for issue[i] in Health.issues : IssueChip {
+                x: Math.mod(i, root.columns) * (root.chip-width + root.chip-gap);
+                y: Math.floor(i / root.columns) * (root.chip-height + root.chip-gap);
+                width: root.chip-width;
+                height: root.chip-height;
+                issue: issue;
+                clicked => {
+                    if (issue.open != "") {
+                        Health.open-target(issue.open);
+                    } else {
+                        root.goto(issue.card);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Рядок картки: позначка, назва, пояснення в кілька рядків і кнопка праворуч.
+// Тексти — у вертикальній розкладці з полями під позначку й кнопку, а позначка й кнопка стоять
+// поверх полів: висоту з переносами Slint рахує лише так (у горизонтальній розкладці — ні).
+component LineRow inherits Rectangle {
+    in property <Line> line;
+    property <bool> info: root.line.level == "info";
+    property <bool> has-button: root.line.button != "";
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: root.has-button ? 160px : 0px;
+        min-height: root.has-button ? 30px : 0px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.line.title;
+            color: root.info ? Theme.text-2 : Theme.text;
+            font-size: 13px;
+            font-weight: root.info ? 400 : 600;
+            wrap: word-wrap;
+        }
+        if root.line.text != "" : Text {
+            text: root.line.text;
+            color: root.info ? Theme.text-3 : Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    // Позначка — по центру першого рядка назви; у відомостей її немає, а місце лишається.
+    if !root.info : Dot {
+        x: 0px;
+        y: 6px;
+        background: Health.level-color(root.line.level);
+    }
+    if root.has-button : PillButton {
+        x: parent.width - self.width;
+        y: 0px;
+        width: 150px;
+        height: 30px;
+        text: root.line.button;
+        clicked => { Health.open-target(root.line.open); }
+    }
+}
+
+// Картка з заголовком і рядками; поки даних немає — «Перевіряю…».
+// Висота — за позначкою кінця вмісту. `preferred-height` тут не годиться: рядки в `for`/`if`
+// Slint міряє без переносів, хоча розміщує правильно, тож картка виходила б нижчою за вміст.
+component LinesCard inherits Card {
+    in property <string> title;
+    in property <[Line]> lines;
+    // Друга група рядків тієї ж картки (відеокарти під пристроями).
+    in property <[Line]> more-lines;
+    in property <string> note;
+    // Кнопка в заголовку; порожньо — немає.
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    callback action-clicked();
+
+    height: end.y + 6px;
+    VerticalLayout {
+        // Розкладка з запасом висоти: усе стоїть згори, позначка кінця — одразу під вмістом.
+        y: 0px;
+        height: 10000px;
+        alignment: start;
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.action != "" : PillButton {
+                width: 120px;
+                height: 30px;
+                text: root.action;
+                enabled: root.action-enabled;
+                clicked => { root.action-clicked(); }
+            }
+        }
+        if Health.state != "ready" : Text {
+            text: Tr.t("health.checking");
+            color: Theme.text-3;
+            font-size: 12px;
+        }
+        // Без рядків — без пустої клітинки: інакше примітка стала б на зайвий проміжок нижче.
+        if Health.state == "ready" && root.lines.length + root.more-lines.length > 0 : VerticalLayout {
+            spacing: 12px;
+            for row in root.lines : LineRow { line: row; }
+            for row in root.more-lines : LineRow { line: row; }
+        }
+        if Health.state == "ready" && root.note != "" : Text {
+            text: root.note;
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        // Після неї — проміжок 12 px; разом із 6 px нижче виходить поле 18 px, як згори й з боків.
+        end := Rectangle { height: 0px; }
+    }
+}
+
+export component HealthPage inherits Rectangle {
+    // Прокрутити до картки (клік по пункту зведення без вікна Windows).
+    function goto(card: string) {
+        let y = card == "security" ? security.y : card == "disks" ? disks.y : card == "devices" ? devices.y
+            : card == "restore" ? restore.y : card == "boot" ? boot.y : system.y;
+        list.content-y = -max(0px, min(grid.height - list.height, y));
+    }
+
+    VerticalLayout {
+        spacing: Theme.gap;
+        TopCard { }
+        SummaryCard {
+            vertical-stretch: 0;
+            goto(card) => { root.goto(card); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, grid.height);
+                // Ruling 8: від 900 px — дві колонки (ліва: безпека, точки, завантаження;
+                // права: накопичувачі, пристрої, система), вужче — одна в тому ж порядку.
+                // Картки — примірники одного компонента: похідні компоненти Slint генерує кожен
+                // окремо, і exe ріс би на шість копій картки.
+                grid := Rectangle {
+                    property <bool> wide: self.width >= 900px;
+                    property <length> column: self.wide ? (self.width - Theme.gap) / 2 : self.width;
+                    property <length> right-x: self.wide ? self.column + Theme.gap : 0px;
+                    // Явні x і y: інакше Slint ставить елемент сталого розміру посередині батька.
+                    x: 0px;
+                    y: 0px;
+                    width: list.width;
+                    height: max(boot.y + boot.height, system.y + system.height);
+
+                    security := LinesCard {
+                        x: 0px;
+                        y: 0px;
+                        width: grid.column;
+                        title: Tr.t("health.card_security");
+                        lines: Health.security;
+                    }
+                    restore := LinesCard {
+                        x: 0px;
+                        y: security.y + security.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("health.card_restore");
+                        lines: Health.points;
+                        note: Health.points-note;
+                        action: Tr.t("health.create_point");
+                        action-enabled: !Health.elevating;
+                        action-clicked => { Health.create-point(); }
+                    }
+                    boot := LinesCard {
+                        x: 0px;
+                        y: restore.y + restore.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("health.card_boot");
+                        lines: Health.boots;
+                        note: Health.boot-note;
+                    }
+                    disks := LinesCard {
+                        x: grid.right-x;
+                        y: grid.wide ? 0px : boot.y + boot.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("health.card_disks");
+                        lines: Health.disks;
+                        note: Health.disks-note;
+                    }
+                    devices := LinesCard {
+                        x: grid.right-x;
+                        y: disks.y + disks.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("health.card_devices");
+                        lines: Health.devices;
+                        more-lines: Health.gpus;
+                    }
+                    system := LinesCard {
+                        x: grid.right-x;
+                        y: devices.y + devices.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("health.card_system");
+                        lines: Health.system;
+                    }
+                }
+            }
+            // Смуга прокрутки — у полі вікна праворуч від карток, щоб не лягати на їхній край.
+            if list.content-height > list.height : Rectangle {
+                x: parent.width + 4px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3;
+            }
+        }
+    }
+}

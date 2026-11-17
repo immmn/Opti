@@ -7,7 +7,8 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage,
+    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, playpage, procpage, startpage,
+    tweakpage,
 };
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
@@ -106,6 +107,7 @@ fn enter(page: &str) {
         "tweaks" => tweakpage::open(),
         "procs" => procpage::open(window().as_ref()),
         "disk" => diskpage::open(),
+        "health" => healthpage::open(),
         _ => {}
     }
 }
@@ -133,6 +135,15 @@ pub fn refresh_disk() {
     if page() == "disk" {
         if let Some(ui) = window() {
             diskpage::fill(&ui);
+        }
+    }
+}
+
+/// Оновити «Стан ПК», якщо його видно (зібрані дані й дії вкладки).
+pub fn refresh_health() {
+    if page() == "health" {
+        if let Some(ui) = window() {
+            healthpage::fill(&ui);
         }
     }
 }
@@ -537,6 +548,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     playpage::connect(&ui);
     procpage::connect(&ui);
     diskpage::connect(&ui);
+    healthpage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -795,6 +807,7 @@ fn fill(ui: &MainWindow) {
         "play" => playpage::fill(ui),
         "procs" => procpage::fill(ui),
         "disk" => diskpage::fill(ui),
+        "health" => healthpage::fill(ui),
         _ => {}
     }
 }
@@ -847,6 +860,10 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
 /// `OPTI_SCREENSHOT_EDIT=<id>` — перед знімком відкрити редактор для цього пресета
 /// (`new` — новий пресет), щоб перевіряти вигляд редактора.
 pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    // «Стан ПК» — з даними одразу, без фонового збору (див. `healthpage::screenshot_load`).
+    if page() == "health" {
+        healthpage::screenshot_load();
+    }
     show();
     // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),
     // щоб перевіряти, як сторінки поводяться у вузькому чи низькому вікні.
