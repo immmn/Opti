@@ -14,12 +14,14 @@ export struct PresetRow {
     viewed: bool,
 }
 
-// Рядок вікна «Пристрої»: `on` — стан після «Застосувати», `changed` — позначено зміну.
+// Рядок вікна «Пристрої»: `on` — стан після «Застосувати», `changed` — позначено зміну,
+// `effects-off` — Equalizer APO стоїть, але в Windows вимкнули ефекти пристрою: пресети не діють.
 export struct FxDeviceRow {
     guid: string,
     name: string,
     on: bool,
     changed: bool,
+    effects-off: bool,
 }
 
 export struct HotkeyRow {
@@ -140,6 +142,8 @@ export global Sound {
     in property <string> denoise-status;
     // Хоч один мікрофон з Equalizer APO працює не на 48 кГц — RNNoise там не діє.
     in property <bool> mic-rate-warning;
+    // На мікрофоні з Equalizer APO в Windows вимкнули ефекти — пресет мікрофона не діє.
+    in property <bool> mic-effects-off;
     // Гучність чернетки («+9 дБ») — лише в редакторі, почутому на вкладці «Ввід»; порожньо — регулятора немає.
     in property <string> sel-volume;
 
@@ -182,6 +186,8 @@ export global Sound {
 
     callback tab-changed();
     callback open-devices();
+    // Вікно мікрофонів з уже позначеними пристроями, де Windows обходить Equalizer APO.
+    callback fix-mic-effects();
     // Позначити пристрій (guid); застосовує «Застосувати».
     callback toggle-device(string);
     callback apply-devices();
@@ -1463,6 +1469,12 @@ component DevicesDialog inherits Card {
                                     font-size: 11px;
                                     overflow: elide;
                                 }
+                                if !device.changed && device.effects-off : Text {
+                                    text: Tr.t("fx.effects_off");
+                                    color: Theme.text-2;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -1580,7 +1592,7 @@ component MicCard inherits Card {
                 spacing: 8px;
                 VerticalLayout {
                     alignment: center;
-                    Dot { background: Sound.mic-apo ? Theme.ok : Theme.text-3; }
+                    Dot { background: !Sound.mic-apo ? Theme.text-3 : Sound.mic-effects-off ? Theme.warn : Theme.ok; }
                 }
                 Text {
                     horizontal-stretch: 1;
@@ -1591,6 +1603,27 @@ component MicCard inherits Card {
                     font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+            }
+            // Windows обходить Equalizer APO: пресет нижче не діє, кнопка веде до виправлення.
+            if Sound.mic-apo && Sound.mic-effects-off : HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Tr.t("mic.effects_off");
+                    color: Theme.text-2;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Chip {
+                        height: 24px;
+                        compact: true;
+                        text: Tr.t("mic.effects_fix");
+                        clicked => { Sound.fix-mic-effects(); }
+                    }
                 }
             }
             Rectangle { vertical-stretch: 1; }

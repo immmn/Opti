@@ -8,7 +8,7 @@
 
 use crate::fxreg::{self, Root};
 use crate::reg::Value;
-use opti_core::audio::fx::Flow;
+use opti_core::audio::fx::{self, Flow};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::core::GUID;
@@ -39,6 +39,8 @@ pub struct Device {
     pub name: String,
     /// На пристрої встановлено Equalizer APO — лише на такий можна закріпити пресет.
     pub apo: bool,
+    /// У Windows вимкнули «Покращення звуку» пристрою — Equalizer APO на ньому не діє.
+    pub effects_off: bool,
 }
 
 /// Пристрій виводу чи вводу.
@@ -51,8 +53,18 @@ pub struct FlowDevice {
     /// На пристрої встановлено Equalizer APO: його CLSID в одному з місць APO `FxProperties`
     /// (див. [`fxreg::installed_at`]). Запис у `Child APOs` без нього — не рахується.
     pub apo: bool,
+    /// У Windows вимкнули «Покращення звуку» пристрою ([`fx::Snapshot::effects_off`]): вона тоді
+    /// обходить і Equalizer APO — пресети не діють, хоч `apo` і стоїть.
+    pub effects_off: bool,
     /// Частота формату пристрою, Гц; `None` — Windows її не записала.
     pub sample_rate: Option<u32>,
+}
+
+impl FlowDevice {
+    /// Equalizer APO стоїть і Windows його не обходить: пресети справді діють.
+    pub fn works(&self) -> bool {
+        self.apo && !self.effects_off
+    }
 }
 
 /// Усі підключені пристрої виводу, упорядковані за назвою. Без реєстру — порожньо.
@@ -87,7 +99,7 @@ pub(crate) fn flow_key(flow: Flow) -> &'static str {
 fn render_devices(active_only: bool) -> Vec<Device> {
     endpoints(Flow::Render, active_only)
         .into_iter()
-        .map(|d| Device { id: endpoint_id(&d.guid), name: d.name, apo: d.apo })
+        .map(|d| Device { id: endpoint_id(&d.guid), name: d.name, apo: d.apo, effects_off: d.effects_off })
         .collect()
 }
 
@@ -119,9 +131,11 @@ pub(crate) fn endpoints_at(root: &Root, flow: Flow, active_only: bool) -> Vec<Fl
                 Some(Value::Binary(format)) => sample_rate(format),
                 _ => None,
             };
+            let fx_state = fxreg::fx_only_at(root, flow, &guid);
             Some(FlowDevice {
                 name: display_name(text(PROP_DESCRIPTION), text(PROP_ADAPTER)),
-                apo: fxreg::installed_at(root, flow, &guid),
+                apo: fx::installed(&fx_state),
+                effects_off: fx_state.effects_off,
                 guid,
                 flow,
                 sample_rate,
@@ -293,7 +307,7 @@ mod tests {
 
     #[test]
     fn apo_ids_keep_only_devices_with_equalizer_apo() {
-        let device = |id: &str, apo| Device { id: id.into(), name: id.into(), apo };
+        let device = |id: &str, apo| Device { id: id.into(), name: id.into(), apo, effects_off: false };
         let all = [device("a", true), device("b", false), device("c", true)];
         assert_eq!(apo_ids(&all), ["a", "c"]);
     }

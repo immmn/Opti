@@ -139,9 +139,20 @@ pub fn device_row(playing: Option<&devices::Device>, sound: &SoundSettings) -> D
     let row = |text: String, pinned, can_pin| DeviceRow { text, pinned, can_pin, any_pinned };
     match playing {
         None => row(i18n::t(if any_pinned { "dev.unknown" } else { "dev.all" }), false, false),
-        Some(device) if sound.device(&device.id).is_some() => row(with_name("dev.pinned", &device.name), true, false),
-        Some(device) if !device.apo => row(with_name("dev.noapo", &device.name), false, false),
-        Some(device) => row(with_name("dev.all_playing", &device.name), false, true),
+        Some(device) => {
+            let pinned = sound.device(&device.id).is_some();
+            // Windows обходить Equalizer APO на цьому пристрої — це важливіше за те, що закріплено.
+            let key = if device.apo && device.effects_off {
+                "dev.effects_off"
+            } else if pinned {
+                "dev.pinned"
+            } else if !device.apo {
+                "dev.noapo"
+            } else {
+                "dev.all_playing"
+            };
+            row(with_name(key, &device.name), pinned, !pinned && device.apo)
+        }
     }
 }
 
@@ -179,6 +190,11 @@ pub fn plugin_for(level: Level, installed: bool) -> Option<String> {
 /// Назви мікрофонів з Equalizer APO для картки «Мікрофон».
 pub fn mic_names(mics: &[FlowDevice]) -> String {
     mics.iter().filter(|d| d.apo).map(|d| d.name.as_str()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Хоч на одному мікрофоні з Equalizer APO в Windows вимкнули ефекти: пресет там не діє.
+pub fn effects_warning(mics: &[FlowDevice]) -> bool {
+    mics.iter().any(|d| d.apo && d.effects_off)
 }
 
 /// Частота, на якій працює RNNoise.
@@ -843,7 +859,7 @@ mod tests {
     const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
 
     fn device(apo: bool) -> devices::Device {
-        devices::Device { id: HEADPHONES.into(), name: "Навушники".into(), apo }
+        devices::Device { id: HEADPHONES.into(), name: "Навушники".into(), apo, effects_off: false }
     }
 
     fn pinned() -> SoundSettings {
@@ -864,6 +880,22 @@ mod tests {
         let row = device_row(Some(&device(true)), &SoundSettings::default());
         assert_eq!(row.text, with_name("dev.all_playing", "Навушники"));
         assert!((row.pinned, row.can_pin, row.any_pinned) == (false, true, false));
+    }
+
+    #[test]
+    fn playing_device_where_windows_bypasses_effects_says_presets_do_not_apply() {
+        assert_ne!(i18n::t("dev.effects_off"), "dev.effects_off", "немає перекладу");
+        let bypassed = devices::Device { effects_off: true, ..device(true) };
+        let row = device_row(Some(&bypassed), &SoundSettings::default());
+        assert_eq!(row.text, with_name("dev.effects_off", "Навушники"));
+        assert!(row.can_pin && !row.pinned);
+        // Закріплений теж: кнопка лишається «Зняти», але текст — про вимкнені ефекти.
+        let row = device_row(Some(&bypassed), &pinned());
+        assert_eq!(row.text, with_name("dev.effects_off", "Навушники"));
+        assert!(row.pinned && !row.can_pin);
+        // Без Equalizer APO прапорець нічого не змінює.
+        let plain = devices::Device { effects_off: true, ..device(false) };
+        assert_eq!(device_row(Some(&plain), &SoundSettings::default()).text, with_name("dev.noapo", "Навушники"));
     }
 
     #[test]
@@ -949,7 +981,14 @@ mod tests {
     }
 
     fn mic(name: &str, apo: bool, rate: Option<u32>) -> FlowDevice {
-        FlowDevice { guid: format!("{{{name}}}"), name: name.into(), flow: Flow::Capture, apo, sample_rate: rate }
+        FlowDevice {
+            guid: format!("{{{name}}}"),
+            name: name.into(),
+            flow: Flow::Capture,
+            apo,
+            effects_off: false,
+            sample_rate: rate,
+        }
     }
 
     #[test]
@@ -967,6 +1006,17 @@ mod tests {
     }
 
     #[test]
+    fn mic_card_warns_when_windows_bypasses_effects_on_a_mic_with_apo() {
+        let fifine = mic("Fifine", true, Some(48_000));
+        let off = FlowDevice { effects_off: true, ..mic("Гарнітура", true, None) };
+        let camera_off = FlowDevice { effects_off: true, ..mic("Камера", false, None) };
+        assert!(effects_warning(&[fifine.clone(), off]));
+        // Мікрофон без Equalizer APO Opti не обробляє — про нього не попереджаємо.
+        assert!(!effects_warning(&[fifine, camera_off]));
+        assert!(!effects_warning(&[]));
+    }
+
+    #[test]
     fn mic_section_is_rewritten_only_when_it_disagrees_with_devices() {
         // Equalizer APO на мікрофоні ввімкнули поза Opti — секція має з'явитися; вимкнули — зникнути.
         assert!(mic_out_of_sync(true, true, false));
@@ -980,7 +1030,12 @@ mod tests {
 
     #[test]
     fn pinned_device_that_is_not_playing_leaves_the_general_row() {
-        let other = devices::Device { id: "{0.0.0.00000000}.{other}".into(), name: "Колонки".into(), apo: true };
+        let other = devices::Device {
+            id: "{0.0.0.00000000}.{other}".into(),
+            name: "Колонки".into(),
+            apo: true,
+            effects_off: false,
+        };
         let row = device_row(Some(&other), &pinned());
         assert_eq!(row.text, with_name("dev.all_playing", "Колонки"));
         assert!(row.can_pin && row.any_pinned);

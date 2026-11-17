@@ -102,14 +102,21 @@ pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     s
 }
 
-/// `FxProperties` пристрою → `fx_exists`, `fx`, `fx_names` знімка.
+/// `FxProperties` пристрою → `fx_exists`, `fx`, `fx_names`, `effects_off` знімка.
 fn read_fx(root: &Root, device: &Device, s: &mut Snapshot) {
     let Some(key) = root.open(&device.key(&Key::Fx)) else { return };
     s.fx_exists = true;
     for (name, value) in key.values() {
         let name = name.to_ascii_lowercase();
-        if let Value::Str(text) = value {
-            s.fx.insert(name.clone(), text);
+        match value {
+            Value::Str(text) => {
+                s.fx.insert(name.clone(), text);
+            }
+            // Windows пише сюди 1, коли «Покращення звуку» вимикають, і 0 або нічого — коли вмикають.
+            Value::Dword(flag) if flag != 0 && name.eq_ignore_ascii_case(fx::DISABLE_ENHANCEMENTS) => {
+                s.effects_off = true;
+            }
+            _ => {}
         }
         s.fx_names.insert(name);
     }
@@ -120,10 +127,17 @@ fn read_fx(root: &Root, device: &Device, s: &mut Snapshot) {
 /// Запис у `Child APOs` без Equalizer APO в `FxProperties` (увімкнення зупинилося посередині)
 /// — не встановлено. Неправильний `guid` — `false`.
 pub fn installed_at(root: &Root, flow: Flow, guid: &str) -> bool {
-    let Some(device) = Device::new(flow, guid) else { return false };
+    fx::installed(&fx_only_at(root, flow, guid))
+}
+
+/// Знімок лише з `FxProperties` — для списку пристроїв: стан Equalizer APO і чи Windows
+/// його обходить. Неправильний `guid` — порожній знімок.
+pub(crate) fn fx_only_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     let mut s = Snapshot::default();
-    read_fx(root, &device, &mut s);
-    fx::installed(&s)
+    if let Some(device) = Device::new(flow, guid) {
+        read_fx(root, &device, &mut s);
+    }
+    s
 }
 
 /// Чи є в реєстрі сам пристрій (`…\MMDevices\Audio\<Render|Capture>\{guid}`).
@@ -455,6 +469,49 @@ mod tests {
         assert!(!s.combined);
         // Інший напрям — інший ключ.
         assert!(!snapshot_at(&sandbox.root, Flow::Render, guid).fx_exists);
+    }
+
+    #[test]
+    fn windows_effects_off_is_read_and_cleared_by_install() {
+        let sandbox = Sandbox::new("effects-off");
+        let guid = "{00000000-0000-0000-0000-0000000000b9}";
+        let path = device(Flow::Capture, guid);
+        sandbox.write(&path, "DeviceState", REG_DWORD, &1u32.to_le_bytes());
+        sandbox.write(
+            &format!(r"{path}\Properties"),
+            "{a45c254e-df1c-4efd-8020-67d146a850e0},2",
+            REG_SZ,
+            &sz("Мікрофон"),
+        );
+        let fx_key = format!(r"{path}\FxProperties");
+        sandbox.write(&fx_key, "{e4870e26-3cc5-4cd2-ba46-ca0a9a70ed04},0", REG_SZ, &sz("Мікрофон"));
+        let ops = fx::install(Flow::Capture, &snapshot_at(&sandbox.root, Flow::Capture, guid)).expect("план");
+        apply_at(&sandbox.root, Flow::Capture, guid, &ops).expect("увімкнення");
+        let listed = |root: &Root| -> Vec<(bool, bool)> {
+            crate::devices::endpoints_at(root, Flow::Capture, true)
+                .into_iter()
+                .map(|d| (d.apo, d.effects_off))
+                .collect()
+        };
+        assert_eq!(listed(&sandbox.root), [(true, false)]);
+
+        // Так пише Windows, коли в налаштуваннях звуку вимикають «Покращення звуку».
+        sandbox.write(&fx_key, fx::DISABLE_ENHANCEMENTS, REG_DWORD, &1u32.to_le_bytes());
+        assert!(snapshot_at(&sandbox.root, Flow::Capture, guid).effects_off);
+        assert_eq!(listed(&sandbox.root), [(true, true)]);
+        // Нуль — ефекти ввімкнено.
+        sandbox.write(&fx_key, fx::DISABLE_ENHANCEMENTS, REG_DWORD, &0u32.to_le_bytes());
+        assert!(!snapshot_at(&sandbox.root, Flow::Capture, guid).effects_off);
+
+        // Повторне ввімкнення прибирає прапорець, решту не чіпає.
+        sandbox.write(&fx_key, fx::DISABLE_ENHANCEMENTS, REG_DWORD, &1u32.to_le_bytes());
+        let before = snapshot_at(&sandbox.root, Flow::Capture, guid);
+        let ops = fx::install(Flow::Capture, &before).expect("план повторного ввімкнення");
+        apply_at(&sandbox.root, Flow::Capture, guid, &ops).expect("повторне ввімкнення");
+        let after = snapshot_at(&sandbox.root, Flow::Capture, guid);
+        assert!(!after.effects_off && !after.fx_names.contains(&fx::DISABLE_ENHANCEMENTS.to_ascii_lowercase()));
+        assert_eq!((&after.fx, &after.child), (&before.fx, &before.child));
+        assert_eq!(listed(&sandbox.root), [(true, false)]);
     }
 
     #[test]

@@ -523,6 +523,7 @@
   "dev.all_playing": "Applies to all devices · {name} is playing",
   "dev.unknown": "Applies to the general preset",
   "dev.noapo": "{name}: no Equalizer APO",
+  "dev.effects_off": "{name}: Windows effects are off — presets do not apply",
   "dev.pin": "Pin",
   "dev.unpin": "Unpin",
   "dev.note": "A device connected later stays unprocessed until the next preset switch.",
@@ -548,6 +549,7 @@
   "fx.will_on": "will be turned on",
   "fx.mic_effects": "Windows' own effects for this microphone, including noise reduction, may stop working — then turn on Noise suppression in Opti",
   "fx.will_off": "will be turned off",
+  "fx.effects_off": "Windows effects are off — presets do not apply",
   "fx.working": "Applying… Confirm the Windows prompt if it appears",
   "fx.done": "Done. If the sound has not changed, restart the PC",
   "fx.done.norestart": "Changes made, but the audio service was not restarted — restart the PC",
@@ -576,5 +578,7 @@
   "mic.dn.err.install": "Could not install the plug-in",
   "mic.rate.warning": "Noise suppression only works at 48 kHz: change the microphone format in Windows settings",
   "mic.rate.open": "Sound settings",
+  "mic.effects_off": "Windows effects are off for the microphone — the preset does not apply",
+  "mic.effects_fix": "Fix",
   "edit.volume": "Volume"
 }

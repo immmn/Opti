@@ -50,6 +50,23 @@ pub fn open(flow: Flow) {
     crate::ui::refresh();
 }
 
+/// Відкриває вікно з уже позначеними пристроями, на яких Windows обходить Equalizer APO:
+/// лишається натиснути «Застосувати» (запит UAC — як і для решти змін).
+pub fn open_to_fix(flow: Flow) {
+    open(flow);
+    with(|d| {
+        if !d.busy {
+            d.marked = bypassed(&d.devices);
+        }
+    });
+    crate::ui::refresh();
+}
+
+/// Пристрої (`guid`), на яких Equalizer APO стоїть, але Windows його обходить.
+fn bypassed(devices: &[FlowDevice]) -> BTreeSet<String> {
+    devices.iter().filter(|device| device.apo && device.effects_off).map(|device| device.guid.clone()).collect()
+}
+
 /// Закриває вікно. Поки зміни виконуються, вікно лишається: інакше їхній підсумок нікому показати.
 pub fn close() {
     forget();
@@ -130,7 +147,8 @@ pub fn open_selector() {
     }
 }
 
-/// Лише для знімків (`OPTI_SCREENSHOT_FX=marked|ok|error`): `marked` — перший пристрій позначено;
+/// Лише для знімків (`OPTI_SCREENSHOT_FX=marked|fix|ok|error`): `marked` — перший пристрій позначено,
+/// `fix` — як після «Виправити» на картці мікрофона;
 /// `ok`/`error` — підсумок під списком, ніби «Застосувати» вже натиснули (`error` — помилки
 /// на перших двох пристроях).
 pub fn screenshot_state(kind: &str) {
@@ -138,6 +156,10 @@ pub fn screenshot_state(kind: &str) {
         let Some(first) = d.devices.first() else { return };
         if kind == "marked" {
             d.marked.insert(first.guid.clone());
+            return;
+        }
+        if kind == "fix" {
+            d.marked = bypassed(&d.devices);
             return;
         }
         let mut outcome = Outcome::default();
@@ -168,19 +190,7 @@ pub fn fill(sound: &Sound) {
         sound.set_fx_open(d.open.is_some());
         let Some(flow) = d.open else { return };
         sound.set_fx_title(i18n::t(title_key(flow)).into());
-        let rows: Vec<FxDeviceRow> = d
-            .devices
-            .iter()
-            .map(|device| {
-                let changed = d.marked.contains(&device.guid);
-                FxDeviceRow {
-                    guid: device.guid.as_str().into(),
-                    name: device.name.as_str().into(),
-                    on: device.apo != changed,
-                    changed,
-                }
-            })
-            .collect();
+        let rows = rows(&d.devices, &d.marked);
         ROWS.with(|m| bind(m, rows, || sound.get_fx_devices(), |v| sound.set_fx_devices(v)));
         sound.set_fx_busy(d.busy);
         sound.set_fx_changed(!d.marked.is_empty());
@@ -191,20 +201,40 @@ pub fn fill(sound: &Sound) {
     });
 }
 
-/// Що змінити: кожен позначений пристрій — на протилежний стан.
+/// Рядки списку. Перемикач показує, чи пресети на пристрої діють ([`FlowDevice::works`]):
+/// де Windows обходить Equalizer APO, він вимкнений, а під назвою — чому.
+fn rows(devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec<FxDeviceRow> {
+    devices
+        .iter()
+        .map(|device| {
+            let changed = marked.contains(&device.guid);
+            FxDeviceRow {
+                guid: device.guid.as_str().into(),
+                name: device.name.as_str().into(),
+                on: device.works() != changed,
+                changed,
+                effects_off: device.apo && device.effects_off,
+            }
+        })
+        .collect()
+}
+
+/// Що змінити: кожен позначений пристрій — на протилежний стан. Увімкнення там, де Windows
+/// обходить Equalizer APO, лише знімає її прапорець (див. `fx::install`).
 fn changes(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec<Change> {
     devices
         .iter()
         .filter(|device| marked.contains(&device.guid))
-        .map(|device| Change { flow, guid: device.guid.clone(), enable: !device.apo })
+        .map(|device| Change { flow, guid: device.guid.clone(), enable: !device.works() })
         .collect()
 }
 
 /// Попереджати, що власні ефекти Windows для мікрофона (зокрема шумодав) можуть перестати діяти:
 /// у вікні мікрофонів позначено хоч один, на якому Equalizer APO буде ввімкнено. Жива перевірка
 /// 17.11.2026: з Equalizer APO шум мікрофона на 10–14 дБ голосніший.
+/// Мікрофон, де Equalizer APO вже стоїть і позначений лише щоб зняти прапорець Windows, — не рахується.
 fn warns_mic_effects(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<String>) -> bool {
-    flow == Flow::Capture && changes(flow, devices, marked).iter().any(|change| change.enable)
+    flow == Flow::Capture && devices.iter().any(|device| !device.apo && marked.contains(&device.guid))
 }
 
 /// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою;
@@ -233,11 +263,43 @@ mod tests {
     use opti_core::i18n;
 
     fn device(guid: &str, name: &str, apo: bool) -> FlowDevice {
-        FlowDevice { guid: guid.into(), name: name.into(), flow: Flow::Capture, apo, sample_rate: None }
+        FlowDevice {
+            guid: guid.into(),
+            name: name.into(),
+            flow: Flow::Capture,
+            apo,
+            effects_off: false,
+            sample_rate: None,
+        }
     }
 
     fn mics() -> Vec<FlowDevice> {
         vec![device("{a}", "Fifine", false), device("{b}", "Гарнітура", true), device("{c}", "Камера", false)]
+    }
+
+    #[test]
+    fn device_where_windows_bypasses_effects_shows_off_and_is_turned_on() {
+        assert_ne!(i18n::t("fx.effects_off"), "fx.effects_off", "немає перекладу");
+        // Equalizer APO стоїть, але Windows його обходить: пресети не діють — перемикач вимкнено.
+        let bypassed = FlowDevice { effects_off: true, ..device("{d}", "Fifine", true) };
+        let list = [bypassed.clone()];
+        let unmarked = rows(&list, &BTreeSet::new());
+        assert_eq!((unmarked[0].on, unmarked[0].changed, unmarked[0].effects_off), (false, false, true));
+        // Позначили — «буде ввімкнено», і «Застосувати» ввімкне (план зніме прапорець).
+        let marked: BTreeSet<String> = ["{d}".to_string()].into();
+        let marked_rows = rows(&list, &marked);
+        assert_eq!((marked_rows[0].on, marked_rows[0].changed), (true, true));
+        let got: Vec<(String, bool)> =
+            changes(Flow::Capture, &list, &marked).into_iter().map(|c| (c.guid, c.enable)).collect();
+        assert_eq!(got, [("{d}".to_string(), true)]);
+        // Прапорець на пристрої без Equalizer APO нічого не обходить — підказки немає.
+        let plain = FlowDevice { effects_off: true, ..device("{e}", "Камера", false) };
+        assert!(!rows(std::slice::from_ref(&plain), &BTreeSet::new())[0].effects_off);
+        // «Виправити» з картки мікрофона позначає лише ті, де Windows обходить Equalizer APO.
+        let all = [bypassed.clone(), plain, device("{b}", "Гарнітура", true)];
+        assert_eq!(super::bypassed(&all), marked);
+        // Equalizer APO там уже стоїть: попередження про нове ввімкнення не потрібне.
+        assert!(!warns_mic_effects(Flow::Capture, &list, &marked));
     }
 
     #[test]

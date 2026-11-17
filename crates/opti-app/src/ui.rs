@@ -359,6 +359,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_open_sound_settings(open_sound_settings);
     sound.on_volume_step(editor::step_volume);
     sound.on_open_devices(|| fxdialog::open(if input_tab() { Flow::Capture } else { Flow::Render }));
+    sound.on_fix_mic_effects(|| fxdialog::open_to_fix(Flow::Capture));
     sound.on_toggle_device(|guid| fxdialog::toggle(&guid));
     sound.on_apply_devices(fxdialog::apply);
     sound.on_close_devices(fxdialog::close);
@@ -809,10 +810,12 @@ fn fill_mic(sound: &Sound, mic: &state::MicView, settings: &opti_core::settings:
     sound.set_denoise_busy(busy);
     sound.set_denoise_status(status.into());
     sound.set_mic_rate_warning(state::rate_warning(&mic.devices));
+    sound.set_mic_effects_off(state::effects_warning(&mic.devices));
 }
 
 /// Мікрофон для знімків (`OPTI_SCREENSHOT_MIC=1`): справжні назви мікрофонів, ніби на першому
-/// стоїть Equalizer APO; `OPTI_SCREENSHOT_MIC_RATE=<Гц>` — ще й інша частота формату.
+/// стоїть Equalizer APO; `OPTI_SCREENSHOT_MIC_RATE=<Гц>` — ще й інша частота формату,
+/// `OPTI_SCREENSHOT_MIC_EFFECTS_OFF=1` — ще й вимкнені в Windows ефекти.
 fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
     let mut first = opti_win::devices::list_flow(Flow::Capture).into_iter().next().unwrap_or_else(|| {
         opti_win::devices::FlowDevice {
@@ -820,10 +823,12 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
             name: "Microphone".into(),
             flow: Flow::Capture,
             apo: true,
+            effects_off: false,
             sample_rate: Some(48_000),
         }
     });
     first.apo = true;
+    first.effects_off = std::env::var_os("OPTI_SCREENSHOT_MIC_EFFECTS_OFF").is_some();
     if let Some(rate) = std::env::var("OPTI_SCREENSHOT_MIC_RATE").ok().and_then(|v| v.parse().ok()) {
         first.sample_rate = Some(rate);
     }

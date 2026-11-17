@@ -77,6 +77,9 @@ pub struct Snapshot {
     pub child: Option<BTreeMap<String, String>>,
     /// Є значення `{guid}` просто в `Child APOs` (старий формат запису).
     pub legacy_child: bool,
+    /// [`DISABLE_ENHANCEMENTS`] — ненульове число: у Windows вимкнули «Покращення звуку»
+    /// пристрою, і вона обходить усі APO, зокрема Equalizer APO, — пресети не діють.
+    pub effects_off: bool,
 }
 
 /// Ключ, з яким працює операція.
@@ -129,12 +132,17 @@ pub fn installed(s: &Snapshot) -> bool {
     APO_NAMES.iter().any(|name| fx_value(s, name).is_some_and(is_eapo))
 }
 
-/// План увімкнення Equalizer APO на пристрої, який його ще не має.
+/// План увімкнення Equalizer APO на пристрої, який його ще не має. Якщо вже має, але Windows
+/// його обходить ([`Snapshot::effects_off`]), — лише зняти прапорець.
 ///
 /// Оригінальні APO драйвера записуються в `Child APOs\{guid}`: Equalizer APO викликає їх
 /// усередині себе, а вимкнення повертає їх на місце.
 pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
     if installed(s) {
+        // Стоїть, але Windows його обходить: досить зняти прапорець — як і наприкінці плану.
+        if s.effects_off {
+            return Ok(vec![delete(Key::Fx, DISABLE_ENHANCEMENTS)]);
+        }
         return Err(Refusal::AlreadyInstalled);
     }
     let mode = mode(s);
@@ -688,6 +696,18 @@ mod tests {
         let ops = install(Flow::Render, &s).expect("план увімкнення");
         assert!(ops.contains(&delete(Key::Fx, LFX)));
         assert_eq!(ops.last(), Some(&delete(Key::Fx, DISABLE_ENHANCEMENTS)));
+    }
+
+    #[test]
+    fn install_where_windows_bypasses_effects_only_clears_the_flag() {
+        // Equalizer APO стоїть, але в Windows вимкнули «Покращення звуку» — пресети не діють.
+        let mut s = this_pc_speakers();
+        s.fx_names.insert(DISABLE_ENHANCEMENTS.to_ascii_lowercase());
+        s.effects_off = true;
+        assert_eq!(install(Flow::Render, &s), Ok(vec![delete(Key::Fx, DISABLE_ENHANCEMENTS)]));
+        // Прапорець є, але нульовий — Windows нічого не обходить: уже ввімкнено.
+        s.effects_off = false;
+        assert_eq!(install(Flow::Render, &s), Err(Refusal::AlreadyInstalled));
     }
 
     #[test]
