@@ -29,6 +29,13 @@ export global Theme {
     out property <color> disabled-fill: dark ? #36363a : #cfcfd4;
     out property <color> disabled-knob: dark ? #6b6b70 : #f4f4f5;
 
+    // Кільця «Диска»: відтінки сірого за глибиною кільця — від `raised` далі від тла картки
+    // (у темній темі світліші, у світлій темніші); підсвічений сектор — ще далі.
+    out property <color> ring-1: dark ? #2a2a2e : #e6e6ea;
+    out property <color> ring-2: dark ? #343439 : #d9d9df;
+    out property <color> ring-3: dark ? #3f3f45 : #ccccd3;
+    out property <color> ring-lit: dark ? #56565e : #b5b5be;
+
     // Колір — лише для стану.
     out property <color> ok: dark ? #34c77b : #1f9d5c;
     out property <color> bad: dark ? #f0524f : #d93a37;

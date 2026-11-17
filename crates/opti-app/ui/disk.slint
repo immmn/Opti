@@ -1,0 +1,813 @@
+// Сторінка «Диск»: що займає місце — кільцями (центр — поточна тека, кожне кільце — рівень
+// глибше) і списком найбільших файлів. Геометрію кілець і влучання курсором рахує Rust.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, Chip, IconButton, PillButton } from "widgets.slint";
+
+export struct DriveChip {
+    letter: string,
+    // «C:»
+    title: string,
+    // «312 ГБ з 476 ГБ» — зайнято з усього
+    sub: string,
+}
+
+export struct Crumb {
+    id: int,
+    title: string,
+}
+
+// Сектор кілець: контур (SVG-команди в квадраті кілець), кільце 1–3, що це й індекс предка
+// в першому кільці (рядок списку праворуч).
+export struct Arc {
+    commands: string,
+    ring: int,
+    // "dir", "file", "files", "rest" або "unseen"
+    kind: string,
+    first: int,
+}
+
+export struct ItemRow {
+    index: int,
+    title: string,
+    size: string,
+    // 0–1, частка поточної теки
+    share: float,
+    kind: string,
+    // системне — у кошик не можна
+    protected: bool,
+}
+
+export struct BigRow {
+    index: int,
+    title: string,
+    // тека файлу (для захищених — з приміткою спереду)
+    sub: string,
+    size: string,
+    // 0–1, від найбільшого файлу
+    share: float,
+    protected: bool,
+}
+
+export global Disk {
+    in property <[DriveChip]> drives;
+    in property <string> drive;
+    callback pick-drive(string);
+
+    // "idle", "scanning" або "done"
+    in property <string> state: "idle";
+    in property <string> progress;
+    // Крок індикатора сканування: росте з кожним оновленням перебігу (без постійної анімації).
+    in property <int> tick;
+    in property <string> empty;
+    callback scan();
+    callback stop();
+
+    // "rings" або "big"
+    in property <string> view: "rings";
+    callback set-view(string);
+
+    in property <[Crumb]> crumbs;
+    callback open-crumb(int);
+    in property <[Arc]> arcs;
+    in property <string> center-title;
+    in property <string> center-size;
+    callback chart-resized(length);
+    callback chart-move(length, length);
+    callback chart-click(length, length);
+    // Індекс в `arcs` під курсором, −1 — немає.
+    in property <int> hover: -1;
+    in property <string> hover-title;
+    in property <string> hover-size;
+    in property <string> summary;
+
+    in property <[ItemRow]> items;
+    // Індекс у `items`, −1 — нічого не вибрано.
+    in-out property <int> selected: -1;
+    // Рядок списку під курсором — підсвічується разом зі своїми секторами.
+    in-out property <int> list-hover: -1;
+    // Клік по рядку — вибрати (і теку теж: її можна показати в теці чи перемістити в кошик).
+    callback select-item(int);
+    // Подвійний клік чи стрілка — тека: заглибитись; інше — вибрати.
+    callback open-item(int);
+
+    in property <[BigRow]> big;
+
+    // Перше — "rings" чи "big", друге — індекс рядка.
+    callback reveal(string, int);
+    callback ask-recycle(string, int);
+    // Діалог підтвердження відкрито, поки заголовок не порожній.
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    callback confirm-recycle();
+    callback cancel-recycle();
+    in property <string> status;
+    in property <bool> status-ok;
+}
+
+// Віртуалізований список (див. procs.slint): назва `ListView` і властивості `visible-width/height`
+// — і Slint створює лише видимі рядки. Рядки — прямі діти, кожен сталої висоти.
+component ListView inherits Flickable {
+    out property <length> visible-width: self.width;
+    out property <length> visible-height: self.height;
+}
+
+// Тонка смуга частки; коротша за свою висоту не малюється (заокруглена крапка нерівна).
+component ShareBar inherits Rectangle {
+    in property <float> share;
+    in property <bool> strong;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.raised;
+    Rectangle {
+        x: 0;
+        width: parent.width * root.share;
+        height: parent.height;
+        visible: self.width >= self.height;
+        border-radius: 1.5px;
+        background: root.strong ? Theme.text-2 : Theme.text-3;
+    }
+}
+
+// Диск: літера й «зайнято з усього»; ширина стала, хоч би які були числа.
+component DriveButton inherits Rectangle {
+    in property <DriveChip> chip;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 120px;
+    height: 40px;
+    border-radius: 12px;
+    border-width: root.selected ? 0px : 1px;
+    border-color: Theme.outline;
+    background: root.selected ? Theme.invert : touch.has-hover && root.enabled ? Theme.raised : transparent;
+    animate background { duration: 150ms; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.chip.title;
+            color: root.selected ? Theme.invert-text : root.enabled ? Theme.text : Theme.text-3;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.chip.sub;
+            color: root.selected ? Theme.invert-text : Theme.text-3;
+            font-size: 10px;
+            overflow: elide;
+        }
+    }
+}
+
+component TopCard inherits Card {
+    height: 68px;
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 20px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 120px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: Tr.t("disk.title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            // Підсумок дії стає на місце підзаголовка: нічого не зсувається.
+            Text {
+                text: Disk.status != "" ? Disk.status : Tr.t("disk.subtitle");
+                color: Disk.status == "" ? Theme.text-3 : Disk.status-ok ? Theme.ok : Theme.warn;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            for chip in Disk.drives : DriveButton {
+                chip: chip;
+                selected: chip.letter == Disk.drive;
+                enabled: Disk.state != "scanning";
+                clicked => { Disk.pick-drive(chip.letter); }
+            }
+        }
+        Rectangle { width: 4px; }
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    width: 96px;
+                    text: Tr.t("disk.view.rings");
+                    selected: Disk.view == "rings";
+                    clicked => { Disk.set-view("rings"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    width: 140px;
+                    text: Tr.t("disk.view.big");
+                    selected: Disk.view == "big";
+                    clicked => { Disk.set-view("big"); }
+                }
+            }
+        }
+        Rectangle { width: 4px; }
+        PillButton {
+            width: 130px;
+            height: 40px;
+            primary: Disk.state != "scanning";
+            text: Disk.state == "scanning" ? Tr.t("disk.stop") : Tr.t("disk.scan");
+            clicked => {
+                if (Disk.state == "scanning") {
+                    Disk.stop();
+                } else {
+                    Disk.scan();
+                }
+            }
+        }
+    }
+}
+
+// До сканування й під час нього: посередині картки.
+component Placeholder inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                background: Theme.raised;
+                Image {
+                    source: @image-url("icons/hard-drive.svg");
+                    width: 24px;
+                    height: 24px;
+                    colorize: Theme.text-2;
+                }
+            }
+        }
+        if Disk.state == "idle" : HorizontalLayout {
+            alignment: center;
+            Text {
+                max-width: 420px;
+                text: Disk.empty;
+                color: Theme.text-2;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        if Disk.state == "scanning" : VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: Disk.progress;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            // Неперервний індикатор: крапка переходить далі з кожним оновленням перебігу (300 мс),
+            // без анімації між кроками — жодних зайвих кадрів програмного рендерера.
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                for i in 5 : Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Math.mod(Disk.tick, 5) == i ? Theme.text : Theme.disabled-fill;
+                }
+            }
+            Text {
+                text: Tr.t("disk.scanning.note");
+                color: Theme.text-3;
+                font-size: 11px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+// Шлях від кореня до поточної теки; клік — перейти туди.
+component Crumbs inherits HorizontalLayout {
+    height: 28px;
+    spacing: 2px;
+    for crumb[i] in Disk.crumbs : HorizontalLayout {
+        spacing: 2px;
+        horizontal-stretch: 0;
+        if i > 0 : Image {
+            source: @image-url("icons/chevron-right.svg");
+            width: 12px;
+            height: 28px;
+            image-fit: contain;
+            colorize: Theme.text-3;
+        }
+        Rectangle {
+            max-width: 180px;
+            border-radius: 10px;
+            background: touch.has-hover && i < Disk.crumbs.length - 1 ? Theme.raised : transparent;
+            touch := TouchArea {
+                enabled: i < Disk.crumbs.length - 1;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { Disk.open-crumb(crumb.id); }
+            }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: crumb.title;
+                    color: i == Disk.crumbs.length - 1 ? Theme.text : Theme.text-2;
+                    font-size: 12px;
+                    font-weight: i == Disk.crumbs.length - 1 ? 600 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+// Квадрат кілець по центру своєї області. Один TouchArea на весь квадрат: влучання рахує Rust.
+component Chart inherits Rectangle {
+    property <length> side: min(self.width, self.height);
+    // Предок у першому кільці, який зараз підсвічено курсором (сектор чи рядок списку).
+    property <int> lit-first: Disk.hover >= 0 ? Disk.arcs[Disk.hover].first : Disk.list-hover;
+
+    square := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.side;
+        height: root.side;
+        init => { Disk.chart-resized(self.width); }
+        changed width => { Disk.chart-resized(self.width); }
+
+        for arc[i] in Disk.arcs : Path {
+            property <bool> lit: arc.first == root.lit-first || arc.first == Disk.selected;
+            x: 0;
+            y: 0;
+            width: square.width;
+            height: square.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: square.width / 1px;
+            viewbox-height: square.height / 1px;
+            commands: arc.commands;
+            fill: arc.kind == "dir"
+                ? (self.lit ? Theme.ring-lit : arc.ring == 1 ? Theme.ring-1 : arc.ring == 2 ? Theme.ring-2 : Theme.ring-3)
+                : (self.lit ? Theme.raised : Theme.card);
+            stroke: i == Disk.hover ? Theme.text-3 : self.lit ? Theme.outline : arc.kind == "dir" ? transparent : Theme.border;
+            stroke-width: 1px;
+        }
+
+        // Центр — поточна тека; клік по ньому — на рівень вище.
+        VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.28;
+            alignment: center;
+            spacing: 2px;
+            if Disk.crumbs.length > 1 : HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("icons/chevron-left.svg");
+                    width: 12px;
+                    height: 12px;
+                    colorize: Theme.text-3;
+                }
+            }
+            Text {
+                text: Disk.center-title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: Disk.center-size;
+                color: Theme.text-3;
+                font-size: 12px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        touch := TouchArea {
+            mouse-cursor: Disk.hover >= 0 ? pointer : default;
+            changed mouse-x => { Disk.chart-move(self.mouse-x, self.mouse-y); }
+            changed mouse-y => { Disk.chart-move(self.mouse-x, self.mouse-y); }
+            changed has-hover => {
+                if (!self.has-hover) {
+                    Disk.chart-move(-1px, -1px);
+                }
+            }
+            clicked => { Disk.chart-click(self.mouse-x, self.mouse-y); }
+        }
+
+        // Підказка біля курсора: назва й розмір; не виходить за межі квадрата.
+        if Disk.hover >= 0 && touch.has-hover : Rectangle {
+            width: min(tip.preferred-width, 280px);
+            height: 30px;
+            x: clamp(touch.mouse-x + 14px, 0px, square.width - self.width);
+            y: clamp(touch.mouse-y - 40px, 0px, square.height - self.height);
+            border-radius: 15px;
+            background: Theme.invert;
+            tip := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text {
+                    text: Disk.hover-title;
+                    color: Theme.invert-text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: Disk.hover-size;
+                    color: Theme.invert-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+            }
+        }
+    }
+}
+
+// Квадратик кольору сектора: зв'язок рядка з кільцями.
+component Swatch inherits Rectangle {
+    in property <string> kind;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    border-width: root.kind == "dir" ? 0px : 1px;
+    border-color: Theme.outline;
+    background: root.kind == "dir" ? Theme.ring-lit : Theme.card;
+}
+
+component ItemLine inherits Rectangle {
+    in property <ItemRow> item;
+    property <bool> lit: Disk.selected == root.item.index || Disk.list-hover == root.item.index
+        || (Disk.hover >= 0 && Disk.arcs[Disk.hover].first == root.item.index);
+
+    height: 44px;
+    border-radius: 12px;
+    background: root.lit ? Theme.raised : transparent;
+    border-width: Disk.selected == root.item.index ? 1px : 0px;
+    border-color: Theme.outline;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Disk.select-item(root.item.index); }
+        double-clicked => { Disk.open-item(root.item.index); }
+        changed has-hover => {
+            if (self.has-hover) {
+                Disk.list-hover = root.item.index;
+            } else if (Disk.list-hover == root.item.index) {
+                Disk.list-hover = -1;
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Swatch { kind: root.item.kind; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.item.title;
+                    color: root.item.kind == "dir" || root.item.kind == "file" ? Theme.text : Theme.text-2;
+                    font-size: 12px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    width: 64px;
+                    text: root.item.size;
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                }
+            }
+            ShareBar {
+                share: root.item.share;
+                strong: root.lit;
+            }
+        }
+        // Місце під стрілку є в кожному рядку: розміри стоять в одну колонку.
+        Rectangle {
+            width: 24px;
+            if root.item.kind == "dir" : IconButton {
+                diameter: 24px;
+                glyph: 13px;
+                icon: @image-url("icons/chevron-right.svg");
+                clicked => { Disk.open-item(root.item.index); }
+            }
+        }
+    }
+}
+
+// Дії над вибраним елементом: показати в теці, у кошик.
+component Selection inherits Rectangle {
+    property <bool> any: Disk.selected >= 0 && Disk.selected < Disk.items.length;
+    property <ItemRow> item: Disk.items[Disk.selected];
+    property <bool> real: self.any && (self.item.kind == "dir" || self.item.kind == "file");
+
+    height: 76px;
+    border-radius: 14px;
+    background: Theme.raised;
+    VerticalLayout {
+        padding: 12px;
+        padding-right: 8px;
+        spacing: 4px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.any ? root.item.title : Tr.t("disk.select");
+                    color: root.any ? Theme.text : Theme.text-2;
+                    font-size: 12px;
+                    font-weight: root.any ? 600 : 400;
+                    overflow: elide;
+                }
+                Text {
+                    text: !root.any ? Tr.t("disk.select.sub")
+                        : root.item.protected ? Tr.t("disk.protected")
+                        : !root.real ? Tr.t("disk.not.real")
+                        : root.item.size;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 32px;
+                    glyph: 15px;
+                    icon: @image-url("icons/folder.svg");
+                    enabled: root.real;
+                    clicked => { Disk.reveal("rings", Disk.selected); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 32px;
+                    glyph: 15px;
+                    icon: @image-url("icons/trash.svg");
+                    enabled: root.real && !root.item.protected;
+                    clicked => { Disk.ask-recycle("rings", Disk.selected); }
+                }
+            }
+        }
+    }
+}
+
+// Полоса прокрутки списку; `track` — висота області, уздовж якої вона ходить.
+component Scrollbar inherits Rectangle {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> track;
+    y: -root.content-y / root.content-height * root.track;
+    width: 3px;
+    height: max(24px, root.track / root.content-height * root.track);
+    border-radius: 1.5px;
+    background: Theme.text-3;
+}
+
+component RingsView inherits HorizontalLayout {
+    padding: 14px;
+    spacing: 14px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 8px;
+        Crumbs { }
+        Chart {
+            vertical-stretch: 1;
+            min-height: 160px;
+        }
+        Text {
+            text: Disk.summary;
+            color: Theme.text-3;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    VerticalLayout {
+        width: 300px;
+        spacing: 8px;
+        Text {
+            height: 28px;
+            text: Tr.t("disk.inside");
+            color: Theme.text-2;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ListView {
+                for row in Disk.items : Rectangle {
+                    height: 46px;
+                    ItemLine { y: 0; item: row; }
+                }
+            }
+            if list.content-height > list.height : Scrollbar {
+                x: parent.width - 3px;
+                content-y: list.content-y;
+                content-height: list.content-height;
+                track: list.height;
+            }
+        }
+        Selection { }
+    }
+}
+
+component BigLine inherits Rectangle {
+    in property <BigRow> item;
+    height: 52px;
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.sub;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            width: 120px;
+            alignment: center;
+            ShareBar { share: root.item.share; strong: touch.has-hover; }
+        }
+        Text {
+            width: 90px;
+            text: root.item.size;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 30px;
+                    glyph: 14px;
+                    icon: @image-url("icons/folder.svg");
+                    clicked => { Disk.reveal("big", root.item.index); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 30px;
+                    glyph: 14px;
+                    icon: @image-url("icons/trash.svg");
+                    enabled: !root.item.protected;
+                    clicked => { Disk.ask-recycle("big", root.item.index); }
+                }
+            }
+        }
+    }
+}
+
+component BigView inherits Rectangle {
+    list := ListView {
+        x: 14px;
+        y: 14px;
+        width: parent.width - 28px;
+        height: parent.height - 28px;
+        for row in Disk.big : Rectangle {
+            height: 54px;
+            BigLine { y: 0; height: 52px; item: row; }
+        }
+    }
+    if list.content-height > list.height : Rectangle {
+        x: 14px;
+        y: 14px;
+        width: parent.width - 22px;
+        height: parent.height - 28px;
+        Scrollbar {
+            x: parent.width - 3px;
+            content-y: list.content-y;
+            content-height: list.content-height;
+            track: list.height;
+        }
+    }
+}
+
+component Scrim inherits Rectangle {
+    callback dismiss();
+    background: Theme.bg.with-alpha(0.72);
+    TouchArea { clicked => { root.dismiss(); } }
+}
+
+component ConfirmDialog inherits Card {
+    width: 380px;
+    height: body.preferred-height;
+    TouchArea { }   // клік усередині не закриває
+    body := VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        Text {
+            text: Disk.confirm-title;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Disk.confirm-text;
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: end;
+            PillButton {
+                width: 120px;
+                text: Tr.t("disk.cancel");
+                clicked => { Disk.cancel-recycle(); }
+            }
+            PillButton {
+                width: 120px;
+                primary: true;
+                text: Tr.t("disk.recycle");
+                clicked => { Disk.confirm-recycle(); }
+            }
+        }
+    }
+}
+
+export component DiskPage inherits Rectangle {
+    VerticalLayout {
+        spacing: Theme.gap;
+        TopCard { }
+        Card {
+            vertical-stretch: 1;
+            if Disk.state != "done" : Placeholder { }
+            if Disk.state == "done" && Disk.view == "rings" : RingsView { }
+            if Disk.state == "done" && Disk.view == "big" : BigView { }
+        }
+    }
+    if Disk.confirm-title != "" : Scrim {
+        dismiss => { Disk.cancel-recycle(); }
+        ConfirmDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}

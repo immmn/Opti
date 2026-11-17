@@ -6,7 +6,7 @@
 
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
-use crate::{cleanpage, denoiseplugin, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
+use crate::{cleanpage, denoiseplugin, diskpage, editor, fxdialog, home, playpage, procpage, startpage, tweakpage};
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
@@ -75,15 +75,20 @@ fn page() -> String {
     PAGE.with(|p| p.borrow().clone())
 }
 
-/// Відкриває розділ. Живі виміри Головної й «Процесів» працюють, лише поки їх видно.
+/// Відкриває розділ. Живі виміри Головної й «Процесів» і перебіг сканування «Диска» працюють,
+/// лише поки їх видно.
 pub fn open_page(page: &str) {
     let Some(page) = nav::resolve(page, state::app().sound_available()) else {
         return;
     };
+    if page != "disk" {
+        diskpage::left();
+    }
     PAGE.with(|p| *p.borrow_mut() = page.to_string());
     enter(page);
     home::watch(page == "home" && window().is_some());
     procpage::watch(page == "procs" && window().is_some());
+    diskpage::watch(page == "disk" && window().is_some());
     if let Some(ui) = window() {
         ui.global::<Shell>().set_page(page.into());
         fill(&ui);
@@ -98,6 +103,7 @@ fn enter(page: &str) {
         "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
         "procs" => procpage::open(window().as_ref()),
+        "disk" => diskpage::open(),
         _ => {}
     }
 }
@@ -120,6 +126,20 @@ pub fn refresh_procs() {
     }
 }
 
+/// Оновити «Диск», якщо його видно (перебіг сканування й дії вкладки).
+pub fn refresh_disk() {
+    if page() == "disk" {
+        if let Some(ui) = window() {
+            diskpage::fill(&ui);
+        }
+    }
+}
+
+/// Чи відкрите вікно саме на цьому розділі.
+pub fn showing(name: &str) -> bool {
+    page() == name && window().is_some()
+}
+
 /// Показати повідомлення під кривою (у потоці інтерфейсу).
 pub fn set_status(text: &str, ok: bool) {
     STATUS.with(|s| *s.borrow_mut() = (text.to_string(), ok));
@@ -139,7 +159,7 @@ pub fn refresh_editor() {
     }
 }
 
-fn window() -> Option<MainWindow> {
+pub(crate) fn window() -> Option<MainWindow> {
     WINDOW.with(|w| w.borrow().as_ref().map(|ui| ui.clone_strong()))
 }
 
@@ -164,6 +184,7 @@ pub fn show() {
     ui.window().set_minimized(false);
     home::watch(page() == "home");
     procpage::watch(page() == "procs");
+    diskpage::watch(page() == "disk");
 }
 
 pub fn refresh() {
@@ -511,6 +532,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     tweaks.on_set_only_recommended(tweakpage::set_only_recommended);
     playpage::connect(&ui);
     procpage::connect(&ui);
+    diskpage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -534,6 +556,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         fxdialog::forget();
         home::watch(false);
         procpage::watch(false);
+        // Сканування диска скасовуємо, дерево звільняємо (ruling 6).
+        diskpage::forget();
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
@@ -766,6 +790,7 @@ fn fill(ui: &MainWindow) {
         "tweaks" => tweakpage::fill(ui),
         "play" => playpage::fill(ui),
         "procs" => procpage::fill(ui),
+        "disk" => diskpage::fill(ui),
         _ => {}
     }
 }
@@ -861,6 +886,10 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 set_draft_name(weak);
             }
         });
+    }
+    // OPTI_SCREENSHOT_DISK=<тека> — «Диск» із кільцями цієї теки (синхронне сканування, не диска).
+    if let Some(folder) = std::env::var_os("OPTI_SCREENSHOT_DISK") {
+        diskpage::screenshot_scan(std::path::Path::new(&folder));
     }
     let path = path.to_string();
     // OPTI_SCREENSHOT_DELAY=<мс> — почекати довше, щоб Головна встигла накопичити графік.

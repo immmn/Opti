@@ -1,7 +1,7 @@
 //! Сторінки програми й вибір тієї, що справді відкриється.
 
 /// Усі сторінки в порядку бічної панелі.
-pub const PAGES: [&str; 7] = ["home", "sound", "play", "clean", "tweaks", "startup", "procs"];
+pub const PAGES: [&str; 8] = ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk"];
 
 /// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
 /// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.
@@ -29,6 +29,12 @@ mod tests {
     #[test]
     fn processes_page_exists() {
         assert_eq!(resolve("procs", false), Some("procs"));
+    }
+
+    #[test]
+    fn disk_page_exists() {
+        assert_eq!(resolve("disk", false), Some("disk"));
+        assert_eq!(PAGES.last(), Some(&"disk"));
     }
 
     #[test]
