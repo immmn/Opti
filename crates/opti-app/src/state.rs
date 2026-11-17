@@ -156,13 +156,14 @@ pub fn device_row(playing: Option<&devices::Device>, sound: &SoundSettings) -> D
     }
 }
 
-/// Перемикач усієї функції мікрофона. Вимкнено: Opti не показує мікрофон і не пише його секцію
-/// в `config.txt` (наявну прибирає); код лишається, щоб функцію можна було повернути.
+/// Перемикач усієї функції мікрофона. Вимкнено: Opti не показує мікрофон, а секцію мікрофона
+/// в `config.txt` пише лише рівною й без плагіна (див. `Devices::mic_flat`); код лишається, щоб
+/// функцію можна було повернути.
 pub const MIC: bool = false;
 
-/// Чи писати секцію мікрофона: мікрофон має Equalizer APO і функцію мікрофона ввімкнено.
-fn mic_on(apo_on_mic: bool) -> bool {
-    MIC && apo_on_mic
+/// Мікрофон сховано, а в конфігу Opti секція мікрофона не рівна: її треба переписати.
+fn hidden_mic_not_flat(managed: bool, section: Option<&str>) -> bool {
+    managed && !MIC && section.is_some_and(|id| id != FLAT)
 }
 
 /// Вкладки сторінки «Звук» (`Sound.tab`).
@@ -251,6 +252,7 @@ impl Known {
             playing: self.playing.as_deref(),
             all: &self.all,
             mic_apo: self.mic_apo,
+            mic_flat: !MIC,
             plugin: self.plugin.as_deref(),
         }
     }
@@ -467,8 +469,8 @@ impl App {
     /// мікрофона), а вивід — лише коли щось закріплено: інакше все як раніше, діє загальний пресет.
     /// `denoise` — рівень шумоприглушення, з яким писати секцію мікрофона.
     fn device_snapshot(settings: &Settings, denoise: Level) -> Known {
-        let mic_apo = mic_on(devices::capture_apo_any());
-        let plugin = if mic_apo { plugin_for(denoise, crate::denoiseplugin::installed()) } else { None };
+        let mic_apo = devices::capture_apo_any();
+        let plugin = if mic_apo && MIC { plugin_for(denoise, crate::denoiseplugin::installed()) } else { None };
         if settings.sound.devices.is_empty() {
             return Known { playing: None, all: Vec::new(), mic_apo, plugin };
         }
@@ -493,7 +495,10 @@ impl App {
     pub fn sync_mic_section(&self) {
         let Some(engine) = self.engine() else { return };
         let managed = engine.current().is_some();
-        if mic_out_of_sync(managed, mic_on(devices::capture_apo_any()), engine.mic_current().is_some()) {
+        let section = engine.mic_current();
+        if mic_out_of_sync(managed, devices::capture_apo_any(), section.is_some())
+            || hidden_mic_not_flat(managed, section.as_deref())
+        {
             log("mic: the config section does not match the devices, rewriting");
             self.rewrite_config();
         }
@@ -1026,16 +1031,16 @@ mod tests {
     }
 
     #[test]
-    fn hidden_mic_drops_its_config_section() {
+    fn hidden_mic_keeps_only_a_flat_section() {
         if MIC {
             return;
         }
-        assert!(!mic_on(true));
-        // Секція є, а мікрофон сховано — конфіг Opti переписується без неї; потім збігається.
-        assert!(mic_out_of_sync(true, mic_on(true), true));
-        assert!(!mic_out_of_sync(true, mic_on(true), false));
+        // Секція з пресетом мікрофона в конфігу Opti переписується рівною; рівна — ні.
+        assert!(hidden_mic_not_flat(true, Some("mic_clean")));
+        assert!(!hidden_mic_not_flat(true, Some(FLAT)));
+        assert!(!hidden_mic_not_flat(true, None));
         // Чужий конфіг не чіпаємо.
-        assert!(!mic_out_of_sync(false, mic_on(true), true));
+        assert!(!hidden_mic_not_flat(false, Some("mic_clean")));
     }
 
     #[test]

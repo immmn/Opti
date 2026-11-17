@@ -61,6 +61,9 @@ pub struct Devices<'a> {
     pub all: &'a [String],
     /// Чи має хоч один пристрій вводу Equalizer APO: лише тоді в конфіг пишеться секція мікрофона.
     pub mic_apo: bool,
+    /// Мікрофон сховано в застосунку: секція мікрофона пишеться рівною (`flat`) і без плагіна.
+    /// Прибрати її не можна: без неї вивід утратив би `Stage: post-mix` і діяв би й на мікрофон.
+    pub mic_flat: bool,
     /// Готовий рядок `VSTPlugin:` для поточного рівня шумоприглушення; `None` — без плагіна.
     /// Чи є DLL, вирішує застосунок, ядро лише вставляє рядок.
     pub plugin: Option<&'a str>,
@@ -93,7 +96,9 @@ fn build_layout<'a>(
         Some((id, draft)) if d.id.eq_ignore_ascii_case(id) => Some(draft),
         _ => library.get(&d.preset).or(flat),
     };
-    let mic = if devices.mic_apo {
+    let mic = if devices.mic_flat && devices.mic_apo {
+        Some(Mic { preset: flat.ok_or(Failure::Unknown)?, plugin: None })
+    } else if devices.mic_apo {
         let preset = mic_draft.or_else(|| library.get(&sound.mic.preset)).or(flat).ok_or(Failure::Unknown)?;
         Some(Mic { preset, plugin: devices.plugin })
     } else {
@@ -550,12 +555,12 @@ mod tests {
 
     impl Rig {
         fn mic_devices<'a>(&'a self, plugin: Option<&'a str>) -> Devices<'a> {
-            Devices { playing: None, all: &self.all, mic_apo: true, plugin }
+            Devices { playing: None, all: &self.all, mic_apo: true, mic_flat: false, plugin }
         }
 
         fn mic_act(&mut self, action: MicMove) -> Result<String, Failure> {
             let all = self.all.clone();
-            let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+            let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin: None };
             perform_mic(&Engine::new(&self.dir), &self.library, &mut self.sound, &action, devices)
         }
     }
@@ -566,7 +571,7 @@ mod tests {
         rig.sound.unpin(HEADPHONES);
         rig.sound.unpin(SPEAKERS);
         let all = rig.all.clone();
-        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+        let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin: None };
         perform(&rig.engine(), &rig.library, &mut rig.sound, &Move::Apply("bass".into()), devices).expect("запис");
         assert_eq!(rig.engine().mic_current().as_deref(), Some(FLAT));
         let config = rig.config();
@@ -579,10 +584,27 @@ mod tests {
         let mut rig = Rig::new();
         rig.sound.mic.preset = "mic_clean".into();
         let all = rig.all.clone();
-        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: Some(PLUGIN) };
+        let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin: Some(PLUGIN) };
         perform(&rig.engine(), &rig.library, &mut rig.sound, &Move::Step(1), devices).expect("запис");
         assert_eq!(rig.engine().mic_current().as_deref(), Some("mic_clean"));
         assert!(rig.config().contains(PLUGIN), "{}", rig.config());
+    }
+
+    #[test]
+    fn flat_mic_section_ignores_the_mic_preset_and_plugin() {
+        // Мікрофон сховано: секція лишається, щоб вивід стояв на post-mix і не діяв на мікрофон,
+        // але сама вона рівна й без плагіна.
+        let mut rig = Rig::new();
+        rig.sound.unpin(HEADPHONES);
+        rig.sound.unpin(SPEAKERS);
+        rig.sound.mic.preset = "mic_clean".into();
+        let all = rig.all.clone();
+        let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: true, plugin: Some(PLUGIN) };
+        perform(&rig.engine(), &rig.library, &mut rig.sound, &Move::Apply("bass".into()), devices).expect("запис");
+        assert_eq!(rig.engine().mic_current().as_deref(), Some(FLAT));
+        let config = rig.config();
+        assert!(config.contains("Stage: post-mix\n") && !config.contains(PLUGIN), "{config}");
+        assert_eq!(rig.sound.mic.preset, "mic_clean");
     }
 
     #[test]
@@ -613,7 +635,7 @@ mod tests {
         let mut rig = Rig::new();
         rig.mic_act(MicMove::Apply("mic_clean".into())).expect("запис");
         let all = rig.all.clone();
-        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: Some(PLUGIN) };
+        let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin: Some(PLUGIN) };
         let id = perform_mic(&rig.engine(), &rig.library, &mut rig.sound, &MicMove::Denoise(Level::Medium), devices)
             .expect("запис");
         assert_eq!((id.as_str(), rig.sound.mic.denoise), ("mic_clean", Level::Medium));
@@ -625,7 +647,7 @@ mod tests {
         let mut rig = Rig::new();
         let (config, sound) = (rig.config(), rig.sound.clone());
         let all = rig.all.clone();
-        let devices = Devices { playing: None, all: &all, mic_apo: false, plugin: None };
+        let devices = Devices { playing: None, all: &all, mic_apo: false, mic_flat: false, plugin: None };
         let action = MicMove::Apply("mic_radio".into());
         let result = perform_mic(&rig.engine(), &rig.library, &mut rig.sound, &action, devices);
         assert!(matches!(result, Err(Failure::Unknown)));
@@ -642,7 +664,7 @@ mod tests {
         fs::write(dir.join("config.txt"), mine).expect("config.txt");
         let (engine, library, all) = (Engine::new(&dir), Library::builtin(), Vec::new());
         assert_eq!(engine.current(), None);
-        let devices = Devices { playing: None, all: &all, mic_apo: true, plugin: None };
+        let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin: None };
         let mut sound = SoundSettings::default();
         sound.mic.last_preset = Some("mic_clean".into());
         let before = sound.clone();
@@ -692,7 +714,7 @@ mod tests {
         rig.sound.mic.preset = "mic_clean".into();
         let all = rig.all.clone();
         let apply = |plugin| {
-            let devices = Devices { playing: None, all: &all, mic_apo: true, plugin };
+            let devices = Devices { playing: None, all: &all, mic_apo: true, mic_flat: false, plugin };
             let mut sound = rig.sound.clone();
             perform(&Engine::new(&rig.dir), &rig.library, &mut sound, &Move::Step(1), devices).expect("запис");
             fs::read_to_string(rig.dir.join("config.txt")).expect("config")
