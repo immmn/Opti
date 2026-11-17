@@ -18,6 +18,7 @@ pub mod startup;
 pub mod system;
 pub mod tweaksys;
 pub mod watch;
+pub mod wmi;
 
 /// Рядок у UTF-16 із завершальним нулем — так його чекає WinAPI.
 pub(crate) fn wide(text: &str) -> Vec<u16> {

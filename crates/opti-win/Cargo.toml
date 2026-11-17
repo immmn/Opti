@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 opti-core = { path = "../opti-core" }
 serde_json.workspace = true
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Wmi"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
