@@ -580,6 +580,6 @@
   "mic.rate.open": "Налаштування звуку",
   "mic.effects_off": "У Windows вимкнено ефекти мікрофона — пресет не діє",
   "mic.effects_fix": "Виправити",
-  "mic.discord_bypass": "Discord обходить обробку Windows — там пресет не чути. Вимкніть «Bypass System Input Processing» у «Голос і відео»",
+  "mic.discord_bypass": "Discord обходить обробку Windows — там пресет не чути. Вимкніть у Discord обхід системної обробки вхідного звуку",
   "edit.volume": "Гучність"
 }

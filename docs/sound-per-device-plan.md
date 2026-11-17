@@ -354,7 +354,7 @@ Filter 1: ON PK Fc 3000 Hz Gain 2 dB Q 1.2
 
 Жива перевірка того ж дня: користувач натиснув «Виправити» → «Застосувати» → UAC у справжньому `Opti3.exe`. Журнал: `enable: true`, `done`, `restarted true`, резервна копія `fx-backup\{949c57b9…}-20261117-144221.json`. Прапорець зник, SFX — Equalizer APO. Preamp −20 дБ у секції мікрофона: RMS −24,4 → −39,4 дБFS, пік −1,3 → −19,2 — пресет мікрофона діє. Конфіг повернуто з копії, хеш збігся.
 
-**«У Discord пресети не чути» (17.11.2026, 14:50).** Opti писала конфіг правильно (журнал і `config.txt`), Equalizer APO на мікрофоні діяв. Причина — налаштування Discord (`Local Storage`, `MediaEngineStore`): `"bypassSystemInputProcessing": true`, перемикач «Bypass System Input Processing» у «Голос і відео». З ним Discord відкриває мікрофон «сирим» потоком (`AUDCLNT_STREAMOPTIONS_RAW`), а в такому потоці Windows не запускає жодних APO, зокрема й Equalizer APO. Перевірено одночасним записом звичайного й сирого потоку (`tools/mic_measure.ps1 -Raw`):
+**«У Discord пресети не чути» (17.11.2026, 14:50).** Opti писала конфіг правильно (журнал і `config.txt`), Equalizer APO на мікрофоні діяв. Причина — налаштування Discord (`Local Storage`, `MediaEngineStore`): `"bypassSystemInputProcessing": true`, перемикач «Bypass System Audio Input Processing» у «Голос і відео» → розширені налаштування голосу. З ним Discord відкриває мікрофон «сирим» потоком (`AUDCLNT_STREAMOPTIONS_RAW`), а в такому потоці Windows не запускає жодних APO, зокрема й Equalizer APO. Перевірено одночасним записом звичайного й сирого потоку (`tools/mic_measure.ps1 -Raw`):
 
 | Пресет мікрофона | Звичайний потік, RMS / пік | Сирий потік, RMS / пік |
 |---|---|---|

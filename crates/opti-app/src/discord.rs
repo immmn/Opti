@@ -1,6 +1,6 @@
 //! Налаштування Discord, через яке пресети мікрофона там не чути.
 //!
-//! «Bypass System Input Processing» («Голос і відео») — Discord відкриває мікрофон «сирим» потоком,
+//! «Bypass System Audio Input Processing» («Голос і відео», розширені налаштування) — Discord відкриває мікрофон «сирим» потоком,
 //! у якому Windows не запускає APO, тож і Equalizer APO (див. `docs/sound-per-device-plan.md`, 10.4).
 //! Значення лежить у сховищі Discord (`Local Storage\leveldb`, запис `MediaEngineStore`). Нові
 //! записи leveldb дописує в кінець файлів, тож діє останнє входження в найновішому файлі.

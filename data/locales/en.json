@@ -580,6 +580,6 @@
   "mic.rate.open": "Sound settings",
   "mic.effects_off": "Windows effects are off for the microphone — the preset does not apply",
   "mic.effects_fix": "Fix",
-  "mic.discord_bypass": "Discord bypasses Windows processing, so the preset is not heard there. Turn off “Bypass System Input Processing” in Voice & Video",
+  "mic.discord_bypass": "Discord bypasses Windows processing, so the preset is not heard there. Turn off “Bypass System Audio Input Processing”",
   "edit.volume": "Volume"
 }

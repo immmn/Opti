@@ -3,7 +3,7 @@
 # обробка мікрофона працює (порівняти рівень із пресетом і без). Нічого не грає й не змінює.
 # Запуск: powershell -File tools\mic_measure.ps1 [-Seconds 5] [-Device "{guid}"]
 # Без -Device — мікрофон за замовчуванням. -Raw — «сирий» потік (AUDCLNT_STREAMOPTIONS_RAW), як у
-# програм, що обходять обробку Windows (Discord: «Обходити обробку звуку системою»).
+# програм, що обходять обробку Windows (Discord: «Bypass System Audio Input Processing»).
 # Див. docs/sound-per-device-plan.md.
 param([double]$Seconds = 5, [string]$Device = "", [switch]$Raw)
 
