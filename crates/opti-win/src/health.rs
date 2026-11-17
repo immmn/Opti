@@ -291,7 +291,13 @@ impl Drop for DeviceSet {
     }
 }
 
-/// Пристрої з помилкою; код 22 — вимкнено користувачем, не помилка.
+/// Чи код проблеми пристрою — справжня помилка: 0 — немає, 22 — вимкнено користувачем,
+/// 24 і 45 — пристрою немає або він не підключений; усе це не помилки.
+fn is_problem(code: u32) -> bool {
+    !matches!(code, 0 | 22 | 24 | 45)
+}
+
+/// Пристрої з помилкою.
 fn problems() -> Option<Vec<Problem>> {
     let set = DeviceSet::open(None, DIGCF_ALLCLASSES | DIGCF_PRESENT)?;
     Some(
@@ -300,8 +306,7 @@ fn problems() -> Option<Vec<Problem>> {
                 let (mut status, mut problem) = (0u32, 0u32);
                 // SAFETY: вказівники на локальні змінні.
                 let result = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) };
-                (result == CR_SUCCESS && problem != 0 && problem != 22)
-                    .then(|| Problem { name: set.name(&info), code: problem })
+                (result == CR_SUCCESS && is_problem(problem)).then(|| Problem { name: set.name(&info), code: problem })
             })
             .collect(),
     )
@@ -523,6 +528,16 @@ mod tests {
 <TimeCreated SystemTime='2026-11-17T13:30:05.1234567Z'/></System><EventData>\
 <Data Name='BootStartTime'>2026-11-17T13:29:00.000000000Z</Data>\
 <Data Name='BootTime'>14523</Data><Data Name='MainPathBootTime'>9000</Data></EventData></Event>";
+
+    #[test]
+    fn absent_and_disabled_devices_are_not_problems() {
+        for code in [0, 22, 24, 45] {
+            assert!(!is_problem(code), "{code}");
+        }
+        for code in [28, 43] {
+            assert!(is_problem(code), "{code}");
+        }
+    }
 
     #[test]
     fn boot_of_reads_boot_time() {
