@@ -179,15 +179,26 @@ fn counter(row: &Row, field: &str) -> Option<u64> {
     u64::try_from(row.int(field)?).ok()
 }
 
-/// Лічильники зіставляються з дисками за `DeviceId`.
+/// Запит лічильників диска за його шляхом WMI (`__RELPATH` уже екранований).
+fn reliability_query(relpath: &str) -> String {
+    format!("ASSOCIATORS OF {{{relpath}}} WHERE ResultClass = MSFT_StorageReliabilityCounter")
+}
+
+/// Прямий запит лічильників нічого не віддає, тож беремо їх через зв'язок кожного диска.
+/// Збій для одного диска пропускає лише його.
 fn reliability(session: &Session) -> Vec<Reliability> {
-    let fields = ["DeviceId", "Wear", "Temperature", "PowerOnHours", "ReadErrorsTotal", "WriteErrorsTotal"];
-    let wql = format!("SELECT {} FROM MSFT_StorageReliabilityCounter", fields.join(", "));
-    let Ok(rows) = session.query(r"root\Microsoft\Windows\Storage", &wql, &fields) else { return Vec::new() };
-    rows.iter()
-        .filter_map(|row| {
+    const NAMESPACE: &str = r"root\Microsoft\Windows\Storage";
+    let fields = ["Wear", "Temperature", "PowerOnHours", "ReadErrorsTotal", "WriteErrorsTotal"];
+    let wql = "SELECT DeviceId, __RELPATH FROM MSFT_PhysicalDisk";
+    let Ok(disks) = session.query(NAMESPACE, wql, &["DeviceId", "__RELPATH"]) else { return Vec::new() };
+    disks
+        .iter()
+        .filter_map(|disk| {
+            let (device_id, path) = (disk.text("DeviceId")?, disk.text("__RELPATH")?);
+            let rows = session.query(NAMESPACE, &reliability_query(path), &fields).ok()?;
+            let row = rows.first()?;
             Some(Reliability {
-                device_id: row.text("DeviceId")?.to_string(),
+                device_id: device_id.to_string(),
                 wear: counter(row, "Wear").and_then(|n| u8::try_from(n).ok()),
                 temperature: counter(row, "Temperature").and_then(|n| u16::try_from(n).ok()),
                 hours: counter(row, "PowerOnHours").and_then(|n| u32::try_from(n).ok()),
@@ -581,6 +592,15 @@ mod tests {
         assert_eq!(battery_of(0, 100, u32::MAX), Some(Battery { designed: 0, full: 0 }));
         assert_eq!(battery_of(0, u32::MAX, 90), Some(Battery { designed: 0, full: 0 }));
         assert_eq!(battery_of(0, 100, 90), Some(Battery { designed: 100, full: 90 }));
+    }
+
+    #[test]
+    fn reliability_query_uses_the_disk_path() {
+        let path = r#"MSFT_PhysicalDisk.ObjectId="{1}\\PC\root/Microsoft/Windows/Storage/Providers_v2\WSMP_PhysicalDisk\{abc}""#;
+        let wql = reliability_query(path);
+        assert!(wql.starts_with("ASSOCIATORS OF {MSFT_PhysicalDisk.ObjectId="), "{wql}");
+        assert!(wql.ends_with("} WHERE ResultClass = MSFT_StorageReliabilityCounter"), "{wql}");
+        assert!(wql.contains(path));
     }
 
     #[test]
