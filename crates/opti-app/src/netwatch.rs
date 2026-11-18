@@ -233,26 +233,53 @@ fn running() -> bool {
 /// Те, що потік пам'ятає між кроками.
 #[derive(Default)]
 struct Net {
-    /// Адаптер маршруту за замовчуванням: (індекс, адаптер, коли прочитано список).
-    route: Option<(u32, Option<Adapter>, Instant)>,
+    /// Адаптер маршруту за замовчуванням: (за яким підключенням, адаптер, коли прочитано список).
+    route: Option<(Seen, Option<Adapter>, Instant)>,
     /// Останнє підключення Wi-Fi: (профіль, SSID) — щоб шукати мережу профілю серед видимих.
     known: Option<(String, String)>,
 }
 
+/// Підключення, яким його видно без читання списку адаптерів.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    /// Інтерфейс маршруту за замовчуванням.
+    route: u32,
+    wifi_connected: Option<bool>,
+    /// SSID підключеного Wi-Fi; порожньо — не підключений.
+    ssid: String,
+}
+
+/// Чи перечитати адаптер: змінилося підключення (той самий інтерфейс може вже мати інший шлюз —
+/// інша мережа Wi-Fi, перепідключений кабель) або минуло 30 с.
+fn should_refresh(cached: Option<&Seen>, age: Duration, now: &Seen) -> bool {
+    cached != Some(now) || age >= ADAPTERS_EVERY
+}
+
 impl Net {
-    /// Адаптер маршруту `index`. Список адаптерів перечитується, коли змінився маршрут, і не
-    /// частіше, ніж раз на 30 с, інакше.
-    fn adapter(&mut self, index: Option<u32>) -> Option<Adapter> {
-        let Some(index) = index else {
+    /// Адаптер маршруту за замовчуванням (`seen` — `None`, коли маршруту немає). Список адаптерів
+    /// читає реєстр, тому перечитується лише за [`should_refresh`].
+    fn adapter(&mut self, seen: Option<Seen>) -> Option<Adapter> {
+        let Some(seen) = seen else {
             self.route = None;
             return None;
         };
-        let fresh = matches!(&self.route, Some((i, _, at)) if *i == index && at.elapsed() < ADAPTERS_EVERY);
-        if !fresh {
-            let adapter = netinfo::adapters().into_iter().find(|a| a.index == index);
-            self.route = Some((index, adapter, Instant::now()));
+        if self.stale(&seen) {
+            let adapter = netinfo::adapters().into_iter().find(|a| a.index == seen.route);
+            self.route = Some((seen, adapter, Instant::now()));
         }
         self.route.as_ref().and_then(|(_, adapter, _)| adapter.clone())
+    }
+
+    fn stale(&self, now: &Seen) -> bool {
+        match &self.route {
+            Some((seen, _, at)) => should_refresh(Some(seen), at.elapsed(), now),
+            None => true,
+        }
+    }
+
+    /// Подія WLAN: шлюз міг змінитися, хоч крок цього й не побачив.
+    fn forget_route(&mut self) {
+        self.route = None;
     }
 
     /// SSID мережі профілю: відомий з останнього підключення або (зазвичай так і є) сама назва.
@@ -276,7 +303,7 @@ fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicB
     loop {
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Msg::Wifi(event)) => {
-                if !wifi_event(&net, event, stop) {
+                if !wifi_event(&mut net, event, stop) {
                     return;
                 }
             }
@@ -286,7 +313,7 @@ fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicB
                 while let Ok(msg) = rx.try_recv() {
                     match msg {
                         Msg::Wifi(event) => {
-                            if !wifi_event(&net, event, stop) {
+                            if !wifi_event(&mut net, event, stop) {
                                 return;
                             }
                         }
@@ -305,7 +332,8 @@ fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicB
 }
 
 /// Подія WLAN; `false` — сторож зупинено.
-fn wifi_event(net: &Net, event: wlan::Event, stop: &AtomicBool) -> bool {
+fn wifi_event(net: &mut Net, event: wlan::Event, stop: &AtomicBool) -> bool {
+    net.forget_route();
     let event = match event {
         wlan::Event::Connected { profile } => WifiEvent::Connected { profile },
         wlan::Event::Disconnected { profile, code, reason } => WifiEvent::Disconnected { profile, code, reason },
@@ -325,7 +353,12 @@ fn wifi_event(net: &Net, event: wlan::Event, stop: &AtomicBool) -> bool {
 /// Один крок сторожа; `false` — сторож зупинено.
 fn step(net: &mut Net, stop: &AtomicBool) -> bool {
     let wifi = wlan::current();
-    let adapter = net.adapter(netinfo::default_route());
+    let seen = netinfo::default_route().map(|route| Seen {
+        route,
+        wifi_connected: wifi.as_ref().map(|w| w.connected),
+        ssid: wifi.as_ref().filter(|w| w.connected).map(|w| w.ssid.clone()).unwrap_or_default(),
+    });
+    let adapter = net.adapter(seen);
     if let Some(w) = wifi.as_ref().filter(|w| w.connected && !w.ssid.is_empty()) {
         net.known = Some((w.profile.clone(), w.ssid.clone()));
     }
@@ -456,6 +489,34 @@ mod tests {
         start_with(&OFF);
         assert!(!running());
         assert!(live().history.is_empty());
+    }
+
+    fn seen(route: u32, connected: bool, ssid: &str) -> Seen {
+        Seen { route, wifi_connected: Some(connected), ssid: ssid.into() }
+    }
+
+    #[test]
+    fn cache_refreshes_on_connection_change() {
+        let a = seen(7, true, "A");
+        assert!(should_refresh(None, Duration::ZERO, &a));
+        assert!(!should_refresh(Some(&a), ADAPTERS_EVERY - Duration::from_secs(1), &a));
+        assert!(should_refresh(Some(&a), ADAPTERS_EVERY, &a));
+        // Той самий інтерфейс, інша мережа Wi-Fi: шлюз уже інший.
+        assert!(should_refresh(Some(&a), Duration::ZERO, &seen(7, true, "B")));
+        assert!(should_refresh(Some(&a), Duration::ZERO, &seen(7, false, "")));
+        assert!(should_refresh(Some(&a), Duration::ZERO, &seen(9, true, "A")));
+    }
+
+    #[test]
+    fn cache_refreshes_after_wlan_event() {
+        let _serial = setup();
+        stop();
+        let a = seen(7, true, "A");
+        let mut net = Net { route: Some((a.clone(), None, Instant::now())), known: None };
+        assert!(!net.stale(&a));
+        let event = wlan::Event::Connected { profile: "B".into() };
+        wifi_event(&mut net, event, &AtomicBool::new(false));
+        assert!(net.stale(&a));
     }
 
     #[test]
