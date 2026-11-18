@@ -11,6 +11,7 @@ pub mod health;
 pub mod info;
 pub mod keys;
 pub mod metrics;
+pub mod netinfo;
 pub mod power;
 pub mod procs;
 pub mod reg;
