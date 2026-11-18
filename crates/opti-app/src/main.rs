@@ -24,6 +24,7 @@ mod fxdevices;
 mod fxdialog;
 mod healthpage;
 mod helper;
+mod helperfile;
 mod home;
 mod keycapture;
 mod models;

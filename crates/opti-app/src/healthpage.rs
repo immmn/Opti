@@ -6,7 +6,7 @@
 //! поки Opti відкрита. Поки вкладку не видно, сторінка не тримає ні потоків, ні таймерів.
 
 use crate::models::bind;
-use crate::{state, tweakstate, Health, Issue, Line, MainWindow};
+use crate::{helperfile, state, tweakstate, Health, Issue, Line, MainWindow};
 use opti_core::i18n;
 use opti_core::system::format::{bytes, count, things_key};
 use opti_core::system::health::{
@@ -17,7 +17,7 @@ use opti_win::{health, system};
 use serde::Deserialize;
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -35,8 +35,8 @@ const ELEVATED_TIMEOUT_MS: u32 = 60_000;
 const POINT_TIMEOUT_MS: u32 = 180_000;
 /// Скільки точок відновлення показувати.
 const POINTS_SHOWN: usize = 5;
-/// Чужий файл процесу з правами, старший за це, — залишок Opti, що закрилась посеред UAC.
-const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Префікс тимчасових файлів процесу з правами (див. [`helperfile`]).
+const PREFIX: &str = "opti-health-";
 
 /// Чи запускався в цьому сеансі процес з правами: лише тоді є що прибирати при закритті вікна.
 static HELPER_RAN: AtomicBool = AtomicBool::new(false);
@@ -133,53 +133,10 @@ enum Elevated {
     Got(Details),
 }
 
-/// Тимчасовий файл для процесу з правами (ruling 10): свій для кожного запуску й кожної копії Opti.
-fn temp_file(dir: &Path, pid: u32, n: u32) -> PathBuf {
-    dir.join(format!("opti-health-{pid}-{n}.json"))
-}
-
-/// Номер процесу з назви, схожої на [`temp_file`]; `None` — назва інша.
-fn temp_pid(name: &str) -> Option<&str> {
-    let numbers = name.strip_prefix("opti-health-")?.strip_suffix(".json")?;
-    let (pid, n) = numbers.split_once('-')?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(pid) && digits(n)).then_some(pid)
-}
-
-/// Процес з правами пише лише у файл, схожий на [`temp_file`], з повним шляхом: підставлений
-/// у командний рядок чужий шлях він не чіпає.
-fn helper_file_ok(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str());
-    path.is_absolute() && name.and_then(temp_pid).is_some()
-}
-
-/// Залишок процесу з правами: файл цієї копії Opti (процес пережив тайм-аут) або будь-якої,
-/// старший за `STALE_AFTER` (`age` — скільки файлу; `None` — невідомо).
-fn is_stale_file(name: &str, pid: u32, age: Option<Duration>) -> bool {
-    temp_pid(name).is_some_and(|owner| owner == pid.to_string() || age.is_some_and(|age| age >= STALE_AFTER))
-}
-
-/// Прибрати з %TEMP% залишки процесів з правами (ruling 10): процес, що пережив тайм-аут, пише
-/// свій файл уже після того, як вікно своє прибрало, а Opti, закрита посеред UAC, лишає свій.
-fn remove_stale() {
-    let pid = std::process::id();
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if temp_pid(&name).is_none() {
-            continue;
-        }
-        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if is_stale_file(&name, pid, age) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
 /// Вікно закривають: прибрати залишки, якщо процес з правами запускався й зараз його не чекаємо.
 pub fn forget() {
     if HELPER_RAN.load(Ordering::Relaxed) && !with_page(|p| p.elevating) {
-        remove_stale();
+        helperfile::remove_stale(PREFIX);
     }
 }
 
@@ -187,7 +144,7 @@ pub fn forget() {
 /// за потреби створює точку відновлення, збирає детальне, пише JSON і виходить.
 pub fn run_helper(file: &str, restore_point: bool) {
     let path = Path::new(file);
-    if !helper_file_ok(path) {
+    if !helperfile::helper_file_ok(path, PREFIX) {
         state::log(&format!("health: helper refused the file {file}"));
         return;
     }
@@ -202,8 +159,13 @@ pub fn run_helper(file: &str, restore_point: bool) {
 fn run_elevated(restore_point: bool) -> Elevated {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     HELPER_RAN.store(true, Ordering::Relaxed);
-    remove_stale();
-    let file = temp_file(&std::env::temp_dir(), std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+    helperfile::remove_stale(PREFIX);
+    let file = helperfile::temp_file(
+        &std::env::temp_dir(),
+        PREFIX,
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    );
     let _ = std::fs::remove_file(&file);
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut params = format!("{FLAG} \"{}\"", file.to_string_lossy());
@@ -632,41 +594,6 @@ fn seconds(ms: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn temp_file_is_per_process() {
-        let dir = Path::new(r"C:\Temp");
-        assert_eq!(temp_file(dir, 42, 3), dir.join("opti-health-42-3.json"));
-        assert_ne!(temp_file(dir, 42, 3), temp_file(dir, 43, 3));
-        assert_ne!(temp_file(dir, 42, 3), temp_file(dir, 42, 4));
-    }
-
-    #[test]
-    fn helper_writes_only_its_own_temp_files() {
-        assert!(helper_file_ok(Path::new(r"C:\Users\u\AppData\Local\Temp\opti-health-42-3.json")));
-        assert!(!helper_file_ok(Path::new(r"C:\Windows\System32\drivers\etc\hosts")));
-        assert!(!helper_file_ok(Path::new(r"C:\Temp\opti-health-42-3.json.exe")));
-        assert!(!helper_file_ok(Path::new(r"C:\Temp\opti-health-x-3.json")));
-        assert!(!helper_file_ok(Path::new(r"C:\Temp\opti-health--3.json")));
-        assert!(!helper_file_ok(Path::new("opti-health-42-3.json")));
-    }
-
-    #[test]
-    fn stale_files_are_own_or_old() {
-        let (fresh, old) = (Some(Duration::from_secs(5 * 60)), Some(Duration::from_secs(11 * 60)));
-        // Свої — за будь-якого віку.
-        assert!(is_stale_file("opti-health-42-0.json", 42, fresh));
-        assert!(is_stale_file("opti-health-42-17.json", 42, None));
-        // Чужі — лише старші за 10 хв (Opti, що закрилась посеред UAC).
-        assert!(!is_stale_file("opti-health-420-1.json", 42, fresh));
-        assert!(!is_stale_file("opti-health-4-1.json", 42, None));
-        assert!(is_stale_file("opti-health-420-1.json", 42, old));
-        // Не наші назви — ніколи.
-        for name in ["opti-health-42-1.json.tmp", "opti-health-42-.json", "other-42-1.json", "opti-health-x-1.json"] {
-            assert!(!is_stale_file(name, 42, old), "{name}");
-        }
-    }
 
     #[test]
     fn only_a_declined_prompt_is_cancelled() {
