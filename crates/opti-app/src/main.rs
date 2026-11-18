@@ -28,6 +28,7 @@ mod helperfile;
 mod home;
 mod keycapture;
 mod models;
+mod netfix;
 mod play;
 mod playpage;
 mod procpage;
@@ -79,6 +80,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some(healthpage::FLAG) {
         if let Some(file) = args.get(1) {
             healthpage::run_helper(file, args.iter().any(|a| a == healthpage::RESTORE_POINT));
+        }
+        return Ok(());
+    }
+    // «Мережа»: виправлення Wi-Fi чи їх відкат, запущені через UAC.
+    if args.first().map(String::as_str) == Some(netfix::FLAG) {
+        if let Some(file) = args.get(1) {
+            netfix::run_helper(file);
         }
         return Ok(());
     }

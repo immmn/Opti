@@ -20,6 +20,7 @@ pub mod startup;
 pub mod system;
 pub mod tweaksys;
 pub mod watch;
+pub mod wifipower;
 pub mod wlan;
 pub mod wmi;
 
