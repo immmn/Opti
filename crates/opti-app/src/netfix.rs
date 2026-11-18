@@ -21,7 +21,7 @@ const PREFIX: &str = "opti-net-";
 /// Копія старих значень для відкату — у теці даних.
 const BACKUP_FILE: &str = "net-backup.json";
 /// Скільки чекати процес з правами.
-const ELEVATED_TIMEOUT_MS: u32 = 60_000;
+pub const ELEVATED_TIMEOUT_MS: u32 = 60_000;
 /// Коди помилок Windows.
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_GEN_FAILURE: u32 = 31;

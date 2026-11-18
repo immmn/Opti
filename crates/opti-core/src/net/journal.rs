@@ -27,6 +27,8 @@ pub struct Stats {
     pub week: u32,
     /// Найчастіша причина від Windows за 7 днів.
     pub top_reason: Option<String>,
+    /// Код цієї причини, якщо записаний: за ним вкладка показує власний текст.
+    pub top_code: Option<u32>,
 }
 
 impl Journal {
@@ -71,7 +73,9 @@ impl Journal {
         let day = |t: i64| (t + i64::from(utc_offset_secs)).div_euclid(DAY);
         let today = day(now);
         let mut stats = Stats::default();
-        let mut reasons: Vec<(&str, u32)> = Vec::new();
+        // (код, текст першого — найновішого — запису, скільки разів). Записи з кодом групуються
+        // за кодом: Windows пише ту саму причину мовою системи, і мова могла змінитися.
+        let mut reasons: Vec<(Option<u32>, &str, u32)> = Vec::new();
         for entry in self.entries.iter().filter(|e| e.kind != Kind::OwnRestart) {
             let d = day(entry.start);
             if d > today || d <= today - WEEK_DAYS {
@@ -82,20 +86,25 @@ impl Journal {
                 stats.today += 1;
             }
             if let Some(reason) = entry.reason.as_deref() {
-                match reasons.iter_mut().find(|(r, _)| *r == reason) {
-                    Some((_, count)) => *count += 1,
-                    None => reasons.push((reason, 1)),
+                let same = |(code, text, _): &&mut (Option<u32>, &str, u32)| match entry.code {
+                    Some(c) => *code == Some(c),
+                    None => code.is_none() && *text == reason,
+                };
+                match reasons.iter_mut().find(same) {
+                    Some((_, _, count)) => *count += 1,
+                    None => reasons.push((entry.code, reason, 1)),
                 }
             }
         }
         // За рівної кількості — та, що трапилась останньою (записи йдуть від новіших).
-        let mut top: Option<(&str, u32)> = None;
-        for (reason, count) in reasons {
-            if top.is_none_or(|(_, best)| count > best) {
-                top = Some((reason, count));
+        let mut top: Option<(Option<u32>, &str, u32)> = None;
+        for (code, reason, count) in reasons {
+            if top.is_none_or(|(_, _, best)| count > best) {
+                top = Some((code, reason, count));
             }
         }
-        stats.top_reason = top.map(|(reason, _)| reason.to_string());
+        stats.top_reason = top.map(|(_, reason, _)| reason.to_string());
+        stats.top_code = top.and_then(|(code, _, _)| code);
         stats
     }
 }
@@ -119,7 +128,7 @@ mod tests {
             network: "iPhone".into(),
             next: None,
             reason: reason.map(String::from),
-            code: reason.map(|_| 0),
+            code: None,
             reconnected: None,
         }
     }
@@ -184,7 +193,7 @@ mod tests {
     fn stats_top_reason_is_most_frequent() {
         let now = MIDNIGHT;
         let mut j = Journal::default();
-        assert_eq!(j.stats(now, 0), Stats { today: 0, week: 0, top_reason: None });
+        assert_eq!(j.stats(now, 0), Stats { today: 0, week: 0, top_reason: None, top_code: None });
         j.push(outage(now - 100, Kind::WifiDropped, Some("сигнал")), now);
         j.push(outage(now - 200, Kind::WifiDropped, Some("драйвер")), now);
         j.push(outage(now - 300, Kind::WifiDropped, Some("драйвер")), now);
@@ -203,6 +212,26 @@ mod tests {
         let j = Journal::from_entries(vec![at(10), at(30), at(20)]);
         let starts: Vec<i64> = j.entries().iter().map(|o| o.start).collect();
         assert_eq!(starts, vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn stats_top_reason_groups_by_code() {
+        let now = MIDNIGHT;
+        let coded =
+            |start, code, reason: &str| Outage { code: Some(code), ..outage(start, Kind::WifiDropped, Some(reason)) };
+        let mut j = Journal::default();
+        // Той самий код — та сама причина, хоч Windows писала її різними мовами.
+        j.push(coded(now - 100, 0, "Сеть отключена драйвером."), now);
+        j.push(coded(now - 200, 0, "The network is disconnected by the driver."), now);
+        j.push(coded(now - 300, 3, "Пользователь выбрал новое подключение."), now);
+        j.push(outage(now - 400, Kind::WifiDropped, Some("Без коду")), now);
+        let stats = j.stats(now, 0);
+        assert_eq!(stats.top_code, Some(0));
+        assert_eq!(stats.top_reason.as_deref(), Some("Сеть отключена драйвером."));
+        // Без коду — за текстом, як і раніше.
+        let mut j = Journal::default();
+        j.push(outage(now - 100, Kind::WifiDropped, Some("сигнал")), now);
+        assert_eq!(j.stats(now, 0).top_code, None);
     }
 
     #[test]

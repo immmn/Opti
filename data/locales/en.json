@@ -737,8 +737,8 @@
   "net.kind.gateway": "Phone or router not responding",
   "net.kind.internet": "No internet",
   "net.kind.own": "Opti restarted the adapter",
-  "net.kind.gateway_hint": "Wi-Fi was up, but the phone or router did not respond",
-  "net.kind.internet_hint": "The phone or router responded, but the internet did not: poor mobile signal, the PC is fine",
+  "net.kind.gateway_hint": "The connection was up, but the phone or router did not respond",
+  "net.kind.internet_hint": "The phone or router responded, but the internet did not: a mobile signal or provider problem, the PC is fine",
   "net.kind.own_hint": "During a Wi-Fi fix — not a drop",
   "net.entry.next": "Windows switched to “{name}”",
   "net.entry.by_opti": "Reconnected by Opti",
@@ -801,5 +801,14 @@
   "net.set.watch": "Watch the connection",
   "net.set.watch_text": "Every 2 s checks Wi-Fi, the phone or router and the internet, and logs drops. When off, nothing is pinged.",
   "net.set.reconnect": "Reconnect Wi-Fi",
-  "net.set.reconnect_text": "If Wi-Fi drops without your doing and Windows does not reconnect within 5 s, Opti connects the same network. Works only while watching is on."
+  "net.set.reconnect_text": "If Wi-Fi drops without your doing and Windows does not reconnect within 5 s, Opti connects the same network. Works only while watching is on.",
+  "net.reason.0": "The adapter driver disconnected Wi-Fi",
+  "net.reason.3": "Windows switched to another network",
+  "net.now.hint_router": "the router responds but there is no internet — the provider or the router is at fault, the PC is fine",
+  "net.now.hint_phone": "the phone or router responds but there is no internet — poor mobile signal or a provider problem, the PC is fine",
+  "net.now.hint_join": "{text} · {hint}",
+  "net.ping.router": "Router",
+  "net.ping.router_at": "Router · {addr}",
+  "net.kind.router": "Router not responding",
+  "net.fix.no_adapter": "No Wi-Fi adapter found — wait a few seconds and try again"
 }

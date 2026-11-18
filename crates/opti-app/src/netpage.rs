@@ -201,11 +201,51 @@ fn fix_of(id: &str) -> Option<Fix> {
     }
 }
 
+/// Скільки сторож вважає обрив власним, коли Opti перезапускає адаптер («вимикання адаптера»).
+/// До підсумку (`None`) — увесь можливий час UAC і процесу з правами плюс 30 с: повільна відповідь
+/// в UAC не має перетворити власний перезапуск на справжній обрив. Після «готово» — 30 с від
+/// завершення; після відмови чи збою вікно закривається.
+fn restart_window(outcome: Option<Outcome>) -> Duration {
+    match outcome {
+        None => Duration::from_millis(u64::from(netfix::ELEVATED_TIMEOUT_MS)) + RESTART_WINDOW,
+        Some(Outcome::Done) => RESTART_WINDOW,
+        Some(Outcome::Cancelled | Outcome::Failed(_)) => Duration::ZERO,
+    }
+}
+
+/// Wi-Fi, який показують картки (і для якого діють кнопки): зі стану сторожа, а без нього
+/// (чи до першого його кроку) — з повільних даних.
+fn shown_wifi(live: &Live, slow: Option<&Slow>, watching: bool) -> Option<Wifi> {
+    if watching && !live.history.is_empty() {
+        live.wifi.clone()
+    } else {
+        slow.and_then(|s| s.wifi.clone())
+    }
+}
+
+/// Причина обриву: для відомих кодів — власний текст Opti (Windows пише мовою системи),
+/// для решти — текст Windows як є.
+fn reason_text(code: Option<u32>, reason: Option<&str>) -> Option<String> {
+    match code {
+        Some(0) => Some(i18n::t("net.reason.0")),
+        Some(3) => Some(i18n::t("net.reason.3")),
+        _ => reason.filter(|r| !r.trim().is_empty()).map(String::from),
+    }
+}
+
 /// Застосувати чи відкотити виправлення: у фоновому потоці, одне за раз.
 fn act(id: &str, undo: bool) {
-    let (Some(fix), Some(adapter)) =
-        (fix_of(id), with_page(|p| p.slow.as_ref().and_then(|s| s.wifi.as_ref()).map(|w| w.guid.clone())))
-    else {
+    let Some(fix) = fix_of(id) else { return };
+    let live = live_now().0;
+    let watching = state::app().settings().net.watch;
+    let adapter = with_page(|p| shown_wifi(&live, p.slow.as_ref(), watching)).map(|w| w.guid);
+    let Some(adapter) = adapter else {
+        // Картки вже зникнуть із наступним оновленням, але клік не має пропасти мовчки.
+        with_page(|p| {
+            p.statuses.retain(|(row, _, _)| row != id);
+            p.statuses.push((id.to_string(), i18n::t("net.fix.no_adapter"), Tone::Bad));
+        });
+        crate::ui::refresh_net();
         return;
     };
     let started = with_page(|p| {
@@ -223,10 +263,14 @@ fn act(id: &str, undo: bool) {
     let (id, back) = (id.to_string(), id.to_string());
     let spawned = std::thread::Builder::new().name("opti-net-fix".into()).spawn(move || {
         // Перезапуск адаптера — і при застосуванні, і при відкаті: сторож запише його як власний.
-        if fix == Fix::DeviceSleep {
-            netwatch::expect_restart(RESTART_WINDOW);
+        let restarts = fix == Fix::DeviceSleep;
+        if restarts {
+            netwatch::expect_restart(restart_window(None));
         }
         let outcome = netfix::apply(fix, undo, &adapter);
+        if restarts {
+            netwatch::expect_restart(restart_window(Some(outcome)));
+        }
         let _ = slint::invoke_from_event_loop(move || finish(id, outcome));
     });
     if spawned.is_err() {
@@ -671,9 +715,17 @@ fn view(f: &Facts) -> View {
     let live = f.live;
     // Без сторожа (чи до першого його кроку) підключення видно з повільних даних.
     let from_watch = f.watching && !live.history.is_empty();
-    let wifi = if from_watch { live.wifi.clone() } else { f.slow.and_then(|s| s.wifi.clone()) };
+    let wifi = shown_wifi(live, f.slow, f.watching);
     let connection = if from_watch { live.connection.clone() } else { f.slow.map(slow_connection).unwrap_or_default() };
     let mut v = View { wifi: wifi.is_some(), ..View::default() };
+
+    // Через Wi-Fi (телефон чи роутер) чи кабель (лише роутер): від цього залежать підказки.
+    let on_wifi = match f.slow.and_then(Slow::route_adapter) {
+        Some(a) => a.kind == AdapterKind::Wifi,
+        None => {
+            wifi.as_ref().is_some_and(|w| !connection.is_empty() && (w.ssid == connection || w.profile == connection))
+        }
+    };
 
     // Зведення.
     v.connection = connection_text(&connection, wifi.as_ref());
@@ -681,7 +733,13 @@ fn view(f: &Facts) -> View {
     (v.now, v.now_level) = if !f.watching {
         (i18n::t("net.now.off"), "unknown")
     } else if let Some((kind, start)) = current {
-        let text = i18n::tv("net.now.outage", &[("kind", &kind_text(kind)), ("time", &span((f.now - start).max(0)))]);
+        let kind_name =
+            if kind == Kind::GatewaySilent && !on_wifi { i18n::t("net.kind.router") } else { kind_text(kind) };
+        let mut text = i18n::tv("net.now.outage", &[("kind", &kind_name), ("time", &span((f.now - start).max(0)))]);
+        if kind == Kind::NoInternet {
+            let hint = i18n::t(if on_wifi { "net.now.hint_phone" } else { "net.now.hint_router" });
+            text = i18n::tv("net.now.hint_join", &[("text", &text), ("hint", &hint)]);
+        }
         (text, kind_level(kind))
     } else if connection.is_empty() && f.slow.is_some() {
         (i18n::t("net.now.none"), "bad")
@@ -697,8 +755,8 @@ fn view(f: &Facts) -> View {
     } else {
         let counts = [("today", stats.today.to_string()), ("week", stats.week.to_string())];
         let mut text = i18n::tv("net.week.counts", &[("today", &counts[0].1), ("week", &counts[1].1)]);
-        if let Some(reason) = &stats.top_reason {
-            text.push_str(&i18n::tv("net.week.top", &[("reason", reason)]));
+        if let Some(reason) = reason_text(stats.top_code, stats.top_reason.as_deref()) {
+            text.push_str(&i18n::tv("net.week.top", &[("reason", &reason)]));
         }
         text
     };
@@ -749,8 +807,10 @@ fn view(f: &Facts) -> View {
     let gateway_now = live.history.last().filter(|s| s.1 != Probe::Skipped).map(|_| live.gateway);
     v.gateway = ping_view(&gateway, gateway_now);
     v.gateway.title = match route.and_then(|a| a.gateway) {
-        Some(addr) => i18n::tv("net.ping.gateway_at", &[("addr", &addr.to_string())]),
-        None => i18n::t("net.ping.gateway"),
+        Some(addr) => {
+            i18n::tv(if on_wifi { "net.ping.gateway_at" } else { "net.ping.router_at" }, &[("addr", &addr.to_string())])
+        }
+        None => i18n::t(if on_wifi { "net.ping.gateway" } else { "net.ping.router" }),
     };
     let no_gateway = (!live.history.is_empty() && gateway.is_empty()) || route.is_some_and(|a| a.gateway.is_none());
     if live.gateway_skipped {
@@ -960,9 +1020,11 @@ fn journal_row(o: &Outage, now: i64, offset: i32) -> NetRow {
         Kind::OwnRestart => lines.push(i18n::t("net.kind.own_hint")),
         Kind::WifiDropped => {}
     }
-    // Причина від Windows — як є, мовою Windows.
-    if let Some(reason) = o.reason.as_deref().filter(|r| !r.trim().is_empty()) {
-        lines.push(reason.to_string());
+    // Відомий код — власний текст; інша причина від Windows — як є, мовою Windows. Перехід на
+    // іншу мережу з її назвою скаже наступний рядок.
+    let switch_named = o.code == Some(3) && o.next.is_some();
+    if let Some(reason) = reason_text(o.code, o.reason.as_deref()).filter(|_| !switch_named) {
+        lines.push(reason);
     }
     if let Some(next) = &o.next {
         lines.push(i18n::tv("net.entry.next", &[("name", next)]));
@@ -1228,6 +1290,71 @@ mod tests {
         assert_eq!(span(185), format!("3 {m} 5 {s}"));
         assert_eq!(span(120), format!("2 {m}"));
         assert_eq!(span(3725), format!("1 {h} 2 {m}"));
+    }
+
+    #[test]
+    fn restart_window_covers_uac_and_ends_with_the_outcome() {
+        let uac = Duration::from_millis(u64::from(netfix::ELEVATED_TIMEOUT_MS));
+        assert_eq!(restart_window(None), uac + RESTART_WINDOW);
+        assert_eq!(restart_window(Some(Outcome::Done)), RESTART_WINDOW);
+        assert_eq!(restart_window(Some(Outcome::Cancelled)), Duration::ZERO);
+        assert_eq!(restart_window(Some(Outcome::Failed(5))), Duration::ZERO);
+    }
+
+    #[test]
+    fn fix_uses_the_adapter_the_cards_show() {
+        // Картки — зі стану сторожа: кнопки — для того самого адаптера, навіть коли повільне без Wi-Fi.
+        let l = live(Some(wifi()));
+        assert_eq!(shown_wifi(&l, Some(&slow(None)), true).map(|w| w.guid), Some("{A-1}".to_string()));
+        assert_eq!(view_of(&l, &slow(None), &[]).fixes.len(), 2);
+        // Без сторожа — з повільних даних.
+        assert_eq!(shown_wifi(&l, Some(&slow(None)), false), None);
+        assert_eq!(shown_wifi(&live(None), Some(&slow(Some(wifi()))), false).map(|w| w.guid), Some("{A-1}".into()));
+    }
+
+    #[test]
+    fn known_reason_codes_use_own_text() {
+        let russian = "Сеть отключена драйвером.";
+        let outage = |code, reason: &str| Outage {
+            start: 1990,
+            secs: 5,
+            kind: Kind::WifiDropped,
+            network: "iPhone".into(),
+            next: None,
+            reason: Some(reason.into()),
+            code: Some(code),
+            reconnected: None,
+        };
+        let row = journal_row(&outage(0, russian), 2000, 0);
+        assert!(row.text.contains(&i18n::t("net.reason.0")), "{}", row.text);
+        assert!(!row.text.contains(russian));
+        assert!(journal_row(&outage(3, "x"), 2000, 0).text.contains(&i18n::t("net.reason.3")));
+        // Перехід із відомою назвою мережі — один рядок про нього, а не два однакові за змістом.
+        let switched = journal_row(&Outage { next: Some("Home".into()), ..outage(3, "x") }, 2000, 0);
+        assert!(!switched.text.contains(&i18n::t("net.reason.3")), "{}", switched.text);
+        assert!(switched.text.contains(&i18n::tv("net.entry.next", &[("name", "Home")])), "{}", switched.text);
+        // Інший код — текст Windows як є.
+        assert!(journal_row(&outage(7, "Інша причина"), 2000, 0).text.contains("Інша причина"));
+        let journal = [outage(0, russian), outage(0, "The network is disconnected by the driver.")];
+        let v = view_of(&live(Some(wifi())), &slow(Some(wifi())), &journal);
+        assert!(v.week.contains(&i18n::t("net.reason.0")), "{}", v.week);
+    }
+
+    #[test]
+    fn cable_hints_do_not_mention_phone() {
+        let v = sample_view(include_str!("../../../docs/screenshots/net-sample-cable.json"));
+        let phone = |text: &str| {
+            let lower = text.to_lowercase();
+            lower.contains("телефон") || lower.contains("мобільн")
+        };
+        assert!(!phone(&v.now), "{}", v.now);
+        assert!(!phone(&v.gateway.title), "{}", v.gateway.title);
+        assert!(v.now.contains(&i18n::t("net.now.hint_router")), "{}", v.now);
+        // Журнал — нейтрально: запис не знає, через що було підключення, але про мобільний зв'язок не каже.
+        assert!(v.journal.iter().all(|r| !r.text.to_lowercase().contains("мобільний зв'язок,")), "{:?}", v.journal);
+        // З Wi-Fi — як і раніше, «телефон чи роутер».
+        let v = sample_view(include_str!("../../../docs/screenshots/net-sample.json"));
+        assert!(phone(&v.gateway.title), "{}", v.gateway.title);
     }
 
     fn sample_view(text: &str) -> View {
