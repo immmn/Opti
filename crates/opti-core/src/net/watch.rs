@@ -51,7 +51,8 @@ pub struct Tick {
     pub wifi_connected: Option<bool>,
     pub gateway: Probe,
     pub internet: Probe,
-    /// Поточне підключення: SSID або назва адаптера; порожнє — підключення немає.
+    /// Поточне підключення (маршрут `0.0.0.0/0` з найменшою метрикою): SSID або назва адаптера.
+    /// Порожнє — маршруту за замовчуванням немає (тоді й `via_wifi` — `false`).
     pub connection: String,
     /// Поточне підключення (маршрут за замовчуванням) — це Wi-Fi-адаптер.
     pub via_wifi: bool,
@@ -307,7 +308,8 @@ impl Watch {
         }
         self.last = Some(now);
         self.via_wifi = tick.via_wifi;
-        if !tick.connection.is_empty() && self.connection.as_deref() != Some(tick.connection.as_str()) {
+        let no_route = tick.connection.is_empty();
+        if !no_route && self.connection.as_deref() != Some(tick.connection.as_str()) {
             if self.connection.is_some() {
                 self.close(tick.at, &mut actions);
                 self.forget_connection();
@@ -328,9 +330,9 @@ impl Watch {
                     down.attempts += 1;
                 }
             }
-            // Поки обірваний Wi-Fi — це поточне підключення, шлюз та інтернет окремо не рахуються:
-            // це один обрив. На кабелі вони стежаться далі.
-            if tick.via_wifi {
+            // Поки обірваний Wi-Fi — це поточне підключення (або іншого маршруту немає взагалі),
+            // шлюз та інтернет окремо не рахуються: це один обрив. На кабелі вони стежаться далі.
+            if tick.via_wifi || no_route {
                 return actions;
             }
         }
@@ -930,6 +932,27 @@ mod tests {
         assert_eq!((recorded.len(), recorded[0].reconnected), (1, Some(By::Opti)));
         // Пізня подія Connected уже нічого не пише.
         assert!(records(&w.wifi(7500, connected("Home"))).is_empty());
+    }
+
+    #[test]
+    fn wifi_drop_without_other_route_records_once() {
+        // Лише Wi-Fi: після обриву маршруту за замовчуванням немає взагалі.
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+        actions.extend(w.wifi(1000, dropped("Home", 0)));
+        assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + 1)));
+        let mut at = 2000;
+        while at <= 30_000 {
+            let no_route = Tick { connection: String::new(), via_wifi: false, ..tick(at, Some(false), LOST, LOST) };
+            actions.extend(w.step(no_route));
+            assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + 1)), "крок {at}");
+            at += 2000;
+        }
+        actions.extend(w.wifi(31_000, connected("Home")));
+        actions.extend(only(&run(&mut w, 32_000, 40_000, 2000, up)));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((recorded[0].kind, recorded[0].secs), (Kind::WifiDropped, 30));
     }
 
     #[test]
