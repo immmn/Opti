@@ -148,6 +148,15 @@ pub fn refresh_health() {
     }
 }
 
+/// Оновити «Мережу», якщо її видно (викликається потоком сторожа після кожного кроку).
+pub fn refresh_net() {
+    if page() == "net" {
+        if let Some(_ui) = window() {
+            // Вкладку будує задача 6: тут буде її заповнення.
+        }
+    }
+}
+
 /// Чи відкрите вікно саме на цьому розділі.
 pub fn showing(name: &str) -> bool {
     page() == name && window().is_some()

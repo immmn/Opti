@@ -286,6 +286,19 @@ pub fn data_dir() -> PathBuf {
     base.join("Opti").join("v3")
 }
 
+/// Тимчасова тека даних для тестів (`OPTI_DATA_DIR`), одна на процес: тести йдуть паралельно,
+/// і різні теки перемикали б її одне одному посеред тесту.
+#[cfg(test)]
+pub fn use_test_data_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("opti-app-test-{}", std::process::id()));
+        std::env::set_var("OPTI_DATA_DIR", &dir);
+        dir
+    })
+    .clone()
+}
+
 /// Дописує рядок у журнал `opti.log` у теці даних. Журнал не має ламати програму,
 /// тому помилки запису мовчки пропускаються.
 pub fn log(message: &str) {

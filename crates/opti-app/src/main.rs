@@ -29,6 +29,7 @@ mod home;
 mod keycapture;
 mod models;
 mod netfix;
+mod netwatch;
 mod play;
 mod playpage;
 mod procpage;
@@ -147,6 +148,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Ігровий режим і сцени: повернути залишки попереднього сеансу, за потреби — стежити.
     play::init();
+    // Сторож з'єднання живе весь час роботи — і у вікні, і в треї.
+    netwatch::start();
 
     if args.iter().any(|a| a == "--tray") {
         // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
@@ -161,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     editor::cancel();
     // Opti закривають посеред гри — повертаємо пріоритети й живлення одразу.
     play::shutdown();
+    netwatch::stop();
     if let Some(handle) = service {
         handle.shutdown();
     }

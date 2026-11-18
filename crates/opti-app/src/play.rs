@@ -730,8 +730,7 @@ mod tests {
     fn setup() -> MutexGuard<'static, ()> {
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         // Своя тимчасова тека даних: справжні налаштування й play.json не чіпаємо.
-        let dir = std::env::temp_dir().join(format!("opti-play-test-{}", std::process::id()));
-        std::env::set_var("OPTI_DATA_DIR", &dir);
+        state::use_test_data_dir();
         state::app().update_settings(|s| {
             s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "cinema", Power::High)]
         });
