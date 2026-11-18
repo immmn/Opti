@@ -23,6 +23,7 @@ const BACKUP_FILE: &str = "net-backup.json";
 /// Скільки чекати процес з правами.
 const ELEVATED_TIMEOUT_MS: u32 = 60_000;
 /// Коди помилок Windows.
+const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_GEN_FAILURE: u32 = 31;
 const ERROR_NOT_FOUND: u32 = 1168;
 
@@ -123,34 +124,56 @@ pub fn run_helper(file: &str) {
 
 /// Застосування: старі значення — в копію (якщо їх там ще немає), далі запис. Відкат: запис
 /// збереженого, і лише після вдалого запису пункт прибирається з копії.
+///
+/// Файл завдання міг підмінити будь-який процес користувача, тож спершу перевірка (див.
+/// `fixes::adapter_ok`, `power_restore_ok`, `pnp_restore`): не пройшло — нічого не пишемо.
 fn execute(task: Task) -> TaskResult {
     let Task { fix, undo, adapter, mut backup } = task;
     let failed = |code, backup| TaskResult { ok: false, code, backup };
+    if !fixes::adapter_ok(&adapter, &wlan::interfaces()) {
+        return failed(ERROR_INVALID_DATA, backup);
+    }
+    // Профіль має бути на цьому інтерфейсі — і для застосування, і для відкату.
+    let profile_auto = match &fix {
+        Fix::ProfileAuto { name } => match wlan::profiles(&adapter).into_iter().find(|p| p.name == *name) {
+            Some(profile) => Some(profile.auto),
+            None => return failed(ERROR_INVALID_DATA, backup),
+        },
+        Fix::Power | Fix::DeviceSleep => None,
+    };
     if undo {
         let Some((change, rest)) = fixes::undo(&fix, &adapter, &backup) else {
             return failed(ERROR_NOT_FOUND, backup);
+        };
+        let change = match change {
+            Change::Power(values) if !fixes::power_restore_ok(&values) => return failed(ERROR_INVALID_DATA, backup),
+            // Від поточного значення змінюються лише біти 0x18.
+            Change::Pnp { adapter, value } => match wifipower::pnp(&adapter) {
+                Some(current) => Change::Pnp { value: fixes::pnp_restore(current, value), adapter },
+                None => return failed(ERROR_NOT_FOUND, backup),
+            },
+            change => change,
         };
         return match write(&change) {
             Ok(()) => TaskResult { ok: true, code: 0, backup: rest },
             Err(code) => failed(code, backup),
         };
     }
-    let change = match &fix {
-        Fix::Power => {
+    let change = match (&fix, profile_auto) {
+        (Fix::Power, _) => {
             let current: Vec<_> = wifipower::power_values().into_iter().map(|v| (v.scheme, v.ac, v.dc)).collect();
             if current.is_empty() {
                 return failed(ERROR_NOT_FOUND, backup);
             }
             fixes::apply_power(&mut backup, &current)
         }
-        Fix::DeviceSleep => match wifipower::pnp(&adapter) {
+        (Fix::DeviceSleep, _) => match wifipower::pnp(&adapter) {
             Some(current) => fixes::apply_sleep(&mut backup, &adapter, current),
             None => return failed(ERROR_NOT_FOUND, backup),
         },
-        Fix::ProfileAuto { name } => match wlan::profiles(&adapter).into_iter().find(|p| p.name == *name) {
-            Some(profile) => fixes::apply_profile(&mut backup, &adapter, name, profile.auto),
-            None => return failed(ERROR_NOT_FOUND, backup),
-        },
+        (Fix::ProfileAuto { name }, Some(auto)) => fixes::apply_profile(&mut backup, &adapter, name, auto),
+        // Не буває: профіль перевірено вище.
+        (Fix::ProfileAuto { .. }, None) => return failed(ERROR_INVALID_DATA, backup),
     };
     // Старі значення лишаються в копії й після збою: запис міг пройти частково.
     match write(&change) {
@@ -201,7 +224,7 @@ mod tests {
 
     #[test]
     fn result_brings_its_backup_even_on_failure() {
-        let backup = Backup { pnp: Some(("{A}".into(), None)), ..Backup::default() };
+        let backup = Backup { pnp: vec![("{A}".into(), None)], ..Backup::default() };
         let text = result_text(true, 0, &backup);
         assert_eq!(outcome_of(Launch::Exited(0), Some(&text)), (Outcome::Done, Some(backup.clone())));
         let text = result_text(false, 5, &backup);

@@ -10,6 +10,9 @@ use std::path::Path;
 
 /// Біти `PnPCapabilities`, що забороняють Windows вимикати пристрій для економії енергії.
 const NO_SLEEP_BITS: u32 = 0x18;
+/// Найбільший допустимий індекс енергозбереження бездротового адаптера (0 — «Максимальна
+/// продуктивність», 3 — «Максимальна економія»; із запасом на нестандартні драйвери).
+const MAX_POWER_INDEX: u32 = 5;
 
 /// Яке виправлення.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,8 +54,8 @@ pub fn sleep_value(pnp: Option<u32>) -> u32 {
 pub struct Backup {
     /// (GUID схеми, AC, DC).
     pub power: Option<Vec<(String, u32, u32)>>,
-    /// (GUID адаптера, `PnPCapabilities`; `None` — значення не було).
-    pub pnp: Option<(String, Option<u32>)>,
+    /// (GUID адаптера, `PnPCapabilities`; `None` — значення не було) — по запису на адаптер.
+    pub pnp: Vec<(String, Option<u32>)>,
     /// (назва профілю, чи було автопідключення).
     pub profiles: Vec<(String, bool)>,
 }
@@ -113,8 +116,8 @@ pub fn apply_power(backup: &mut Backup, current: &[(String, u32, u32)]) -> Chang
 
 /// Заборонити вимикати адаптер: старе значення — в копію (якщо його там ще немає).
 pub fn apply_sleep(backup: &mut Backup, adapter: &str, current: Option<u32>) -> Change {
-    if backup.pnp.is_none() {
-        backup.pnp = Some((adapter.to_string(), current));
+    if !backup.pnp.iter().any(|(saved, _)| saved.eq_ignore_ascii_case(adapter)) {
+        backup.pnp.push((adapter.to_string(), current));
     }
     Change::Pnp { adapter: adapter.to_string(), value: Some(sleep_value(current)) }
 }
@@ -133,9 +136,9 @@ pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup
     let mut rest = backup.clone();
     let change = match fix {
         Fix::Power => Change::Power(rest.power.take()?),
-        // Відкочується адаптер, чиє значення збережене.
         Fix::DeviceSleep => {
-            let (adapter, value) = rest.pnp.take()?;
+            let at = rest.pnp.iter().position(|(saved, _)| saved.eq_ignore_ascii_case(adapter))?;
+            let (adapter, value) = rest.pnp.remove(at);
             Change::Pnp { adapter, value }
         }
         Fix::ProfileAuto { name } => {
@@ -147,6 +150,32 @@ pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup
     Some((change, rest))
 }
 
+// ---- Перевірка завдання ----
+//
+// Файл завдання лежить у %TEMP% користувача, і його міг підмінити будь-який процес цього
+// користувача. Процес з правами пише лише те, що пройшло ці перевірки.
+
+/// Значення енергозбереження для відкату — лише допустимі індекси.
+pub fn power_restore_ok(values: &[(String, u32, u32)]) -> bool {
+    values.iter().all(|&(_, ac, dc)| ac <= MAX_POWER_INDEX && dc <= MAX_POWER_INDEX)
+}
+
+/// Що записати в `PnPCapabilities` при відкаті: від поточного значення змінюються лише біти
+/// `0x18`. Видалити значення (`None`) можна, лише коли інших бітів у ньому немає.
+pub fn pnp_restore(current: Option<u32>, saved: Option<u32>) -> Option<u32> {
+    let foreign = current.unwrap_or(0) & !NO_SLEEP_BITS;
+    match saved {
+        Some(saved) => Some(foreign | (saved & NO_SLEEP_BITS)),
+        None if foreign == 0 => None,
+        None => Some(foreign),
+    }
+}
+
+/// Адаптер завдання — присутній Wi-Fi-інтерфейс.
+pub fn adapter_ok(adapter: &str, interfaces: &[String]) -> bool {
+    !adapter.is_empty() && interfaces.iter().any(|guid| guid.eq_ignore_ascii_case(adapter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +183,7 @@ mod tests {
     use std::path::PathBuf;
 
     const WIFI: &str = "{FDAE2C58-6AE1-4EEF-BDE6-A092A0A9B12A}";
+    const OTHER: &str = "{9D6D7B67-3F8C-44ED-810D-421955BB388B}";
 
     fn temp_file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("opti-fixes-{}-{name}", std::process::id())).join("net-backup.json")
@@ -202,14 +232,14 @@ mod tests {
         let file = temp_file("round");
         let backup = Backup {
             power: Some(schemes(&[("a", 1, 3)])),
-            pnp: Some((WIFI.into(), None)),
+            pnp: vec![(WIFI.into(), None), (OTHER.into(), Some(0x100))],
             profiles: vec![("Дім".into(), true)],
         };
         backup.save(&file).expect("збереження");
         let loaded = Backup::load(&file);
         assert_eq!(loaded, backup);
         // Відсутнє значення — саме «не було», а не 0.
-        assert_eq!(loaded.pnp, Some((WIFI.to_string(), None)));
+        assert_eq!(loaded.pnp[0], (WIFI.to_string(), None));
         let _ = fs::remove_dir_all(file.parent().expect("тека"));
     }
 
@@ -231,9 +261,9 @@ mod tests {
         assert_eq!(change, Change::Power(schemes(&[("a", 0, 0), ("c", 0, 0)])));
         assert_eq!(backup.power, Some(first));
 
-        let mut backup = Backup { pnp: Some((WIFI.into(), None)), ..Backup::default() };
-        apply_sleep(&mut backup, WIFI, Some(0x18));
-        assert_eq!(backup.pnp, Some((WIFI.to_string(), None)));
+        let mut backup = Backup { pnp: vec![(WIFI.into(), None)], ..Backup::default() };
+        apply_sleep(&mut backup, &WIFI.to_lowercase(), Some(0x18));
+        assert_eq!(backup.pnp, vec![(WIFI.to_string(), None)]);
 
         let mut backup = Backup { profiles: vec![("Дім".into(), true)], ..Backup::default() };
         apply_profile(&mut backup, WIFI, "Дім", false);
@@ -245,12 +275,12 @@ mod tests {
         let mut backup = Backup::default();
         let change = apply_sleep(&mut backup, WIFI, None);
         assert_eq!(change, Change::Pnp { adapter: WIFI.into(), value: Some(0x18) });
-        assert_eq!(backup.pnp, Some((WIFI.to_string(), None)));
+        assert_eq!(backup.pnp, vec![(WIFI.to_string(), None)]);
 
-        let mut backup = Backup::default();
-        let change = apply_sleep(&mut backup, WIFI, Some(0x100));
-        assert_eq!(change, Change::Pnp { adapter: WIFI.into(), value: Some(0x118) });
-        assert_eq!(backup.pnp, Some((WIFI.to_string(), Some(0x100))));
+        // Другий адаптер зберігає своє значення поруч.
+        let change = apply_sleep(&mut backup, OTHER, Some(0x100));
+        assert_eq!(change, Change::Pnp { adapter: OTHER.into(), value: Some(0x118) });
+        assert_eq!(backup.pnp, vec![(WIFI.to_string(), None), (OTHER.to_string(), Some(0x100))]);
     }
 
     #[test]
@@ -265,7 +295,7 @@ mod tests {
     fn undo_restores_exactly_and_drops_the_entry() {
         let backup = Backup {
             power: Some(schemes(&[("a", 1, 3)])),
-            pnp: Some((WIFI.into(), Some(0x100))),
+            pnp: vec![(WIFI.into(), Some(0x100))],
             profiles: vec![("Дім".into(), true), ("Робота".into(), false)],
         };
 
@@ -275,7 +305,7 @@ mod tests {
 
         let (change, rest) = undo(&Fix::DeviceSleep, WIFI, &backup).expect("є що відкотити");
         assert_eq!(change, Change::Pnp { adapter: WIFI.into(), value: Some(0x100) });
-        assert_eq!(rest, Backup { pnp: None, ..backup.clone() });
+        assert_eq!(rest, Backup { pnp: vec![], ..backup.clone() });
 
         let fix = Fix::ProfileAuto { name: "Дім".into() };
         let (change, rest) = undo(&fix, WIFI, &backup).expect("є що відкотити");
@@ -285,13 +315,64 @@ mod tests {
     }
 
     #[test]
-    fn undo_of_absent_pnp_deletes_the_value_on_the_saved_adapter() {
-        let other = "{9D6D7B67-3F8C-44ED-810D-421955BB388B}";
-        let backup = Backup { pnp: Some((WIFI.into(), None)), ..Backup::default() };
-        // Відкочується той адаптер, чиє значення збережене.
-        let (change, rest) = undo(&Fix::DeviceSleep, other, &backup).expect("є що відкотити");
+    fn undo_touches_only_that_adapters_entry() {
+        let backup = Backup { pnp: vec![(WIFI.into(), None), (OTHER.into(), Some(0x100))], ..Backup::default() };
+        let (change, rest) = undo(&Fix::DeviceSleep, &OTHER.to_lowercase(), &backup).expect("є що відкотити");
+        assert_eq!(change, Change::Pnp { adapter: OTHER.into(), value: Some(0x100) });
+        assert_eq!(rest.pnp, vec![(WIFI.to_string(), None)]);
+        let (change, rest) = undo(&Fix::DeviceSleep, WIFI, &rest).expect("є що відкотити");
         assert_eq!(change, Change::Pnp { adapter: WIFI.into(), value: None });
         assert_eq!(rest, Backup::default());
+        // Адаптера без запису відкочувати нічим.
+        assert_eq!(undo(&Fix::DeviceSleep, "{11111111-0000-0000-0000-000000000000}", &backup), None);
+    }
+
+    #[test]
+    fn old_single_slot_file_loads_empty() {
+        let file = temp_file("old");
+        fs::create_dir_all(file.parent().expect("тека")).expect("тека");
+        fs::write(&file, r#"{"power":null,"pnp":["{FDAE2C58-6AE1-4EEF-BDE6-A092A0A9B12A}",null],"profiles":[]}"#)
+            .expect("запис");
+        assert_eq!(Backup::load(&file), Backup::default());
+        let _ = fs::remove_dir_all(file.parent().expect("тека"));
+    }
+
+    #[test]
+    fn restore_power_rejects_out_of_range() {
+        assert!(power_restore_ok(&schemes(&[("a", 0, 0), ("b", 3, 5)])));
+        assert!(!power_restore_ok(&schemes(&[("a", 0, 6)])));
+        assert!(!power_restore_ok(&schemes(&[("a", 0, 0), ("b", u32::MAX, 0)])));
+    }
+
+    #[test]
+    fn pnp_restore_touches_only_sleep_bits() {
+        // Збережене підмінене: чужі біти з копії не потрапляють у реєстр.
+        assert_eq!(pnp_restore(Some(0x118), Some(0xFFFF_FF00)), Some(0x100));
+        assert_eq!(pnp_restore(Some(0x118), Some(0x100)), Some(0x100));
+        assert_eq!(pnp_restore(Some(0x018), Some(0x008)), Some(0x008));
+        assert_eq!(pnp_restore(Some(0x200), Some(0x018)), Some(0x218));
+        assert_eq!(pnp_restore(None, Some(0x118)), Some(0x018));
+    }
+
+    #[test]
+    fn pnp_absent_restore_keeps_foreign_bits() {
+        // Значення не було: видаляємо, лише якщо в ньому тільки наші біти.
+        assert_eq!(pnp_restore(Some(0x18), None), None);
+        assert_eq!(pnp_restore(Some(0x08), None), None);
+        assert_eq!(pnp_restore(None, None), None);
+        // Інакше лишаються чужі біти без 0x18.
+        assert_eq!(pnp_restore(Some(0x118), None), Some(0x100));
+        assert_eq!(pnp_restore(Some(0x100), None), Some(0x100));
+    }
+
+    #[test]
+    fn task_adapter_must_be_a_present_wifi_interface() {
+        let interfaces = vec![WIFI.to_string()];
+        assert!(adapter_ok(WIFI, &interfaces));
+        assert!(adapter_ok(&WIFI.to_lowercase(), &interfaces));
+        assert!(!adapter_ok(OTHER, &interfaces));
+        assert!(!adapter_ok("", &interfaces));
+        assert!(!adapter_ok(WIFI, &[]));
     }
 
     #[test]
@@ -308,7 +389,7 @@ mod tests {
             fix: Fix::ProfileAuto { name: "Дім \"5G\"".into() },
             undo: true,
             adapter: WIFI.into(),
-            backup: Backup { pnp: Some((WIFI.into(), None)), ..Backup::default() },
+            backup: Backup { pnp: vec![(WIFI.into(), None)], ..Backup::default() },
         };
         let text = serde_json::to_string(&task).expect("json");
         assert_eq!(serde_json::from_str::<Task>(&text).expect("розбір"), task);

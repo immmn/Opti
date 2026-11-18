@@ -221,6 +221,22 @@ pub fn current() -> Option<Wifi> {
     Some(wifi)
 }
 
+/// GUID-и всіх Wi-Fi-інтерфейсів (`{XXXXXXXX-…}` великими літерами); порожньо — немає або
+/// служба WLAN не працює.
+pub fn interfaces() -> Vec<String> {
+    let Ok(client) = Client::open() else { return Vec::new() };
+    let mut list = null_mut();
+    // SAFETY: вихідний вказівник локальний; список звільнить WlanMem.
+    let status = unsafe { WlanEnumInterfaces(client.0, null(), &mut list) };
+    let list = WlanMem::<WLAN_INTERFACE_INFO_LIST>(list);
+    if status != 0 || list.0.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: список живий до кінця функції, у ньому `dwNumberOfItems` елементів.
+    let infos = unsafe { items(&raw const (*list.0).InterfaceInfo, (*list.0).dwNumberOfItems) };
+    infos.iter().map(|info| guid_text(&info.InterfaceGuid)).collect()
+}
+
 /// Підключитися за збереженим профілем. `true` — запит прийнято (саме підключення асинхронне).
 pub fn connect(guid: &str, profile: &str) -> bool {
     let (Some(guid), Ok(client)) = (parse_guid(guid), Client::open()) else { return false };
@@ -588,6 +604,15 @@ mod tests {
             // Лише читання: список BSS і профілів не повинен падати.
             assert!(visible(&w.guid).iter().all(|b| b.signal <= 100));
             let _ = profiles(&w.guid);
+        }
+    }
+
+    #[test]
+    fn interfaces_include_the_current_one() {
+        let all = interfaces();
+        assert!(all.iter().all(|g| parse_guid(g).is_some()), "{all:?}");
+        if let Some(w) = current() {
+            assert!(all.contains(&w.guid), "{} у {all:?}", w.guid);
         }
     }
 
