@@ -34,6 +34,7 @@ mod netwatch;
 mod play;
 mod playpage;
 mod procpage;
+mod speedtest;
 mod startpage;
 mod state;
 mod tweakpage;

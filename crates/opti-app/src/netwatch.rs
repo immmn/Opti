@@ -85,6 +85,8 @@ enum Msg {
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
+/// До якого моменту сторож не рахує втрат (іде тест швидкості, що забиває канал).
+static QUIET_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -164,6 +166,21 @@ pub fn expect_restart(for_: Duration) {
             watch.expect_restart(ms(started.elapsed().saturating_add(for_)));
         }
     });
+}
+
+/// Тиша: протягом `for_` втрати (шлюзу й інтернету) не рахуються, а стають пропусками — під
+/// навантаженням тесту швидкості пінг може не вкластися в тайм-аут. `Duration::ZERO` знімає тишу.
+pub fn quiet(for_: Duration) {
+    *lock(&QUIET_UNTIL) = Instant::now().checked_add(for_).filter(|_| !for_.is_zero());
+}
+
+/// Результат перевірки з урахуванням тиші: втрата стає пропуском.
+fn quieted(probe: Probe) -> Probe {
+    let quiet = lock(&QUIET_UNTIL).is_some_and(|until| Instant::now() < until);
+    match probe {
+        Probe::Lost if quiet => Probe::Skipped,
+        other => other,
+    }
 }
 
 /// Стан для вкладки; без сторожа — порожній.
@@ -416,11 +433,11 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
             at: ms(started.elapsed()),
             wall,
             wifi_connected: wifi.as_ref().map(|w| w.connected),
-            gateway: match gateway_addr {
+            gateway: quieted(match gateway_addr {
                 None => Probe::Skipped,
                 Some(_) => gateway.map_or(Probe::Lost, Probe::Reply),
-            },
-            internet: internet.map_or(Probe::Lost, Probe::Reply),
+            }),
+            internet: quieted(internet.map_or(Probe::Lost, Probe::Reply)),
             connection: connection.clone(),
             via_wifi,
             provisional,
@@ -612,6 +629,16 @@ mod tests {
             dns: Vec::new(),
             dns_manual: false,
         }
+    }
+
+    #[test]
+    fn quiet_turns_losses_into_skips() {
+        let _serial = setup();
+        quiet(Duration::from_secs(40));
+        assert_eq!(quieted(Probe::Lost), Probe::Skipped);
+        assert_eq!(quieted(Probe::Reply(5)), Probe::Reply(5));
+        quiet(Duration::ZERO);
+        assert_eq!(quieted(Probe::Lost), Probe::Lost);
     }
 
     #[test]
