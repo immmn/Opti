@@ -3,7 +3,9 @@
 //! Живе (пінг, обрив, що триває, журнал) дає сторож ([`netwatch`]) — він оновлює вкладку після
 //! кожного свого кроку. Повільне (адаптери, Wi-Fi, стан виправлень — реєстр, wlanapi, схеми
 //! живлення) збирається у фоновому потоці, коли вкладку відкривають, і далі не частіше ніж раз на
-//! 30 с. Поки вкладку видно, таймер раз на 2 с міряє швидкість і оновлює її навіть без сторожа.
+//! 30 с. Поки вкладку видно, таймер раз на 2 с міряє швидкість, перечитує Wi-Fi (SSID, сигнал —
+//! запити, що потребують дозволу на розташування, тож лише тут, а не в сторожі) і оновлює її
+//! навіть без сторожа.
 //! Виправлення Wi-Fi ідуть у фоновому потоці через процес з правами ([`netfix`]).
 
 use crate::models::bind;
@@ -44,6 +46,8 @@ const LOSS_BAD: u32 = 10;
 /// Код помилки Windows, коли не вдалося навіть створити потік.
 const ERROR_GEN_FAILURE: u32 = 31;
 const DAY: i64 = 86_400;
+/// Рядок «немає дозволу на розташування»: його кнопка відкриває налаштування Windows.
+const LOCATION: &str = "location";
 
 /// Повільні дані.
 #[derive(Debug, Clone, Default)]
@@ -96,6 +100,8 @@ struct Page {
     slow: Option<Slow>,
     collected: Option<Instant>,
     collecting: bool,
+    /// Wi-Fi перечитується (раз на крок таймера).
+    reading: bool,
     /// Збір уже йшов, коли знадобився свіжий (після виправлення): зібрати ще раз, щойно скінчиться.
     again: bool,
     meter: NetMeter,
@@ -189,8 +195,33 @@ fn tick() {
     });
     if stale() {
         collect();
+    } else {
+        refresh_wifi();
     }
     crate::ui::refresh_net();
+}
+
+/// Перечитати Wi-Fi для карток у фоні (сигнал змінюється частіше, ніж раз на 30 с).
+fn refresh_wifi() {
+    let skip = with_page(|p| p.sample.is_some() || p.slow.is_none() || std::mem::replace(&mut p.reading, true));
+    if skip {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("opti-net-wifi".into()).spawn(|| {
+        let wifi = wlan::current();
+        let _ = slint::invoke_from_event_loop(move || {
+            with_page(|p| {
+                p.reading = false;
+                if let Some(slow) = p.slow.as_mut() {
+                    slow.wifi = wifi;
+                }
+            });
+            crate::ui::refresh_net();
+        });
+    });
+    if spawned.is_err() {
+        with_page(|p| p.reading = false);
+    }
 }
 
 // ---------------------------------------------------------------- дії
@@ -216,16 +247,6 @@ fn restart_window(outcome: Option<Outcome>) -> Duration {
     }
 }
 
-/// Wi-Fi, який показують картки (і для якого діють кнопки): зі стану сторожа, а без нього
-/// (чи до першого його кроку) — з повільних даних.
-fn shown_wifi(live: &Live, slow: Option<&Slow>, watching: bool) -> Option<Wifi> {
-    if watching && !live.history.is_empty() {
-        live.wifi.clone()
-    } else {
-        slow.and_then(|s| s.wifi.clone())
-    }
-}
-
 /// Причина обриву: для відомих кодів — власний текст Opti (Windows пише мовою системи),
 /// для решти — текст Windows як є.
 fn reason_text(code: Option<u32>, reason: Option<&str>) -> Option<String> {
@@ -239,9 +260,8 @@ fn reason_text(code: Option<u32>, reason: Option<&str>) -> Option<String> {
 /// Застосувати чи відкотити виправлення: у фоновому потоці, одне за раз.
 fn act(id: &str, undo: bool) {
     let Some(fix) = fix_of(id) else { return };
-    let live = live_now().0;
-    let watching = state::app().settings().net.watch;
-    let adapter = with_page(|p| shown_wifi(&live, p.slow.as_ref(), watching)).map(|w| w.guid);
+    // Той самий Wi-Fi, що показують картки.
+    let adapter = with_page(|p| p.slow.as_ref().and_then(|s| s.wifi.as_ref()).map(|w| w.guid.clone()));
     let Some(adapter) = adapter else {
         // Картки вже зникнуть із наступним оновленням, але клік не має пропасти мовчки.
         with_page(|p| {
@@ -281,6 +301,14 @@ fn act(id: &str, undo: bool) {
     }
 }
 
+/// Налаштування розташування Windows: без дозволу wlanapi не дає SSID, сигналу й сусідніх мереж.
+fn open_location() {
+    const URI: &str = "ms-settings:privacy-location";
+    if !system::open(URI) {
+        state::log(&format!("net: could not open {URI}"));
+    }
+}
+
 fn finish(id: String, outcome: Outcome) {
     let (text, tone) = outcome_status(outcome);
     with_page(|p| {
@@ -317,7 +345,7 @@ pub fn connect(ui: &MainWindow) {
         with_page(|p| p.journal_all = !p.journal_all);
         crate::ui::refresh_net();
     });
-    g.on_apply(|id| act(&id, false));
+    g.on_apply(|id| if id == LOCATION { open_location() } else { act(&id, false) });
     g.on_undo(|id| act(&id, true));
     g.on_set_watch(|on| {
         netwatch::set_enabled(on);
@@ -450,7 +478,16 @@ fn from_sample(sample: Sample, now: i64) -> (Slow, Live, Vec<Outage>) {
     let wifi = wifi_guid.map(|guid| {
         let (ssid, signal, mhz) =
             sample.wifi.as_ref().map_or((String::new(), 0, 0), |w| (w.ssid.clone(), w.signal, w.mhz));
-        Wifi { guid, profile: ssid.clone(), connected: !ssid.is_empty(), ssid, signal, mhz, radio_on: true }
+        Wifi {
+            guid,
+            profile: ssid.clone(),
+            connected: !ssid.is_empty(),
+            ssid,
+            signal,
+            mhz,
+            radio_on: true,
+            denied: false,
+        }
     });
     let slow = Slow {
         route,
@@ -485,7 +522,6 @@ fn from_sample(sample: Sample, now: i64) -> (Slow, Live, Vec<Outage>) {
     };
     let live = Live {
         connection,
-        wifi,
         gateway: last.and_then(|s| reply(s.1)),
         internet: last.and_then(|s| s.2),
         current: sample.current.map(|(kind, ago)| (kind, now - ago)),
@@ -721,7 +757,9 @@ fn view(f: &Facts) -> View {
     let live = f.live;
     // Без сторожа (чи до першого його кроку) підключення видно з повільних даних.
     let from_watch = f.watching && !live.history.is_empty();
-    let wifi = shown_wifi(live, f.slow, f.watching);
+    let wifi = f.slow.and_then(|s| s.wifi.clone());
+    // Немає дозволу на розташування: ні SSID, ні частоти, ні сусідніх мереж (Windows 11 24H2+).
+    let denied = wifi.as_ref().is_some_and(|w| w.denied);
     let connection = if from_watch { live.connection.clone() } else { f.slow.map(slow_connection).unwrap_or_default() };
     let mut v = View { wifi: wifi.is_some(), ..View::default() };
 
@@ -768,14 +806,18 @@ fn view(f: &Facts) -> View {
     };
 
     // Поради.
-    let (switched_to, phone_drops) = advice::week(f.journal, f.now, f.offset);
+    let (mut switched_to, phone_drops) = advice::week(f.journal, f.now, f.offset);
+    // «Інші мережі» без дозволу на розташування не показуємо (як і «Є 5 ГГц»).
+    if denied {
+        switched_to.clear();
+    }
     let input = AdviceInput {
         wifi: v.wifi,
         // Поки стан виправлень не прочитано — пунктів про них немає.
         fixes: f.slow.map_or(FixState { power_ok: true, sleep_ok: true }, |s| s.fixes),
         switched_to: switched_to.clone(),
         phone_drops,
-        band_5_available: f.slow.is_some_and(|s| wifi.as_ref().is_some_and(|w| band_5(w, &s.visible))),
+        band_5_available: !denied && f.slow.is_some_and(|s| wifi.as_ref().is_some_and(|w| band_5(w, &s.visible))),
         link_warning: f.slow.is_some_and(|s| s.adapters.iter().any(|a| a.up && netinfo::link_warning(a))),
     };
     v.chips = advice::chips(&input)
@@ -848,6 +890,13 @@ fn view(f: &Facts) -> View {
             .find(|(row, _, _)| row == id)
             .map_or((String::new(), ""), |(_, text, tone)| (text.clone(), tone_name(*tone)))
     };
+    if denied {
+        v.fixes.push(NetRow {
+            id: LOCATION.into(),
+            button: i18n::t("net.location.open").into(),
+            ..info_row("warn", i18n::t("net.location.title"), i18n::t("net.location.text"))
+        });
+    }
     if input.band_5_available {
         v.fixes.push(info_row("warn", i18n::t("net.band.title"), i18n::tv("net.band.text", &[("name", &wifi.ssid)])));
     }
@@ -914,7 +963,10 @@ fn view(f: &Facts) -> View {
 /// Підключення з повільних даних: SSID, якщо маршрут іде через підключений Wi-Fi, інакше назва адаптера.
 fn slow_connection(slow: &Slow) -> String {
     match (slow.route_adapter(), &slow.wifi) {
-        (Some(a), Some(w)) if w.connected && w.guid.eq_ignore_ascii_case(&a.guid) => w.ssid.clone(),
+        // Без дозволу на розташування SSID немає — тоді назва адаптера, а не «немає підключення».
+        (Some(a), Some(w)) if w.connected && !w.ssid.is_empty() && w.guid.eq_ignore_ascii_case(&a.guid) => {
+            w.ssid.clone()
+        }
         (Some(a), _) => a.name.clone(),
         (None, _) => String::new(),
     }
@@ -1205,13 +1257,13 @@ mod tests {
             mhz: 2437,
             connected: true,
             radio_on: true,
+            denied: false,
         }
     }
 
-    fn live(wifi: Option<Wifi>) -> Live {
+    fn live() -> Live {
         Live {
             connection: "iPhone".into(),
-            wifi,
             gateway: Some(5),
             internet: Some(40),
             current: None,
@@ -1248,10 +1300,10 @@ mod tests {
 
     #[test]
     fn view_without_wifi_hides_wifi_cards() {
-        let with = view_of(&live(Some(wifi())), &slow(Some(wifi())), &[]);
+        let with = view_of(&live(), &slow(Some(wifi())), &[]);
         assert!(with.wifi);
         assert_eq!(with.fixes.len(), 2);
-        let without = view_of(&live(None), &slow(None), &[]);
+        let without = view_of(&live(), &slow(None), &[]);
         assert!(!without.wifi);
         assert!(without.fixes.is_empty());
         assert!(without.networks.is_empty() && without.tips.is_empty());
@@ -1285,7 +1337,7 @@ mod tests {
 
     #[test]
     fn skipped_gateway_steps_are_not_losses() {
-        let mut l = live(Some(wifi()));
+        let mut l = live();
         l.history = vec![(1, Probe::Skipped, Some(40)), (3, Probe::Lost, None), (5, Probe::Reply(6), Some(41))];
         let (gateway, internet) = ping_values(&l);
         assert_eq!(gateway, vec![None, Some(6)]);
@@ -1294,13 +1346,13 @@ mod tests {
 
     #[test]
     fn gateway_note_tells_skipped_from_missing() {
-        let mut l = live(None);
+        let mut l = live();
         l.gateway_skipped = true;
         assert_eq!(view_of(&l, &slow(None), &[]).gateway.note, i18n::t("net.ping.skipped"));
         let mut no_gateway = slow(None);
         no_gateway.adapters[0].gateway = None;
-        assert_eq!(view_of(&live(None), &no_gateway, &[]).gateway.note, i18n::t("net.ping.no_gateway"));
-        assert_eq!(view_of(&live(None), &slow(None), &[]).gateway.note, "");
+        assert_eq!(view_of(&live(), &no_gateway, &[]).gateway.note, i18n::t("net.ping.no_gateway"));
+        assert_eq!(view_of(&live(), &slow(None), &[]).gateway.note, "");
     }
 
     #[test]
@@ -1353,14 +1405,42 @@ mod tests {
     }
 
     #[test]
-    fn fix_uses_the_adapter_the_cards_show() {
-        // Картки — зі стану сторожа: кнопки — для того самого адаптера, навіть коли повільне без Wi-Fi.
-        let l = live(Some(wifi()));
-        assert_eq!(shown_wifi(&l, Some(&slow(None)), true).map(|w| w.guid), Some("{A-1}".to_string()));
-        assert_eq!(view_of(&l, &slow(None), &[]).fixes.len(), 2);
-        // Без сторожа — з повільних даних.
-        assert_eq!(shown_wifi(&l, Some(&slow(None)), false), None);
-        assert_eq!(shown_wifi(&live(None), Some(&slow(Some(wifi()))), false).map(|w| w.guid), Some("{A-1}".into()));
+    fn location_denied_explains_and_hides_wifi_details() {
+        // Windows 11 24H2+ без дозволу на розташування: підключено, а ні SSID, ні частоти, ні сусідів.
+        let denied = Wifi { ssid: String::new(), profile: String::new(), signal: 0, mhz: 0, denied: true, ..wifi() };
+        let mut s = slow(Some(denied));
+        s.visible = vec![Bss { ssid: "iPhone".into(), mhz: 5180, signal: 90 }];
+        s.profiles = vec![Profile { name: "Home".into(), auto: true, all_users: true }];
+        let switched = Outage {
+            start: 1990,
+            secs: 5,
+            kind: Kind::WifiDropped,
+            network: "iPhone".into(),
+            next: Some("Home".into()),
+            reason: None,
+            code: Some(3),
+            reconnected: None,
+            wifi: Some(true),
+        };
+        let l = Live { connection: "Adapter 1".into(), ..live() };
+        let v = view_of(&l, &s, &[switched]);
+        // Перший рядок картки Wi-Fi — чому подробиць немає, з кнопкою до налаштувань розташування.
+        let first = &v.fixes[0];
+        assert_eq!((first.id.as_str(), first.title.as_str()), (LOCATION, i18n::t("net.location.title").as_str()));
+        assert_eq!(first.button, i18n::t("net.location.open"));
+        // Решта виправлень лишається, а «Є 5 ГГц» та «Інші мережі» — ні.
+        assert_eq!(v.fixes.len(), 3, "{:?}", v.fixes);
+        assert!(v.networks.is_empty());
+        let keys: Vec<String> = v.chips.iter().map(|c| c.card.to_string()).collect();
+        assert!(!keys.contains(&"networks".to_string()), "{keys:?}");
+        assert!(v.chips.iter().all(|c| !c.title.contains("5")), "{:?}", v.chips);
+        // Не «Немає підключення»: адаптер підключений, хоч назви мережі Windows не дала.
+        assert_ne!(v.connection, i18n::t("net.conn.none"));
+        assert_ne!(v.now_level, "bad");
+        assert_eq!(slow_connection(&s), "Adapter 1");
+        // З дозволом — як і раніше, без рядка про розташування.
+        let v = view_of(&live(), &slow(Some(wifi())), &[]);
+        assert!(v.fixes.iter().all(|r| r.id != LOCATION));
     }
 
     #[test]
@@ -1388,7 +1468,7 @@ mod tests {
         // Інший код — текст Windows як є.
         assert!(journal_row(&outage(7, "Інша причина"), 2000, 0).text.contains("Інша причина"));
         let journal = [outage(0, russian), outage(0, "The network is disconnected by the driver.")];
-        let v = view_of(&live(Some(wifi())), &slow(Some(wifi())), &journal);
+        let v = view_of(&live(), &slow(Some(wifi())), &journal);
         assert!(v.week.contains(&i18n::t("net.reason.0")), "{}", v.week);
     }
 

@@ -3,6 +3,8 @@
 //! Раз на 2 с: маршрут за замовчуванням → адаптер → пінг шлюзу й інтернету → [`Watch::step`].
 //! Події WLAN (підключено / відключено) приходять із системного потоку через канал і йдуть у
 //! [`Watch::wifi`]. Завершені обриви пишуться в `<тека даних>/net-journal.json`.
+//! Викликів wlanapi, що потребують дозволу на розташування, тут немає (див. `wlan`): стан Wi-Fi —
+//! з [`wlan::interface`], назва мережі — з подій WLAN.
 //! Вимкнене стеження (`settings.net.watch`) — потоку немає, пінгів немає.
 
 use crate::state;
@@ -10,7 +12,7 @@ use opti_core::net::journal::Journal;
 use opti_core::net::watch::{Action, Kind, Outage, Probe, Tick, Watch, WifiEvent, STEP_MS};
 use opti_core::settings::NetSettings;
 use opti_win::netinfo::{self, Adapter, AdapterKind};
-use opti_win::wlan::{self, Wifi};
+use opti_win::wlan;
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
@@ -43,9 +45,8 @@ pub type Sample = (i64, Probe, Option<u32>);
 /// Що показує вкладка «Мережа».
 #[derive(Debug, Clone, Default)]
 pub struct Live {
-    /// SSID або назва адаптера; порожньо — підключення немає.
+    /// SSID (з подій WLAN) або назва адаптера; порожньо — підключення немає.
     pub connection: String,
-    pub wifi: Option<Wifi>,
     pub gateway: Option<u32>,
     pub internet: Option<u32>,
     /// Обрив, що триває: тип і початок (unix-секунди).
@@ -230,8 +231,9 @@ fn running() -> bool {
 struct Net {
     /// Адаптер маршруту за замовчуванням: (за яким підключенням, адаптер, коли прочитано список).
     route: Option<(Seen, Option<Adapter>, Instant)>,
-    /// Останнє підключення Wi-Fi: (профіль, SSID) — щоб шукати мережу профілю серед видимих.
-    known: Option<(String, String)>,
+    /// Мережа Wi-Fi з останньої події WLAN (SSID, а без нього — профіль): без дозволу на
+    /// розташування Windows інакше її не назве.
+    known: Option<String>,
 }
 
 /// Підключення, яким його видно без читання списку адаптерів.
@@ -240,7 +242,7 @@ struct Seen {
     /// Інтерфейс маршруту за замовчуванням.
     route: u32,
     wifi_connected: Option<bool>,
-    /// SSID підключеного Wi-Fi; порожньо — не підключений.
+    /// Мережа підключеного Wi-Fi (з подій WLAN); порожньо — не підключений чи невідома.
     ssid: String,
 }
 
@@ -276,13 +278,25 @@ impl Net {
     fn forget_route(&mut self) {
         self.route = None;
     }
+}
 
-    /// SSID мережі профілю: відомий з останнього підключення або (зазвичай так і є) сама назва.
-    fn ssid_of<'a>(&'a self, profile: &'a str) -> &'a str {
-        match &self.known {
-            Some((p, ssid)) if p == profile => ssid,
-            _ => profile,
-        }
+/// Мережа події WLAN: SSID, а якщо його в події немає — профіль.
+fn network_of(event: &wlan::Event) -> String {
+    let (wlan::Event::Connected { profile, ssid } | wlan::Event::Disconnected { profile, ssid, .. }) = event;
+    if ssid.is_empty() {
+        profile.clone()
+    } else {
+        ssid.clone()
+    }
+}
+
+/// Назва поточного підключення: для Wi-Fi — мережа з подій WLAN, поки вона невідома (Opti
+/// запустили вже підключеною) — назва адаптера; для решти — назва адаптера.
+fn connection_name(adapter: Option<&Adapter>, via_wifi: bool, known: Option<&str>) -> String {
+    match adapter {
+        None => String::new(),
+        Some(a) if via_wifi => known.map_or_else(|| a.name.clone(), String::from),
+        Some(a) => a.name.clone(),
     }
 }
 
@@ -333,9 +347,10 @@ fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicB
 /// Подія WLAN; `false` — сторож зупинено.
 fn wifi_event(net: &mut Net, event: wlan::Event, stop: &AtomicBool) -> bool {
     net.forget_route();
+    net.known = Some(network_of(&event));
     let event = match event {
-        wlan::Event::Connected { profile } => WifiEvent::Connected { profile },
-        wlan::Event::Disconnected { profile, code, reason } => WifiEvent::Disconnected { profile, code, reason },
+        wlan::Event::Connected { profile, .. } => WifiEvent::Connected { profile },
+        wlan::Event::Disconnected { profile, code, reason, .. } => WifiEvent::Disconnected { profile, code, reason },
     };
     let actions = {
         let mut guard = lock(&SHARED);
@@ -345,36 +360,26 @@ fn wifi_event(net: &mut Net, event: wlan::Event, stop: &AtomicBool) -> bool {
         s.live.current = watch.current();
         actions
     };
-    perform(net, actions);
+    perform(actions);
     true
 }
 
 /// Один крок сторожа; `false` — сторож зупинено.
 fn step(net: &mut Net, stop: &AtomicBool) -> bool {
-    let wifi = wlan::current();
+    // Лише стан інтерфейсу: запити подробиць кожні 2 с у треї потребували б дозволу на розташування.
+    let wifi = wlan::interface();
     let seen = netinfo::default_route().map(|route| Seen {
         route,
         wifi_connected: wifi.as_ref().map(|w| w.connected),
-        ssid: wifi.as_ref().filter(|w| w.connected).map(|w| w.ssid.clone()).unwrap_or_default(),
+        ssid: net.known.clone().filter(|_| wifi.as_ref().is_some_and(|w| w.connected)).unwrap_or_default(),
     });
     let adapter = net.adapter(seen);
-    if let Some(w) = wifi.as_ref().filter(|w| w.connected && !w.ssid.is_empty()) {
-        net.known = Some((w.profile.clone(), w.ssid.clone()));
-    }
     let via_wifi = adapter.as_ref().is_some_and(|a| match &wifi {
         Some(w) => w.guid.eq_ignore_ascii_case(&a.guid),
         None => a.kind == AdapterKind::Wifi,
     });
-    let connection = match &adapter {
-        None => String::new(),
-        Some(a) if via_wifi => match (&wifi, &net.known) {
-            (Some(w), _) if w.connected && !w.ssid.is_empty() => w.ssid.clone(),
-            // Маршрут ще є, а Wi-Fi уже ні: та сама мережа, а не «нове підключення».
-            (_, Some((_, ssid))) => ssid.clone(),
-            _ => a.name.clone(),
-        },
-        Some(a) => a.name.clone(),
-    };
+    // Маршрут ще є, а Wi-Fi уже ні: та сама мережа, а не «нове підключення».
+    let connection = connection_name(adapter.as_ref(), via_wifi, net.known.as_deref());
     let Some((skip_gateway, via_tcp)) =
         with(|s| s.watch.as_ref().map(|(w, _)| (w.gateway_skipped(), w.internet_via_tcp())))
     else {
@@ -405,7 +410,6 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
         let actions = watch.step(tick);
         s.live = Live {
             connection,
-            wifi,
             gateway,
             internet,
             current: watch.current(),
@@ -415,7 +419,7 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
         push_history(&mut s.history, (wall, gateway_probe, internet));
         actions
     };
-    perform(net, actions);
+    perform(actions);
     true
 }
 
@@ -447,25 +451,24 @@ fn probe(gateway: Option<Ipv4Addr>, via_tcp: bool) -> (Option<u32>, Option<u32>)
     })
 }
 
-fn perform(net: &Net, actions: Vec<Action>) {
+fn perform(actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Record(outage) => record(outage),
-            Action::Reconnect { profile } => reconnect(net, &profile),
+            Action::Reconnect { profile } => reconnect(&profile),
         }
     }
 }
 
-/// Перепідключає Wi-Fi до профілю, лише якщо це ввімкнено, радіо ввімкнене й мережа видна.
-fn reconnect(net: &Net, profile: &str) {
+/// Перепідключає Wi-Fi до профілю, лише якщо це ввімкнено й радіо ввімкнене. Чи видна мережа, тут
+/// не перевіряємо: список точок потребує дозволу на розташування. Мережі поза зоною `WlanConnect`
+/// просто не підключить.
+fn reconnect(profile: &str) {
     if !state::app().settings().net.reconnect {
         return;
     }
-    let Some(wifi) = wlan::current().filter(|w| w.radio_on && !w.connected) else { return };
-    let ssid = net.ssid_of(profile);
-    if wlan::visible(&wifi.guid).iter().any(|bss| bss.ssid == ssid) {
-        wlan::connect(&wifi.guid, profile);
-    }
+    let Some(wifi) = wlan::interface().filter(|w| w.radio_on && !w.connected) else { return };
+    wlan::connect(&wifi.guid, profile);
 }
 
 #[cfg(test)]
@@ -514,9 +517,46 @@ mod tests {
         let a = seen(7, true, "A");
         let mut net = Net { route: Some((a.clone(), None, Instant::now())), known: None };
         assert!(!net.stale(&a));
-        let event = wlan::Event::Connected { profile: "B".into() };
+        let event = wlan::Event::Connected { profile: "B".into(), ssid: "B".into() };
         wifi_event(&mut net, event, &AtomicBool::new(false));
         assert!(net.stale(&a));
+    }
+
+    #[test]
+    fn wifi_connection_is_named_from_wlan_events() {
+        let _serial = setup();
+        stop();
+        let mut net = Net::default();
+        let wifi = Adapter { name: "Wi-Fi".into(), ..test_adapter() };
+        // Opti запустили вже підключеною: подій ще не було — назва адаптера.
+        assert_eq!(connection_name(Some(&wifi), true, net.known.as_deref()), "Wi-Fi");
+        let event = wlan::Event::Connected { profile: "Home profile".into(), ssid: "Home".into() };
+        wifi_event(&mut net, event, &AtomicBool::new(false));
+        assert_eq!(connection_name(Some(&wifi), true, net.known.as_deref()), "Home");
+        // Без SSID у події — профіль.
+        let event =
+            wlan::Event::Disconnected { profile: "Office".into(), ssid: String::new(), code: 0, reason: String::new() };
+        wifi_event(&mut net, event, &AtomicBool::new(false));
+        assert_eq!(connection_name(Some(&wifi), true, net.known.as_deref()), "Office");
+        // Кабель і «немає маршруту» — як і раніше.
+        assert_eq!(connection_name(Some(&wifi), false, net.known.as_deref()), "Wi-Fi");
+        assert_eq!(connection_name(None, true, net.known.as_deref()), "");
+    }
+
+    fn test_adapter() -> Adapter {
+        Adapter {
+            index: 7,
+            guid: "{00000000-0000-0000-0000-000000000007}".into(),
+            name: "Adapter".into(),
+            description: "Test".into(),
+            kind: AdapterKind::Wifi,
+            up: true,
+            link_mbps: None,
+            ipv4: Vec::new(),
+            gateway: None,
+            dns: Vec::new(),
+            dns_manual: false,
+        }
     }
 
     #[test]

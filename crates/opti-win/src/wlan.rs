@@ -1,5 +1,11 @@
 //! Wi-Fi через wlanapi і події WLAN AutoConfig (8001/8003) з журналу.
-//! Стан читається наживо при кожному виклику: сторож опитує його кожні 2 с.
+//! Стан читається наживо при кожному виклику.
+//!
+//! З Windows 11 24H2 без дозволу на розташування `WlanQueryInterface(current_connection)`,
+//! `WlanGetNetworkBssList`, `WlanGetAvailableNetworkList` і `WlanScan` відповідають
+//! `ERROR_ACCESS_DENIED`, а з дозволом — світять значок розташування. Тож сторож, що опитує
+//! кожні 2 с, бере лише [`interface`] (без цих викликів); [`current`] і [`visible`] — для вкладки,
+//! поки її видно.
 
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -22,7 +28,19 @@ use windows_sys::Win32::System::EventLog::{
 
 const CHANNEL: &str = "Microsoft-Windows-WLAN-AutoConfig/Operational";
 const QUERY: &str = "*[System[(EventID=8001 or EventID=8003)]]";
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_INVALID_PARAMETER: u32 = 87;
+const ERROR_INVALID_STATE: u32 = 5023;
+
+/// Перший Wi-Fi-інтерфейс без викликів, що потребують дозволу на розташування.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iface {
+    /// `{XXXXXXXX-…}` великими літерами — як `netinfo::Adapter::guid`.
+    pub guid: String,
+    pub connected: bool,
+    pub radio_on: bool,
+}
 
 /// Стан першого Wi-Fi-інтерфейсу.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +55,18 @@ pub struct Wifi {
     pub mhz: u32,
     pub connected: bool,
     pub radio_on: bool,
+    /// Windows не дала подробиць підключення (SSID, сигнал, частоту) — немає дозволу на
+    /// розташування. Стан `connected` тоді — з інтерфейсу, і він правдивий.
+    pub denied: bool,
+}
+
+/// Подробиці поточного підключення (запит, що потребує дозволу на розташування).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Connection {
+    ssid: String,
+    profile: String,
+    signal: u32,
+    mhz: u32,
 }
 
 /// Видима точка доступу.
@@ -57,11 +87,12 @@ pub struct Profile {
     pub all_users: bool,
 }
 
-/// Подія журналу WLAN AutoConfig: 8001 — підключено, 8003 — відключено.
+/// Подія журналу WLAN AutoConfig: 8001 — підключено, 8003 — відключено. `ssid` — порожньо,
+/// якщо в події його немає.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    Connected { profile: String },
-    Disconnected { profile: String, code: u32, reason: String },
+    Connected { profile: String, ssid: String },
+    Disconnected { profile: String, ssid: String, code: u32, reason: String },
 }
 
 /// Діапазон у ГГц: 2, 5 або 6.
@@ -121,13 +152,18 @@ unsafe fn items<'a, T>(first: *const [T; 1], count: u32) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(first.cast::<T>(), count as usize) }
 }
 
-/// Значення `WlanQueryInterface`; `None`, якщо система його не дала (немає підключення, радіо вимкнене).
-fn query<T>(client: &Client, guid: &GUID, opcode: WLAN_INTF_OPCODE) -> Option<WlanMem<T>> {
+/// Значення `WlanQueryInterface`; `Err` — код, з яким система його не дала (немає підключення,
+/// радіо вимкнене, немає дозволу на розташування).
+fn query<T>(client: &Client, guid: &GUID, opcode: WLAN_INTF_OPCODE) -> Result<WlanMem<T>, u32> {
     let (mut size, mut data, mut kind) = (0u32, null_mut(), 0);
     // SAFETY: вихідні вказівники локальні; пам'ять, яку дала система, звільнить WlanMem.
     let status = unsafe { WlanQueryInterface(client.0, guid, opcode, null(), &mut size, &mut data, &mut kind) };
     let data = WlanMem(data.cast::<T>());
-    (status == 0 && !data.0.is_null() && size as usize >= size_of::<T>()).then_some(data)
+    match status {
+        0 if !data.0.is_null() && size as usize >= size_of::<T>() => Ok(data),
+        0 => Err(ERROR_INVALID_DATA),
+        status => Err(status),
+    }
 }
 
 /// GUID з тексту `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` (дужки й регістр — будь-які).
@@ -168,9 +204,8 @@ fn channel_mhz(channel: u32) -> u32 {
     }
 }
 
-/// Перший Wi-Fi-інтерфейс; `None` — адаптера немає або служба WLAN не працює.
-pub fn current() -> Option<Wifi> {
-    let client = Client::open().ok()?;
+/// Перший Wi-Fi-інтерфейс (стан і GUID для запитів); `None` — адаптера немає або служба WLAN не працює.
+fn first_interface(client: &Client) -> Option<(Iface, GUID)> {
     let mut list = null_mut();
     // SAFETY: вихідний вказівник локальний; список звільнить WlanMem.
     let status = unsafe { WlanEnumInterfaces(client.0, null(), &mut list) };
@@ -179,8 +214,9 @@ pub fn current() -> Option<Wifi> {
         return None;
     }
     // SAFETY: список живий до кінця функції, у ньому `dwNumberOfItems` елементів.
-    let guid = unsafe { items(&raw const (*list.0).InterfaceInfo, (*list.0).dwNumberOfItems) }.first()?.InterfaceGuid;
-    let radio_on = query::<WLAN_RADIO_STATE>(&client, &guid, wlan_intf_opcode_radio_state).is_some_and(|radio| {
+    let info = unsafe { items(&raw const (*list.0).InterfaceInfo, (*list.0).dwNumberOfItems) }.first()?;
+    let (guid, connected) = (info.InterfaceGuid, info.isState == wlan_interface_state_connected);
+    let radio_on = query::<WLAN_RADIO_STATE>(client, &guid, wlan_intf_opcode_radio_state).is_ok_and(|radio| {
         // SAFETY: query перевірила, що даних не менше за розмір структури.
         let radio = unsafe { &*radio.0 };
         let phys = (radio.dwNumberOfPhys as usize).min(radio.PhyRadioState.len());
@@ -188,37 +224,71 @@ pub fn current() -> Option<Wifi> {
             phy.dot11SoftwareRadioState == dot11_radio_state_on && phy.dot11HardwareRadioState == dot11_radio_state_on
         })
     });
-    let mut wifi = Wifi {
-        guid: guid_text(&guid),
-        ssid: String::new(),
-        profile: String::new(),
-        signal: 0,
-        mhz: 0,
-        connected: false,
-        radio_on,
-    };
-    if let Some(connection) = query::<WLAN_CONNECTION_ATTRIBUTES>(&client, &guid, wlan_intf_opcode_current_connection) {
-        // SAFETY: query перевірила, що даних не менше за розмір структури.
-        let connection = unsafe { &*connection.0 };
-        if connection.isState == wlan_interface_state_connected {
+    Some((Iface { guid: guid_text(&guid), connected, radio_on }, guid))
+}
+
+/// Перший Wi-Fi-інтерфейс без викликів, що потребують дозволу на розташування (для сторожа);
+/// `None` — адаптера немає або служба WLAN не працює.
+pub fn interface() -> Option<Iface> {
+    first_interface(&Client::open().ok()?).map(|(iface, _)| iface)
+}
+
+/// Перший Wi-Fi-інтерфейс із подробицями підключення; `None` — адаптера немає або служба WLAN не
+/// працює. Без дозволу на розташування подробиць немає (`denied`). Лише для вкладки, поки її видно.
+pub fn current() -> Option<Wifi> {
+    let client = Client::open().ok()?;
+    let (iface, guid) = first_interface(&client)?;
+    let connection =
+        query::<WLAN_CONNECTION_ATTRIBUTES>(&client, &guid, wlan_intf_opcode_current_connection).and_then(|data| {
+            // SAFETY: query перевірила, що даних не менше за розмір структури.
+            let connection = unsafe { &*data.0 };
+            if connection.isState != wlan_interface_state_connected {
+                return Err(ERROR_INVALID_STATE);
+            }
             let association = &connection.wlanAssociationAttributes;
-            wifi.connected = true;
-            wifi.ssid = ssid_text(&association.dot11Ssid);
-            wifi.profile = wide_text(&connection.strProfileName);
-            wifi.signal = association.wlanSignalQuality.min(100);
-            wifi.mhz = bss_entries(&client, &guid)
+            let mhz = bss_entries(&client, &guid)
                 .iter()
                 .find(|bss| bss.dot11Bssid == association.dot11Bssid)
                 .map(|bss| bss.ulChCenterFrequency / 1000)
                 .or_else(|| {
                     // SAFETY: query перевірила, що даних не менше за u32.
                     query::<u32>(&client, &guid, wlan_intf_opcode_channel_number)
+                        .ok()
                         .map(|ch| channel_mhz(unsafe { *ch.0 }))
                 })
                 .unwrap_or(0);
+            Ok(Connection {
+                ssid: ssid_text(&association.dot11Ssid),
+                profile: wide_text(&connection.strProfileName),
+                signal: association.wlanSignalQuality.min(100),
+                mhz,
+            })
+        });
+    Some(wifi_from(iface, connection))
+}
+
+/// Стан інтерфейсу й відповідь на запит підключення → [`Wifi`]. Відмова в доступі — це «немає
+/// дозволу на розташування», а не «не підключено»: тоді правду про підключення каже інтерфейс.
+fn wifi_from(iface: Iface, connection: Result<Connection, u32>) -> Wifi {
+    let Iface { guid, connected, radio_on } = iface;
+    let mut wifi = Wifi {
+        guid,
+        ssid: String::new(),
+        profile: String::new(),
+        signal: 0,
+        mhz: 0,
+        connected,
+        radio_on,
+        denied: false,
+    };
+    match connection {
+        Ok(c) => {
+            wifi.connected = true;
+            (wifi.ssid, wifi.profile, wifi.signal, wifi.mhz) = (c.ssid, c.profile, c.signal, c.mhz);
         }
+        Err(status) => wifi.denied = status == ERROR_ACCESS_DENIED,
     }
-    Some(wifi)
+    wifi
 }
 
 /// GUID-и всіх Wi-Fi-інтерфейсів (`{XXXXXXXX-…}` великими літерами); порожньо — немає або
@@ -401,11 +471,12 @@ pub fn parse_event(xml: &str) -> Option<Event> {
         return None;
     }
     let profile = data(xml, "ProfileName")?;
+    let ssid = data(xml, "SSID").unwrap_or_default();
     if id == "8001" {
-        return Some(Event::Connected { profile });
+        return Some(Event::Connected { profile, ssid });
     }
     let code = data(xml, "ReasonCode")?.trim().parse().ok()?;
-    Some(Event::Disconnected { profile, code, reason: data(xml, "Reason").unwrap_or_default() })
+    Some(Event::Disconnected { profile, ssid, code, reason: data(xml, "Reason").unwrap_or_default() })
 }
 
 // ---- Підписка на журнал ----
@@ -537,14 +608,18 @@ mod tests {
         assert_eq!(
             parse_event(DISCONNECT_EVENT),
             Some(Event::Disconnected {
-                profile: "iPhone".into(), code: 0, reason: "Сеть отключена драйвером.".into()
+                profile: "iPhone".into(),
+                ssid: "iPhone".into(),
+                code: 0,
+                reason: "Сеть отключена драйвером.".into()
             })
         );
     }
 
     #[test]
     fn parse_connect_event_reads_profile() {
-        assert_eq!(parse_event(CONNECT_EVENT), Some(Event::Connected { profile: "iPhone".into() }));
+        let xml = CONNECT_EVENT.replace("<Data Name='SSID'>iPhone", "<Data Name='SSID'>iPhone 5G");
+        assert_eq!(parse_event(&xml), Some(Event::Connected { profile: "iPhone".into(), ssid: "iPhone 5G".into() }));
     }
 
     #[test]
@@ -555,7 +630,7 @@ mod tests {
     #[test]
     fn parse_unescapes_profile_name() {
         let xml = CONNECT_EVENT.replace("<Data Name='ProfileName'>iPhone", "<Data Name='ProfileName'>A &amp; B");
-        assert_eq!(parse_event(&xml), Some(Event::Connected { profile: "A & B".into() }));
+        assert_eq!(parse_event(&xml), Some(Event::Connected { profile: "A & B".into(), ssid: "iPhone".into() }));
     }
 
     #[test]
@@ -593,11 +668,33 @@ mod tests {
         assert!(parse_guid("not-a-guid").is_none());
     }
 
+    fn iface(connected: bool) -> Iface {
+        Iface { guid: "{00000000-0000-0000-0000-000000000001}".into(), connected, radio_on: true }
+    }
+
+    #[test]
+    fn location_denied_is_not_disconnected() {
+        // Без дозволу на розташування: підключено (так каже інтерфейс), а подробиць немає.
+        let w = wifi_from(iface(true), Err(ERROR_ACCESS_DENIED));
+        assert!(w.denied && w.connected, "{w:?}");
+        assert!(w.ssid.is_empty() && w.profile.is_empty() && w.mhz == 0);
+        // Не підключено — інший код: це не «немає дозволу».
+        let w = wifi_from(iface(false), Err(ERROR_INVALID_STATE));
+        assert!(!w.denied && !w.connected, "{w:?}");
+        assert!(!wifi_from(iface(true), Err(ERROR_INVALID_PARAMETER)).denied);
+        // З дозволом — подробиці як є.
+        let c = Connection { ssid: "Home".into(), profile: "Home".into(), signal: 70, mhz: 5180 };
+        let w = wifi_from(iface(true), Ok(c));
+        assert!(!w.denied && w.connected);
+        assert_eq!((w.ssid.as_str(), w.signal, w.mhz), ("Home", 70, 5180));
+    }
+
     #[test]
     fn current_is_none_or_consistent() {
         if let Some(w) = current() {
             assert!(parse_guid(&w.guid).is_some());
-            if w.connected {
+            // Без дозволу на розташування SSID немає — тест не залежить від налаштувань ПК.
+            if w.connected && !w.denied {
                 assert!(!w.ssid.is_empty());
                 assert!(w.signal <= 100);
             }
@@ -613,6 +710,9 @@ mod tests {
         assert!(all.iter().all(|g| parse_guid(g).is_some()), "{all:?}");
         if let Some(w) = current() {
             assert!(all.contains(&w.guid), "{} у {all:?}", w.guid);
+        }
+        if let Some(i) = interface() {
+            assert!(all.contains(&i.guid), "{} у {all:?}", i.guid);
         }
     }
 

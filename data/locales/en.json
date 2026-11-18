@@ -814,5 +814,8 @@
   "net.kind.gateway_hint_cable": "The connection was up, but the router did not respond",
   "net.kind.internet_hint_cable": "The router responded, but the internet did not: the provider or the router is at fault, the PC is fine",
   "net.kind.internet_hint_any": "The phone or router responded, but the internet did not: the problem is beyond it, the PC is fine",
-  "net.fix.backup_broken": "Could not read the undo copy (net-backup.json) — nothing was changed. A damaged file was set aside next to it; try again"
+  "net.fix.backup_broken": "Could not read the undo copy (net-backup.json) — nothing was changed. A damaged file was set aside next to it; try again",
+  "net.location.title": "Windows hides the network from programs",
+  "net.location.text": "Without location permission Windows doesn't give programs the Wi-Fi network name, signal or nearby networks, so they aren't shown here. Opti still sees the connection and the drops. To see the rest, let desktop apps access your location.",
+  "net.location.open": "Location settings"
 }
