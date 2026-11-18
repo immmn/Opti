@@ -22,12 +22,17 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     WLAN_INTERFACE_INFO_LIST, WLAN_INTF_OPCODE, WLAN_PROFILE_INFO_LIST, WLAN_PROFILE_USER, WLAN_RADIO_STATE,
 };
 use windows_sys::Win32::System::EventLog::{
-    EvtClose, EvtRender, EvtRenderEventXml, EvtSubscribe, EvtSubscribeActionDeliver, EvtSubscribeToFutureEvents,
-    EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION,
+    EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
+    EvtSubscribe, EvtSubscribeActionDeliver, EvtSubscribeToFutureEvents, EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION,
 };
 
 const CHANNEL: &str = "Microsoft-Windows-WLAN-AutoConfig/Operational";
 const QUERY: &str = "*[System[(EventID=8001 or EventID=8003)]]";
+const CONNECTED_QUERY: &str = "*[System[(EventID=8001)]]";
+/// Скільки останніх подій 8001 переглянути, шукаючи свій інтерфейс.
+const CONNECTED_SCAN: usize = 64;
+/// Скільки чекати на кожну подію запиту, мс.
+const CONNECTED_WAIT_MS: u32 = 1000;
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_INVALID_PARAMETER: u32 = 87;
@@ -479,6 +484,50 @@ pub fn parse_event(xml: &str) -> Option<Event> {
     Some(Event::Disconnected { profile, ssid, code, reason: data(xml, "Reason").unwrap_or_default() })
 }
 
+/// Подія 8001 цього інтерфейсу (`guid` — `{…}`, регістр будь-який); інакше `None`.
+fn connected_on(xml: &str, guid: &str) -> Option<Event> {
+    let interface = data(xml, "InterfaceGuid")?;
+    if !interface.trim().eq_ignore_ascii_case(guid) {
+        return None;
+    }
+    parse_event(xml).filter(|event| matches!(event, Event::Connected { .. }))
+}
+
+/// Останнє підключення інтерфейсу `guid` з журналу WLAN AutoConfig (найновіша подія 8001) —
+/// щоб знати мережу, коли Opti запустилась уже підключеною. Лише читання журналу; дозволу на
+/// розташування не потребує.
+pub fn last_connected(guid: &str) -> Option<Event> {
+    let (channel, query) = (crate::wide(CHANNEL), crate::wide(CONNECTED_QUERY));
+    // SAFETY: рядки з нулем живі на час виклику; дескриптор запиту закривається нижче.
+    let results =
+        unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
+    if results == 0 {
+        return None;
+    }
+    let mut found = None;
+    for _ in 0..CONNECTED_SCAN {
+        let (mut event, mut returned) = (0isize, 0u32);
+        // SAFETY: одна подія в локальну змінну; її дескриптор закривається одразу після читання.
+        let next = unsafe { EvtNext(results, 1, &mut event, CONNECTED_WAIT_MS, 0, &mut returned) };
+        if next == 0 || returned == 0 {
+            break;
+        }
+        // SAFETY: дескриптор події щойно дав EvtNext; закривається тут і лише тут.
+        let xml = unsafe {
+            let xml = render_xml(event);
+            EvtClose(event);
+            xml
+        };
+        found = xml.and_then(|xml| connected_on(&xml, guid));
+        if found.is_some() {
+            break;
+        }
+    }
+    // SAFETY: дескриптор запиту відкрив EvtQuery.
+    unsafe { EvtClose(results) };
+    found
+}
+
 // ---- Підписка на журнал ----
 
 type Callback = Mutex<Box<dyn Fn(Event) + Send>>;
@@ -631,6 +680,26 @@ mod tests {
     fn parse_unescapes_profile_name() {
         let xml = CONNECT_EVENT.replace("<Data Name='ProfileName'>iPhone", "<Data Name='ProfileName'>A &amp; B");
         assert_eq!(parse_event(&xml), Some(Event::Connected { profile: "A & B".into(), ssid: "iPhone".into() }));
+    }
+
+    #[test]
+    fn last_connection_is_the_interfaces_8001() {
+        let guid = "{00000000-0000-0000-0000-000000000001}";
+        let connected = Some(Event::Connected { profile: "iPhone".into(), ssid: "iPhone".into() });
+        assert_eq!(connected_on(CONNECT_EVENT, guid), connected);
+        assert_eq!(connected_on(CONNECT_EVENT, &guid.to_lowercase()), connected);
+        // Інший інтерфейс і подія відключення — ні.
+        assert_eq!(connected_on(CONNECT_EVENT, "{00000000-0000-0000-0000-000000000002}"), None);
+        assert_eq!(connected_on(DISCONNECT_EVENT, guid), None);
+    }
+
+    #[test]
+    fn last_connected_only_reads() {
+        // Лише читання журналу; на ПК без Wi-Fi чи без подій — `None`.
+        if let Some(i) = interface() {
+            assert!(matches!(last_connected(&i.guid), None | Some(Event::Connected { .. })));
+        }
+        assert_eq!(last_connected("{00000000-0000-0000-0000-00000000dead}"), None);
     }
 
     #[test]

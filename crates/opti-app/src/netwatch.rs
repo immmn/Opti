@@ -234,6 +234,8 @@ struct Net {
     /// Мережа Wi-Fi з останньої події WLAN (SSID, а без нього — профіль): без дозволу на
     /// розташування Windows інакше її не назве.
     known: Option<String>,
+    /// `known` уже шукали в журналі WLAN за цей час підключення (див. [`Net::seed`]).
+    seeded: bool,
 }
 
 /// Підключення, яким його видно без читання списку адаптерів.
@@ -277,6 +279,17 @@ impl Net {
     /// Подія WLAN: шлюз міг змінитися, хоч крок цього й не побачив.
     fn forget_route(&mut self) {
         self.route = None;
+    }
+
+    /// Wi-Fi підключений, а мережа ще невідома (Opti запустилась уже підключеною): узяти її з
+    /// останньої події 8001 журналу (`read`) — раз за час підключення.
+    fn seed(&mut self, connected: bool, read: impl FnOnce() -> Option<String>) {
+        if !connected {
+            self.seeded = false;
+        } else if self.known.is_none() && !self.seeded {
+            self.seeded = true;
+            self.known = read();
+        }
     }
 }
 
@@ -368,6 +381,9 @@ fn wifi_event(net: &mut Net, event: wlan::Event, stop: &AtomicBool) -> bool {
 fn step(net: &mut Net, stop: &AtomicBool) -> bool {
     // Лише стан інтерфейсу: запити подробиць кожні 2 с у треї потребували б дозволу на розташування.
     let wifi = wlan::interface();
+    if let Some(w) = &wifi {
+        net.seed(w.connected, || wlan::last_connected(&w.guid).map(|event| network_of(&event)));
+    }
     let seen = netinfo::default_route().map(|route| Seen {
         route,
         wifi_connected: wifi.as_ref().map(|w| w.connected),
@@ -380,6 +396,8 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
     });
     // Маршрут ще є, а Wi-Fi уже ні: та сама мережа, а не «нове підключення».
     let connection = connection_name(adapter.as_ref(), via_wifi, net.known.as_deref());
+    // Названо адаптером, бо мережа невідома: перша справжня назва — не нове підключення.
+    let provisional = via_wifi && net.known.is_none();
     let Some((skip_gateway, via_tcp)) =
         with(|s| s.watch.as_ref().map(|(w, _)| (w.gateway_skipped(), w.internet_via_tcp())))
     else {
@@ -405,6 +423,7 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
             internet: internet.map_or(Probe::Lost, Probe::Reply),
             connection: connection.clone(),
             via_wifi,
+            provisional,
         };
         let gateway_probe = tick.gateway;
         let actions = watch.step(tick);
@@ -515,11 +534,47 @@ mod tests {
         let _serial = setup();
         stop();
         let a = seen(7, true, "A");
-        let mut net = Net { route: Some((a.clone(), None, Instant::now())), known: None };
+        let mut net = Net { route: Some((a.clone(), None, Instant::now())), known: None, seeded: false };
         assert!(!net.stale(&a));
         let event = wlan::Event::Connected { profile: "B".into(), ssid: "B".into() };
         wifi_event(&mut net, event, &AtomicBool::new(false));
         assert!(net.stale(&a));
+    }
+
+    #[test]
+    fn known_is_seeded_from_the_event_log_once() {
+        let mut net = Net::default();
+        let mut reads = 0;
+        // Не підключено — журнал не читаємо.
+        net.seed(false, || {
+            reads += 1;
+            Some("Home".into())
+        });
+        assert_eq!((reads, net.known.as_deref()), (0, None));
+        // Підключено, мережа невідома — читаємо раз, навіть якщо нічого не знайшли.
+        net.seed(true, || {
+            reads += 1;
+            None
+        });
+        net.seed(true, || {
+            reads += 1;
+            Some("Home".into())
+        });
+        assert_eq!((reads, net.known.as_deref()), (1, None));
+        // Відключилось і знову підключилось — ще одна спроба.
+        net.seed(false, || None);
+        net.seed(true, || {
+            reads += 1;
+            Some("Home".into())
+        });
+        assert_eq!((reads, net.known.as_deref()), (2, Some("Home")));
+        // Мережу вже знаємо (з подій) — журнал не потрібен.
+        let mut net = Net { known: Some("Office".into()), ..Net::default() };
+        net.seed(true, || {
+            reads += 1;
+            Some("Home".into())
+        });
+        assert_eq!((reads, net.known.as_deref()), (2, Some("Office")));
     }
 
     #[test]

@@ -56,6 +56,9 @@ pub struct Tick {
     pub connection: String,
     /// Поточне підключення (маршрут за замовчуванням) — це Wi-Fi-адаптер.
     pub via_wifi: bool,
+    /// `connection` — тимчасова назва Wi-Fi (назва адаптера), бо мережа ще невідома. Перша
+    /// справжня назва після неї — те саме підключення, а не нове.
+    pub provisional: bool,
 }
 
 /// Тип обриву.
@@ -229,6 +232,8 @@ pub struct Watch {
     last: Option<Mark>,
     /// Останнє непорожнє `Tick::connection`.
     connection: Option<String>,
+    /// `connection` — тимчасова назва Wi-Fi (`Tick::provisional`).
+    provisional: bool,
     /// Останній профіль Wi-Fi з подій.
     profile: Option<String>,
     gateway: Series,
@@ -248,6 +253,7 @@ impl Default for Watch {
         Watch {
             last: None,
             connection: None,
+            provisional: false,
             profile: None,
             gateway: Series::default(),
             internet: Series::default(),
@@ -319,11 +325,23 @@ impl Watch {
             self.via_wifi = tick.via_wifi;
         }
         if !no_route && self.connection.as_deref() != Some(tick.connection.as_str()) {
-            if self.connection.is_some() {
+            // Тимчасова назва Wi-Fi → перша справжня: те саме підключення, лише назване. Обриви, що
+            // тривають, дістають справжню назву.
+            let named = self.provisional && tick.via_wifi && !tick.provisional;
+            if named {
+                for series in [&mut self.gateway, &mut self.internet] {
+                    if let Some(open) = series.open.as_mut() {
+                        open.network.clone_from(&tick.connection);
+                    }
+                }
+            } else if self.connection.is_some() {
                 self.close(tick.at, &mut actions);
                 self.forget_connection();
             }
             self.connection = Some(tick.connection);
+        }
+        if !no_route {
+            self.provisional = tick.provisional;
         }
         // Wi-Fi уже підключений, хоч подію Connected пропущено: обрив не має застигнути.
         if tick.wifi_connected == Some(true) {
@@ -540,6 +558,7 @@ mod tests {
             internet: inet,
             connection: "Home".into(),
             via_wifi: true,
+            provisional: false,
         }
     }
 
@@ -1066,6 +1085,50 @@ mod tests {
         assert_eq!((o.kind, o.wifi), (Kind::GatewaySilent, None));
         // `None` не пишеться — файл лишається таким, як був.
         assert!(!serde_json::to_string(&o).expect("json").contains("wifi"));
+    }
+
+    /// Крок Wi-Fi, поки мережа невідома: підключення названо адаптером.
+    fn unnamed(t: Tick) -> Tick {
+        Tick { connection: "Wi-Fi".into(), provisional: true, ..t }
+    }
+
+    #[test]
+    fn first_network_name_is_not_a_connection_change() {
+        // Opti запустилась уже підключеною: мережу названо адаптером. Шлюз не відповідає на пінг.
+        let mut w = Watch::new();
+        let silent = |at| unnamed(tick(at, Some(true), LOST, OK));
+        let last = u64::from(NEVER_ANSWERED) * 2000;
+        let mut actions = only(&run(&mut w, 0, last, 2000, silent));
+        assert!(w.gateway_skipped());
+        // Перша подія WLAN — сам обрив; маршрут ще тримається, а назва вже справжня.
+        actions.extend(w.wifi(last + 1000, dropped("Home", 0)));
+        actions.extend(only(&run(&mut w, last + 2000, last + 6000, 2000, down)));
+        assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + (last as i64 + 1000) / 1000)));
+        actions.extend(w.wifi(last + 15_000, connected("Home")));
+        actions.extend(only(&run(&mut w, last + 16_000, last + 20_000, 2000, |at| tick(at, Some(true), LOST, OK))));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((recorded[0].kind, recorded[0].secs), (Kind::WifiDropped, 14));
+        // Та сама мережа: що шлюз не відповідає на пінг, сторож пам'ятає.
+        assert!(w.gateway_skipped());
+
+        // «Немає інтернету», що почалося під тимчасовою назвою, — один обрив, уже зі справжньою.
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 2000, 2000, |at| unnamed(up(at))));
+        actions.extend(only(&run(&mut w, 4000, 8000, 2000, |at| unnamed(tick(at, Some(true), OK, LOST)))));
+        assert_eq!(w.current(), Some((Kind::NoInternet, WALL0 + 4)));
+        actions.extend(w.step(tick(10_000, Some(true), OK, LOST)));
+        actions.extend(w.step(up(12_000)));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((recorded[0].kind, recorded[0].secs, recorded[0].network.as_str()), (Kind::NoInternet, 8, "Home"));
+
+        // А кабель після тимчасової назви Wi-Fi — справді інше підключення.
+        let mut w = Watch::new();
+        run(&mut w, 0, u64::from(NEVER_ANSWERED) * 2000, 2000, silent);
+        assert!(w.gateway_skipped());
+        w.step(cable(30_000, Some(true), OK, OK));
+        assert!(!w.gateway_skipped());
     }
 
     #[test]
