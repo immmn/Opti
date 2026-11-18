@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Тиша сторожа на старті (з запасом на весь тест) і після кінця (хвіст відповідей).
 const QUIET_START: Duration = Duration::from_secs(40);
+/// Поновлення тиші на початку фази й на кожному кроці.
+const QUIET_RENEW: Duration = Duration::from_secs(15);
 const QUIET_END: Duration = Duration::from_secs(5);
 /// Як часто потік фази дивиться на годинник.
 const POLL: Duration = Duration::from_millis(2);
@@ -126,6 +128,16 @@ fn refresh() {
     let _ = slint::invoke_from_event_loop(crate::ui::refresh_net);
 }
 
+/// Тиша сторожа від імені запуску: лише поки він актуальний (зупинений запуск її не чіпає).
+fn quiet_for(generation: u64, for_: Duration) -> bool {
+    let slot = slot();
+    let current = slot.generation == generation;
+    if current {
+        netwatch::quiet(for_);
+    }
+    current
+}
+
 /// Потік тесту.
 fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
     let metered = netcost::metered();
@@ -134,7 +146,9 @@ fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
         refresh();
         return;
     }
-    netwatch::quiet(QUIET_START);
+    if !quiet_for(generation, QUIET_START) {
+        return;
+    }
     let cap = metered.then_some(METERED_CAP);
     let body = vec![0u8; UP_CHUNK];
     let state = match phases(generation, stop, cap, &body) {
@@ -143,7 +157,7 @@ fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
     };
     // Застарілий (зупинений) запуск нічого не пише й тиші не продовжує: `stop` її вже виставив.
     if set(generation, state) {
-        netwatch::quiet(QUIET_END);
+        quiet_for(generation, QUIET_END);
     }
     refresh();
 }
@@ -152,11 +166,14 @@ fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> 
     let mut raws = Vec::with_capacity(3);
     let mut refreshed = Instant::now();
     for phase in [Phase::Idle, Phase::Down, Phase::Up] {
+        quiet_for(generation, QUIET_RENEW);
         let started = Instant::now();
         let clock = || u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         let on_tick = |elapsed_ms: u32, bytes: u64, ping: Option<u32>| {
             let mbps = if elapsed_ms == 0 { 0.0 } else { bytes as f64 * 8.0 / f64::from(elapsed_ms) / 1000.0 };
             set(generation, State::Running { phase, elapsed_ms, mbps, ping });
+            // Крок мережі може довго висіти на з'єднанні: тишу поновлюємо, поки тест живий.
+            quiet_for(generation, QUIET_RENEW);
             if refreshed.elapsed() >= REFRESH_EVERY {
                 refreshed = Instant::now();
                 refresh();
@@ -236,11 +253,12 @@ fn run_phase_with(
         }
         loop {
             let t = clock();
+            // Спершу гілки, потім байти: гілка додає байти до того, як записати результат.
+            let all_done = streams > 0 && finished() == streams;
             let total = bytes.load(Ordering::Relaxed);
             if raw.mark.is_none() && t >= WARMUP_MS {
                 raw.mark = Some((t, total));
             }
-            let all_done = streams > 0 && finished() == streams;
             if t >= PHASE_MS || stop.load(Ordering::SeqCst) || cap.is_some_and(|c| total >= c) || all_done {
                 raw.elapsed_ms = t;
                 raw.bytes = total;
@@ -353,6 +371,30 @@ mod tests {
         };
         let raw = run_phase(Phase::Down, None, &stop, transfer, || Some(5), fast_clock()).expect("частково");
         assert_eq!(raw.bytes, 1000 * STREAMS as u64);
+    }
+
+    #[test]
+    fn partial_bytes_survive_the_race() {
+        for _ in 0..50 {
+            let stop = AtomicBool::new(false);
+            let transfer = |bytes: &AtomicU64, _: &AtomicBool| {
+                bytes.fetch_add(1000, Ordering::SeqCst);
+                Err(12030)
+            };
+            let raw = run_phase(Phase::Down, None, &stop, transfer, || Some(5), fast_clock()).expect("частково");
+            assert!(raw.bytes > 0);
+        }
+    }
+
+    #[test]
+    fn stale_run_does_not_touch_quiet() {
+        let _quiet = netwatch::test_quiet_guard();
+        let generation = slot().generation;
+        assert!(quiet_for(generation, Duration::from_secs(40)));
+        assert_eq!(netwatch::quieted(opti_core::net::watch::Probe::Lost), opti_core::net::watch::Probe::Skipped);
+        netwatch::quiet(Duration::ZERO);
+        assert!(!quiet_for(generation + 1, Duration::from_secs(40)));
+        assert_eq!(netwatch::quieted(opti_core::net::watch::Probe::Lost), opti_core::net::watch::Probe::Lost);
     }
 
     #[test]

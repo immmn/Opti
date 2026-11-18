@@ -175,11 +175,32 @@ pub fn quiet(for_: Duration) {
 }
 
 /// Результат перевірки з урахуванням тиші: втрата стає пропуском.
-fn quieted(probe: Probe) -> Probe {
+pub(crate) fn quieted(probe: Probe) -> Probe {
     let quiet = lock(&QUIET_UNTIL).is_some_and(|until| Instant::now() < until);
     match probe {
         Probe::Lost if quiet => Probe::Skipped,
         other => other,
+    }
+}
+
+/// Тести, що чіпають тишу, — по одному; після кожного тиша знімається.
+#[cfg(test)]
+pub(crate) struct QuietGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+#[cfg(test)]
+static QUIET_TEST: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn test_quiet_guard() -> QuietGuard {
+    let guard = QuietGuard(lock(&QUIET_TEST));
+    quiet(Duration::ZERO);
+    guard
+}
+
+#[cfg(test)]
+impl Drop for QuietGuard {
+    fn drop(&mut self) {
+        quiet(Duration::ZERO);
     }
 }
 
@@ -633,7 +654,7 @@ mod tests {
 
     #[test]
     fn quiet_turns_losses_into_skips() {
-        let _serial = setup();
+        let _quiet = test_quiet_guard();
         quiet(Duration::from_secs(40));
         assert_eq!(quieted(Probe::Lost), Probe::Skipped);
         assert_eq!(quieted(Probe::Reply(5)), Probe::Reply(5));
