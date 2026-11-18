@@ -29,6 +29,24 @@ pub struct Settings {
     /// Рівень анімацій; `None` — за рівнем комп'ютера (див. `effective_motion`).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_motion")]
     pub motion: Option<Motion>,
+    /// «Мережа»: сторож з'єднання.
+    pub net: NetSettings,
+}
+
+/// Сторож з'єднання. Обидва перемикачі типово ввімкнені.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetSettings {
+    /// Стежити за з'єднанням: вимкнений означає — потоку немає, пінгів немає, журнал не поповнюється.
+    pub watch: bool,
+    /// Перепідключати Wi-Fi після обриву; діє, лише поки ввімкнено стеження.
+    pub reconnect: bool,
+}
+
+impl Default for NetSettings {
+    fn default() -> Self {
+        NetSettings { watch: true, reconnect: true }
+    }
 }
 
 /// Рівень анімацій для всієї програми. Поки немає перемикача у вікні, міняється лише в `settings.json`.
@@ -210,6 +228,7 @@ impl Default for Settings {
             scenes: scenes::defaults(),
             auto: AutoSettings::default(),
             motion: None,
+            net: NetSettings::default(),
         }
     }
 }
@@ -386,6 +405,14 @@ mod tests {
         let json = serde_json::to_string(&live).expect("запис");
         assert!(json.contains(r#""motion":"live""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").motion, Some(Motion::Live));
+    }
+
+    #[test]
+    fn net_settings_default_on_and_survive_missing_key() {
+        let settings: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
+        assert_eq!(settings.net, NetSettings { watch: true, reconnect: true });
+        let partial: Settings = serde_json::from_str(r#"{ "net": { "reconnect": false } }"#).expect("читається");
+        assert_eq!(partial.net, NetSettings { watch: true, reconnect: false });
     }
 
     #[test]

@@ -1,0 +1,866 @@
+//! Сторож з'єднання: автомат без побічних дій.
+//!
+//! Оболонка раз на [`STEP_MS`] пінгує шлюз та інтернет і передає результати в [`Watch::step`],
+//! а події WLAN — у [`Watch::wifi`]. Автомат вирішує, чи це обрив і якого типу, коли
+//! перепідключати Wi-Fi і що записати в журнал. `at` — мілісекунди монотонного годинника
+//! від старту, `wall` — unix-секунди (для журналу).
+
+use serde::{Deserialize, Serialize};
+
+/// Крок сторожа.
+pub const STEP_MS: u64 = 2000;
+/// Скільки пропусків поспіль — обрив.
+pub const MISSES: u32 = 3;
+/// Стрибок між кроками, довший за цей, — сон ПК: скидання, а не обрив.
+pub const SLEEP_GAP_MS: u64 = 10_000;
+/// Скільки чекати, чи Windows підключиться сама, перш ніж перепідключати.
+pub const WINDOWS_GRACE_MS: u64 = 5000;
+/// Перепідключати не довше за стільки від обриву.
+pub const RECONNECT_LIMIT_MS: u64 = 600_000;
+/// Паузи між спробами перепідключення; після останньої — вона ж.
+pub const BACKOFF_MS: [u64; 5] = [5000, 10_000, 20_000, 40_000, 60_000];
+/// Коди причини відключення, після яких Opti не перепідключає: Windows перейшла на іншу мережу
+/// за вибором користувача (3), політика автопідключення (5), Wi-Fi вимкнено, режим «У літаку»
+/// чи сон (11), тимчасове відключення (13).
+pub const NO_RECONNECT: [u32; 4] = [3, 5, 11, 13];
+/// Коди, що не пишуться в журнал: дія користувача, сон, тимчасове відключення.
+const NOT_RECORDED: [u32; 3] = [5, 11, 13];
+
+/// Результат однієї перевірки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// Відповідь за стільки мілісекунд.
+    Reply(u32),
+    Lost,
+    /// Не перевірялося (шлюз пропущено, шлюзу немає).
+    Skipped,
+}
+
+/// Один крок сторожа.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tick {
+    /// Мілісекунди від старту, монотонно.
+    pub at: u64,
+    /// Unix-секунди.
+    pub wall: i64,
+    /// Чи підключено Wi-Fi; `None` — Wi-Fi-адаптера немає.
+    pub wifi_connected: Option<bool>,
+    pub gateway: Probe,
+    pub internet: Probe,
+    /// Поточне підключення: SSID або назва адаптера; порожнє — підключення немає.
+    pub connection: String,
+}
+
+/// Тип обриву.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Обірвався Wi-Fi.
+    WifiDropped,
+    /// Телефон чи роутер не відповідає, хоч Wi-Fi є.
+    GatewaySilent,
+    /// Шлюз відповідає, інтернет — ні.
+    NoInternet,
+    /// Opti сама перезапустила адаптер.
+    OwnRestart,
+}
+
+/// Хто відновив Wi-Fi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    Windows,
+    Opti,
+}
+
+/// Завершений обрив — запис журналу.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outage {
+    /// Початок, unix-секунди.
+    pub start: i64,
+    /// Тривалість у секундах.
+    pub secs: u32,
+    pub kind: Kind,
+    /// Профіль Wi-Fi або назва адаптера.
+    pub network: String,
+    /// Профіль, до якого Wi-Fi підключився після обриву, якщо інший.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// Причина від Windows (мовою Windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Код причини відключення Wi-Fi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnected: Option<By>,
+}
+
+/// Подія WLAN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiEvent {
+    Connected { profile: String },
+    Disconnected { profile: String, code: u32, reason: String },
+}
+
+/// Що має зробити оболонка.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Записати обрив у журнал.
+    Record(Outage),
+    /// Підключити цей профіль Wi-Fi (якщо мережа видна й радіо ввімкнене).
+    Reconnect { profile: String },
+}
+
+/// Момент: монотонний і настінний час.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    at: u64,
+    wall: i64,
+}
+
+/// Обрив шлюзу чи інтернету, що ще триває.
+#[derive(Debug, Clone)]
+struct Open {
+    kind: Kind,
+    since: Mark,
+    network: String,
+}
+
+impl Open {
+    fn finish(self, end: u64) -> Outage {
+        Outage {
+            start: self.since.wall,
+            secs: secs(self.since.at, end),
+            kind: self.kind,
+            network: self.network,
+            next: None,
+            reason: None,
+            code: None,
+            reconnected: None,
+        }
+    }
+}
+
+/// Тривалість у цілих секундах (з округленням).
+fn secs(from: u64, to: u64) -> u32 {
+    u32::try_from(to.saturating_sub(from).saturating_add(500) / 1000).unwrap_or(u32::MAX)
+}
+
+/// Настінний час моменту `at`, зведений від відомої позначки `known`.
+fn wall_at(known: Mark, at: u64) -> i64 {
+    let ms = |t: u64| i64::try_from(t).unwrap_or(i64::MAX);
+    known.wall + ms(at).saturating_sub(ms(known.at)).div_euclid(1000)
+}
+
+/// Серія перевірок однієї цілі (шлюзу чи інтернету).
+#[derive(Debug, Default)]
+struct Series {
+    /// Пропуски поспіль.
+    misses: u32,
+    /// Перший пропуск серії — початок можливого обриву.
+    first: Option<Mark>,
+    /// Відповідала хоч раз у цьому підключенні.
+    replied: bool,
+    open: Option<Open>,
+}
+
+impl Series {
+    /// Відповідь: серія скінчилася; повертає обрив, що тривав.
+    fn reply(&mut self) -> Option<Open> {
+        self.replied = true;
+        self.restart();
+        self.open.take()
+    }
+
+    fn miss(&mut self, now: Mark) {
+        if self.misses == 0 {
+            self.first = Some(now);
+        }
+        self.misses += 1;
+    }
+
+    /// Рахувати пропуски наново.
+    fn restart(&mut self) {
+        self.misses = 0;
+        self.first = None;
+    }
+}
+
+/// Wi-Fi відключився і ще не підключився.
+#[derive(Debug)]
+struct WifiDown {
+    since: Mark,
+    profile: String,
+    code: u32,
+    reason: String,
+    /// `None` — не пишеться в журнал (дія користувача, сон).
+    kind: Option<Kind>,
+    reconnect: bool,
+    /// Скільки спроб перепідключення вже минуло.
+    attempts: usize,
+}
+
+impl WifiDown {
+    /// Час наступної спроби: розклад рахується від відключення, а не від попередньої спроби.
+    fn next_try(&self) -> u64 {
+        let pauses: u64 = (0..self.attempts).map(|i| BACKOFF_MS[i.min(BACKOFF_MS.len() - 1)]).sum();
+        self.since.at + WINDOWS_GRACE_MS + pauses
+    }
+}
+
+/// Сторож з'єднання.
+#[derive(Debug)]
+pub struct Watch {
+    /// Останній крок.
+    last: Option<Mark>,
+    /// Останнє непорожнє `Tick::connection`.
+    connection: Option<String>,
+    /// Останній профіль Wi-Fi з подій.
+    profile: Option<String>,
+    gateway: Series,
+    internet: Series,
+    gateway_skipped: bool,
+    internet_via_tcp: bool,
+    down: Option<WifiDown>,
+    /// Обриви, що почалися до цього моменту включно, — власний перезапуск адаптера.
+    restart_until: Option<u64>,
+    reconnect: bool,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Watch {
+            last: None,
+            connection: None,
+            profile: None,
+            gateway: Series::default(),
+            internet: Series::default(),
+            gateway_skipped: false,
+            internet_via_tcp: false,
+            down: None,
+            restart_until: None,
+            reconnect: true,
+        }
+    }
+}
+
+impl Watch {
+    pub fn new() -> Watch {
+        Watch::default()
+    }
+
+    /// Чи перепідключати Wi-Fi (`settings.net.reconnect`, типово так). Без нього
+    /// `Action::Reconnect` немає, і відновлення зараховується Windows.
+    pub fn set_reconnect(&mut self, on: bool) {
+        self.reconnect = on;
+    }
+
+    /// Обриви, що почнуться до `until` (мс від старту) включно, — це Opti перезапускає адаптер:
+    /// вони пишуться як [`Kind::OwnRestart`] і не перепідключаються.
+    pub fn expect_restart(&mut self, until: u64) {
+        self.restart_until = Some(until);
+    }
+
+    /// Шлюз у цьому підключенні жодного разу не відповів на пінг — його не пінгуємо.
+    pub fn gateway_skipped(&self) -> bool {
+        self.gateway_skipped
+    }
+
+    /// ICMP до інтернету в цьому підключенні не відповів жодного разу після [`MISSES`] кроків —
+    /// інтернет перевіряємо через TCP.
+    pub fn internet_via_tcp(&self) -> bool {
+        self.internet_via_tcp
+    }
+
+    /// Тип і початок (unix-секунди) обриву, що триває зараз.
+    pub fn current(&self) -> Option<(Kind, i64)> {
+        if let Some(down) = &self.down {
+            return down.kind.map(|kind| (kind, down.since.wall));
+        }
+        self.gateway.open.as_ref().or(self.internet.open.as_ref()).map(|open| (open.kind, open.since.wall))
+    }
+
+    /// Крок сторожа (раз на [`STEP_MS`]): що записати в журнал і кого перепідключити.
+    pub fn step(&mut self, tick: Tick) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let now = Mark { at: tick.at, wall: tick.wall };
+        match self.last {
+            Some(last) if tick.at.saturating_sub(last.at) > SLEEP_GAP_MS => self.slept(),
+            Some(_) => {}
+            // Подія Wi-Fi прийшла раніше за перший крок: її настінний час ще не було з чим звести.
+            None => {
+                if let Some(down) = &mut self.down {
+                    down.since.wall = wall_at(now, down.since.at);
+                }
+            }
+        }
+        self.last = Some(now);
+        if !tick.connection.is_empty() && self.connection.as_deref() != Some(tick.connection.as_str()) {
+            if self.connection.is_some() {
+                self.close(tick.at, &mut actions);
+                self.forget_connection();
+                // Wi-Fi вимкнув сам користувач, а маршрут перейшов на інше підключення (кабель):
+                // стежимо вже за ним.
+                if self.down.as_ref().is_some_and(|down| down.kind.is_none()) {
+                    self.down = None;
+                }
+            }
+            self.connection = Some(tick.connection);
+        }
+        if let Some(down) = &mut self.down {
+            // Поки Wi-Fi обірваний, шлюз та інтернет окремо не рахуються: це один обрив.
+            let next = down.next_try();
+            if down.reconnect && self.reconnect && tick.at >= next && next <= down.since.at + RECONNECT_LIMIT_MS {
+                actions.push(Action::Reconnect { profile: down.profile.clone() });
+                down.attempts += 1;
+                // Пропущені спроби (кроки рідші за паузи) не наздоганяємо.
+                while down.next_try() <= tick.at {
+                    down.attempts += 1;
+                }
+            }
+            return actions;
+        }
+        self.probe_gateway(tick.gateway, now, &mut actions);
+        self.probe_internet(tick.internet, now, &mut actions);
+        actions
+    }
+
+    /// Подія WLAN у момент `at` (мс від старту, той самий годинник, що й `Tick::at`).
+    pub fn wifi(&mut self, at: u64, event: WifiEvent) -> Vec<Action> {
+        let mut actions = Vec::new();
+        match event {
+            WifiEvent::Disconnected { profile, code, reason } => {
+                if self.down.is_some() {
+                    return actions;
+                }
+                // Що встигло обірватися раніше, закінчилося разом з Wi-Fi.
+                self.close(at, &mut actions);
+                let own = self.restart_until.is_some_and(|until| at <= until);
+                let kind = if own {
+                    Some(Kind::OwnRestart)
+                } else if NOT_RECORDED.contains(&code) {
+                    None
+                } else {
+                    Some(Kind::WifiDropped)
+                };
+                let since = Mark { at, wall: self.last.map_or(0, |last| wall_at(last, at)) };
+                let reconnect = !own && !NO_RECONNECT.contains(&code);
+                self.profile = Some(profile.clone());
+                self.down = Some(WifiDown { since, profile, code, reason, kind, reconnect, attempts: 0 });
+            }
+            WifiEvent::Connected { profile } => {
+                if let Some(down) = self.down.take() {
+                    if let Some(kind) = down.kind {
+                        let same = down.profile == profile;
+                        let by = if same && down.attempts > 0 { By::Opti } else { By::Windows };
+                        actions.push(Action::Record(Outage {
+                            start: down.since.wall,
+                            secs: secs(down.since.at, at),
+                            kind,
+                            network: down.profile,
+                            next: (!same).then(|| profile.clone()),
+                            reason: (!down.reason.is_empty()).then_some(down.reason),
+                            code: Some(down.code),
+                            reconnected: Some(by),
+                        }));
+                    }
+                }
+                if self.profile.as_deref() != Some(profile.as_str()) {
+                    self.forget_connection();
+                }
+                self.profile = Some(profile);
+            }
+        }
+        actions
+    }
+
+    fn probe_gateway(&mut self, probe: Probe, now: Mark, actions: &mut Vec<Action>) {
+        match probe {
+            Probe::Skipped => {}
+            Probe::Reply(_) => {
+                self.gateway_skipped = false;
+                if let Some(open) = self.gateway.reply() {
+                    actions.push(Action::Record(open.finish(now.at)));
+                    // Пропуски інтернету під час обриву шлюзу — той самий обрив: рахуємо наново.
+                    self.internet.restart();
+                }
+            }
+            // Пропущений шлюз не рахуємо, навіть якщо його все ж пінгували.
+            Probe::Lost if self.gateway_skipped => {}
+            Probe::Lost => {
+                self.gateway.miss(now);
+                if self.gateway.misses < MISSES || self.gateway.open.is_some() {
+                    return;
+                }
+                if !self.gateway.replied {
+                    // Шлюз у цьому підключенні жодного разу не відповів: він просто не відповідає
+                    // на пінг (так налаштовано роутер), а не мовчить.
+                    self.gateway_skipped = true;
+                    self.gateway.restart();
+                    return;
+                }
+                let since = self.gateway.first.unwrap_or(now);
+                if let Some(open) = self.internet.open.take() {
+                    actions.push(Action::Record(open.finish(since.at)));
+                }
+                self.gateway.open = Some(self.open(Kind::GatewaySilent, since));
+            }
+        }
+    }
+
+    fn probe_internet(&mut self, probe: Probe, now: Mark, actions: &mut Vec<Action>) {
+        match probe {
+            Probe::Skipped => {}
+            Probe::Reply(_) => {
+                if let Some(open) = self.internet.reply() {
+                    actions.push(Action::Record(open.finish(now.at)));
+                }
+            }
+            Probe::Lost => {
+                self.internet.miss(now);
+                // «Немає інтернету» — лише коли шлюз відповідає (чи пропущений).
+                if self.internet.misses < MISSES || self.internet.open.is_some() || self.gateway.misses > 0 {
+                    return;
+                }
+                if !self.internet.replied && !self.internet_via_tcp {
+                    // 1.1.1.1 і 8.8.8.8 у цьому підключенні жодного разу не відповіли на ICMP:
+                    // його блокують, далі перевіряємо через TCP.
+                    self.internet_via_tcp = true;
+                    self.internet.restart();
+                    return;
+                }
+                let since = self.internet.first.unwrap_or(now);
+                self.internet.open = Some(self.open(Kind::NoInternet, since));
+            }
+        }
+    }
+
+    fn open(&self, kind: Kind, since: Mark) -> Open {
+        let own = self.restart_until.is_some_and(|until| since.at <= until);
+        Open {
+            kind: if own { Kind::OwnRestart } else { kind },
+            since,
+            network: self.connection.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Закриває обриви шлюзу й інтернету на момент `end` і починає рахувати наново.
+    fn close(&mut self, end: u64, actions: &mut Vec<Action>) {
+        for series in [&mut self.gateway, &mut self.internet] {
+            if let Some(open) = series.open.take() {
+                actions.push(Action::Record(open.finish(end)));
+            }
+            series.restart();
+        }
+    }
+
+    /// Нове підключення: усе, що знали про старе, не діє.
+    fn forget_connection(&mut self) {
+        self.gateway = Series::default();
+        self.internet = Series::default();
+        self.gateway_skipped = false;
+        self.internet_via_tcp = false;
+    }
+
+    /// Сон ПК: лічильники й незавершені обриви скидаються без запису. Обірваний до сну Wi-Fi
+    /// лишається обірваним (поки не підключиться, шлюз та інтернет не рахуються), але вже не як
+    /// обрив: не пишеться й не перепідключається.
+    fn slept(&mut self) {
+        for series in [&mut self.gateway, &mut self.internet] {
+            series.open = None;
+            series.restart();
+        }
+        if let Some(down) = &mut self.down {
+            down.kind = None;
+            down.reconnect = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WALL0: i64 = 1_700_000_000;
+    const OK: Probe = Probe::Reply(20);
+    const LOST: Probe = Probe::Lost;
+
+    fn tick(at: u64, wifi: Option<bool>, gw: Probe, inet: Probe) -> Tick {
+        Tick {
+            at,
+            wall: WALL0 + (at / 1000) as i64,
+            wifi_connected: wifi,
+            gateway: gw,
+            internet: inet,
+            connection: "Home".into(),
+        }
+    }
+
+    fn up(at: u64) -> Tick {
+        tick(at, Some(true), OK, OK)
+    }
+
+    fn down(at: u64) -> Tick {
+        tick(at, Some(false), LOST, LOST)
+    }
+
+    fn dropped(profile: &str, code: u32) -> WifiEvent {
+        WifiEvent::Disconnected { profile: profile.into(), code, reason: format!("причина {code}") }
+    }
+
+    fn connected(profile: &str) -> WifiEvent {
+        WifiEvent::Connected { profile: profile.into() }
+    }
+
+    fn records(actions: &[Action]) -> Vec<Outage> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Record(o) => Some(o.clone()),
+                Action::Reconnect { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Кроки сторожа від `from` до `to` включно з кроком `every`; повертає (момент, дія).
+    fn run(w: &mut Watch, from: u64, to: u64, every: u64, make: fn(u64) -> Tick) -> Vec<(u64, Action)> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while at <= to {
+            out.extend(w.step(make(at)).into_iter().map(|a| (at, a)));
+            at += every;
+        }
+        out
+    }
+
+    fn reconnect_times(actions: &[(u64, Action)]) -> Vec<u64> {
+        actions.iter().filter(|(_, a)| matches!(a, Action::Reconnect { .. })).map(|(at, _)| *at).collect()
+    }
+
+    fn only(actions: &[(u64, Action)]) -> Vec<Action> {
+        actions.iter().map(|(_, a)| a.clone()).collect()
+    }
+
+    #[test]
+    fn three_lost_gateway_probes_start_gateway_outage() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        w.step(down(2000));
+        w.step(down(4000));
+        assert_eq!(w.current(), None);
+        w.step(down(6000));
+        assert_eq!(w.current(), Some((Kind::GatewaySilent, WALL0 + 2)));
+    }
+
+    #[test]
+    fn recovery_records_outage_with_duration() {
+        let mut w = Watch::new();
+        let mut actions = Vec::new();
+        for t in [up(0), down(2000), down(4000), down(6000), up(8000)] {
+            actions.extend(w.step(t));
+        }
+        assert_eq!(
+            records(&actions),
+            vec![Outage {
+                start: WALL0 + 2,
+                secs: 6,
+                kind: Kind::GatewaySilent,
+                network: "Home".into(),
+                next: None,
+                reason: None,
+                code: None,
+                reconnected: None,
+            }]
+        );
+        assert_eq!(w.current(), None);
+    }
+
+    #[test]
+    fn gateway_ok_internet_lost_is_no_internet() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        for at in [2000, 4000, 6000] {
+            w.step(tick(at, Some(true), OK, LOST));
+        }
+        assert_eq!(w.current(), Some((Kind::NoInternet, WALL0 + 2)));
+        let recorded = records(&w.step(up(8000)));
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((recorded[0].kind, recorded[0].secs), (Kind::NoInternet, 6));
+    }
+
+    #[test]
+    fn wifi_drop_suppresses_gateway_and_internet() {
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+        actions.extend(w.wifi(1000, dropped("Home", 4)));
+        actions.extend(only(&run(&mut w, 2000, 20_000, 2000, down)));
+        assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + 1)));
+        actions.extend(w.wifi(21_000, connected("Home")));
+        actions.extend(only(&run(&mut w, 22_000, 30_000, 2000, up)));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        let o = &recorded[0];
+        assert_eq!((o.kind, o.secs, o.start), (Kind::WifiDropped, 20, WALL0 + 1));
+        assert_eq!((o.reason.as_deref(), o.code), (Some("причина 4"), Some(4)));
+        assert_eq!((o.network.as_str(), o.next.as_deref()), ("Home", None));
+    }
+
+    #[test]
+    fn user_disconnect_is_not_reconnected() {
+        for code in NO_RECONNECT {
+            let mut w = Watch::new();
+            w.step(up(0));
+            w.wifi(1000, dropped("Home", code));
+            let actions = run(&mut w, 2000, 700_000, 1000, down);
+            assert_eq!(reconnect_times(&actions), Vec::<u64>::new(), "код {code}");
+        }
+    }
+
+    #[test]
+    fn user_off_codes_are_not_recorded() {
+        for code in [5, 11, 13] {
+            let mut w = Watch::new();
+            let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+            actions.extend(w.wifi(1000, dropped("Home", code)));
+            actions.extend(only(&run(&mut w, 2000, 60_000, 2000, down)));
+            assert_eq!(w.current(), None, "код {code}");
+            actions.extend(w.wifi(61_000, connected("Home")));
+            actions.extend(only(&run(&mut w, 62_000, 80_000, 2000, up)));
+            assert_eq!(records(&actions), Vec::new(), "код {code}");
+        }
+    }
+
+    #[test]
+    fn switch_records_next_network() {
+        let mut w = Watch::new();
+        w.step(Tick { connection: "iPhone".into(), ..up(0) });
+        assert!(w.wifi(1000, dropped("iPhone", 3)).is_empty());
+        let recorded = records(&w.wifi(3000, connected("Home")));
+        assert_eq!(recorded.len(), 1);
+        let o = &recorded[0];
+        assert_eq!((o.kind, o.network.as_str(), o.next.as_deref()), (Kind::WifiDropped, "iPhone", Some("Home")));
+        assert_eq!((o.code, o.secs, o.reconnected), (Some(3), 2, Some(By::Windows)));
+    }
+
+    #[test]
+    fn driver_drop_reconnects_after_grace_with_backoff() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        let at = 1000;
+        assert!(w.wifi(at, dropped("Home", 0)).is_empty());
+        let actions = run(&mut w, 2000, 700_000, 1000, down);
+        let mut expected = vec![5000, 10_000, 20_000, 40_000, 80_000];
+        while let Some(&last) = expected.last() {
+            if last + 60_000 > 600_000 {
+                break;
+            }
+            expected.push(last + 60_000);
+        }
+        let expected: Vec<u64> = expected.into_iter().map(|offset| at + offset).collect();
+        assert_eq!(reconnect_times(&actions), expected);
+        for (_, action) in &actions {
+            if let Action::Reconnect { profile } = action {
+                assert_eq!(profile, "Home");
+            }
+        }
+    }
+
+    #[test]
+    fn windows_reconnect_within_grace_needs_no_opti() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        w.wifi(1000, dropped("Home", 0));
+        let mut actions = run(&mut w, 2000, 5000, 1000, down);
+        let recorded = records(&w.wifi(5500, connected("Home")));
+        actions.extend(run(&mut w, 6000, 30_000, 1000, up));
+        assert_eq!(reconnect_times(&actions), Vec::<u64>::new());
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].reconnected, Some(By::Windows));
+    }
+
+    #[test]
+    fn opti_reconnect_is_credited() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        w.wifi(1000, dropped("Home", 0));
+        let actions = run(&mut w, 2000, 6000, 1000, down);
+        assert_eq!(reconnect_times(&actions), vec![6000]);
+        let recorded = records(&w.wifi(7000, connected("Home")));
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((recorded[0].reconnected, recorded[0].secs), (Some(By::Opti), 6));
+    }
+
+    #[test]
+    fn reconnect_off_sends_nothing_and_credits_windows() {
+        let mut w = Watch::new();
+        w.set_reconnect(false);
+        w.step(up(0));
+        w.wifi(1000, dropped("Home", 0));
+        let actions = run(&mut w, 2000, 60_000, 1000, down);
+        assert_eq!(reconnect_times(&actions), Vec::<u64>::new());
+        let recorded = records(&w.wifi(61_000, connected("Home")));
+        assert_eq!(recorded[0].reconnected, Some(By::Windows));
+    }
+
+    #[test]
+    fn sleep_gap_resets_without_outage() {
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+        actions.extend(only(&run(&mut w, 2000, 4000, 2000, down)));
+        actions.extend(w.step(down(3_604_000)));
+        assert_eq!(w.current(), None);
+        actions.extend(w.step(down(3_606_000)));
+        assert_eq!(w.current(), None);
+        actions.extend(w.step(down(3_608_000)));
+        assert_eq!(records(&actions), Vec::new());
+        assert_eq!(w.current(), Some((Kind::GatewaySilent, WALL0 + 3604)));
+    }
+
+    #[test]
+    fn sleep_during_wifi_drop_is_not_recorded() {
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+        actions.extend(w.wifi(1000, dropped("Home", 0)));
+        actions.extend(only(&run(&mut w, 2000, 4000, 2000, down)));
+        // Після сну Wi-Fi ще не підключився: пропуски шлюзу — не «роутер мовчить».
+        let woke = run(&mut w, 3_600_000, 3_700_000, 2000, down);
+        assert_eq!(reconnect_times(&woke), Vec::<u64>::new());
+        actions.extend(only(&woke));
+        assert_eq!(w.current(), None);
+        actions.extend(w.wifi(3_701_000, connected("Home")));
+        assert_eq!(records(&actions), Vec::new());
+    }
+
+    #[test]
+    fn silent_gateway_is_skipped() {
+        let mut w = Watch::new();
+        let silent = |at| tick(at, Some(true), LOST, OK);
+        let mut actions = only(&run(&mut w, 0, 2000, 2000, silent));
+        assert!(!w.gateway_skipped());
+        actions.extend(w.step(silent(4000)));
+        assert!(w.gateway_skipped());
+        actions.extend(only(&run(&mut w, 6000, 20_000, 2000, silent)));
+        actions.extend(only(&run(&mut w, 22_000, 40_000, 2000, |at| tick(at, Some(true), Probe::Skipped, OK))));
+        assert_eq!(w.current(), None);
+        assert_eq!(records(&actions), Vec::new());
+    }
+
+    #[test]
+    fn gateway_that_answered_once_is_watched() {
+        let mut w = Watch::new();
+        w.step(tick(0, Some(true), OK, OK));
+        for at in [2000, 4000, 6000] {
+            w.step(tick(at, Some(true), LOST, OK));
+        }
+        assert!(!w.gateway_skipped());
+        assert_eq!(w.current(), Some((Kind::GatewaySilent, WALL0 + 2)));
+    }
+
+    #[test]
+    fn icmp_blocked_internet_switches_to_tcp() {
+        let mut w = Watch::new();
+        let blocked = |at| tick(at, Some(true), OK, LOST);
+        let mut actions = only(&run(&mut w, 0, 2000, 2000, blocked));
+        assert!(!w.internet_via_tcp());
+        actions.extend(w.step(blocked(4000)));
+        assert!(w.internet_via_tcp());
+        assert_eq!(w.current(), None);
+        assert_eq!(records(&actions), Vec::new());
+        // Далі перевіряє TCP: його пропуски — це вже справжній обрив.
+        w.step(up(6000));
+        for at in [8000, 10_000, 12_000] {
+            w.step(blocked(at));
+        }
+        assert_eq!(w.current(), Some((Kind::NoInternet, WALL0 + 8)));
+    }
+
+    #[test]
+    fn own_restart_is_recorded_as_own() {
+        for code in [0, 11] {
+            let mut w = Watch::new();
+            w.step(up(0));
+            w.expect_restart(1000 + 30_000);
+            assert!(w.wifi(2000, dropped("Home", code)).is_empty());
+            assert_eq!(w.current(), Some((Kind::OwnRestart, WALL0 + 2)), "код {code}");
+            let actions = run(&mut w, 3000, 60_000, 1000, down);
+            assert_eq!(reconnect_times(&actions), Vec::<u64>::new(), "код {code}");
+            let recorded = records(&w.wifi(60_500, connected("Home")));
+            assert_eq!(recorded.len(), 1, "код {code}");
+            assert_eq!(recorded[0].kind, Kind::OwnRestart, "код {code}");
+        }
+    }
+
+    #[test]
+    fn restart_window_expires() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        w.expect_restart(5000);
+        w.step(up(2000));
+        w.step(up(4000));
+        w.step(up(6000));
+        w.wifi(7000, dropped("Home", 0));
+        assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + 7)));
+    }
+
+    /// Обидві перевірки «здалися»: шлюз і ICMP до інтернету жодного разу не відповіли.
+    fn gave_up(w: &mut Watch) {
+        for at in [0, 2000, 4000] {
+            w.step(tick(at, Some(true), LOST, LOST));
+        }
+        assert!(w.gateway_skipped() && w.internet_via_tcp());
+    }
+
+    #[test]
+    fn new_connection_resets_skips() {
+        let mut w = Watch::new();
+        gave_up(&mut w);
+        w.wifi(5000, dropped("Home", 3));
+        w.wifi(6000, connected("Office"));
+        assert!(!w.gateway_skipped());
+        assert!(!w.internet_via_tcp());
+    }
+
+    #[test]
+    fn same_network_after_drop_keeps_skips() {
+        let mut w = Watch::new();
+        gave_up(&mut w);
+        w.wifi(5000, dropped("Home", 0));
+        w.wifi(6000, connected("Home"));
+        assert!(w.gateway_skipped() && w.internet_via_tcp());
+    }
+
+    #[test]
+    fn wifi_off_on_cable_watches_the_cable() {
+        let mut w = Watch::new();
+        w.step(up(0));
+        w.wifi(1000, dropped("Home", 11));
+        let cable = |at| Tick { connection: "Ethernet".into(), ..tick(at, Some(false), OK, OK) };
+        w.step(cable(2000));
+        for at in [4000, 6000, 8000] {
+            w.step(Tick { connection: "Ethernet".into(), ..tick(at, Some(false), LOST, LOST) });
+        }
+        assert_eq!(w.current(), Some((Kind::GatewaySilent, WALL0 + 4)));
+    }
+
+    #[test]
+    fn open_outage_ends_when_wifi_drops() {
+        let mut w = Watch::new();
+        for t in [up(0), down(2000), down(4000), down(6000)] {
+            w.step(t);
+        }
+        let recorded = records(&w.wifi(9000, dropped("Home", 0)));
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((recorded[0].kind, recorded[0].secs), (Kind::GatewaySilent, 7));
+        assert_eq!(w.current(), Some((Kind::WifiDropped, WALL0 + 9)));
+    }
+
+    #[test]
+    fn connection_change_resets_skips() {
+        let mut w = Watch::new();
+        gave_up(&mut w);
+        w.step(Tick { connection: "Ethernet".into(), ..tick(6000, None, Probe::Skipped, OK) });
+        assert!(!w.gateway_skipped());
+        assert!(!w.internet_via_tcp());
+    }
+}

@@ -1,7 +1,7 @@
 //! Сторінки програми й вибір тієї, що справді відкриється.
 
 /// Усі сторінки в порядку бічної панелі.
-pub const PAGES: [&str; 9] = ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "health"];
+pub const PAGES: [&str; 10] = ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health"];
 
 /// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
 /// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.
@@ -32,9 +32,10 @@ mod tests {
     }
 
     #[test]
-    fn health_page_is_last() {
-        assert_eq!(resolve("disk", false), Some("disk"));
+    fn net_page_sits_between_disk_and_health() {
+        assert_eq!(resolve("net", false), Some("net"));
         assert_eq!(resolve("health", false), Some("health"));
+        assert_eq!((PAGES[7], PAGES[8], PAGES[9]), ("disk", "net", "health"));
         assert_eq!(PAGES.last(), Some(&"health"));
     }
 
