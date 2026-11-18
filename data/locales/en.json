@@ -810,5 +810,8 @@
   "net.ping.router": "Router",
   "net.ping.router_at": "Router · {addr}",
   "net.kind.router": "Router not responding",
-  "net.fix.no_adapter": "No Wi-Fi adapter found — wait a few seconds and try again"
+  "net.fix.no_adapter": "No Wi-Fi adapter found — wait a few seconds and try again",
+  "net.kind.gateway_hint_cable": "The connection was up, but the router did not respond",
+  "net.kind.internet_hint_cable": "The router responded, but the internet did not: the provider or the router is at fault, the PC is fine",
+  "net.kind.internet_hint_any": "The phone or router responded, but the internet did not: the problem is beyond it, the PC is fine"
 }

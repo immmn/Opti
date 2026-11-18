@@ -130,6 +130,7 @@ mod tests {
             reason: reason.map(String::from),
             code: None,
             reconnected: None,
+            wifi: None,
         }
     }
 

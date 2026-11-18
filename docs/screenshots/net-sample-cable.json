@@ -18,8 +18,8 @@
     }
   ],
   "journal": [
-    { "start": 7200, "secs": 64, "kind": "no_internet", "network": "Ethernet" },
-    { "start": 98000, "secs": 410, "kind": "no_internet", "network": "Ethernet" }
+    { "start": 7200, "secs": 64, "kind": "no_internet", "network": "Ethernet", "wifi": false },
+    { "start": 98000, "secs": 410, "kind": "no_internet", "network": "Ethernet", "wifi": false }
   ],
   "speed": [0, 0]
 }

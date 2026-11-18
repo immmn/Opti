@@ -11,7 +11,7 @@ pub struct AdviceInput {
     pub fixes: FixState,
     /// Мережі, на які Windows перейшла з волі «користувача» (код 3), без повторів.
     pub switched_to: Vec<String>,
-    /// Обриви Wi-Fi (крім коду 3) і «телефон не відповідає» за 7 днів.
+    /// Обриви Wi-Fi (крім коду 3) і «телефон не відповідає» (крім кабелю) за 7 днів.
     pub phone_drops: u32,
     /// Та сама мережа видна на 5 ГГц із добрим сигналом, а підключено на 2,4 ГГц.
     pub band_5_available: bool,
@@ -83,6 +83,8 @@ pub fn week(entries: &[Outage], now: i64, utc_offset_secs: i32) -> (Vec<String>,
                     switched.push(next.clone());
                 }
             }
+            // Роутер, що мовчить на кабелі, — не телефон. Старі записи (`None`) рахуються, як і раніше.
+            Kind::GatewaySilent if entry.wifi == Some(false) => {}
             Kind::WifiDropped | Kind::GatewaySilent => drops += 1,
             Kind::NoInternet | Kind::OwnRestart => {}
         }
@@ -169,6 +171,7 @@ mod tests {
             reason: None,
             code,
             reconnected: None,
+            wifi: None,
         }
     }
 
@@ -192,5 +195,15 @@ mod tests {
         let (switched, drops) = week(&entries, NOW, 0);
         assert_eq!(switched, vec!["Home".to_string(), "Office".to_string()]);
         assert_eq!(drops, 3);
+    }
+
+    #[test]
+    fn router_silent_on_cable_is_not_a_phone_drop() {
+        let silent = |wifi| Outage { wifi, ..outage(NOW - 100, Kind::GatewaySilent, None, None) };
+        // На кабелі роутер мовчить — до телефона це не стосується.
+        assert_eq!(week(&[silent(Some(false)), silent(Some(false))], NOW, 0).1, 0);
+        assert_eq!(week(&[silent(Some(true)), silent(Some(true))], NOW, 0).1, 2);
+        // Старі записи — як і раніше: невідомо, тож рахуються.
+        assert_eq!(week(&[silent(None)], NOW, 0).1, 1);
     }
 }

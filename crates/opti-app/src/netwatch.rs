@@ -289,9 +289,13 @@ impl Net {
 fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicBool) {
     // Зворотний виклик іде в системному потоці: лише неблокуюче надсилання, без жодної паніки.
     // Підписка закривається тут, коли потік завершується, а не у зворотному виклику.
-    let _subscription = wlan::subscribe(move |event| {
+    let subscription = wlan::subscribe(move |event| {
         let _ = events.send(Msg::Wifi(event));
     });
+    if subscription.is_none() {
+        // Без подій обрив Wi-Fi видно лише з пінгів, і причини Windows не буде.
+        state::log("netwatch: WLAN events unavailable, Wi-Fi drops are seen only by pings");
+    }
     let step_every = Duration::from_millis(STEP_MS);
     let mut net = Net::default();
     let mut next = Instant::now();
@@ -539,6 +543,7 @@ mod tests {
             reason: None,
             code: None,
             reconnected: None,
+            wifi: Some(false),
         };
         record(outage.clone());
         stop();

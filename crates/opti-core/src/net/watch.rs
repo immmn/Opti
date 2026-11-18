@@ -101,6 +101,9 @@ pub struct Outage {
     pub code: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnected: Option<By>,
+    /// Обрив стався на Wi-Fi (`true`) чи на кабелі (`false`); `None` — старий запис, невідомо.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<bool>,
 }
 
 /// Подія WLAN.
@@ -132,6 +135,8 @@ struct Open {
     kind: Kind,
     since: Mark,
     network: String,
+    /// Підключення в момент обриву — Wi-Fi.
+    wifi: bool,
 }
 
 impl Open {
@@ -145,6 +150,7 @@ impl Open {
             reason: None,
             code: None,
             reconnected: None,
+            wifi: Some(self.wifi),
         }
     }
 }
@@ -229,7 +235,7 @@ pub struct Watch {
     internet: Series,
     gateway_skipped: bool,
     internet_via_tcp: bool,
-    /// Поточне підключення в останньому кроці — Wi-Fi.
+    /// Поточне підключення в останньому кроці з маршрутом — Wi-Fi.
     via_wifi: bool,
     down: Option<WifiDown>,
     /// Обриви, що почалися до цього моменту включно, — власний перезапуск адаптера.
@@ -307,8 +313,11 @@ impl Watch {
             }
         }
         self.last = Some(now);
-        self.via_wifi = tick.via_wifi;
         let no_route = tick.connection.is_empty();
+        // Без маршруту `via_wifi` — `false`, але підключення, що зникло, лишається тим, чим було.
+        if !no_route {
+            self.via_wifi = tick.via_wifi;
+        }
         if !no_route && self.connection.as_deref() != Some(tick.connection.as_str()) {
             if self.connection.is_some() {
                 self.close(tick.at, &mut actions);
@@ -336,8 +345,17 @@ impl Watch {
                 return actions;
             }
         }
-        self.probe_gateway(tick.gateway, now, &mut actions);
-        self.probe_internet(tick.internet, now, &mut actions);
+        // Маршрут зник без обриву Wi-Fi (висмикнули кабель, втрачено DHCP): шлюзу немає, і оболонка
+        // його не пінгує. Шлюз, що відповідав, рахуємо пропуском — це «роутер мовчить», а не «немає
+        // інтернету» з комп'ютером «у порядку». Шлюз, що не відповідав ніколи, не перевіриш, тож
+        // і «немає інтернету» без маршруту не буває.
+        let (gateway, internet) = match (no_route, self.gateway.replied) {
+            (true, true) => (Probe::Lost, tick.internet),
+            (true, false) => (tick.gateway, Probe::Skipped),
+            (false, _) => (tick.gateway, tick.internet),
+        };
+        self.probe_gateway(gateway, now, &mut actions);
+        self.probe_internet(internet, now, &mut actions);
         actions
     }
 
@@ -392,6 +410,7 @@ impl Watch {
             reason: (!down.reason.is_empty()).then_some(down.reason),
             code: Some(down.code),
             reconnected: Some(by),
+            wifi: Some(true),
         }));
     }
 
@@ -467,6 +486,7 @@ impl Watch {
             kind: if own { Kind::OwnRestart } else { kind },
             since,
             network: self.connection.clone().unwrap_or_default(),
+            wifi: self.via_wifi,
         }
     }
 
@@ -602,6 +622,7 @@ mod tests {
                 reason: None,
                 code: None,
                 reconnected: None,
+                wifi: Some(true),
             }]
         );
         assert_eq!(w.current(), None);
@@ -970,6 +991,81 @@ mod tests {
         actions.extend(w.wifi(9000, connected("Home")));
         let kinds: Vec<Kind> = records(&actions).iter().map(|o| o.kind).collect();
         assert_eq!(kinds, vec![Kind::NoInternet, Kind::WifiDropped]);
+    }
+
+    /// Крок без маршруту за замовчуванням — як його шле оболонка: шлюзу немає, тож він `Skipped`.
+    fn no_route(at: u64) -> Tick {
+        Tick { connection: String::new(), via_wifi: false, ..tick(at, None, Probe::Skipped, LOST) }
+    }
+
+    #[test]
+    fn lost_route_is_not_no_internet() {
+        // Висмикнули кабель: Windows прибрала маршрут, обриву Wi-Fi немає.
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 2000, 2000, |at| cable(at, None, OK, OK)));
+        actions.extend(only(&run(&mut w, 4000, 8000, 2000, no_route)));
+        assert_ne!(w.current().map(|c| c.0), Some(Kind::NoInternet));
+        assert_eq!(w.current(), Some((Kind::GatewaySilent, WALL0 + 4)));
+        actions.extend(w.step(cable(10_000, None, OK, OK)));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((recorded[0].kind, recorded[0].secs), (Kind::GatewaySilent, 6));
+        assert_eq!(recorded[0].network, "Ethernet");
+    }
+
+    #[test]
+    fn lost_route_without_answered_gateway_is_not_no_internet() {
+        // Роутер ніколи не відповідав на пінг (пропущений): без маршруту «немає інтернету» не буває.
+        let mut w = Watch::new();
+        let silent = |at| cable(at, None, LOST, OK);
+        run(&mut w, 0, u64::from(NEVER_ANSWERED) * 2000, 2000, silent);
+        assert!(w.gateway_skipped());
+        let actions = run(&mut w, 30_000, 60_000, 2000, no_route);
+        assert_eq!(w.current(), None);
+        assert_eq!(records(&only(&actions)), Vec::new());
+    }
+
+    #[test]
+    fn outage_knows_wifi_or_cable() {
+        // Wi-Fi: обрив Wi-Fi і мовчання шлюзу — на Wi-Fi.
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, up));
+        actions.extend(w.wifi(1000, dropped("Home", 0)));
+        actions.extend(w.wifi(3000, connected("Home")));
+        actions.extend(only(&run(&mut w, 4000, 4000, 2000, up)));
+        actions.extend(only(&run(&mut w, 6000, 10_000, 2000, down)));
+        actions.extend(w.step(up(12_000)));
+        let kinds: Vec<(Kind, Option<bool>)> = records(&actions).iter().map(|o| (o.kind, o.wifi)).collect();
+        assert_eq!(kinds, vec![(Kind::WifiDropped, Some(true)), (Kind::GatewaySilent, Some(true))]);
+        // Кабель: роутер мовчить і немає інтернету — на кабелі.
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 0, 2000, |at| cable(at, None, OK, OK)));
+        actions.extend(only(&run(&mut w, 2000, 6000, 2000, |at| cable(at, None, LOST, LOST))));
+        actions.extend(only(&run(&mut w, 8000, 12_000, 2000, |at| cable(at, None, OK, LOST))));
+        actions.extend(w.step(cable(14_000, None, OK, OK)));
+        let kinds: Vec<(Kind, Option<bool>)> = records(&actions).iter().map(|o| (o.kind, o.wifi)).collect();
+        assert_eq!(kinds, vec![(Kind::GatewaySilent, Some(false)), (Kind::NoInternet, Some(false))]);
+    }
+
+    #[test]
+    fn lost_route_on_wifi_stays_wifi() {
+        // Маршрут Wi-Fi зник без події WLAN: обрив — на Wi-Fi, а не «на кабелі».
+        let mut w = Watch::new();
+        let mut actions = only(&run(&mut w, 0, 2000, 2000, up));
+        actions.extend(only(&run(&mut w, 4000, 8000, 2000, no_route)));
+        actions.extend(w.step(up(10_000)));
+        let recorded = records(&actions);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!((recorded[0].kind, recorded[0].wifi), (Kind::GatewaySilent, Some(true)));
+    }
+
+    #[test]
+    fn old_outage_without_wifi_loads() {
+        let text = r#"{"start":1700000000,"secs":5,"kind":"gateway_silent","network":"Home"}"#;
+        let o: Outage = serde_json::from_str(text).expect("старий запис читається");
+        assert_eq!((o.kind, o.wifi), (Kind::GatewaySilent, None));
+        // `None` не пишеться — файл лишається таким, як був.
+        assert!(!serde_json::to_string(&o).expect("json").contains("wifi"));
     }
 
     #[test]

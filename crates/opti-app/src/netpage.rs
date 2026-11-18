@@ -1011,15 +1011,23 @@ fn civil(days: i64) -> (i64, i64, i64) {
 }
 
 fn journal_row(o: &Outage, now: i64, offset: i32) -> NetRow {
-    let title =
-        if o.network.is_empty() { kind_text(o.kind) } else { format!("{} · {}", kind_text(o.kind), o.network) };
+    // Обрив на кабелі — лише роутер; старий запис (`None`) — без певності, що це телефон.
+    let kind = match (o.kind, o.wifi) {
+        (Kind::GatewaySilent, Some(false)) => i18n::t("net.kind.router"),
+        (kind, _) => kind_text(kind),
+    };
+    let title = if o.network.is_empty() { kind } else { format!("{kind} · {}", o.network) };
     let mut lines = vec![format!("{} · {}", when(o.start, now, offset), span(i64::from(o.secs)))];
-    match o.kind {
-        Kind::GatewaySilent => lines.push(i18n::t("net.kind.gateway_hint")),
-        Kind::NoInternet => lines.push(i18n::t("net.kind.internet_hint")),
-        Kind::OwnRestart => lines.push(i18n::t("net.kind.own_hint")),
-        Kind::WifiDropped => {}
-    }
+    let hint = match (o.kind, o.wifi) {
+        (Kind::GatewaySilent, Some(false)) => Some("net.kind.gateway_hint_cable"),
+        (Kind::GatewaySilent, _) => Some("net.kind.gateway_hint"),
+        (Kind::NoInternet, Some(true)) => Some("net.kind.internet_hint"),
+        (Kind::NoInternet, Some(false)) => Some("net.kind.internet_hint_cable"),
+        (Kind::NoInternet, None) => Some("net.kind.internet_hint_any"),
+        (Kind::OwnRestart, _) => Some("net.kind.own_hint"),
+        (Kind::WifiDropped, _) => None,
+    };
+    lines.extend(hint.map(i18n::t));
     // Відомий код — власний текст; інша причина від Windows — як є, мовою Windows. Перехід на
     // іншу мережу з її назвою скаже наступний рядок.
     let switch_named = o.code == Some(3) && o.next.is_some();
@@ -1324,6 +1332,7 @@ mod tests {
             reason: Some(reason.into()),
             code: Some(code),
             reconnected: None,
+            wifi: Some(true),
         };
         let row = journal_row(&outage(0, russian), 2000, 0);
         assert!(row.text.contains(&i18n::t("net.reason.0")), "{}", row.text);
@@ -1350,11 +1359,47 @@ mod tests {
         assert!(!phone(&v.now), "{}", v.now);
         assert!(!phone(&v.gateway.title), "{}", v.gateway.title);
         assert!(v.now.contains(&i18n::t("net.now.hint_router")), "{}", v.now);
-        // Журнал — нейтрально: запис не знає, через що було підключення, але про мобільний зв'язок не каже.
-        assert!(v.journal.iter().all(|r| !r.text.to_lowercase().contains("мобільний зв'язок,")), "{:?}", v.journal);
+        // Записи журналу знають, що обрив був на кабелі: ні слова про телефон.
+        assert!(v.journal.iter().all(|r| !phone(&r.title) && !phone(&r.text)), "{:?}", v.journal);
         // З Wi-Fi — як і раніше, «телефон чи роутер».
         let v = sample_view(include_str!("../../../docs/screenshots/net-sample.json"));
         assert!(phone(&v.gateway.title), "{}", v.gateway.title);
+    }
+
+    #[test]
+    fn journal_rows_follow_wifi_or_cable() {
+        let phone = |text: &str| {
+            let lower = text.to_lowercase();
+            lower.contains("телефон")
+                || lower.contains("мобільн")
+                || lower.contains("phone")
+                || lower.contains("mobile")
+        };
+        let row = |kind, wifi| {
+            let o = Outage {
+                start: 1990,
+                secs: 5,
+                kind,
+                network: "Home".into(),
+                next: None,
+                reason: None,
+                code: None,
+                reconnected: None,
+                wifi,
+            };
+            let r = journal_row(&o, 2000, 0);
+            format!("{}\n{}", r.title, r.text)
+        };
+        for kind in [Kind::GatewaySilent, Kind::NoInternet] {
+            // Кабель — ні слова про телефон і мобільний зв'язок.
+            assert!(!phone(&row(kind, Some(false))), "{}", row(kind, Some(false)));
+            // Старий запис — нейтрально: про мобільний зв'язок не стверджує.
+            assert!(!row(kind, None).to_lowercase().contains("мобільн"), "{}", row(kind, None));
+        }
+        // Wi-Fi — як і раніше.
+        assert!(row(Kind::GatewaySilent, Some(true)).contains(&i18n::t("net.kind.gateway_hint")));
+        assert!(row(Kind::NoInternet, Some(true)).contains(&i18n::t("net.kind.internet_hint")));
+        assert!(row(Kind::GatewaySilent, Some(false)).starts_with(&i18n::t("net.kind.router")));
     }
 
     fn sample_view(text: &str) -> View {
