@@ -209,7 +209,7 @@ fn restart_window(outcome: Option<Outcome>) -> Duration {
     match outcome {
         None => Duration::from_millis(u64::from(netfix::ELEVATED_TIMEOUT_MS)) + RESTART_WINDOW,
         Some(Outcome::Done) => RESTART_WINDOW,
-        Some(Outcome::Cancelled | Outcome::Failed(_)) => Duration::ZERO,
+        Some(Outcome::Cancelled | Outcome::Failed(_) | Outcome::BackupBroken) => Duration::ZERO,
     }
 }
 
@@ -298,6 +298,7 @@ fn outcome_status(outcome: Outcome) -> (String, Tone) {
         // Відмова в UAC — не помилка.
         Outcome::Cancelled => (i18n::t("net.cancelled"), Tone::Neutral),
         Outcome::Failed(code) => (i18n::tv("net.failed", &[("code", &code.to_string())]), Tone::Bad),
+        Outcome::BackupBroken => (i18n::t("net.fix.backup_broken"), Tone::Bad),
     }
 }
 
@@ -1307,6 +1308,15 @@ mod tests {
         assert_eq!(restart_window(Some(Outcome::Done)), RESTART_WINDOW);
         assert_eq!(restart_window(Some(Outcome::Cancelled)), Duration::ZERO);
         assert_eq!(restart_window(Some(Outcome::Failed(5))), Duration::ZERO);
+    }
+
+    #[test]
+    fn broken_backup_has_its_own_status() {
+        let (text, tone) = outcome_status(Outcome::BackupBroken);
+        assert_eq!((text.as_str(), tone), (i18n::t("net.fix.backup_broken").as_str(), Tone::Bad));
+        assert_ne!(text, "net.fix.backup_broken", "ключ є в словнику");
+        // Нічого не запускалося — і адаптер ніхто не перезапускав.
+        assert_eq!(restart_window(Some(Outcome::BackupBroken)), Duration::ZERO);
     }
 
     #[test]

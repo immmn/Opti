@@ -8,6 +8,7 @@
 use crate::{helperfile, state, tweakstate};
 use opti_core::fsutil;
 use opti_core::net::fixes::{self, Backup, Change, Fix, FixState, Task, TaskResult};
+use opti_win::power;
 use opti_win::system::{self, Launch};
 use opti_win::wifipower::{self, SchemeValue};
 use opti_win::wlan;
@@ -35,6 +36,8 @@ pub enum Outcome {
     Cancelled,
     /// Код помилки Windows.
     Failed(u32),
+    /// `net-backup.json` є, але не прочитався: нічого не змінювали, щоб не стерти старі значення.
+    BackupBroken,
 }
 
 /// Що з виправлень уже діє. Лише читання, без прав.
@@ -58,7 +61,12 @@ pub fn apply(fix: Fix, undo: bool, adapter: &str) -> Outcome {
 
     helperfile::remove_stale(PREFIX);
     let backup_path = state::data_dir().join(BACKUP_FILE);
-    let task = Task { fix, undo, adapter: adapter.to_string(), backup: Backup::load(&backup_path) };
+    // Копія не прочиталась — нічого не змінюємо: нова копія замість неї стерла б старі значення.
+    let Some(backup) = Backup::load_checked(&backup_path) else {
+        state::log("net: net-backup.json unreadable, fix refused");
+        return Outcome::BackupBroken;
+    };
+    let task = Task { fix, undo, adapter: adapter.to_string(), backup };
     let file = helperfile::temp_file(
         &std::env::temp_dir(),
         PREFIX,
@@ -149,6 +157,11 @@ fn execute(task: Task) -> TaskResult {
         };
         let change = match change {
             Change::Power(values) if !fixes::power_restore_ok(&values) => return failed(ERROR_INVALID_DATA, backup),
+            // Схеми, яких уже немає, пропускаються: решта відновлюється, і копія звільняється.
+            Change::Power(values) => {
+                let present: Vec<String> = power::schemes().into_iter().map(|(scheme, _)| scheme).collect();
+                Change::Power(fixes::restore_power(&values, &present))
+            }
             // Від поточного значення змінюються лише біти 0x18.
             Change::Pnp { adapter, value } => match wifipower::pnp(&adapter) {
                 Some(current) => Change::Pnp { value: fixes::pnp_restore(current, value), adapter },

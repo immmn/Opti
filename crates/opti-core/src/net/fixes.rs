@@ -4,6 +4,7 @@
 //! Тут лише рішення — що зберегти для відкату й що записати. Читає й пише систему процес
 //! `Opti.exe --net-elevated <файл>`: він отримує [`Task`] і повертає [`TaskResult`].
 
+use crate::fsutil::Load;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -64,6 +65,17 @@ impl Backup {
     /// Читає копію; відсутній чи зіпсований файл — порожня.
     pub fn load(path: &Path) -> Backup {
         crate::fsutil::read_json(path).unwrap_or_default()
+    }
+
+    /// Копія для застосування й відкату: `None` — файл є, але не прочитався (зайнятий) чи
+    /// зіпсований (його відкладено поруч як `net-backup.json.broken-<секунди>`). Тоді нічого не
+    /// змінюємо: збереження нової копії стерло б старі значення назавжди.
+    pub fn load_checked(path: &Path) -> Option<Backup> {
+        match crate::fsutil::load_json(path) {
+            Load::Ok(backup) => Some(backup),
+            Load::Missing => Some(Backup::default()),
+            Load::Broken => None,
+        }
     }
 
     /// Зберігає файл цілком або ніяк (тимчасовий файл + перейменування).
@@ -155,6 +167,13 @@ pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup
 // Файл завдання лежить у %TEMP% користувача, і його міг підмінити будь-який процес цього
 // користувача. Процес з правами пише лише те, що пройшло ці перевірки.
 
+/// Що відновлювати з копії енергозбереження: лише схеми, що ще є в системі (`present` — їхні
+/// GUID-и). Видалену схему повертати нікуди — вона зараховується як відновлена, інакше відкат
+/// падав би на ній щоразу й копія не звільнялася б ніколи.
+pub fn restore_power(saved: &[(String, u32, u32)], present: &[String]) -> Vec<(String, u32, u32)> {
+    saved.iter().filter(|(scheme, _, _)| present.iter().any(|p| p.eq_ignore_ascii_case(scheme))).cloned().collect()
+}
+
 /// Значення енергозбереження для відкату — лише допустимі індекси.
 pub fn power_restore_ok(values: &[(String, u32, u32)]) -> bool {
     values.iter().all(|&(_, ac, dc)| ac <= MAX_POWER_INDEX && dc <= MAX_POWER_INDEX)
@@ -225,6 +244,28 @@ mod tests {
         assert_eq!(Backup::load(&file), Backup::default());
         assert_eq!(Backup::load(&temp_file("missing")), Backup::default());
         let _ = fs::remove_dir_all(file.parent().expect("тека"));
+    }
+
+    #[test]
+    fn broken_backup_is_refused_and_set_aside() {
+        let file = temp_file("checked");
+        let dir = file.parent().expect("тека").to_path_buf();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        fs::write(&file, "{ зіпсовано").expect("запис");
+        // Зіпсовану копію не можна підмінити порожньою: застосування й відкат відмовляють.
+        assert_eq!(Backup::load_checked(&file), None);
+        assert!(!file.exists());
+        let aside: Vec<_> = fs::read_dir(&dir).expect("тека").flatten().map(|e| e.path()).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].to_string_lossy().contains("net-backup.json.broken-"));
+        assert_eq!(fs::read_to_string(&aside[0]).expect("копія"), "{ зіпсовано");
+        // Файла немає — звичайна порожня копія; цілий — як є.
+        assert_eq!(Backup::load_checked(&file), Some(Backup::default()));
+        let backup = Backup { profiles: vec![("Дім".into(), true)], ..Backup::default() };
+        backup.save(&file).expect("збереження");
+        assert_eq!(Backup::load_checked(&file), Some(backup));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -335,6 +376,16 @@ mod tests {
             .expect("запис");
         assert_eq!(Backup::load(&file), Backup::default());
         let _ = fs::remove_dir_all(file.parent().expect("тека"));
+    }
+
+    #[test]
+    fn undo_skips_deleted_schemes() {
+        let saved = schemes(&[("a", 1, 3), ("b", 2, 2), ("c", 0, 1)]);
+        // Схему «b» видалили (наприклад, відкат оптимізації «Висока продуктивність»).
+        let present = vec!["A".to_string(), "c".to_string(), "d".to_string()];
+        assert_eq!(restore_power(&saved, &present), schemes(&[("a", 1, 3), ("c", 0, 1)]));
+        // Не лишилося жодної — відновлювати нічого: це «відновлено», копія звільняється.
+        assert_eq!(restore_power(&saved, &[]), Vec::new());
     }
 
     #[test]
