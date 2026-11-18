@@ -10,6 +10,24 @@ use opti_core::net::speedtest::{Grade, Phase, PingStats};
 use opti_core::system::format;
 use std::net::Ipv4Addr;
 
+/// Результати тесту DNS разом з тим, для чого вони зняті.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsRun {
+    /// GUID адаптера маршруту під час тесту.
+    pub adapter: String,
+    /// Його DNS під час тесту: від них залежить, хто «поточний».
+    pub current: Vec<Ipv4Addr>,
+    /// Відсортовані результати.
+    pub list: Vec<Measured>,
+}
+
+impl DnsRun {
+    /// Результати ще чинні, лише якщо адаптер маршруту й його DNS ті самі, що були на тесті.
+    pub fn fresh(&self, adapter: &str, current: &[Ipv4Addr]) -> bool {
+        self.adapter.eq_ignore_ascii_case(adapter) && self.current == current
+    }
+}
+
 /// Що потрібно, щоб показати картку DNS.
 #[derive(Debug, Default)]
 pub struct DnsInput {
@@ -404,6 +422,18 @@ mod tests {
         let (rows, _, _) = dns_view(&input(Some(measured(&[router]))));
         assert!(rows.iter().any(|r| r.title.as_str() == "192.168.1.1" && r.id.is_empty() && r.button.is_empty()));
         assert_eq!(use_ids(&rows).len(), 5);
+    }
+
+    #[test]
+    fn dns_results_are_fresh_only_for_the_same_adapter_and_dns() {
+        let cf = PROVIDERS[0].1[0];
+        let run = DnsRun { adapter: "{A}".into(), current: vec![cf], list: measured(&[cf]) };
+        assert!(run.fresh("{a}", &[cf]));
+        // Інший адаптер маршруту (Wi-Fi → кабель).
+        assert!(!run.fresh("{B}", &[cf]));
+        // DNS змінили (Opti, частково чи ззовні).
+        assert!(!run.fresh("{A}", &[PROVIDERS[1].1[0]]));
+        assert!(!run.fresh("{A}", &[]));
     }
 
     #[test]

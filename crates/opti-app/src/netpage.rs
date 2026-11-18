@@ -54,6 +54,10 @@ const DAY: i64 = 86_400;
 const LOCATION: &str = "location";
 /// Рядок підтвердження лімітного з'єднання перед тестом швидкості.
 const TEST_CONFIRM: &str = "test:confirm";
+/// Рядок відкату DNS.
+const DNS_UNDO: &str = "dns:undo";
+/// Підсумок, коли тест DNS не вдалося запустити.
+const DNS_TEST: &str = "dns:test";
 
 /// Повільні дані.
 #[derive(Debug, Clone, Default)]
@@ -123,7 +127,7 @@ struct Page {
     /// Знімок: стан тесту швидкості й чи лімітне з'єднання.
     test_sample: Option<(speedtest::State, bool)>,
     /// Результати тесту DNS (відсортовані); `None` — тесту ще не було.
-    dns_results: Option<Vec<Measured>>,
+    dns_results: Option<nettest::DnsRun>,
     dns_running: bool,
 }
 
@@ -244,11 +248,43 @@ fn fix_of(id: &str) -> Option<Fix> {
     match id {
         "power" => Some(Fix::Power),
         "sleep" => Some(Fix::DeviceSleep),
-        _ => id
-            .strip_prefix("profile:")
-            .map(|name| Fix::ProfileAuto { name: name.to_string() })
-            .or_else(|| id.strip_prefix("dns:").map(|provider| Fix::Dns { provider: provider.to_string() })),
+        // Відкат DNS: провайдер не потрібен (процес з правами бере копію).
+        DNS_UNDO => Some(Fix::Dns { provider: String::new() }),
+        _ => id.strip_prefix("profile:").map(|name| Fix::ProfileAuto { name: name.to_string() }).or_else(|| {
+            let provider = id.strip_prefix("dns:")?;
+            dns::servers_of(provider).map(|_| Fix::Dns { provider: provider.to_string() })
+        }),
     }
+}
+
+/// Куди йде клік по кнопці рядка.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Location,
+    TestStart,
+    TestCancel,
+    Fix,
+}
+
+/// `undo` — натиснуто другу кнопку рядка. Рядок підтвердження тесту й «Налаштування розташування»
+/// обробляються до `act`.
+fn route(id: &str, undo: bool) -> Route {
+    match (id, undo) {
+        (LOCATION, false) => Route::Location,
+        (TEST_CONFIRM, false) => Route::TestStart,
+        (TEST_CONFIRM, true) => Route::TestCancel,
+        _ => Route::Fix,
+    }
+}
+
+/// GUID адаптера, на якому діє виправлення: DNS — адаптер маршруту, решта — Wi-Fi.
+fn adapter_for(fix: &Fix, slow: &Slow) -> Option<String> {
+    let guid = if matches!(fix, Fix::Dns { .. }) {
+        slow.route_adapter().map(|a| &a.guid)
+    } else {
+        slow.wifi.as_ref().map(|w| &w.guid)
+    };
+    guid.cloned()
 }
 
 /// Скільки сторож вважає обрив власним, коли Opti перезапускає адаптер («вимикання адаптера»).
@@ -278,11 +314,7 @@ fn act(id: &str, undo: bool) {
     let Some(fix) = fix_of(id) else { return };
     // Той самий Wi-Fi, що показують картки; DNS міняється на адаптері маршруту за замовчуванням.
     let dns = matches!(fix, Fix::Dns { .. });
-    let adapter = with_page(|p| {
-        let slow = p.slow.as_ref()?;
-        let guid = if dns { slow.route_adapter().map(|a| &a.guid) } else { slow.wifi.as_ref().map(|w| &w.guid) };
-        guid.cloned()
-    });
+    let adapter = with_page(|p| p.slow.as_ref().and_then(|s| adapter_for(&fix, s)));
     let Some(adapter) = adapter else {
         // Картки вже зникнуть із наступним оновленням, але клік не має пропасти мовчки.
         let key = if dns { "net.dns.no_adapter" } else { "net.fix.no_adapter" };
@@ -359,16 +391,23 @@ fn outcome_status(outcome: Outcome) -> (String, Tone) {
     }
 }
 
+/// Адаптер маршруту й його DNS зараз.
+fn route_dns(p: &Page) -> (String, Vec<Ipv4Addr>) {
+    p.slow.as_ref().and_then(|s| s.route_adapter()).map_or_else(Default::default, |a| (a.guid.clone(), a.dns.clone()))
+}
+
 /// Тест DNS: по потоку на сервер, запити всередині сервера — по черзі; результат — в потік інтерфейсу.
+/// Результат, знятий для іншого адаптера чи іншого DNS, ніж зараз, відкидається.
 fn dns_test() {
-    let current = with_page(|p| {
-        if p.dns_running || p.sample.is_some() {
+    let started = with_page(|p| {
+        // Поки DNS змінюється, «поточний» ще не відомий.
+        if p.dns_running || p.sample.is_some() || p.busy.as_deref().is_some_and(|id| id.starts_with("dns:")) {
             return None;
         }
         p.dns_running = true;
-        Some(p.slow.as_ref().and_then(|s| s.route_adapter()).map(|a| a.dns.clone()).unwrap_or_default())
+        Some(route_dns(p))
     });
-    let Some(current) = current else { return };
+    let Some((guid, current)) = started else { return };
     crate::ui::refresh_net();
     let spawned = std::thread::Builder::new().name("opti-net-dns".into()).spawn(move || {
         let stop = AtomicBool::new(false);
@@ -388,17 +427,24 @@ fn dns_test() {
                 m.ms = worker.ok().and_then(|w| w.join().ok()).flatten();
             }
         });
-        let list = dns::rank(list);
+        let run = nettest::DnsRun { adapter: guid, current, list: dns::rank(list) };
         let _ = slint::invoke_from_event_loop(move || {
             with_page(|p| {
-                p.dns_results = Some(list);
+                let (guid, current) = route_dns(p);
+                p.dns_results = Some(run).filter(|r| r.fresh(&guid, &current));
                 p.dns_running = false;
             });
             crate::ui::refresh_net();
         });
     });
     if spawned.is_err() {
-        with_page(|p| p.dns_running = false);
+        with_page(|p| {
+            p.dns_running = false;
+            p.dns_results = None;
+            p.statuses.retain(|(row, _, _)| row != DNS_TEST);
+            p.statuses.push((DNS_TEST.to_string(), i18n::t("net.dns.test_failed"), Tone::Bad));
+        });
+        crate::ui::refresh_net();
     }
 }
 
@@ -414,12 +460,15 @@ pub fn connect(ui: &MainWindow) {
         with_page(|p| p.journal_all = !p.journal_all);
         crate::ui::refresh_net();
     });
-    g.on_apply(|id| match id.as_str() {
-        LOCATION => open_location(),
-        TEST_CONFIRM => speedtest::start(true),
+    g.on_apply(|id| match route(&id, false) {
+        Route::Location => open_location(),
+        Route::TestStart => speedtest::start(true),
         _ => act(&id, false),
     });
-    g.on_undo(|id| if id == TEST_CONFIRM { speedtest::cancel_confirm() } else { act(&id, true) });
+    g.on_undo(|id| match route(&id, true) {
+        Route::TestCancel => speedtest::cancel_confirm(),
+        _ => act(&id, true),
+    });
     g.on_test_clicked(|| {
         if with_page(|p| p.sample.is_some()) {
             return;
@@ -692,12 +741,13 @@ pub fn screenshot_load() {
                 let dns_sample = sample.dns.clone();
                 let (slow, live, journal) = from_sample(sample, now);
                 p.dns_results = dns_sample.map(|results| {
-                    let current = slow.route_adapter().map(|a| a.dns.clone()).unwrap_or_default();
+                    let (adapter, current) =
+                        slow.route_adapter().map_or_else(Default::default, |a| (a.guid.clone(), a.dns.clone()));
                     let list = dns::targets(&current)
                         .into_iter()
                         .map(|m| Measured { ms: results.iter().find(|(n, _)| *n == m.name).and_then(|r| r.1), ..m })
                         .collect();
-                    dns::rank(list)
+                    nettest::DnsRun { adapter, current, list: dns::rank(list) }
                 });
                 p.slow = Some(slow);
                 p.sample = Some((live, journal));
@@ -850,9 +900,10 @@ fn fill_tests(g: &Net) {
             let slow = p.slow.as_ref()?;
             slow.backup.dns.iter().find(|d| d.adapter.eq_ignore_ascii_case(&a.guid)).cloned()
         });
+        let (guid, current) = route_dns(p);
         let input = nettest::DnsInput {
-            current: route.map(|a| a.dns.clone()).unwrap_or_default(),
-            results: p.dns_results.clone(),
+            current: current.clone(),
+            results: p.dns_results.as_ref().filter(|r| r.fresh(&guid, &current)).map(|r| r.list.clone()),
             running: p.dns_running,
             supported: dnsset::supported(),
             saved,
@@ -869,7 +920,9 @@ fn fill_tests(g: &Net) {
     DNS_ROWS.with(|m| bind(m, rows, || g.get_dns_rows(), |v| g.set_dns_rows(v)));
     g.set_dns_note(note.into());
     g.set_dns_action(action.into());
-    g.set_dns_action_enabled(!dns_input.running);
+    // Поки DNS змінюється, перевіряти нічого: «поточний» ще не відомий.
+    let changing = dns_input.busy.as_deref().is_some_and(|id| id.starts_with("dns:"));
+    g.set_dns_action_enabled(!dns_input.running && !changing);
 }
 
 /// Пінги з історії: шлюз (пропущені кроки — не втрати й не беруться) та інтернет.
@@ -1751,8 +1804,38 @@ mod tests {
     }
 
     #[test]
-    fn dns_fix_id_maps_to_provider() {
+    fn dns_fix_id_maps_to_known_providers_and_undo() {
         assert_eq!(fix_of("dns:Quad9"), Some(Fix::Dns { provider: "Quad9".into() }));
-        assert_eq!(fix_of("dns:undo"), Some(Fix::Dns { provider: "undo".into() }));
+        // Відкат — особливий випадок, а не провайдер із назвою «undo».
+        assert_eq!(fix_of("dns:undo"), Some(Fix::Dns { provider: String::new() }));
+        assert_eq!(fix_of("dns:Невідомий"), None);
+    }
+
+    #[test]
+    fn clicks_are_routed_before_act() {
+        assert_eq!(route("test:confirm", false), Route::TestStart);
+        assert_eq!(route("test:confirm", true), Route::TestCancel);
+        assert_eq!(route(LOCATION, false), Route::Location);
+        assert_eq!(route("dns:undo", true), Route::Fix);
+        assert_eq!(route("power", false), Route::Fix);
+        // Рядок підтвердження не є виправленням.
+        assert_eq!(fix_of("test:confirm"), None);
+    }
+
+    #[test]
+    fn dns_acts_on_the_route_adapter_and_the_rest_on_wifi() {
+        let mut wifi_adapter = adapter(1, AdapterKind::Wifi, None);
+        wifi_adapter.guid = "{WIFI}".into();
+        let mut cable = adapter(2, AdapterKind::Ethernet, Some(Ipv4Addr::new(10, 0, 0, 1)));
+        cable.guid = "{CABLE}".into();
+        let slow = Slow {
+            wifi: Some(Wifi { guid: "{WIFI}".into(), ..wifi() }),
+            route: Some(2),
+            adapters: vec![wifi_adapter, cable],
+            ..Slow::default()
+        };
+        assert_eq!(adapter_for(&Fix::Dns { provider: "Quad9".into() }, &slow).as_deref(), Some("{CABLE}"));
+        assert_eq!(adapter_for(&Fix::Power, &slow).as_deref(), Some("{WIFI}"));
+        assert_eq!(adapter_for(&Fix::Dns { provider: String::new() }, &Slow::default()), None);
     }
 }

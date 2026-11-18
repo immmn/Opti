@@ -870,5 +870,6 @@
   "net.dns.saved": "Opti changed this adapter's DNS",
   "net.dns.saved_auto": "Before: automatic, from the router or provider",
   "net.dns.saved_manual": "Before: {list}",
+  "net.dns.test_failed": "Could not start the DNS check — try again",
   "net.dns.no_adapter": "No connection with internet access found — wait a few seconds and try again"
 }
