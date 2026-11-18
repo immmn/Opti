@@ -28,7 +28,6 @@ const ERROR_GEN_FAILURE: u32 = 31;
 const ERROR_NOT_FOUND: u32 = 1168;
 
 /// Підсумок виправлення.
-#[allow(dead_code)] // кнопки вкладки «Мережа» (задача 6) ще не підключені
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Done,
@@ -39,15 +38,18 @@ pub enum Outcome {
 }
 
 /// Що з виправлень уже діє. Лише читання, без прав.
-#[allow(dead_code)] // вкладка «Мережа» (задача 6) ще не підключена
 pub fn state(adapter: &str) -> FixState {
     let values: Vec<(u32, u32)> = wifipower::power_values().iter().map(|v| (v.ac, v.dc)).collect();
     FixState { power_ok: fixes::power_ok(&values), sleep_ok: fixes::sleep_ok(wifipower::pnp(adapter).flatten()) }
 }
 
+/// Копія для відкату: що Opti вже змінила й може повернути. Лише читання файлу.
+pub fn backup() -> Backup {
+    Backup::load(&state::data_dir().join(BACKUP_FILE))
+}
+
 /// Застосувати (`undo == false`) чи відкотити виправлення для адаптера `adapter` (GUID).
 /// Блокує до 60 с — лише з фонового потоку.
-#[allow(dead_code)] // кнопки вкладки «Мережа» (задача 6) ще не підключені
 pub fn apply(fix: Fix, undo: bool, adapter: &str) -> Outcome {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     // Два виправлення водночас прочитали б ту саму копію, і друге стерло б записане першим.

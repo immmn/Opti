@@ -7,8 +7,8 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, playpage, procpage, startpage,
-    tweakpage,
+    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
+    startpage, tweakpage,
 };
 use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
@@ -92,6 +92,7 @@ pub fn open_page(page: &str) {
     home::watch(page == "home" && window().is_some());
     procpage::watch(page == "procs" && window().is_some());
     diskpage::watch(page == "disk" && window().is_some());
+    netpage::watch(page == "net" && window().is_some());
     if let Some(ui) = window() {
         ui.global::<Shell>().set_page(page.into());
         fill(&ui);
@@ -108,6 +109,7 @@ fn enter(page: &str) {
         "procs" => procpage::open(window().as_ref()),
         "disk" => diskpage::open(),
         "health" => healthpage::open(),
+        "net" => netpage::open(),
         _ => {}
     }
 }
@@ -148,11 +150,11 @@ pub fn refresh_health() {
     }
 }
 
-/// Оновити «Мережу», якщо її видно (викликається потоком сторожа після кожного кроку).
+/// Оновити «Мережу», якщо її видно (крок сторожа, таймер вкладки, зібрані дані й дії).
 pub fn refresh_net() {
     if page() == "net" {
-        if let Some(_ui) = window() {
-            // Вкладку будує задача 6: тут буде її заповнення.
+        if let Some(ui) = window() {
+            netpage::fill(&ui);
         }
     }
 }
@@ -207,6 +209,7 @@ pub fn show() {
     home::watch(page() == "home");
     procpage::watch(page() == "procs");
     diskpage::watch(page() == "disk");
+    netpage::watch(page() == "net");
 }
 
 pub fn refresh() {
@@ -558,6 +561,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     procpage::connect(&ui);
     diskpage::connect(&ui);
     healthpage::connect(&ui);
+    netpage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -581,6 +585,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         fxdialog::forget();
         home::watch(false);
         procpage::watch(false);
+        netpage::watch(false);
         // Сканування диска скасовуємо, дерево звільняємо (ruling 6).
         diskpage::forget();
         // Залишки процесу з правами «Стану ПК» у %TEMP% (ruling 10).
@@ -819,6 +824,7 @@ fn fill(ui: &MainWindow) {
         "procs" => procpage::fill(ui),
         "disk" => diskpage::fill(ui),
         "health" => healthpage::fill(ui),
+        "net" => netpage::fill(ui),
         _ => {}
     }
 }
@@ -874,6 +880,10 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // «Стан ПК» — з даними одразу, без фонового збору (див. `healthpage::screenshot_load`).
     if page() == "health" {
         healthpage::screenshot_load();
+    }
+    // «Мережа» — так само: `OPTI_SCREENSHOT_NET=<файл.json>` (див. `netpage::screenshot_load`).
+    if page() == "net" {
+        netpage::screenshot_load();
     }
     show();
     // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),

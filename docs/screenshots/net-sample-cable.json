@@ -1,0 +1,25 @@
+{
+  "gateway_skipped": true,
+  "current": ["no_internet", 34],
+  "gateway": [],
+  "internet": [12, 11, 13, 12, 14, 11, 12, null, null, null, null, null, null, null, null, null, null],
+  "adapters": [
+    {
+      "name": "Ethernet",
+      "description": "Realtek PCIe GbE Family Controller",
+      "kind": "ethernet",
+      "up": true,
+      "link_mbps": 100,
+      "ipv4": ["192.168.0.105"],
+      "gateway": "192.168.0.1",
+      "dns": ["1.1.1.1", "8.8.8.8"],
+      "dns_manual": true,
+      "route": true
+    }
+  ],
+  "journal": [
+    { "start": 7200, "secs": 64, "kind": "no_internet", "network": "Ethernet" },
+    { "start": 98000, "secs": 410, "kind": "no_internet", "network": "Ethernet" }
+  ],
+  "speed": [0, 0]
+}

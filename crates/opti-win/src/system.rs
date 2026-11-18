@@ -33,6 +33,25 @@ pub fn local_hour() -> u32 {
     }
 }
 
+/// Зсув місцевого часу від UTC зараз (з урахуванням літнього часу), у секундах.
+pub fn utc_offset_secs() -> i32 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    let ticks = |t: FILETIME| (i64::from(t.dwHighDateTime) << 32) | i64::from(t.dwLowDateTime);
+    // SAFETY: обидві структури локальні й заповнюються функціями.
+    let (utc, local, ok) = unsafe {
+        let (mut utc, mut local): (FILETIME, FILETIME) = (zeroed(), zeroed());
+        windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut utc);
+        let ok = windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime(&utc, &mut local);
+        (utc, local, ok)
+    };
+    if ok == 0 {
+        return 0;
+    }
+    // Одиниці FILETIME — 100 нс; зсув кратний хвилині.
+    let secs = (ticks(local) - ticks(utc)) / 10_000_000;
+    i32::try_from((secs as f64 / 60.0).round() as i64 * 60).unwrap_or(0)
+}
+
 /// Місцевий час для імен файлів: `РРРРММДД-ГГХХСС`.
 pub fn local_stamp() -> String {
     // SAFETY: структура заповнюється функцією.
@@ -225,5 +244,12 @@ mod tests {
         assert_eq!(launch_error(1223), Launch::Cancelled); // ERROR_CANCELLED
         assert_eq!(launch_error(2), Launch::Failed(2)); // ERROR_FILE_NOT_FOUND
         assert_eq!(launch_error(5), Launch::Failed(5));
+    }
+
+    #[test]
+    fn utc_offset_is_whole_minutes_within_a_day() {
+        let offset = utc_offset_secs();
+        assert_eq!(offset % 60, 0);
+        assert!(offset.abs() <= 14 * 3600, "{offset}");
     }
 }

@@ -1,0 +1,746 @@
+// Сторінка «Мережа»: зведення з'єднання, пінг і швидкість наживо, журнал обривів, адаптери,
+// виправлення Wi-Fi, інші мережі, поради для телефона й налаштування сторожа.
+// Тексти, рівні й шляхи графіків готує Rust (netpage.rs).
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, Dot, Toggle } from "widgets.slint";
+
+// Пункт зведення.
+export struct NetChip {
+    title: string,
+    // "warn" або "bad"
+    level: string,
+    // картка, до якої прокрутити: "fixes", "networks", "phone", "adapters"
+    card: string,
+}
+
+// Рядок картки.
+export struct NetRow {
+    // що робить кнопка: "power", "sleep", "profile:<назва>"; порожньо — кнопок немає
+    id: string,
+    // "ok", "warn", "bad", "unknown" або "info" (лише відомості, без позначки)
+    level: string,
+    title: string,
+    // пояснення, кілька рядків через "\n"; порожньо — немає
+    text: string,
+    // підпис дії й відкату; порожньо — без кнопки
+    button: string,
+    undo: string,
+    // підсумок дії під текстом; tone — "ok", "bad" або "neutral"
+    status: string,
+    tone: string,
+}
+
+export global Net {
+    // Повільні дані (адаптери, Wi-Fi, стан виправлень) уже зібрано.
+    in property <bool> ready;
+    in property <bool> watching: true;
+    in property <bool> reconnect: true;
+    // Є Wi-Fi-адаптер: без нього картки Wi-Fi приховані.
+    in property <bool> wifi;
+    // Виправлення триває: інші кнопки дій вимкнені.
+    in property <bool> busy;
+
+    in property <string> connection;
+    // "ok", "warn", "bad" або "unknown"
+    in property <string> connection-level: "unknown";
+    in property <string> now-text;
+    in property <string> now-level: "unknown";
+    in property <string> week-text;
+    in property <[NetChip]> chips;
+
+    in property <[NetRow]> journal;
+    in property <string> journal-note;
+    // Журнал довший, ніж показано: кнопка «Показати всі» / «Згорнути».
+    in property <string> journal-more;
+    in property <bool> journal-clearable;
+
+    // Пінг: на всю картку (стеження вимкнено) або окремо для шлюзу й інтернету.
+    in property <string> ping-note;
+    in property <string> gw-title;
+    in property <string> gw-note;
+    in property <string> gw-now;
+    in property <string> gw-median;
+    in property <string> gw-loss;
+    in property <string> gw-loss-level: "ok";
+    in property <string> gw-top;
+    in property <string> gw-line;
+    in property <string> gw-area;
+    // Втрати — риски на графіку.
+    in property <string> gw-lost;
+    in property <string> inet-title;
+    in property <string> inet-note;
+    in property <string> inet-now;
+    in property <string> inet-median;
+    in property <string> inet-loss;
+    in property <string> inet-loss-level: "ok";
+    in property <string> inet-top;
+    in property <string> inet-line;
+    in property <string> inet-area;
+    in property <string> inet-lost;
+    in-out property <length> chart-width;
+    in-out property <length> chart-height;
+
+    in property <string> down;
+    in property <string> up;
+
+    in property <[NetRow]> adapters;
+    in property <[NetRow]> fixes;
+    in property <[NetRow]> networks;
+    in property <[NetRow]> tips;
+    in property <string> tips-note;
+
+    callback clear-journal();
+    callback toggle-journal();
+    callback apply(string);
+    callback undo(string);
+    callback set-watch(bool);
+    callback set-reconnect(bool);
+    callback chart-resized();
+
+    public pure function level-color(level: string) -> color {
+        return level == "ok" ? Theme.ok : level == "warn" ? Theme.warn : level == "bad" ? Theme.bad : Theme.text-3;
+    }
+    public pure function tone-color(tone: string) -> color {
+        return tone == "ok" ? Theme.ok : tone == "bad" ? Theme.bad : Theme.text-2;
+    }
+}
+
+component TopCard inherits Card {
+    height: 68px;
+    VerticalLayout {
+        padding: 14px;
+        padding-left: 20px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: Tr.t("net.title");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: Tr.t("net.subtitle");
+            color: Theme.text-3;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+}
+
+// Пункт зведення: позначка рівня й назва; клік прокручує до картки.
+component ChipView inherits Rectangle {
+    in property <NetChip> chip;
+    callback clicked();
+
+    border-radius: self.height / 2;
+    background: touch.has-hover ? Theme.hover : Theme.raised;
+    animate background { duration: 150ms; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dot { background: Net.level-color(root.chip.level); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.chip.title;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/chevron-right.svg");
+                width: 14px;
+                height: 14px;
+                colorize: Theme.text-3;
+            }
+        }
+    }
+}
+
+component SummaryCard inherits Card {
+    callback goto(string);
+
+    // Пункти — сіткою з комірок однакової ширини, як у «Стані ПК».
+    property <length> chip-height: 30px;
+    property <length> chip-gap: 6px;
+    property <int> columns: max(2, min(4, Math.floor((grid.width + root.chip-gap) / (260px + root.chip-gap))));
+    property <length> chip-width: (grid.width - (root.columns - 1) * root.chip-gap) / root.columns;
+    property <int> rows: Math.ceil(Net.chips.length / root.columns);
+    property <bool> has-chips: Net.chips.length > 0;
+
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 9px;
+            VerticalLayout {
+                alignment: center;
+                Dot { background: Net.level-color(Net.connection-level); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Net.connection;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: Net.now-text;
+            color: Net.now-level == "unknown" ? Theme.text-2 : Net.level-color(Net.now-level);
+            font-size: 13px;
+            overflow: elide;
+        }
+        Text {
+            text: Net.week-text;
+            color: Theme.text-3;
+            font-size: 12px;
+            overflow: elide;
+        }
+        // Без пунктів — сітка нульової висоти й без проміжку.
+        Rectangle { height: root.has-chips ? 8px : 0px; }
+        grid := Rectangle {
+            height: root.has-chips ? root.rows * (root.chip-height + root.chip-gap) - root.chip-gap : 0px;
+            visible: root.has-chips;
+            for chip[i] in Net.chips : ChipView {
+                x: Math.mod(i, root.columns) * (root.chip-width + root.chip-gap);
+                y: Math.floor(i / root.columns) * (root.chip-height + root.chip-gap);
+                width: root.chip-width;
+                height: root.chip-height;
+                chip: chip;
+                clicked => { root.goto(chip.card); }
+            }
+        }
+    }
+}
+
+// Рядок картки: позначка, назва, пояснення в кілька рядків, підсумок дії й кнопки під ними.
+// Усе — у вертикальній розкладці (висоту з переносами Slint рахує лише так), позначка — поверх поля.
+component RowView inherits Rectangle {
+    in property <NetRow> item;
+    property <bool> info: root.item.level == "info";
+
+    VerticalLayout {
+        padding-left: 18px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.item.title;
+            color: root.info ? Theme.text-2 : Theme.text;
+            font-size: 13px;
+            font-weight: root.info ? 400 : 600;
+            wrap: word-wrap;
+        }
+        if root.item.text != "" : Text {
+            text: root.item.text;
+            color: root.info ? Theme.text-3 : Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.item.status != "" : Text {
+            text: root.item.status;
+            color: Net.tone-color(root.item.tone);
+            font-size: 12px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.item.button != "" || root.item.undo != "" : HorizontalLayout {
+            padding-top: 6px;
+            spacing: 8px;
+            alignment: start;
+            if root.item.button != "" : PillButton {
+                width: 240px;
+                height: 30px;
+                primary: !Net.busy;
+                text: root.item.button;
+                enabled: !Net.busy;
+                clicked => { Net.apply(root.item.id); }
+            }
+            if root.item.undo != "" : PillButton {
+                width: 170px;
+                height: 30px;
+                text: root.item.undo;
+                enabled: !Net.busy;
+                clicked => { Net.undo(root.item.id); }
+            }
+        }
+    }
+    // Позначка — по центру першого рядка назви; у відомостей її немає, а місце лишається.
+    if !root.info : Dot {
+        x: 0px;
+        y: 6px;
+        background: Net.level-color(root.item.level);
+    }
+}
+
+// Заголовок картки з кнопкою праворуч (порожній підпис — без кнопки).
+component CardHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    callback action-clicked();
+
+    height: 30px;
+    spacing: 8px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.action != "" : PillButton {
+        width: 150px;
+        height: 30px;
+        text: root.action;
+        enabled: root.action-enabled;
+        clicked => { root.action-clicked(); }
+    }
+}
+
+// Картка з рядками; поки даних немає — «Перевіряю…».
+// Висота — за позначкою кінця вмісту, як `LinesCard` у «Стані ПК»: рядки в `for`/`if` Slint міряє
+// без переносів, хоча розміщує правильно.
+component RowsCard inherits Card {
+    in property <string> title;
+    in property <[NetRow]> rows;
+    // Сірий текст під рядками; порожньо — немає.
+    in property <string> note;
+    in property <bool> checking;
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    // Друга кнопка під рядками («Показати всі»); порожньо — немає.
+    in property <string> more;
+    callback action-clicked();
+    callback more-clicked();
+
+    height: end.y + 6px;
+    VerticalLayout {
+        y: 0px;
+        height: 10000px;
+        alignment: start;
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        spacing: 12px;
+        CardHead {
+            title: root.title;
+            action: root.action;
+            action-enabled: root.action-enabled;
+            action-clicked => { root.action-clicked(); }
+        }
+        if root.checking : Text {
+            text: Tr.t("net.checking");
+            color: Theme.text-3;
+            font-size: 12px;
+        }
+        if !root.checking && root.rows.length > 0 : VerticalLayout {
+            spacing: 12px;
+            for row in root.rows : RowView { item: row; }
+        }
+        if !root.checking && root.note != "" : Text {
+            text: root.note;
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.more != "" : HorizontalLayout {
+            alignment: start;
+            PillButton {
+                width: 170px;
+                height: 30px;
+                text: root.more;
+                clicked => { root.more-clicked(); }
+            }
+        }
+        end := Rectangle { height: 0px; }
+    }
+}
+
+// Число з підписом у клітинці сталої ширини: ширина не залежить від числа.
+component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    in property <length> value-size: 15px;
+
+    width: 96px;
+    spacing: 1px;
+    Text {
+        text: root.label;
+        color: Theme.text-3;
+        font-size: 11px;
+        overflow: elide;
+    }
+    Text {
+        text: root.value;
+        color: root.value-color;
+        font-size: root.value-size;
+        font-weight: 600;
+        overflow: elide;
+    }
+}
+
+// Шлюз чи інтернет: зараз, медіана й втрати за 5 хв і графік (втрата — червона риска).
+component PingBlock inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <string> now;
+    in property <string> median;
+    in property <string> loss;
+    in property <string> loss-level;
+    in property <string> top;
+    in property <string> line;
+    in property <string> area;
+    in property <string> lost;
+
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if root.note != "" : Text {
+        text: root.note;
+        color: Theme.text-3;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.note == "" : HorizontalLayout {
+        alignment: start;
+        Stat { label: Tr.t("net.ping.now"); value: root.now; }
+        Stat { label: Tr.t("net.ping.median"); value: root.median; }
+        Stat {
+            label: Tr.t("net.ping.loss");
+            value: root.loss;
+            value-color: root.loss-level == "ok" ? Theme.text : Net.level-color(root.loss-level);
+        }
+    }
+    if root.note == "" : Rectangle {
+        height: 44px;
+        init => {
+            Net.chart-width = self.width;
+            Net.chart-height = self.height;
+            Net.chart-resized();
+        }
+        changed width => {
+            Net.chart-width = self.width;
+            Net.chart-resized();
+        }
+        for mark in [0.0, 1.0] : Rectangle {
+            x: 0;
+            y: mark == 1.0 ? parent.height - 1px : 0px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.border;
+        }
+        Text {
+            x: 0px;
+            y: 2px;
+            text: root.top;
+            color: Theme.text-3;
+            font-size: 10px;
+        }
+        Path {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: root.area;
+            fill: Theme.text.with-alpha(0.08);
+            stroke-width: 0px;
+        }
+        Path {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: root.line;
+            stroke: Theme.text;
+            stroke-width: 1.5px;
+        }
+        Path {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: root.lost;
+            stroke: Theme.bad;
+            stroke-width: 1.5px;
+        }
+    }
+}
+
+// Вміст картки з позначкою кінця: висота — за вмістом (див. `RowsCard`).
+component PingCard inherits Card {
+    height: end.y + 6px;
+    VerticalLayout {
+        y: 0px;
+        height: 10000px;
+        alignment: start;
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        spacing: 14px;
+        CardHead { title: Tr.t("net.card.ping"); }
+        if Net.ping-note != "" : Text {
+            text: Net.ping-note;
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if Net.ping-note == "" : PingBlock {
+            title: Net.gw-title;
+            note: Net.gw-note;
+            now: Net.gw-now;
+            median: Net.gw-median;
+            loss: Net.gw-loss;
+            loss-level: Net.gw-loss-level;
+            top: Net.gw-top;
+            line: Net.gw-line;
+            area: Net.gw-area;
+            lost: Net.gw-lost;
+        }
+        if Net.ping-note == "" : PingBlock {
+            title: Net.inet-title;
+            note: Net.inet-note;
+            now: Net.inet-now;
+            median: Net.inet-median;
+            loss: Net.inet-loss;
+            loss-level: Net.inet-loss-level;
+            top: Net.inet-top;
+            line: Net.inet-line;
+            area: Net.inet-area;
+            lost: Net.inet-lost;
+        }
+        end := Rectangle { height: 0px; }
+    }
+}
+
+component SpeedCard inherits Card {
+    height: 120px;
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        padding-bottom: 18px;
+        spacing: 10px;
+        CardHead { title: Tr.t("net.card.speed"); }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 24px;
+            Stat {
+                width: 150px;
+                label: Tr.t("net.speed.down");
+                value: Net.down;
+                value-size: 20px;
+            }
+            Stat {
+                width: 150px;
+                label: Tr.t("net.speed.up");
+                value: Net.up;
+                value-size: 20px;
+            }
+        }
+    }
+}
+
+// Перемикач із назвою й поясненням; недоступний — приглушений кольором.
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    VerticalLayout {
+        padding-right: 56px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: root.enabled ? Theme.text : Theme.text-3;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text-2 : Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    Toggle {
+        x: parent.width - self.width;
+        y: 0px;
+        checked: root.checked;
+        enabled: root.enabled;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+component SettingsCard inherits Card {
+    height: end.y + 6px;
+    VerticalLayout {
+        y: 0px;
+        height: 10000px;
+        alignment: start;
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        spacing: 14px;
+        CardHead { title: Tr.t("net.card.settings"); }
+        ToggleRow {
+            title: Tr.t("net.set.watch");
+            text: Tr.t("net.set.watch_text");
+            checked: Net.watching;
+            toggled(on) => { Net.set-watch(on); }
+        }
+        ToggleRow {
+            title: Tr.t("net.set.reconnect");
+            text: Tr.t("net.set.reconnect_text");
+            checked: Net.reconnect;
+            enabled: Net.watching;
+            toggled(on) => { Net.set-reconnect(on); }
+        }
+        end := Rectangle { height: 0px; }
+    }
+}
+
+export component NetPage inherits Rectangle {
+    // Прокрутити до картки (клік по пункту зведення).
+    function goto(card: string) {
+        let y = card == "fixes" ? fixes.y : card == "networks" ? networks.y : card == "phone" ? tips.y : adapters.y;
+        list.content-y = -max(0px, min(grid.height - list.height, y));
+    }
+
+    VerticalLayout {
+        spacing: Theme.gap;
+        TopCard { }
+        SummaryCard {
+            vertical-stretch: 0;
+            goto(card) => { root.goto(card); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, grid.height);
+                // Від 900 px — дві колонки (ліва: пінг, швидкість, Wi-Fi, інші мережі, поради;
+                // права: журнал, адаптери, налаштування), вужче — одна в тому ж порядку.
+                // Картки без Wi-Fi чи без рядків мають нульову висоту й не дають проміжку.
+                grid := Rectangle {
+                    property <bool> wide: self.width >= 900px;
+                    property <length> column: self.wide ? (self.width - Theme.gap) / 2 : self.width;
+                    property <length> right-x: self.wide ? self.column + Theme.gap : 0px;
+                    property <bool> show-fixes: Net.wifi && Net.fixes.length > 0;
+                    property <bool> show-networks: Net.wifi && Net.networks.length > 0;
+                    property <bool> show-tips: Net.wifi && Net.tips.length > 0;
+                    property <length> left-end: tips.y + (self.show-tips ? tips.height : -Theme.gap);
+                    x: 0px;
+                    y: 0px;
+                    width: list.width;
+                    height: max(self.left-end, settings.y + settings.height);
+
+                    ping := PingCard {
+                        x: 0px;
+                        y: 0px;
+                        width: grid.column;
+                    }
+                    speed := SpeedCard {
+                        x: 0px;
+                        y: ping.y + ping.height + Theme.gap;
+                        width: grid.column;
+                    }
+                    fixes := RowsCard {
+                        x: 0px;
+                        y: speed.y + speed.height + Theme.gap;
+                        width: grid.column;
+                        visible: grid.show-fixes;
+                        title: Tr.t("net.card.fixes");
+                        rows: Net.fixes;
+                    }
+                    networks := RowsCard {
+                        x: 0px;
+                        y: fixes.y + (grid.show-fixes ? fixes.height + Theme.gap : 0px);
+                        width: grid.column;
+                        visible: grid.show-networks;
+                        title: Tr.t("net.card.networks");
+                        rows: Net.networks;
+                    }
+                    tips := RowsCard {
+                        x: 0px;
+                        y: networks.y + (grid.show-networks ? networks.height + Theme.gap : 0px);
+                        width: grid.column;
+                        visible: grid.show-tips;
+                        title: Tr.t("net.card.phone");
+                        rows: Net.tips;
+                        note: Net.tips-note;
+                    }
+                    journal := RowsCard {
+                        x: grid.right-x;
+                        y: grid.wide ? 0px : grid.left-end + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("net.card.journal");
+                        rows: Net.journal;
+                        note: Net.journal-note;
+                        action: Tr.t("net.journal.clear");
+                        action-enabled: Net.journal-clearable;
+                        action-clicked => { Net.clear-journal(); }
+                        more: Net.journal-more;
+                        more-clicked => { Net.toggle-journal(); }
+                    }
+                    adapters := RowsCard {
+                        x: grid.right-x;
+                        y: journal.y + journal.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("net.card.adapters");
+                        rows: Net.adapters;
+                        checking: !Net.ready;
+                    }
+                    settings := SettingsCard {
+                        x: grid.right-x;
+                        y: adapters.y + adapters.height + Theme.gap;
+                        width: grid.column;
+                    }
+                }
+            }
+            // Смуга прокрутки — у полі вікна праворуч від карток.
+            if list.content-height > list.height : Rectangle {
+                x: parent.width + 4px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3;
+            }
+        }
+    }
+}

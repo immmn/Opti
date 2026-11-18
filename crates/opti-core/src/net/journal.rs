@@ -50,6 +50,12 @@ impl Journal {
         self.entries.truncate(MAX_ENTRIES);
     }
 
+    /// Журнал із готових записів (наприклад, копії [`Journal::entries`]): новіші першими.
+    pub fn from_entries(mut entries: Vec<Outage>) -> Journal {
+        entries.sort_by_key(|e| std::cmp::Reverse(e.start));
+        Journal { entries }
+    }
+
     /// Записи, новіші першими.
     pub fn entries(&self) -> &[Outage] {
         &self.entries
@@ -190,6 +196,13 @@ mod tests {
             j.push(outage(now - 10 * DAY - i, Kind::WifiDropped, Some("сигнал")), now);
         }
         assert_eq!(j.stats(now, 0).top_reason.as_deref(), Some("драйвер"));
+    }
+
+    #[test]
+    fn from_entries_orders_newest_first() {
+        let j = Journal::from_entries(vec![at(10), at(30), at(20)]);
+        let starts: Vec<i64> = j.entries().iter().map(|o| o.start).collect();
+        assert_eq!(starts, vec![30, 20, 10]);
     }
 
     #[test]

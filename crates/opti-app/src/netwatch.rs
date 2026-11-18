@@ -27,7 +27,7 @@ const TARGETS: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8
 /// Порт для перевірки через TCP, коли ICMP до цілей заблоковано.
 const TCP_PORT: u16 = 443;
 /// Історія за 5 хв — 150 кроків по 2 с.
-const HISTORY: usize = 150;
+pub const HISTORY: usize = 150;
 /// Список адаптерів читає реєстр — не частіше, ніж раз на стільки, поки маршрут той самий.
 const ADAPTERS_EVERY: Duration = Duration::from_secs(30);
 /// Скільки чекати зупинки потоку.
@@ -36,12 +36,12 @@ const STOP_WAIT: Duration = Duration::from_secs(3);
 const PING_STACK: usize = 256 * 1024;
 const JOURNAL_FILE: &str = "net-journal.json";
 
-/// Крок історії: (unix-секунди, пінг шлюзу, пінг інтернету) у мілісекундах.
-pub type Sample = (i64, Option<u32>, Option<u32>);
+/// Крок історії: (unix-секунди, пінг шлюзу, пінг інтернету в мілісекундах). Шлюз — разом із тим,
+/// чи його перевіряли: пропущений шлюз — не втрата.
+pub type Sample = (i64, Probe, Option<u32>);
 
 /// Що показує вкладка «Мережа».
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)] // вкладка «Мережа» (задача 6) ще не підключена
 pub struct Live {
     /// SSID або назва адаптера; порожньо — підключення немає.
     pub connection: String,
@@ -146,7 +146,6 @@ fn halt(wait: Duration) {
 }
 
 /// Вмикає чи вимикає стеження й запам'ятовує це в налаштуваннях.
-#[allow(dead_code)] // перемикач вкладки «Мережа» (задача 6) ще не підключений
 pub fn set_enabled(on: bool) {
     state::app().update_settings(|s| s.net.watch = on);
     if on {
@@ -158,7 +157,6 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Opti зараз перезапустить адаптер: обрив, що почнеться протягом `for_`, — власний.
-#[allow(dead_code)] // кнопки вкладки «Мережа» (задача 6) ще не підключені
 pub fn expect_restart(for_: Duration) {
     with(|s| {
         if let Some((watch, started)) = s.watch.as_mut() {
@@ -168,18 +166,15 @@ pub fn expect_restart(for_: Duration) {
 }
 
 /// Стан для вкладки; без сторожа — порожній.
-#[allow(dead_code)] // вкладка «Мережа» (задача 6) ще не підключена
 pub fn live() -> Live {
     with(|s| Live { history: s.history.iter().copied().collect(), ..s.live.clone() })
 }
 
 /// Журнал обривів, новіші першими.
-#[allow(dead_code)] // вкладка «Мережа» (задача 6) ще не підключена
 pub fn journal() -> Vec<Outage> {
     with(|s| loaded(&mut s.journal).entries().to_vec())
 }
 
-#[allow(dead_code)] // кнопка вкладки «Мережа» (задача 6) ще не підключена
 pub fn clear_journal() {
     with(|s| save(s.journal.insert(Journal::default())));
 }
@@ -402,6 +397,7 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
             connection: connection.clone(),
             via_wifi,
         };
+        let gateway_probe = tick.gateway;
         let actions = watch.step(tick);
         s.live = Live {
             connection,
@@ -412,7 +408,7 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
             history: Vec::new(),
             gateway_skipped: watch.gateway_skipped(),
         };
-        push_history(&mut s.history, (wall, gateway, internet));
+        push_history(&mut s.history, (wall, gateway_probe, internet));
         actions
     };
     perform(net, actions);
@@ -523,7 +519,7 @@ mod tests {
     fn history_is_capped_at_150() {
         let mut history = VecDeque::new();
         for i in 0..200 {
-            push_history(&mut history, (i, Some(1), None));
+            push_history(&mut history, (i, Probe::Reply(1), None));
         }
         assert_eq!(history.len(), 150);
         assert_eq!(history.front().map(|s| s.0), Some(50));

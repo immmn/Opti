@@ -1,0 +1,58 @@
+{
+  "wifi": { "ssid": "Home", "signal": 58, "mhz": 2412 },
+  "gateway": [4, 5, 4, 6, 12, 5, 4, 4, 7, 5, 4, 31, 6, 5, 4, null, 5, 4, 6, 5, 4, 8, 5, 4, 5],
+  "internet": [38, 41, 36, 44, 52, 39, 37, 40, 61, 38, 36, 95, 42, 39, null, null, 41, 37, 45, 40, 38, 49, 40, 37, 39],
+  "adapters": [
+    {
+      "name": "Wi-Fi",
+      "description": "Intel(R) Wi-Fi 6 AX201 160MHz",
+      "kind": "wifi",
+      "up": true,
+      "link_mbps": 144,
+      "ipv4": ["192.168.1.23"],
+      "gateway": "192.168.1.1",
+      "dns": ["192.168.1.1"],
+      "route": true
+    },
+    {
+      "name": "Ethernet",
+      "description": "Realtek PCIe GbE Family Controller",
+      "kind": "ethernet",
+      "up": false,
+      "link_mbps": null,
+      "gateway": null
+    },
+    {
+      "name": "Bluetooth Network Connection",
+      "description": "Bluetooth Device (Personal Area Network)",
+      "kind": "other",
+      "up": false,
+      "link_mbps": null,
+      "gateway": null
+    }
+  ],
+  "visible": [
+    { "ssid": "Home", "mhz": 2412, "signal": 58 },
+    { "ssid": "Home", "mhz": 5180, "signal": 74 },
+    { "ssid": "iPhone", "mhz": 2437, "signal": 66 }
+  ],
+  "profiles": [
+    { "name": "Home", "auto": true },
+    { "name": "iPhone", "auto": true }
+  ],
+  "power_ok": false,
+  "sleep_ok": false,
+  "journal": [
+    { "start": 1500, "secs": 18, "kind": "wifi_dropped", "network": "Home", "reason": "The network is disconnected by the driver.", "code": 0, "reconnected": "opti" },
+    { "start": 4100, "secs": 42, "kind": "gateway_silent", "network": "Home" },
+    { "start": 9300, "secs": 95, "kind": "no_internet", "network": "Home" },
+    { "start": 21000, "secs": 7, "kind": "wifi_dropped", "network": "Home", "next": "iPhone", "reason": "The user selected a new connection.", "code": 3 },
+    { "start": 26000, "secs": 9, "kind": "own_restart", "network": "Home" },
+    { "start": 95000, "secs": 133, "kind": "wifi_dropped", "network": "Home", "reason": "The network is disconnected by the driver.", "code": 0, "reconnected": "windows" },
+    { "start": 99000, "secs": 12, "kind": "gateway_silent", "network": "Home" },
+    { "start": 180000, "secs": 3725, "kind": "no_internet", "network": "iPhone" },
+    { "start": 260000, "secs": 21, "kind": "wifi_dropped", "network": "Home", "reason": "The network is disconnected by the driver.", "code": 0, "reconnected": "opti" },
+    { "start": 400000, "secs": 16, "kind": "gateway_silent", "network": "Home" }
+  ],
+  "speed": [1550000, 120000]
+}
