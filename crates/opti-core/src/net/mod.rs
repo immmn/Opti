@@ -6,4 +6,5 @@
 pub mod advice;
 pub mod fixes;
 pub mod journal;
+pub mod speedtest;
 pub mod watch;
