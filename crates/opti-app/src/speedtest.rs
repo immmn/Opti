@@ -174,8 +174,7 @@ fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> 
         quiet_for(generation, QUIET_RENEW);
         let started = Instant::now();
         let clock = || u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        let on_tick = |elapsed_ms: u32, bytes: u64, ping: Option<u32>| {
-            let mbps = if elapsed_ms == 0 { 0.0 } else { bytes as f64 * 8.0 / f64::from(elapsed_ms) / 1000.0 };
+        let on_tick = |elapsed_ms: u32, mbps: f64, ping: Option<u32>| {
             set(generation, State::Running { phase, elapsed_ms, mbps, ping });
             // Крок мережі може довго висіти на з'єднанні: тишу поновлюємо, поки тест живий.
             quiet_for(generation, QUIET_RENEW);
@@ -237,7 +236,13 @@ fn run_phase(
     run_phase_with(phase, cap, stop, transfer, ping, clock, |_, _, _| {})
 }
 
-/// [`run_phase`] із зворотним викликом `on_tick(мс, байти, остання відповідь)` після кожного пінгу.
+/// Жива швидкість за тим самим правилом, що й підсумок: після розгону — лише байти після мітки
+/// (на віддачі старт осідає в буферах сокетів і завищив би число).
+fn live_mbps(elapsed_ms: u32, bytes: u64, mark: Option<(u32, u64)>) -> f64 {
+    stats::mbps(&PhaseRaw { elapsed_ms, bytes, mark, ..PhaseRaw::default() })
+}
+
+/// [`run_phase`] із зворотним викликом `on_tick(мс, жива швидкість, остання відповідь)` після кожного пінгу.
 fn run_phase_with(
     phase: Phase,
     cap: Option<u64>,
@@ -245,7 +250,7 @@ fn run_phase_with(
     transfer: impl Fn(&AtomicU64, &AtomicBool) -> Result<(), u32> + Sync,
     mut ping: impl FnMut() -> Option<u32>,
     clock: impl Fn() -> u32,
-    mut on_tick: impl FnMut(u32, u64, Option<u32>),
+    mut on_tick: impl FnMut(u32, f64, Option<u32>),
 ) -> Result<PhaseRaw, u32> {
     let streams = if phase == Phase::Idle { 0 } else { STREAMS };
     let bytes = AtomicU64::new(0);
@@ -279,7 +284,7 @@ fn run_phase_with(
                 raw.pings.push((t, reply));
                 last = reply.or(last);
                 next_ping = (t / PING_EVERY_MS + 1) * PING_EVERY_MS;
-                on_tick(t, bytes.load(Ordering::Relaxed), last);
+                on_tick(t, live_mbps(t, bytes.load(Ordering::Relaxed), raw.mark), last);
             } else {
                 std::thread::sleep(POLL);
             }
@@ -405,6 +410,17 @@ mod tests {
         netwatch::quiet(Duration::ZERO);
         assert!(!quiet_for(generation + 1, Duration::from_secs(40)));
         assert_eq!(netwatch::quieted(opti_core::net::watch::Probe::Lost), opti_core::net::watch::Probe::Lost);
+    }
+
+    #[test]
+    fn live_rate_skips_warmup_like_the_report() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        // До розгону й одразу після — від початку фази.
+        near(live_mbps(1000, 12_500_000, None), 100.0);
+        near(live_mbps(2100, 21_000_000, Some((2000, 20_000_000))), 80.0);
+        // Після розгону — лише байти після мітки: старт, що осів у буферах, не завищує швидкість.
+        near(live_mbps(3000, 32_500_000, Some((2000, 20_000_000))), 100.0);
+        near(live_mbps(0, 0, None), 0.0);
     }
 
     #[test]
