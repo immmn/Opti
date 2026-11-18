@@ -47,15 +47,17 @@ fn check(ok: i32) -> Result<(), u32> {
     }
 }
 
-/// Відкритий запит. Поля в порядку закриття: запит, з'єднання, сесія.
-struct Request {
-    request: Handle,
-    _connect: Handle,
+/// Сесія й з'єднання WinHTTP, які переживають багато запитів: WinHTTP сама тримає TCP/TLS
+/// відкритими між ними (keep-alive), тож фаза тесту не платить за рукостискання щоразу.
+/// Поля в порядку закриття: з'єднання, сесія.
+pub struct Client {
+    connect: Handle,
     _session: Handle,
+    secure: bool,
 }
 
-impl Request {
-    fn open(host: &str, port: u16, secure: bool, verb: &str, path: &str) -> Result<Request, u32> {
+impl Client {
+    pub fn new(host: &str, port: u16, secure: bool) -> Result<Client, u32> {
         let agent = crate::wide("Opti");
         // SAFETY: рядки живі й закінчуються нулем; null — «без явного проксі».
         let open = |access| unsafe { WinHttpOpen(agent.as_ptr(), access, null(), null(), 0) };
@@ -70,13 +72,46 @@ impl Request {
         let host = crate::wide(host);
         // SAFETY: живий дескриптор сесії, рядок із нулем.
         let connect = handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) })?;
+        Ok(Client { connect, _session: session, secure })
+    }
+
+    /// GET: читає тіло шматками до 64 КБ і кожен додає до `bytes`. Виходить, щойно `stop`.
+    /// `Err` — код `GetLastError` або HTTP-статус від 400.
+    pub fn get(&self, path: &str, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
+        let request = Request::open(self, "GET", path)?;
+        request.send(0)?;
+        request.receive()?;
+        request.read(Some(bytes), stop)
+    }
+
+    /// POST: пише `body` шматками по 64 КБ, кожен додає до `bytes`, потім читає відповідь.
+    /// Виходить, щойно `stop`. `Err` — код `GetLastError` або HTTP-статус від 400.
+    pub fn post(&self, path: &str, body: &[u8], bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
+        let request = Request::open(self, "POST", path)?;
+        request.send(body.len())?;
+        if !request.write(body, bytes, stop)? {
+            return Ok(());
+        }
+        request.receive()?;
+        request.read(None, stop)
+    }
+}
+
+/// Відкритий запит на з'єднанні клієнта (закривається раніше за нього).
+struct Request<'a> {
+    request: Handle,
+    _client: &'a Client,
+}
+
+impl<'a> Request<'a> {
+    fn open(client: &'a Client, verb: &str, path: &str) -> Result<Request<'a>, u32> {
         let (verb, path) = (crate::wide(verb), crate::wide(path));
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let flags = if client.secure { WINHTTP_FLAG_SECURE } else { 0 };
         // SAFETY: живий дескриптор з'єднання, рядки з нулем; null — HTTP/1.1, без referrer і Accept.
         let request = handle(unsafe {
-            WinHttpOpenRequest(connect.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), flags)
+            WinHttpOpenRequest(client.connect.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), flags)
         })?;
-        Ok(Request { request, _connect: connect, _session: session })
+        Ok(Request { request, _client: client })
     }
 
     /// Відправляє заголовки; тіло довжини `total` пише потім `write`.
@@ -143,18 +178,15 @@ impl Request {
     }
 }
 
-/// GET: читає тіло шматками до 64 КБ і кожен додає до `bytes`. Виходить, щойно `stop`.
-/// `Err` — код `GetLastError` або HTTP-статус від 400.
-pub fn get(host: &str, port: u16, secure: bool, path: &str, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
-    let request = Request::open(host, port, secure, "GET", path)?;
-    request.send(0)?;
-    request.receive()?;
-    request.read(Some(bytes), stop)
+/// Одноразовий GET (новий клієнт на кожен виклик).
+#[cfg(test)]
+fn get(host: &str, port: u16, secure: bool, path: &str, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
+    Client::new(host, port, secure)?.get(path, bytes, stop)
 }
 
-/// POST: пише `body` шматками по 64 КБ, кожен додає до `bytes`, потім читає відповідь.
-/// Виходить, щойно `stop`. `Err` — код `GetLastError` або HTTP-статус від 400.
-pub fn post(
+/// Одноразовий POST (новий клієнт на кожен виклик).
+#[cfg(test)]
+fn post(
     host: &str,
     port: u16,
     secure: bool,
@@ -163,13 +195,7 @@ pub fn post(
     bytes: &AtomicU64,
     stop: &AtomicBool,
 ) -> Result<(), u32> {
-    let request = Request::open(host, port, secure, "POST", path)?;
-    request.send(body.len())?;
-    if !request.write(body, bytes, stop)? {
-        return Ok(());
-    }
-    request.receive()?;
-    request.read(None, stop)
+    Client::new(host, port, secure)?.post(path, body, bytes, stop)
 }
 
 #[cfg(test)]
@@ -287,5 +313,29 @@ mod tests {
         let started = Instant::now();
         assert!(get("127.0.0.1", port, false, "/down", &bytes, &stop).is_err());
         assert!(started.elapsed() < Duration::from_secs(11), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn one_client_reuses_one_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("порт");
+        let port = listener.local_addr().expect("адреса").port();
+        let server = thread::spawn(move || {
+            // Перше з'єднання обслуговує два запити поспіль; потім дивимось, чи не прийшло друге.
+            let (mut stream, _) = listener.accept().expect("з'єднання");
+            for _ in 0..2 {
+                read_request(&mut stream);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok");
+            }
+            listener.set_nonblocking(true).expect("режим");
+            thread::sleep(Duration::from_millis(200));
+            1 + u32::from(listener.accept().is_ok())
+        });
+        let client = Client::new("127.0.0.1", port, false).expect("клієнт");
+        let bytes = AtomicU64::new(0);
+        let stop = AtomicBool::new(false);
+        assert_eq!(client.get("/a", &bytes, &stop), Ok(()));
+        assert_eq!(client.get("/b", &bytes, &stop), Ok(()));
+        assert_eq!(server.join().expect("сервер"), 1, "обидва запити мали піти одним з'єднанням");
+        assert_eq!(bytes.load(Ordering::Relaxed), 4);
     }
 }

@@ -6,7 +6,7 @@ use crate::NetRow;
 use opti_core::i18n;
 use opti_core::net::dns::Measured;
 use opti_core::net::fixes::DnsSaved;
-use opti_core::net::speedtest::{Grade, Phase, PingStats};
+use opti_core::net::speedtest::{grade, Grade, Phase, PingStats};
 use opti_core::system::format;
 use std::net::Ipv4Addr;
 
@@ -77,6 +77,29 @@ fn grade_level(grade: Option<Grade>) -> &'static str {
     }
 }
 
+/// Чи можна зараз перевіряти DNS: є адаптер маршруту (дані готові), DNS не змінюється,
+/// тест DNS і тест швидкості не йдуть (вони б заважали один одному).
+pub fn dns_test_allowed(has_route: bool, dns_running: bool, changing: bool, speed_running: bool) -> bool {
+    has_route && !dns_running && !changing && !speed_running
+}
+
+/// Що робить клік по кнопці тесту швидкості.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SpeedClick {
+    Start,
+    Stop,
+    Ignore,
+}
+
+/// Іде тест — зупиняємо; не йде — запускаємо, але не поки триває тест DNS.
+pub fn speed_click(speed_running: bool, dns_running: bool) -> SpeedClick {
+    match (speed_running, dns_running) {
+        (true, _) => SpeedClick::Stop,
+        (false, false) => SpeedClick::Start,
+        (false, true) => SpeedClick::Ignore,
+    }
+}
+
 /// Пінг під навантаженням: медіана, гірші 5 %, приріст проти спокою, втрати.
 fn load_text(load: &PingStats, idle: Option<&PingStats>) -> String {
     let rise = idle.map_or(String::new(), |i| {
@@ -131,7 +154,10 @@ pub fn test_view(state: &State, metered: bool) -> (Vec<NetRow>, String, String) 
             }
             for (key, load) in [("net.test.load_down", &r.down), ("net.test.load_up", &r.up)] {
                 if let Some(load) = load {
-                    rows.push(row(level, i18n::t(key), load_text(load, r.idle.as_ref())));
+                    // Колір рядка — за його власним приростом, а не за найгіршою фазою.
+                    let own = r.idle.as_ref().map(|i| grade(load.median.saturating_sub(i.median)));
+                    let own = if own.is_some() { grade_level(own) } else { level };
+                    rows.push(row(own, i18n::t(key), load_text(load, r.idle.as_ref())));
                 }
             }
             rows.push(match (r.grade, r.rise) {
@@ -444,5 +470,33 @@ mod tests {
         let (rows, note, _) = dns_view(&i);
         assert_eq!(note, t("net.dns.running"));
         assert!(rows.iter().any(|r| r.status.as_str() == "Готово"));
+    }
+
+    #[test]
+    fn load_rows_use_their_own_rise() {
+        // Спокій 20: завантаження +25 (добре), віддача +110 (погано).
+        let r = Report { up: stats(130, 210), down: stats(45, 60), ..report(Some(110), Some(Grade::Bad)) };
+        let (rows, _, _) = test_view(&State::Done(r), false);
+        let down = rows.iter().find(|r| r.title.as_str() == t("net.test.load_down")).expect("завантаження");
+        let up = rows.iter().find(|r| r.title.as_str() == t("net.test.load_up")).expect("віддача");
+        assert_eq!((down.level.as_str(), up.level.as_str()), ("ok", "bad"));
+        assert_eq!(rows.last().map(|r| r.level.as_str().to_string()), Some("bad".to_string()));
+        // Помітний приріст — попередження.
+        let r = Report { down: stats(70, 80), ..report(Some(50), Some(Grade::Noticeable)) };
+        let (rows, _, _) = test_view(&State::Done(r), false);
+        let down = rows.iter().find(|r| r.title.as_str() == t("net.test.load_down")).expect("завантаження");
+        assert_eq!(down.level.as_str(), "warn");
+    }
+
+    #[test]
+    fn dns_and_speed_tests_exclude_each_other() {
+        assert!(dns_test_allowed(true, false, false, false));
+        assert!(!dns_test_allowed(false, false, false, false), "ще немає адаптера маршруту");
+        assert!(!dns_test_allowed(true, true, false, false));
+        assert!(!dns_test_allowed(true, false, true, false));
+        assert!(!dns_test_allowed(true, false, false, true), "іде тест швидкості");
+        assert_eq!(speed_click(false, false), SpeedClick::Start);
+        assert_eq!(speed_click(true, false), SpeedClick::Stop);
+        assert_eq!(speed_click(false, true), SpeedClick::Ignore);
     }
 }

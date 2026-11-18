@@ -401,11 +401,14 @@ fn route_dns(p: &Page) -> (String, Vec<Ipv4Addr>) {
 fn dns_test() {
     let started = with_page(|p| {
         // Поки DNS змінюється, «поточний» ще не відомий.
-        if p.dns_running || p.sample.is_some() || p.busy.as_deref().is_some_and(|id| id.starts_with("dns:")) {
+        let changing = p.busy.as_deref().is_some_and(|id| id.starts_with("dns:"));
+        let (guid, current) = route_dns(p);
+        let speed = matches!(speedtest::state(), speedtest::State::Running { .. });
+        if p.sample.is_some() || !nettest::dns_test_allowed(!guid.is_empty(), p.dns_running, changing, speed) {
             return None;
         }
         p.dns_running = true;
-        Some(route_dns(p))
+        Some((guid, current))
     });
     let Some((guid, current)) = started else { return };
     crate::ui::refresh_net();
@@ -462,21 +465,30 @@ pub fn connect(ui: &MainWindow) {
     });
     g.on_apply(|id| match route(&id, false) {
         Route::Location => open_location(),
-        Route::TestStart => speedtest::start(true),
+        Route::TestStart => {
+            if with_page(|p| p.sample.is_none() && !p.dns_running) {
+                speedtest::start(true);
+            }
+        }
         _ => act(&id, false),
     });
     g.on_undo(|id| match route(&id, true) {
-        Route::TestCancel => speedtest::cancel_confirm(),
+        Route::TestCancel => {
+            if with_page(|p| p.sample.is_none()) {
+                speedtest::cancel_confirm();
+            }
+        }
         _ => act(&id, true),
     });
     g.on_test_clicked(|| {
         if with_page(|p| p.sample.is_some()) {
             return;
         }
-        if matches!(speedtest::state(), speedtest::State::Running { .. }) {
-            speedtest::stop();
-        } else {
-            speedtest::start(false);
+        let running = matches!(speedtest::state(), speedtest::State::Running { .. });
+        match nettest::speed_click(running, with_page(|p| p.dns_running)) {
+            nettest::SpeedClick::Stop => speedtest::stop(),
+            nettest::SpeedClick::Start => speedtest::start(false),
+            nettest::SpeedClick::Ignore => {}
         }
     });
     g.on_dns_test(dns_test);
@@ -893,7 +905,7 @@ pub fn fill(ui: &MainWindow) {
 
 /// Картки «Тест швидкості» й «DNS»: вхідні дані збирає сторінка, рядки будує `nettest`.
 fn fill_tests(g: &Net) {
-    let (test, metered, dns_input) = with_page(|p| {
+    let (test, metered, dns_input, has_route) = with_page(|p| {
         let (test, metered) = p.test_sample.clone().unwrap_or_else(|| (speedtest::state(), speedtest::metered()));
         let route = p.slow.as_ref().and_then(|s| s.route_adapter());
         let saved = route.and_then(|a| {
@@ -910,7 +922,7 @@ fn fill_tests(g: &Net) {
             busy: p.busy.clone(),
             statuses: p.statuses.iter().map(|(id, text, tone)| (id.clone(), text.clone(), tone_name(*tone))).collect(),
         };
-        (test, metered, input)
+        (test, metered, input, !guid.is_empty())
     });
     let (rows, note, action) = nettest::test_view(&test, metered);
     TEST_ROWS.with(|m| bind(m, rows, || g.get_test_rows(), |v| g.set_test_rows(v)));
@@ -922,7 +934,8 @@ fn fill_tests(g: &Net) {
     g.set_dns_action(action.into());
     // Поки DNS змінюється, перевіряти нічого: «поточний» ще не відомий.
     let changing = dns_input.busy.as_deref().is_some_and(|id| id.starts_with("dns:"));
-    g.set_dns_action_enabled(!dns_input.running && !changing);
+    let speed = matches!(test, speedtest::State::Running { .. });
+    g.set_dns_action_enabled(nettest::dns_test_allowed(has_route, dns_input.running, changing, speed));
 }
 
 /// Пінги з історії: шлюз (пропущені кроки — не втрати й не беруться) та інтернет.

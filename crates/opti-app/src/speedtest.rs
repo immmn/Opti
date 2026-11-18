@@ -205,11 +205,16 @@ fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> 
 /// Справжній обмін однієї гілки: запити по колу до кінця фази.
 fn transfer(phase: Phase, body: &[u8]) -> impl Fn(&AtomicU64, &AtomicBool) -> Result<(), u32> + Sync + '_ {
     move |bytes, stop| {
+        if phase == Phase::Idle {
+            return Ok(());
+        }
+        // Одне з'єднання на гілку на всю фазу: без нових рукостискань між запитами.
+        let client = http::Client::new(HOST, 443, true)?;
         while !stop.load(Ordering::Relaxed) {
             match phase {
                 Phase::Idle => return Ok(()),
-                Phase::Down => http::get(HOST, 443, true, DOWN_PATH, bytes, stop)?,
-                Phase::Up => http::post(HOST, 443, true, UP_PATH, body, bytes, stop)?,
+                Phase::Down => client.get(DOWN_PATH, bytes, stop)?,
+                Phase::Up => client.post(UP_PATH, body, bytes, stop)?,
             }
         }
         Ok(())
@@ -433,6 +438,8 @@ mod tests {
 
     #[test]
     fn stopped_run_cannot_write_state() {
+        // Спільний замок з іншими тестами, що чіпають глобальний слот і покоління.
+        let _quiet = netwatch::test_quiet_guard();
         let generation = {
             let mut s = slot();
             s.generation += 1;

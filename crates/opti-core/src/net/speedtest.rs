@@ -93,6 +93,12 @@ pub fn mbps(raw: &PhaseRaw) -> f64 {
 /// Медіана, p95 (найближчий ранг) і втрати. `None` — жодної відповіді.
 /// З `skip_warmup` розгін відкидається, якщо після нього лишається не менше 10 замірів.
 pub fn ping_stats(raw: &PhaseRaw, skip_warmup: bool) -> Option<PingStats> {
+    stats(raw, skip_warmup, false)
+}
+
+/// Те саме, але з `lost_as_timeout` кожен утрачений пінг рахується як `PING_TIMEOUT_MS`
+/// у медіані й p95 (під навантаженням втрата — це найгірша затримка, а не відсутність даних).
+fn stats(raw: &PhaseRaw, skip_warmup: bool, lost_as_timeout: bool) -> Option<PingStats> {
     let after = || raw.pings.iter().filter(|(t, _)| *t >= WARMUP_MS);
     let used: Vec<Option<u32>> = if skip_warmup && after().count() >= MIN_PINGS_AFTER_WARMUP {
         after().map(|(_, v)| *v).collect()
@@ -100,15 +106,17 @@ pub fn ping_stats(raw: &PhaseRaw, skip_warmup: bool) -> Option<PingStats> {
         raw.pings.iter().map(|(_, v)| *v).collect()
     };
     let total = used.len();
-    let mut replies: Vec<u32> = used.into_iter().flatten().collect();
-    replies.sort_unstable();
-    let n = replies.len();
-    if n == 0 {
+    let got = used.iter().flatten().count();
+    if got == 0 && !(lost_as_timeout && total > 0) {
         return None;
     }
+    let mut replies: Vec<u32> =
+        used.into_iter().filter_map(|v| v.or(lost_as_timeout.then_some(PING_TIMEOUT_MS))).collect();
+    replies.sort_unstable();
+    let n = replies.len();
     let median = if n % 2 == 1 { replies[n / 2] } else { (replies[n / 2 - 1] + replies[n / 2]).div_ceil(2) };
     let p95 = replies[(95 * n).div_ceil(100) - 1];
-    let lost = (total - n) as u32;
+    let lost = (total - got) as u32;
     let loss = (lost * 100 + total as u32 / 2) / total as u32;
     Some(PingStats { median, p95, loss })
 }
@@ -127,8 +135,10 @@ pub fn grade(rise_ms: u32) -> Grade {
 /// (якщо є лише одна з двох, то вона).
 pub fn report(idle: &PhaseRaw, down: &PhaseRaw, up: &PhaseRaw) -> Report {
     let idle_stats = ping_stats(idle, false);
-    let down_stats = ping_stats(down, true);
-    let up_stats = ping_stats(up, true);
+    // Утрачені пінги під навантаженням рахуємо як таймаут, але лише коли в спокої є відповіді.
+    let count_lost = idle_stats.is_some();
+    let down_stats = stats(down, true, count_lost);
+    let up_stats = stats(up, true, count_lost);
     let loaded = [down_stats, up_stats].into_iter().flatten().map(|s| s.median).max();
     let rise = idle_stats.zip(loaded).map(|(i, l)| l.saturating_sub(i.median));
     Report {
@@ -226,6 +236,31 @@ mod tests {
         assert_eq!((r.rise, r.grade), (Some(110), Some(Grade::Bad)));
         let only_down = report(&with_median(20), &with_median(45), &PhaseRaw::default());
         assert_eq!(only_down.rise, Some(25));
+    }
+
+    #[test]
+    fn lost_pings_under_load_count_as_timeout() {
+        let all_lost = pings(&[None, None, None]);
+        let r = report(&with_median(20), &with_median(45), &all_lost);
+        let up = r.up.expect("рядок віддачі є");
+        assert_eq!((up.median, up.p95, up.loss), (1000, 1000, 100));
+        assert_eq!((r.rise, r.grade), (Some(980), Some(Grade::VeryBad)));
+        // Спокій і далі рахує лише відповіді.
+        assert_eq!(ping_stats(&all_lost, false), None);
+    }
+
+    #[test]
+    fn half_lost_under_load_shifts_median() {
+        let half = pings(&[Some(40), None, Some(50), None]);
+        let r = report(&with_median(20), &half, &with_median(30));
+        let down = r.down.expect("є");
+        assert_eq!((down.median, down.p95, down.loss), (525, 1000, 50));
+    }
+
+    #[test]
+    fn loaded_phases_without_idle_replies_keep_old_rule() {
+        let r = report(&pings(&[None]), &pings(&[Some(40), None]), &pings(&[None]));
+        assert_eq!((r.down.map(|s| s.median), r.up, r.rise), (Some(40), None, None));
     }
 
     #[test]
