@@ -7,11 +7,15 @@
 
 use crate::{helperfile, state, tweakstate};
 use opti_core::fsutil;
-use opti_core::net::fixes::{self, Backup, Change, Fix, FixState, Task, TaskResult};
+use opti_core::net::dns;
+use opti_core::net::fixes::{self, Backup, Change, DnsSaved, Fix, FixState, Task, TaskResult};
+use opti_win::dnsset;
+use opti_win::netinfo;
 use opti_win::power;
 use opti_win::system::{self, Launch};
 use opti_win::wifipower::{self, SchemeValue};
 use opti_win::wlan;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -27,6 +31,7 @@ pub const ELEVATED_TIMEOUT_MS: u32 = 60_000;
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_GEN_FAILURE: u32 = 31;
 const ERROR_NOT_FOUND: u32 = 1168;
+const ERROR_NOT_SUPPORTED: u32 = 50;
 
 /// Підсумок виправлення.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +145,10 @@ pub fn run_helper(file: &str) {
 fn execute(task: Task) -> TaskResult {
     let Task { fix, undo, adapter, mut backup } = task;
     let failed = |code, backup| TaskResult { ok: false, code, backup };
+    // DNS міняється на будь-якому адаптері, не лише на Wi-Fi.
+    if matches!(fix, Fix::Dns { .. }) {
+        return execute_dns(Task { fix, undo, adapter, backup });
+    }
     if !fixes::adapter_ok(&adapter, &wlan::interfaces()) {
         return failed(ERROR_INVALID_DATA, backup);
     }
@@ -149,7 +158,7 @@ fn execute(task: Task) -> TaskResult {
             Some(profile) => Some(profile.auto),
             None => return failed(ERROR_INVALID_DATA, backup),
         },
-        Fix::Power | Fix::DeviceSleep => None,
+        Fix::Power | Fix::DeviceSleep | Fix::Dns { .. } => None,
     };
     if undo {
         let Some((change, rest)) = fixes::undo(&fix, &adapter, &backup) else {
@@ -188,8 +197,62 @@ fn execute(task: Task) -> TaskResult {
         },
         (Fix::ProfileAuto { name }, Some(auto)) => fixes::apply_profile(&mut backup, &adapter, name, auto),
         // Не буває: профіль перевірено вище.
-        (Fix::ProfileAuto { .. }, None) => return failed(ERROR_INVALID_DATA, backup),
+        (Fix::ProfileAuto { .. }, None) | (Fix::Dns { .. }, _) => return failed(ERROR_INVALID_DATA, backup),
     };
+    // Старі значення лишаються в копії й після збою: запис міг пройти частково.
+    match write(&change) {
+        Ok(()) => TaskResult { ok: true, code: 0, backup },
+        Err(code) => failed(code, backup),
+    }
+}
+
+/// Перевірка завдання DNS без запису (ruling 13). `Ok(Some(адреси))` — застосувати провайдера,
+/// `Ok(None)` — відкотити збережене. Помилка — код Windows.
+fn check_dns(task: &Task, adapters: &[String]) -> Result<Option<[Ipv4Addr; 2]>, u32> {
+    if !fixes::adapter_ok(&task.adapter, adapters) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    if task.undo {
+        let saved = task.backup.dns.iter().find(|s| s.adapter.eq_ignore_ascii_case(&task.adapter));
+        let Some(DnsSaved { manual, servers, .. }) = saved else {
+            return Err(ERROR_NOT_FOUND);
+        };
+        // Автоматичний DNS відновлюється порожнім списком: збережені адреси не використовуються.
+        return if !*manual || dns::restore_ok(servers) { Ok(None) } else { Err(ERROR_INVALID_DATA) };
+    }
+    match &task.fix {
+        Fix::Dns { provider } => dns::servers_of(provider).map(Some).ok_or(ERROR_INVALID_DATA),
+        _ => Err(ERROR_INVALID_DATA),
+    }
+}
+
+/// Зміна DNS і відкат. Як було, процес читає сам, а не бере з файлу.
+fn execute_dns(task: Task) -> TaskResult {
+    let failed = |code, backup| TaskResult { ok: false, code, backup };
+    let all = netinfo::adapters();
+    let guids: Vec<String> = all.iter().map(|a| a.guid.clone()).collect();
+    let target = match check_dns(&task, &guids) {
+        Ok(target) => target,
+        Err(code) => return failed(code, task.backup),
+    };
+    if !dnsset::supported() {
+        return failed(ERROR_NOT_SUPPORTED, task.backup);
+    }
+    let Task { fix, adapter, mut backup, .. } = task;
+    let Some(info) = all.iter().find(|a| a.guid.eq_ignore_ascii_case(&adapter)) else {
+        return failed(ERROR_INVALID_DATA, backup);
+    };
+    let Some(new) = target else {
+        let Some((change, rest)) = fixes::undo(&fix, &adapter, &backup) else {
+            return failed(ERROR_NOT_FOUND, backup);
+        };
+        return match write(&change) {
+            Ok(()) => TaskResult { ok: true, code: 0, backup: rest },
+            Err(code) => failed(code, backup),
+        };
+    };
+    let current: Vec<String> = info.dns.iter().map(|a| a.to_string()).collect();
+    let change = fixes::apply_dns(&mut backup, &adapter, info.dns_manual, &current, new);
     // Старі значення лишаються в копії й після збою: запис міг пройти частково.
     match write(&change) {
         Ok(()) => TaskResult { ok: true, code: 0, backup },
@@ -212,6 +275,13 @@ fn write(change: &Change) -> Result<(), u32> {
             wifipower::restart_adapter(adapter)
         }
         Change::ProfileAuto { adapter, name, auto } => wlan::set_profile_auto(adapter, name, *auto),
+        Change::Dns { adapter, servers } => {
+            let servers: Vec<Ipv4Addr> =
+                servers.iter().map(|s| s.parse().map_err(|_| ERROR_INVALID_DATA)).collect::<Result<_, _>>()?;
+            dnsset::set(adapter, &servers)?;
+            dnsset::flush_cache();
+            Ok(())
+        }
     }
 }
 
@@ -221,6 +291,50 @@ mod tests {
 
     fn result_text(ok: bool, code: u32, backup: &Backup) -> String {
         serde_json::to_string(&TaskResult { ok, code, backup: backup.clone() }).expect("json")
+    }
+
+    const GUID: &str = "{FDAE2C58-6AE1-4EEF-BDE6-A092A0A9B12A}";
+
+    fn dns_task(provider: &str, undo: bool, adapter: &str, saved: &[&str]) -> Task {
+        let dns = vec![DnsSaved {
+            adapter: GUID.into(),
+            manual: true,
+            servers: saved.iter().map(|s| s.to_string()).collect(),
+        }];
+        Task {
+            fix: Fix::Dns { provider: provider.into() },
+            undo,
+            adapter: adapter.into(),
+            backup: Backup { dns, ..Backup::default() },
+        }
+    }
+
+    #[test]
+    fn dns_task_rejects_unknown_provider() {
+        let adapters = vec![GUID.to_string()];
+        assert_eq!(check_dns(&dns_task("Evil", false, GUID, &[]), &adapters), Err(13));
+        let ok = check_dns(&dns_task("Cloudflare", false, &GUID.to_lowercase(), &[]), &adapters);
+        assert_eq!(ok, Ok(Some([Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)])));
+    }
+
+    #[test]
+    fn dns_task_rejects_absent_adapter() {
+        let adapters = vec!["{11111111-0000-0000-0000-000000000000}".to_string()];
+        assert_eq!(check_dns(&dns_task("Google", false, GUID, &[]), &adapters), Err(13));
+        assert_eq!(check_dns(&dns_task("Google", true, GUID, &["9.9.9.9"]), &adapters), Err(13));
+        assert_eq!(check_dns(&dns_task("Google", false, "", &[]), &adapters), Err(13));
+    }
+
+    #[test]
+    fn dns_restore_rejects_bad_addresses() {
+        let adapters = vec![GUID.to_string()];
+        assert_eq!(check_dns(&dns_task("", true, GUID, &["0.0.0.0"]), &adapters), Err(13));
+        assert_eq!(check_dns(&dns_task("", true, GUID, &["x"]), &adapters), Err(13));
+        assert_eq!(check_dns(&dns_task("", true, GUID, &["9.9.9.9"]), &adapters), Ok(None));
+        // Нічого не збережено — відкочувати нічого.
+        let mut task = dns_task("", true, GUID, &[]);
+        task.backup.dns.clear();
+        assert_eq!(check_dns(&task, &adapters), Err(1168));
     }
 
     #[test]

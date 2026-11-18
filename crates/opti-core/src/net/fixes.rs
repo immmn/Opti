@@ -7,6 +7,7 @@
 use crate::fsutil::Load;
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 /// Біти `PnPCapabilities`, що забороняють Windows вимикати пристрій для економії енергії.
@@ -24,6 +25,8 @@ pub enum Fix {
     DeviceSleep,
     /// Вимкнути автопідключення профілю Wi-Fi.
     ProfileAuto { name: String },
+    /// Змінити DNS адаптера на провайдера з `dns::PROVIDERS` (при відкаті не читається).
+    Dns { provider: String },
 }
 
 /// Що з виправлень уже діє (читається без прав).
@@ -59,6 +62,18 @@ pub struct Backup {
     pub pnp: Vec<(String, Option<u32>)>,
     /// (назва профілю, чи було автопідключення).
     pub profiles: Vec<(String, bool)>,
+    /// Як був DNS адаптерів до першої зміни.
+    pub dns: Vec<DnsSaved>,
+}
+
+/// DNS адаптера до зміни: автоматично від DHCP чи вручну (зі списком).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsSaved {
+    /// GUID адаптера.
+    pub adapter: String,
+    pub manual: bool,
+    /// Адреси вручну; для автоматичного — порожньо.
+    pub servers: Vec<String>,
 }
 
 impl Backup {
@@ -115,6 +130,8 @@ pub enum Change {
     Pnp { adapter: String, value: Option<u32> },
     /// `connectionMode` профілю.
     ProfileAuto { adapter: String, name: String, auto: bool },
+    /// DNS адаптера; порожній список — автоматично.
+    Dns { adapter: String, servers: Vec<String> },
 }
 
 /// Застосувати енергозбереження: старі значення — в копію (якщо їх там ще немає),
@@ -142,6 +159,16 @@ pub fn apply_profile(backup: &mut Backup, adapter: &str, name: &str, current_aut
     Change::ProfileAuto { adapter: adapter.to_string(), name: name.to_string(), auto: false }
 }
 
+/// Змінити DNS: як було — в копію (лише перший раз для адаптера); автоматичний DNS зберігається
+/// порожнім списком.
+pub fn apply_dns(backup: &mut Backup, adapter: &str, manual: bool, current: &[String], new: [Ipv4Addr; 2]) -> Change {
+    if !backup.dns.iter().any(|saved| saved.adapter.eq_ignore_ascii_case(adapter)) {
+        let servers = if manual { current.to_vec() } else { Vec::new() };
+        backup.dns.push(DnsSaved { adapter: adapter.to_string(), manual, servers });
+    }
+    Change::Dns { adapter: adapter.to_string(), servers: new.iter().map(|a| a.to_string()).collect() }
+}
+
 /// Відкат: що записати з копії й копія без цього пункту (її зберігають лише після вдалого запису).
 /// `None` — у копії нічого для цього виправлення.
 pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup)> {
@@ -157,6 +184,12 @@ pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup
             let at = rest.profiles.iter().position(|(saved, _)| saved == name)?;
             let (name, auto) = rest.profiles.remove(at);
             Change::ProfileAuto { adapter: adapter.to_string(), name, auto }
+        }
+        Fix::Dns { .. } => {
+            let at = rest.dns.iter().position(|saved| saved.adapter.eq_ignore_ascii_case(adapter))?;
+            let saved = rest.dns.remove(at);
+            let servers = if saved.manual { saved.servers } else { Vec::new() };
+            Change::Dns { adapter: saved.adapter, servers }
         }
     };
     Some((change, rest))
@@ -275,6 +308,7 @@ mod tests {
             power: Some(schemes(&[("a", 1, 3)])),
             pnp: vec![(WIFI.into(), None), (OTHER.into(), Some(0x100))],
             profiles: vec![("Дім".into(), true)],
+            ..Backup::default()
         };
         backup.save(&file).expect("збереження");
         let loaded = Backup::load(&file);
@@ -338,6 +372,7 @@ mod tests {
             power: Some(schemes(&[("a", 1, 3)])),
             pnp: vec![(WIFI.into(), Some(0x100))],
             profiles: vec![("Дім".into(), true), ("Робота".into(), false)],
+            ..Backup::default()
         };
 
         let (change, rest) = undo(&Fix::Power, WIFI, &backup).expect("є що відкотити");
@@ -432,6 +467,61 @@ mod tests {
         assert_eq!(undo(&Fix::Power, WIFI, &empty), None);
         assert_eq!(undo(&Fix::DeviceSleep, WIFI, &empty), None);
         assert_eq!(undo(&Fix::ProfileAuto { name: "Дім".into() }, WIFI, &empty), None);
+    }
+
+    fn ips(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    const CLOUDFLARE: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)];
+
+    #[test]
+    fn dns_first_apply_saves_auto_as_empty() {
+        let mut backup = Backup::default();
+        let change = apply_dns(&mut backup, WIFI, false, &ips(&["192.168.1.1"]), CLOUDFLARE);
+        assert_eq!(change, Change::Dns { adapter: WIFI.into(), servers: ips(&["1.1.1.1", "1.0.0.1"]) });
+        assert_eq!(backup.dns, vec![DnsSaved { adapter: WIFI.into(), manual: false, servers: vec![] }]);
+    }
+
+    #[test]
+    fn dns_second_apply_keeps_first_saved() {
+        let mut backup = Backup::default();
+        apply_dns(&mut backup, WIFI, true, &ips(&["9.9.9.9"]), CLOUDFLARE);
+        apply_dns(&mut backup, &WIFI.to_lowercase(), true, &ips(&["1.1.1.1", "1.0.0.1"]), CLOUDFLARE);
+        assert_eq!(backup.dns, vec![DnsSaved { adapter: WIFI.into(), manual: true, servers: ips(&["9.9.9.9"]) }]);
+    }
+
+    #[test]
+    fn dns_undo_restores_manual_list() {
+        let saved = DnsSaved { adapter: WIFI.into(), manual: true, servers: ips(&["9.9.9.9"]) };
+        let other = DnsSaved { adapter: OTHER.into(), manual: false, servers: vec![] };
+        let backup = Backup { dns: vec![saved, other.clone()], ..Backup::default() };
+        let fix = Fix::Dns { provider: String::new() };
+        let (change, rest) = undo(&fix, &WIFI.to_lowercase(), &backup).expect("є що відкотити");
+        assert_eq!(change, Change::Dns { adapter: WIFI.into(), servers: ips(&["9.9.9.9"]) });
+        assert_eq!(rest.dns, vec![other]);
+        assert_eq!(undo(&fix, "{11111111-0000-0000-0000-000000000000}", &backup), None);
+    }
+
+    #[test]
+    fn dns_undo_auto_is_empty_list() {
+        let saved = DnsSaved { adapter: WIFI.into(), manual: false, servers: ips(&["192.168.1.1"]) };
+        let backup = Backup { dns: vec![saved], ..Backup::default() };
+        let (change, rest) = undo(&Fix::Dns { provider: "x".into() }, WIFI, &backup).expect("є що відкотити");
+        assert_eq!(change, Change::Dns { adapter: WIFI.into(), servers: vec![] });
+        assert_eq!(rest, Backup::default());
+    }
+
+    #[test]
+    fn old_backup_without_dns_loads() {
+        let file = temp_file("nodns");
+        fs::create_dir_all(file.parent().expect("тека")).expect("тека");
+        fs::write(&file, r#"{"power":null,"pnp":[["{A}",24]],"profiles":[["Дім",true]]}"#).expect("запис");
+        let backup = Backup::load(&file);
+        assert!(backup.dns.is_empty());
+        assert_eq!(backup.pnp, vec![("{A}".to_string(), Some(24))]);
+        assert_eq!(backup.profiles, vec![("Дім".to_string(), true)]);
+        let _ = fs::remove_dir_all(file.parent().expect("тека"));
     }
 
     #[test]

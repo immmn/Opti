@@ -5,6 +5,7 @@ pub mod apo;
 pub mod bg;
 pub mod devices;
 pub mod dialogs;
+pub mod dnsset;
 pub mod fxreg;
 pub mod hash;
 pub mod health;
