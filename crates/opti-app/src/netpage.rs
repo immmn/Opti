@@ -52,6 +52,8 @@ struct Slow {
     /// Інтерфейс маршруту за замовчуванням.
     route: Option<u32>,
     adapters: Vec<Adapter>,
+    /// GUID-и Wi-Fi-інтерфейсів (`wlan::interfaces`).
+    wlan: Vec<String>,
     visible: Vec<Bss>,
     profiles: Vec<Profile>,
     fixes: FixState,
@@ -71,6 +73,7 @@ fn collect_slow() -> Slow {
     Slow {
         route: netinfo::default_route(),
         adapters: netinfo::adapters(),
+        wlan: wlan::interfaces(),
         visible: guid.as_deref().map(wlan::visible).unwrap_or_default(),
         profiles: guid.as_deref().map(wlan::profiles).unwrap_or_default(),
         fixes: guid.as_deref().map(netfix::state).unwrap_or_default(),
@@ -451,6 +454,8 @@ fn from_sample(sample: Sample, now: i64) -> (Slow, Live, Vec<Outage>) {
     });
     let slow = Slow {
         route,
+        // Wi-Fi-інтерфейс зразка — його Wi-Fi-адаптер.
+        wlan: wifi.iter().map(|w| w.guid.clone()).collect(),
         visible: sample.visible.into_iter().map(|b| Bss { ssid: b.ssid, mhz: b.mhz, signal: b.signal }).collect(),
         profiles: sample
             .profiles
@@ -1067,8 +1072,20 @@ fn ping_view(values: &[Option<u32>], now: Option<Option<u32>>) -> PingView {
     }
 }
 
+/// Чи показувати адаптер у «Адаптерах»: підключений — завжди, вимкнений — лише Ethernet і справжній
+/// Wi-Fi-інтерфейс (`wlan` — GUID-и з `wlan::interfaces`). Віртуальні Wi-Fi Direct є на кожному
+/// ноутбуці й читалися б як мертвий другий адаптер.
+fn listed(a: &Adapter, wlan: &[String]) -> bool {
+    match a.kind {
+        _ if a.up => true,
+        AdapterKind::Ethernet => true,
+        AdapterKind::Wifi => wlan.iter().any(|guid| guid.eq_ignore_ascii_case(&a.guid)),
+        AdapterKind::Other => false,
+    }
+}
+
 fn adapter_rows(slow: &Slow) -> Vec<NetRow> {
-    let mut list: Vec<&Adapter> = slow.adapters.iter().filter(|a| a.up || a.kind != AdapterKind::Other).collect();
+    let mut list: Vec<&Adapter> = slow.adapters.iter().filter(|a| listed(a, &slow.wlan)).collect();
     // Основне підключення — першим, далі підключені.
     list.sort_by_key(|a| (Some(a.index) != slow.route, !a.up));
     list.into_iter()
@@ -1240,6 +1257,22 @@ mod tests {
         assert!(without.networks.is_empty() && without.tips.is_empty());
         // Пунктів про виправлення Wi-Fi теж немає, хоч вони «не діють».
         assert!(without.chips.is_empty());
+    }
+
+    #[test]
+    fn wifi_direct_virtual_adapters_are_hidden() {
+        let wlan = vec!["{A-1}".to_string()];
+        let down = |a: Adapter| Adapter { up: false, ..a };
+        // Справжній Wi-Fi-інтерфейс видно й вимкненим.
+        assert!(listed(&down(adapter(1, AdapterKind::Wifi, None)), &wlan));
+        assert!(listed(&down(Adapter { guid: "{a-1}".into(), ..adapter(1, AdapterKind::Wifi, None) }), &wlan));
+        // «Microsoft Wi-Fi Direct Virtual Adapter» — Wi-Fi за типом, але не WLAN-інтерфейс: лише підключений.
+        assert!(!listed(&down(adapter(2, AdapterKind::Wifi, None)), &wlan));
+        assert!(listed(&adapter(2, AdapterKind::Wifi, None), &wlan));
+        // Решта — як і раніше: Ethernet завжди, «Інше» — лише підключене.
+        assert!(listed(&down(adapter(3, AdapterKind::Ethernet, None)), &wlan));
+        assert!(!listed(&down(adapter(4, AdapterKind::Other, None)), &wlan));
+        assert!(listed(&adapter(4, AdapterKind::Other, None), &wlan));
     }
 
     #[test]
