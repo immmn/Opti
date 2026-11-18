@@ -11,7 +11,8 @@
       "link_mbps": 144,
       "ipv4": ["192.168.1.23"],
       "gateway": "192.168.1.1",
-      "dns": ["192.168.1.1"],
+      "dns": ["1.1.1.1", "1.0.0.1"],
+      "dns_manual": true,
       "route": true
     },
     {
@@ -54,5 +55,17 @@
     { "start": 260000, "secs": 21, "kind": "wifi_dropped", "network": "Home", "reason": "The network is disconnected by the driver.", "code": 0, "reconnected": "opti" },
     { "start": 400000, "secs": 16, "kind": "gateway_silent", "network": "Home" }
   ],
-  "speed": [1550000, 120000]
+  "speed": [1550000, 120000],
+  "backup": { "dns": [{ "adapter": "{00000000-0000-0000-0000-000000000001}", "manual": false, "servers": [] }] },
+  "speed_test": {
+    "state": "done",
+    "metered": false,
+    "down_mbps": 93.4,
+    "up_mbps": 12.2,
+    "idle": [22, 30, 0],
+    "down": [180, 260, 0],
+    "up": [95, 140, 2],
+    "traffic": 180000000
+  },
+  "dns": [["Cloudflare", 14], ["Google", 17], ["Quad9", 21], ["OpenDNS", 33], ["AdGuard", null]]
 }

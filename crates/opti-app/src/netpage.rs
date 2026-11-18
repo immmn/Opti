@@ -11,14 +11,17 @@
 use crate::models::bind;
 use crate::netfix::{self, Outcome};
 use crate::netwatch::{self, Live, HISTORY};
-use crate::{chart, state, MainWindow, Net, NetChip, NetRow};
+use crate::{chart, nettest, speedtest, state, MainWindow, Net, NetChip, NetRow};
 use opti_core::i18n;
 use opti_core::net::advice::{self, AdviceInput};
+use opti_core::net::dns::{self, Measured};
 use opti_core::net::fixes::{Backup, Fix, FixState};
 use opti_core::net::journal::Journal;
+use opti_core::net::speedtest as stats;
 use opti_core::net::watch::{By, Kind, Outage, Probe};
 use opti_core::system::format::speed;
 use opti_core::system::history::nice_ceiling;
+use opti_win::dnsset;
 use opti_win::metrics::NetMeter;
 use opti_win::netinfo::{self, Adapter, AdapterKind};
 use opti_win::system;
@@ -26,8 +29,9 @@ use opti_win::wlan::{self, Bss, Profile, Wifi};
 use serde::Deserialize;
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Повільні дані перечитуються не частіше.
@@ -48,6 +52,8 @@ const ERROR_GEN_FAILURE: u32 = 31;
 const DAY: i64 = 86_400;
 /// Рядок «немає дозволу на розташування»: його кнопка відкриває налаштування Windows.
 const LOCATION: &str = "location";
+/// Рядок підтвердження лімітного з'єднання перед тестом швидкості.
+const TEST_CONFIRM: &str = "test:confirm";
 
 /// Повільні дані.
 #[derive(Debug, Clone, Default)]
@@ -114,6 +120,11 @@ struct Page {
     journal_all: bool,
     /// Знімок (`--screenshot`): стан сторожа й журнал зі зразка замість справжніх.
     sample: Option<(Live, Vec<Outage>)>,
+    /// Знімок: стан тесту швидкості й чи лімітне з'єднання.
+    test_sample: Option<(speedtest::State, bool)>,
+    /// Результати тесту DNS (відсортовані); `None` — тесту ще не було.
+    dns_results: Option<Vec<Measured>>,
+    dns_running: bool,
 }
 
 thread_local! {
@@ -125,6 +136,8 @@ thread_local! {
     static FIXES: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
     static NETWORKS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
     static TIPS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
+    static TEST_ROWS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
+    static DNS_ROWS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
 }
 
 fn with_page<R>(f: impl FnOnce(&mut Page) -> R) -> R {
@@ -231,7 +244,10 @@ fn fix_of(id: &str) -> Option<Fix> {
     match id {
         "power" => Some(Fix::Power),
         "sleep" => Some(Fix::DeviceSleep),
-        _ => id.strip_prefix("profile:").map(|name| Fix::ProfileAuto { name: name.to_string() }),
+        _ => id
+            .strip_prefix("profile:")
+            .map(|name| Fix::ProfileAuto { name: name.to_string() })
+            .or_else(|| id.strip_prefix("dns:").map(|provider| Fix::Dns { provider: provider.to_string() })),
     }
 }
 
@@ -260,13 +276,19 @@ fn reason_text(code: Option<u32>, reason: Option<&str>) -> Option<String> {
 /// Застосувати чи відкотити виправлення: у фоновому потоці, одне за раз.
 fn act(id: &str, undo: bool) {
     let Some(fix) = fix_of(id) else { return };
-    // Той самий Wi-Fi, що показують картки.
-    let adapter = with_page(|p| p.slow.as_ref().and_then(|s| s.wifi.as_ref()).map(|w| w.guid.clone()));
+    // Той самий Wi-Fi, що показують картки; DNS міняється на адаптері маршруту за замовчуванням.
+    let dns = matches!(fix, Fix::Dns { .. });
+    let adapter = with_page(|p| {
+        let slow = p.slow.as_ref()?;
+        let guid = if dns { slow.route_adapter().map(|a| &a.guid) } else { slow.wifi.as_ref().map(|w| &w.guid) };
+        guid.cloned()
+    });
     let Some(adapter) = adapter else {
         // Картки вже зникнуть із наступним оновленням, але клік не має пропасти мовчки.
+        let key = if dns { "net.dns.no_adapter" } else { "net.fix.no_adapter" };
         with_page(|p| {
             p.statuses.retain(|(row, _, _)| row != id);
-            p.statuses.push((id.to_string(), i18n::t("net.fix.no_adapter"), Tone::Bad));
+            p.statuses.push((id.to_string(), i18n::t(key), Tone::Bad));
         });
         crate::ui::refresh_net();
         return;
@@ -313,6 +335,10 @@ fn finish(id: String, outcome: Outcome) {
     let (text, tone) = outcome_status(outcome);
     with_page(|p| {
         p.busy = None;
+        // Після зміни DNS «поточний» у результатах застарів: тест треба зробити знову.
+        if outcome == Outcome::Done && id.starts_with("dns:") {
+            p.dns_results = None;
+        }
         p.statuses.retain(|(row, _, _)| *row != id);
         p.statuses.push((id, text, tone));
     });
@@ -333,6 +359,49 @@ fn outcome_status(outcome: Outcome) -> (String, Tone) {
     }
 }
 
+/// Тест DNS: по потоку на сервер, запити всередині сервера — по черзі; результат — в потік інтерфейсу.
+fn dns_test() {
+    let current = with_page(|p| {
+        if p.dns_running || p.sample.is_some() {
+            return None;
+        }
+        p.dns_running = true;
+        Some(p.slow.as_ref().and_then(|s| s.route_adapter()).map(|a| a.dns.clone()).unwrap_or_default())
+    });
+    let Some(current) = current else { return };
+    crate::ui::refresh_net();
+    let spawned = std::thread::Builder::new().name("opti-net-dns".into()).spawn(move || {
+        let stop = AtomicBool::new(false);
+        let mut list = dns::targets(&current);
+        std::thread::scope(|scope| {
+            let stop = &stop;
+            let workers: Vec<_> = list
+                .iter()
+                .map(|m| {
+                    let server = SocketAddrV4::new(m.addr, 53);
+                    std::thread::Builder::new().spawn_scoped(scope, move || {
+                        dns::measure(server, stop, |s, domain| dns::query_ms(s, domain, dns::TIMEOUT_MS))
+                    })
+                })
+                .collect();
+            for (m, worker) in list.iter_mut().zip(workers) {
+                m.ms = worker.ok().and_then(|w| w.join().ok()).flatten();
+            }
+        });
+        let list = dns::rank(list);
+        let _ = slint::invoke_from_event_loop(move || {
+            with_page(|p| {
+                p.dns_results = Some(list);
+                p.dns_running = false;
+            });
+            crate::ui::refresh_net();
+        });
+    });
+    if spawned.is_err() {
+        with_page(|p| p.dns_running = false);
+    }
+}
+
 pub fn connect(ui: &MainWindow) {
     let g = ui.global::<Net>();
     g.on_clear_journal(|| {
@@ -345,8 +414,23 @@ pub fn connect(ui: &MainWindow) {
         with_page(|p| p.journal_all = !p.journal_all);
         crate::ui::refresh_net();
     });
-    g.on_apply(|id| if id == LOCATION { open_location() } else { act(&id, false) });
-    g.on_undo(|id| act(&id, true));
+    g.on_apply(|id| match id.as_str() {
+        LOCATION => open_location(),
+        TEST_CONFIRM => speedtest::start(true),
+        _ => act(&id, false),
+    });
+    g.on_undo(|id| if id == TEST_CONFIRM { speedtest::cancel_confirm() } else { act(&id, true) });
+    g.on_test_clicked(|| {
+        if with_page(|p| p.sample.is_some()) {
+            return;
+        }
+        if matches!(speedtest::state(), speedtest::State::Running { .. }) {
+            speedtest::stop();
+        } else {
+            speedtest::start(false);
+        }
+    });
+    g.on_dns_test(dns_test);
     g.on_set_watch(|on| {
         netwatch::set_enabled(on);
         crate::ui::refresh_net();
@@ -402,6 +486,64 @@ struct Sample {
     /// Показати виправлення посеред виконання.
     #[serde(default)]
     busy: Option<String>,
+    /// Стан тесту швидкості.
+    #[serde(default)]
+    speed_test: Option<SampleTest>,
+    /// Результати тесту DNS: (назва, мс; `null` — не відповідає). Немає — тесту ще не було.
+    #[serde(default)]
+    dns: Option<Vec<(String, Option<u32>)>>,
+}
+
+#[derive(Deserialize)]
+struct SampleTest {
+    /// "idle", "confirm", "running" або "done".
+    state: String,
+    #[serde(default)]
+    metered: bool,
+    #[serde(default)]
+    down_mbps: f64,
+    #[serde(default)]
+    up_mbps: f64,
+    /// Пінг (медіана, p95, втрати %) у спокої, під завантаженням і під віддачею.
+    #[serde(default)]
+    idle: Option<(u32, u32, u32)>,
+    #[serde(default)]
+    down: Option<(u32, u32, u32)>,
+    #[serde(default)]
+    up: Option<(u32, u32, u32)>,
+    #[serde(default)]
+    traffic: u64,
+}
+
+impl SampleTest {
+    fn state(&self) -> speedtest::State {
+        let ping = |v: Option<(u32, u32, u32)>| v.map(|(median, p95, loss)| stats::PingStats { median, p95, loss });
+        match self.state.as_str() {
+            "confirm" => speedtest::State::Confirm,
+            "running" => speedtest::State::Running {
+                phase: stats::Phase::Down,
+                elapsed_ms: 4000,
+                mbps: self.down_mbps,
+                ping: self.down.map(|d| d.0),
+            },
+            "done" => {
+                let (idle, down, up) = (ping(self.idle), ping(self.down), ping(self.up));
+                let loaded = [down, up].into_iter().flatten().map(|s| s.median).max();
+                let rise = idle.zip(loaded).map(|(i, l)| l.saturating_sub(i.median));
+                speedtest::State::Done(stats::Report {
+                    down_mbps: self.down_mbps,
+                    up_mbps: self.up_mbps,
+                    idle,
+                    down,
+                    up,
+                    rise,
+                    grade: rise.map(stats::grade),
+                    traffic: self.traffic,
+                })
+            }
+            _ => speedtest::State::Idle,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -544,7 +686,19 @@ pub fn screenshot_load() {
             Some(sample) => {
                 p.speed = sample.speed;
                 p.busy = sample.busy.clone();
+                p.test_sample = Some(
+                    sample.speed_test.as_ref().map_or((speedtest::State::Idle, false), |t| (t.state(), t.metered)),
+                );
+                let dns_sample = sample.dns.clone();
                 let (slow, live, journal) = from_sample(sample, now);
+                p.dns_results = dns_sample.map(|results| {
+                    let current = slow.route_adapter().map(|a| a.dns.clone()).unwrap_or_default();
+                    let list = dns::targets(&current)
+                        .into_iter()
+                        .map(|m| Measured { ms: results.iter().find(|(n, _)| *n == m.name).and_then(|r| r.1), ..m })
+                        .collect();
+                    dns::rank(list)
+                });
                 p.slow = Some(slow);
                 p.sample = Some((live, journal));
             }
@@ -684,6 +838,38 @@ pub fn fill(ui: &MainWindow) {
     NETWORKS.with(|m| bind(m, view.networks, || g.get_networks(), |v| g.set_networks(v)));
     TIPS.with(|m| bind(m, view.tips, || g.get_tips(), |v| g.set_tips(v)));
     g.set_tips_note(view.tips_note.into());
+    fill_tests(&g);
+}
+
+/// Картки «Тест швидкості» й «DNS»: вхідні дані збирає сторінка, рядки будує `nettest`.
+fn fill_tests(g: &Net) {
+    let (test, metered, dns_input) = with_page(|p| {
+        let (test, metered) = p.test_sample.clone().unwrap_or_else(|| (speedtest::state(), speedtest::metered()));
+        let route = p.slow.as_ref().and_then(|s| s.route_adapter());
+        let saved = route.and_then(|a| {
+            let slow = p.slow.as_ref()?;
+            slow.backup.dns.iter().find(|d| d.adapter.eq_ignore_ascii_case(&a.guid)).cloned()
+        });
+        let input = nettest::DnsInput {
+            current: route.map(|a| a.dns.clone()).unwrap_or_default(),
+            results: p.dns_results.clone(),
+            running: p.dns_running,
+            supported: dnsset::supported(),
+            saved,
+            busy: p.busy.clone(),
+            statuses: p.statuses.iter().map(|(id, text, tone)| (id.clone(), text.clone(), tone_name(*tone))).collect(),
+        };
+        (test, metered, input)
+    });
+    let (rows, note, action) = nettest::test_view(&test, metered);
+    TEST_ROWS.with(|m| bind(m, rows, || g.get_test_rows(), |v| g.set_test_rows(v)));
+    g.set_test_note(note.into());
+    g.set_test_action(action.into());
+    let (rows, note, action) = nettest::dns_view(&dns_input);
+    DNS_ROWS.with(|m| bind(m, rows, || g.get_dns_rows(), |v| g.set_dns_rows(v)));
+    g.set_dns_note(note.into());
+    g.set_dns_action(action.into());
+    g.set_dns_action_enabled(!dns_input.running);
 }
 
 /// Пінги з історії: шлюз (пропущені кроки — не втрати й не беруться) та інтернет.
@@ -1562,5 +1748,11 @@ mod tests {
         assert_eq!(cards, ["adapters"]);
         assert_eq!(v.gateway.note, i18n::t("net.ping.skipped"));
         assert_eq!(v.now_level, "warn");
+    }
+
+    #[test]
+    fn dns_fix_id_maps_to_provider() {
+        assert_eq!(fix_of("dns:Quad9"), Some(Fix::Dns { provider: "Quad9".into() }));
+        assert_eq!(fix_of("dns:undo"), Some(Fix::Dns { provider: "undo".into() }));
     }
 }

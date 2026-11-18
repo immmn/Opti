@@ -90,12 +90,24 @@ export global Net {
     in property <[NetRow]> tips;
     in property <string> tips-note;
 
+    // Тест швидкості: рядки, примітка й підпис кнопки в заголовку («Почати», «Зупинити»…).
+    in property <[NetRow]> test-rows;
+    in property <string> test-note;
+    in property <string> test-action;
+    // DNS: те саме; кнопка «Перевірити» вимкнена, поки тест іде.
+    in property <[NetRow]> dns-rows;
+    in property <string> dns-note;
+    in property <string> dns-action;
+    in property <bool> dns-action-enabled: true;
+
     callback clear-journal();
     callback toggle-journal();
     callback apply(string);
     callback undo(string);
     callback set-watch(bool);
     callback set-reconnect(bool);
+    callback test-clicked();
+    callback dns-test();
     callback chart-resized();
 
     public pure function level-color(level: string) -> color {
@@ -679,9 +691,19 @@ export component NetPage inherits Rectangle {
                         y: ping.y + ping.height + Theme.gap;
                         width: grid.column;
                     }
-                    fixes := RowsCard {
+                    speedtest := RowsCard {
                         x: 0px;
                         y: speed.y + speed.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("net.card.test");
+                        rows: Net.test-rows;
+                        note: Net.test-note;
+                        action: Net.test-action;
+                        action-clicked => { Net.test-clicked(); }
+                    }
+                    fixes := RowsCard {
+                        x: 0px;
+                        y: speedtest.y + speedtest.height + Theme.gap;
                         width: grid.column;
                         visible: grid.show-fixes;
                         title: Tr.t("net.card.fixes");
@@ -725,9 +747,21 @@ export component NetPage inherits Rectangle {
                         rows: Net.adapters;
                         checking: !Net.ready;
                     }
-                    settings := SettingsCard {
+                    dns := RowsCard {
                         x: grid.right-x;
                         y: adapters.y + adapters.height + Theme.gap;
+                        width: grid.column;
+                        title: Tr.t("net.card.dns");
+                        rows: Net.dns-rows;
+                        note: Net.dns-note;
+                        action: Net.dns-action;
+                        action-enabled: Net.dns-action-enabled;
+                        checking: !Net.ready;
+                        action-clicked => { Net.dns-test(); }
+                    }
+                    settings := SettingsCard {
+                        x: grid.right-x;
+                        y: dns.y + dns.height + Theme.gap;
                         width: grid.column;
                     }
                 }

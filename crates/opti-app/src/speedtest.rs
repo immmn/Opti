@@ -6,9 +6,6 @@
 //! `stop` не чекає на потоки: стан одразу `Idle`, а потоки, що ще завершуються, бачать спільний
 //! прапорець зупинки й нічого не пишуть (кожен запуск має своє покоління).
 
-// Картка тесту (Task 6) ще не викликає `start`/`stop`/`state`: прибрати, коли вона з'явиться.
-#![allow(dead_code)]
-
 use crate::netwatch;
 use opti_core::net::speedtest::{
     self as stats, Phase, PhaseRaw, Report, DOWN_PATH, HOST, METERED_CAP, PHASE_MS, PING_EVERY_MS, PING_TARGET,
@@ -58,6 +55,13 @@ static SLOT: Mutex<Slot> = Mutex::new(Slot { generation: 0, state: State::Idle, 
 
 fn slot() -> MutexGuard<'static, Slot> {
     SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Чи останній запуск бачив лімітне з'єднання (для поради за оцінкою).
+static METERED: AtomicBool = AtomicBool::new(false);
+
+pub fn metered() -> bool {
+    METERED.load(Ordering::Relaxed)
 }
 
 /// Знімок стану.
@@ -141,6 +145,7 @@ fn quiet_for(generation: u64, for_: Duration) -> bool {
 /// Потік тесту.
 fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
     let metered = netcost::metered();
+    METERED.store(metered, Ordering::Relaxed);
     if metered && !confirmed {
         set(generation, State::Confirm);
         refresh();
