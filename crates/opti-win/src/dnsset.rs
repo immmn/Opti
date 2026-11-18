@@ -3,9 +3,12 @@
 
 use crate::wide;
 use std::net::Ipv4Addr;
+use std::sync::OnceLock;
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::IpHelper::{DNS_INTERFACE_SETTINGS, DNS_SETTING_NAMESERVER};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NOT_SUPPORTED: u32 = 50;
@@ -13,12 +16,19 @@ const ERROR_NOT_SUPPORTED: u32 = 50;
 type SetFn = unsafe extern "system" fn(GUID, *const DNS_INTERFACE_SETTINGS) -> u32;
 type FlushFn = unsafe extern "system" fn() -> i32;
 
-/// Адреса функції з бібліотеки; `None` — бібліотеки чи функції немає.
-fn proc(dll: &str, name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
+type Proc = Option<unsafe extern "system" fn() -> isize>;
+
+/// Адреса функції з бібліотеки. Модуль — уже завантажений, інакше лише з System32: у процесі з
+/// правами голе ім'я шукалося б спершу в теці програми, і підкладена там DLL виконалась би з правами.
+fn proc(dll: &str, name: &[u8]) -> Proc {
     debug_assert_eq!(name.last(), Some(&0));
+    let dll = wide(dll);
     // SAFETY: назви завершені нулем; бібліотека системна й лишається завантаженою.
     unsafe {
-        let module = LoadLibraryW(wide(dll).as_ptr());
+        let mut module = GetModuleHandleW(dll.as_ptr());
+        if module.is_null() {
+            module = LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
         if module.is_null() {
             return None;
         }
@@ -26,9 +36,19 @@ fn proc(dll: &str, name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> 
     }
 }
 
+fn set_proc() -> Proc {
+    static CACHE: OnceLock<Proc> = OnceLock::new();
+    *CACHE.get_or_init(|| proc("iphlpapi.dll", b"SetInterfaceDnsSettings\0"))
+}
+
+fn flush_proc() -> Proc {
+    static CACHE: OnceLock<Proc> = OnceLock::new();
+    *CACHE.get_or_init(|| proc("dnsapi.dll", b"DnsFlushResolverCache\0"))
+}
+
 /// Чи є в системі `SetInterfaceDnsSettings`.
 pub fn supported() -> bool {
-    proc("iphlpapi.dll", b"SetInterfaceDnsSettings\0").is_some()
+    set_proc().is_some()
 }
 
 /// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` → GUID.
@@ -59,7 +79,7 @@ fn name_servers(servers: &[Ipv4Addr]) -> String {
 /// Записати DNS адаптера (GUID `{…}`). Порожній список — автоматично від DHCP. Потрібні права.
 pub fn set(guid: &str, servers: &[Ipv4Addr]) -> Result<(), u32> {
     let guid = parse_guid(guid).ok_or(ERROR_INVALID_DATA)?;
-    let f = proc("iphlpapi.dll", b"SetInterfaceDnsSettings\0").ok_or(ERROR_NOT_SUPPORTED)?;
+    let f = set_proc().ok_or(ERROR_NOT_SUPPORTED)?;
     let mut list = wide(&name_servers(servers));
     let settings = DNS_INTERFACE_SETTINGS {
         Version: 1,
@@ -82,7 +102,7 @@ pub fn set(guid: &str, servers: &[Ipv4Addr]) -> Result<(), u32> {
 
 /// Очистити кеш DNS. Збій ігнорується.
 pub fn flush_cache() {
-    if let Some(f) = proc("dnsapi.dll", b"DnsFlushResolverCache\0") {
+    if let Some(f) = flush_proc() {
         // SAFETY: функція без аргументів, підпис за документацією.
         unsafe {
             let f: FlushFn = std::mem::transmute(f);
