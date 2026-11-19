@@ -65,6 +65,7 @@ export component Eye inherits Rectangle {
         viewbox-width: 64;
         viewbox-height: 64;
         stroke: root.ink;
+        stroke-line-join: round;
         stroke-width: root.size * root.stroke / 64;
         commands: "M 6 33 C 16 " + root.lid + " 48 " + root.lid + " 58 33 C 48 49 16 49 6 33 Z";
     }
