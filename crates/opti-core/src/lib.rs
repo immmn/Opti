@@ -13,6 +13,7 @@ pub mod nav;
 pub mod net;
 pub mod play;
 pub mod settings;
+pub mod splash;
 pub mod startup;
 pub mod system;
 pub mod tray;

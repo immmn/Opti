@@ -218,6 +218,7 @@ fn on_event(event: Event) {
                     act(Action::Apply(preset.clone()));
                 }
             }
+            Some(Command::Splash) => app.update_settings(|s| s.splash = !s.splash),
             Some(Command::Scene(index)) => {
                 let scene = app.settings().scenes.get(index).map(|s| s.id.clone());
                 if let Some(id) = scene {

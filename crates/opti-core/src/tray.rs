@@ -24,6 +24,8 @@ pub enum Command {
     Favorite(usize),
     /// Сцена за номером у налаштуваннях.
     Scene(usize),
+    /// Заставка при запуску: вмикає й вимикає.
+    Splash,
 }
 
 impl Command {
@@ -36,6 +38,7 @@ impl Command {
             Command::Next => 4,
             Command::Prev => 5,
             Command::Compare => 6,
+            Command::Splash => 7,
             Command::Scene(index) => SCENE_BASE + index as u32,
             Command::Favorite(index) => FAVORITE_BASE + index as u32,
         }
@@ -50,6 +53,7 @@ impl Command {
             4 => Command::Next,
             5 => Command::Prev,
             6 => Command::Compare,
+            7 => Command::Splash,
             SCENE_BASE..FAVORITE_BASE => Command::Scene((id - SCENE_BASE) as usize),
             FAVORITE_BASE.. => Command::Favorite((id - FAVORITE_BASE) as usize),
             _ => return None,
@@ -64,7 +68,7 @@ pub struct Entry {
     pub checked: bool,
 }
 
-/// Складає меню: обрані пресети, гортання, обхід, сцени, «Відкрити» й «Вийти».
+/// Складає меню: обрані пресети, гортання, обхід, сцени, «Заставка», «Відкрити» й «Вийти».
 /// Без звукового рушія (`sound == false`) лишаються лише сцени, «Відкрити» й «Вийти».
 ///
 /// `current` — пресет, що грає; `scenes` — ідентифікатори сцен у порядку налаштувань.
@@ -76,6 +80,7 @@ pub fn menu(
     active_scene: Option<&str>,
     can_compare: bool,
     sound: bool,
+    splash: bool,
 ) -> Vec<Entry> {
     let item = |command, checked| Entry { command: Some(command), checked };
     const SEPARATOR: Entry = Entry { command: None, checked: false };
@@ -103,7 +108,7 @@ pub fn menu(
         );
         entries.push(SEPARATOR);
     }
-    entries.extend([item(Command::Open, false), item(Command::Quit, false)]);
+    entries.extend([item(Command::Splash, splash), item(Command::Open, false), item(Command::Quit, false)]);
     entries
 }
 
@@ -125,7 +130,7 @@ mod tests {
 
     #[test]
     fn full_menu_goes_favorites_switching_scenes_then_app_items() {
-        let entries = menu(&ids(&["a", "b"]), None, &ids(&["work"]), None, false, true);
+        let entries = menu(&ids(&["a", "b"]), None, &ids(&["work"]), None, false, true, false);
         assert_eq!(
             commands(&entries),
             vec![
@@ -138,6 +143,7 @@ mod tests {
                 None,
                 Some(Command::Scene(0)),
                 None,
+                Some(Command::Splash),
                 Some(Command::Open),
                 Some(Command::Quit),
             ]
@@ -146,58 +152,69 @@ mod tests {
 
     #[test]
     fn compare_sits_next_to_bypass_when_there_is_a_pair() {
-        let entries = menu(&ids(&["a"]), Some("a"), &[], None, true, true);
+        let entries = menu(&ids(&["a"]), Some("a"), &[], None, true, true, false);
         let bypass = entries.iter().position(|e| e.command == Some(Command::Bypass)).expect("обхід є завжди");
         assert_eq!(entries[bypass + 1].command, Some(Command::Compare));
     }
 
     #[test]
     fn compare_is_hidden_without_a_pair() {
-        let entries = menu(&ids(&["a"]), Some("a"), &[], None, false, true);
+        let entries = menu(&ids(&["a"]), Some("a"), &[], None, false, true, false);
         assert!(!commands(&entries).contains(&Some(Command::Compare)));
     }
 
     #[test]
     fn playing_favorite_is_the_only_checked_item() {
-        let entries = menu(&ids(&["a", "b"]), Some("b"), &[], None, false, true);
+        let entries = menu(&ids(&["a", "b"]), Some("b"), &[], None, false, true, false);
         assert_eq!(checked(&entries), vec![Command::Favorite(1)]);
     }
 
     #[test]
     fn bypass_is_checked_while_processing_is_off() {
-        let entries = menu(&ids(&["a", "b"]), Some(FLAT), &[], None, false, true);
+        let entries = menu(&ids(&["a", "b"]), Some(FLAT), &[], None, false, true, false);
         assert_eq!(checked(&entries), vec![Command::Bypass]);
     }
 
     #[test]
     fn active_scene_is_checked() {
-        let entries = menu(&ids(&["a"]), None, &ids(&["work", "night"]), Some("night"), false, true);
+        let entries = menu(&ids(&["a"]), None, &ids(&["work", "night"]), Some("night"), false, true, false);
         assert_eq!(checked(&entries), vec![Command::Scene(1)]);
     }
 
     #[test]
     fn without_favorites_there_is_nothing_to_step_through() {
-        let entries = menu(&[], None, &[], None, false, true);
-        assert_eq!(commands(&entries), vec![Some(Command::Bypass), None, Some(Command::Open), Some(Command::Quit)]);
+        let entries = menu(&[], None, &[], None, false, true, false);
+        assert_eq!(commands(&entries), vec![Some(Command::Bypass), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
     }
 
     #[test]
     fn without_sound_engine_only_scenes_open_and_quit_remain() {
-        let e = menu(&ids(&["a", "b"]), Some("a"), &ids(&["game"]), None, true, false);
-        assert_eq!(commands(&e), vec![Some(Command::Scene(0)), None, Some(Command::Open), Some(Command::Quit)]);
+        let e = menu(&ids(&["a", "b"]), Some("a"), &ids(&["game"]), None, true, false, false);
+        assert_eq!(commands(&e), vec![Some(Command::Scene(0)), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
     }
 
     #[test]
     fn without_sound_engine_and_scenes_only_open_and_quit_remain() {
-        let e = menu(&ids(&["a"]), None, &[], None, false, false);
-        assert_eq!(commands(&e), vec![Some(Command::Open), Some(Command::Quit)]);
+        let e = menu(&ids(&["a"]), None, &[], None, false, false, false);
+        assert_eq!(commands(&e), vec![Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
     }
 
     #[test]
     fn menu_never_has_two_separators_in_a_row() {
-        let entries = menu(&ids(&["a"]), None, &[], None, false, true);
+        let entries = menu(&ids(&["a"]), None, &[], None, false, true, false);
         let doubled = entries.windows(2).any(|pair| pair[0].command.is_none() && pair[1].command.is_none());
         assert!(!doubled, "{:?}", commands(&entries));
+    }
+
+    #[test]
+    fn splash_item_sits_before_open() {
+        let entries = menu(&ids(&["a"]), None, &ids(&["work"]), None, false, true, true);
+        let tail: Vec<_> = commands(&entries).into_iter().rev().take(4).rev().collect();
+        assert_eq!(tail, vec![None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
+        assert!(entries.iter().any(|e| e.command == Some(Command::Splash) && e.checked));
+        assert_eq!(Command::from_id(7), Some(Command::Splash));
+        let off = menu(&[], None, &[], None, false, false, false);
+        assert!(off.iter().all(|e| !e.checked));
     }
 
     #[test]
@@ -213,6 +230,7 @@ mod tests {
             Command::Favorite(250),
             Command::Scene(0),
             Command::Scene(40),
+            Command::Splash,
         ];
         for command in all {
             assert_eq!(Command::from_id(command.id()), Some(command));

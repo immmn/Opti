@@ -838,6 +838,7 @@ impl App {
         let favorites = self.favorites();
         let compare = self.compare_with();
         let scenes = self.settings().scenes.clone();
+        let splash = self.settings().splash;
         let scene_ids: Vec<String> = scenes.iter().map(|s| s.id.clone()).collect();
         // Сцени: клік вмикає, повторний — повертає як було.
         let active = crate::play::active_scene();
@@ -857,6 +858,7 @@ impl App {
                     compare.as_deref().map(|id| self.name_of(id)).unwrap_or_default()
                 )
             }
+            Command::Splash => i18n::t("tray.splash"),
             Command::Open => i18n::t("tray.open"),
             Command::Quit => i18n::t("tray.quit"),
         };
@@ -869,7 +871,7 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on)
+        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on, splash)
             .into_iter()
             .map(|entry| match entry.command {
                 Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),

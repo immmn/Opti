@@ -60,6 +60,7 @@
   "tray.bypass": "Bypass",
   "tray.compare": "Compare A/B",
   "tray.quit": "Quit",
+  "tray.splash": "Splash on start",
   "preset.flat.name": "Flat",
   "preset.flat.desc": "No processing: the device as it is",
   "preset.balanced.name": "Balanced",

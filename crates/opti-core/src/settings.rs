@@ -31,6 +31,9 @@ pub struct Settings {
     pub motion: Option<Motion>,
     /// «Мережа»: сторож з'єднання.
     pub net: NetSettings,
+    /// Заставка при запуску вікна.
+    #[serde(deserialize_with = "lenient_splash")]
+    pub splash: bool,
 }
 
 /// Сторож з'єднання. Обидва перемикачі типово ввімкнені.
@@ -65,6 +68,12 @@ pub enum Motion {
 fn lenient_motion<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Motion>, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// Зламане значення — типове (`true`), а не помилка всього файлу налаштувань.
+fn lenient_splash<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(value.as_bool().unwrap_or(true))
 }
 
 /// Чинний рівень: явно заданий; без нього — `Off` на рівні Lite, інакше `Transitions`.
@@ -229,6 +238,7 @@ impl Default for Settings {
             auto: AutoSettings::default(),
             motion: None,
             net: NetSettings::default(),
+            splash: true,
         }
     }
 }
@@ -380,6 +390,14 @@ mod tests {
         assert_eq!(Settings::load_checked(&path), None);
         assert_eq!(Settings::load_checked(Path::new("Z:/no/such/settings.json")), Some(Settings::default()));
         let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn splash_defaults_on_and_survives_bad_value() {
+        let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
+        assert!(s.splash);
+        let s: Settings = serde_json::from_str(r#"{ "theme": "light", "splash": "так" }"#).expect("читається");
+        assert!(s.splash && s.theme == "light");
     }
 
     #[test]

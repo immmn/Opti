@@ -60,6 +60,7 @@
   "tray.bypass": "Обхід",
   "tray.compare": "Порівняти A/B",
   "tray.quit": "Вийти",
+  "tray.splash": "Заставка при запуску",
   "preset.flat.name": "Рівний",
   "preset.flat.desc": "Без обробки: звук пристрою як є",
   "preset.balanced.name": "Збалансований",
