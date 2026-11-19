@@ -16,34 +16,39 @@ export component Splash inherits Rectangle {
     property <length> start-y: Theme.window-height / 2 - 24px - big / 2;
     property <length> tile: big + (Theme.rail-tile-size - big) * fly;
     property <length> eye-size: big * 0.72 + (Theme.rail-eye-size - big * 0.72) * fly;
-    property <length> track-y: start-y + big + 16px + 30px + 14px + Theme.window-height / 2 * fly;
 
-    // Тло закриває вікно, поки око стоїть; у польоті воно прозоре, щоб було видно бічну панель.
-    background: fly > 0 ? transparent : Theme.bg;
-
-    Text {
-        x: 0px;
-        y: start-y + big + 16px + Theme.window-height / 2 * fly;
-        width: parent.width;
-        horizontal-alignment: center;
-        text: "Opti";
-        color: Theme.text;
-        font-size: 22px;
-        font-weight: 600;
-    }
+    // Завіса: тло вікна, на якому «Opti» і смуга. У польоті з'їжджає вниз за край, відкриваючи вікно
+    // чистою горизонтальною межею; плитка нижче в розмітці, тож малюється поверх завіси.
     Rectangle {
-        x: (parent.width - 160px) / 2;
-        y: track-y;
-        width: 160px;
-        height: 3px;
-        border-radius: 1.5px;
-        background: Theme.track;
-        Rectangle {
+        y: Theme.window-height * fly;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+
+        Text {
             x: 0px;
-            width: 160px * bar;
-            height: parent.height;
+            y: start-y + big + 16px;
+            width: parent.width;
+            horizontal-alignment: center;
+            text: "Opti";
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 600;
+        }
+        Rectangle {
+            x: (parent.width - 160px) / 2;
+            y: start-y + big + 16px + 30px + 14px;
+            width: 160px;
+            height: 3px;
             border-radius: 1.5px;
-            background: Theme.text;
+            background: Theme.track;
+            Rectangle {
+                x: 0px;
+                width: 160px * bar;
+                height: parent.height;
+                border-radius: 1.5px;
+                background: Theme.text;
+            }
         }
     }
     Rectangle {
