@@ -6,26 +6,22 @@
 use resvg::{tiny_skia, usvg};
 use std::{fs, path::Path};
 
-const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+const SIZES: [u32; 10] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 256];
 /// (плитка, око): світла для темної панелі/теми, темна — для світлої й для exe.
 const LIGHT: (&str, &str) = ("#f4f4f5", "#111112");
 const DARK: (&str, &str) = ("#111112", "#ffffff");
 
 /// SVG плитки з оком; креслення в полі 64 × 64, дрібні розміри мають власні спрощення.
 fn svg(size: u32, tile: &str, ink: &str) -> String {
-    // Дрібні розміри (16, 24): без відблиску, менша зіниця цілком у розкритті ока, без кліпу повікою.
-    // Решта: (обведення, радіус відблиску, радіус зіниці) за кресленням.
-    let small = size <= 24;
-    let (stroke, glint, pupil) = if size <= 16 {
-        (7.0, 0.0, 5.5)
-    } else if size <= 24 {
-        (6.0, 0.0, 6.0)
-    } else {
-        (5.5, 3.1, 11.0)
-    };
+    // Дрібні розміри — власні спрощення; проміжні (20, 28) — лінійно між опорними, як у `eye.slint`:
+    // t1 — 16..24 px, t2 — 24..32 px. Менша кругла зіниця посередині без відблиску, трохи товстіший контур.
+    let t1 = ((f64::from(size) - 16.0) / 8.0).clamp(0.0, 1.0);
+    let t2 = ((f64::from(size) - 24.0) / 8.0).clamp(0.0, 1.0);
+    let (cy, pupil, glint, stroke) = (34.0 + 3.0 * t2, 5.5 + 0.5 * t1 + 5.0 * t2, 3.1 * t2, 7.0 - t1 - 0.5 * t2);
     let outline = "M6 33 C16 21 48 21 58 33 C48 49 16 49 6 33 Z";
-    let glint = if glint > 0.0 { format!(r#"<circle cx="36.2" cy="34.2" r="{glint}" fill="{tile}"/>"#) } else { String::new() };
-    let (cy, clip) = if small { (34, "") } else { (37, r#" clip-path="url(#e)""#) };
+    let glint = if glint > 0.05 { format!(r#"<circle cx="36.2" cy="34.2" r="{glint}" fill="{tile}"/>"#) } else { String::new() };
+    // Зіниця кліпується контуром, щойно виходить за нього (від 24 px).
+    let clip = if t2 > 0.0 { r#" clip-path="url(#e)""# } else { "" };
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><clipPath id="e"><path d="{outline}"/></clipPath></defs><rect width="64" height="64" rx="14.08" fill="{tile}"/><g transform="translate(32 32) scale(0.72) translate(-32 -32)"><g{clip}><circle cx="32" cy="{cy}" r="{pupil}" fill="{ink}"/>{glint}</g><path d="{outline}" fill="none" stroke="{ink}" stroke-width="{stroke}" stroke-linejoin="round"/></g></svg>"#
     )

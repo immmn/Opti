@@ -607,9 +607,13 @@ mod tests {
             &include_bytes!("../../opti-app/assets/eye-tile-light.ico")[..],
             &include_bytes!("../../opti-app/assets/eye-tile-dark.ico")[..],
         ] {
-            assert_eq!(ico_sizes(ico), vec![16, 24, 32, 48, 64, 256]);
-            for want in [16, 24, 32, 48] {
-                assert!(!icon_from_ico(ico, want).is_null());
+            assert_eq!(ico_sizes(ico), vec![16, 20, 24, 28, 32, 40, 48, 56, 64, 256]);
+            // Запасний значок — спільний `IDI_APPLICATION`; справжній створюється заново, тож відрізняється.
+            let fallback = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
+            for want in [16, 20, 24, 28, 32, 40, 48, 56] {
+                let icon = icon_from_ico(ico, want);
+                assert!(!icon.is_null() && icon != fallback, "розмір {want}: значок не створено");
+                unsafe { DestroyIcon(icon) };
             }
         }
     }
