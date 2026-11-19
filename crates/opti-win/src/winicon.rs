@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, EnumThreadWindows, GetSystemMetrics, GetWindowTextLengthW, IsWindowVisible, SendMessageW, ICON_BIG,
+    DestroyIcon, EnumThreadWindows, GetSystemMetrics, GetWindowTextLengthW, SendMessageW, ICON_BIG,
     ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
@@ -28,8 +28,8 @@ pub fn pick(light: bool, icons: [&'static [u8]; 2]) -> &'static [u8] {
 unsafe extern "system" fn set_on_window(hwnd: HWND, lparam: LPARAM) -> i32 {
     // SAFETY: lparam — вказівник на [isize; 2], який живе, поки триває EnumThreadWindows.
     unsafe {
-        // Лише головні вікна із заголовком: службові вікна winit без заголовка значка не мають отримати.
-        if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+        // Лише вікна із заголовком (і сховані — щоб не лишилося знищених значків): службові вікна winit без заголовка значка не мають отримати.
+        if GetWindowTextLengthW(hwnd) > 0 {
             let icons = &*(lparam as *const [isize; 2]);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icons[0]);
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icons[1]);
@@ -38,7 +38,7 @@ unsafe extern "system" fn set_on_window(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
-/// Ставить значок на видимі вікна верхнього рівня поточного потоку, що мають заголовок: малий і великий — з `.ico`
+/// Ставить значок на вікна верхнього рівня поточного потоку, що мають заголовок (і сховані): малий і великий — з `.ico`
 /// точного розміру. Раніше поставлені нами значки звільняються.
 pub fn apply_to_ui_windows(ico: &[u8]) {
     // SAFETY: значки створюються тут; старі знищуються лише після заміни на вікнах.
