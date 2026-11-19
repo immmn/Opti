@@ -135,6 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // вивантаження вікна. До того ж програмний не залежить від відеодрайвера.
     slint::BackendSelector::new().renderer_name("software".into()).select()?;
 
+    let screenshot_mode = screenshot.is_some();
     if let Some(path) = screenshot {
         return ui::screenshot(&path);
     }
@@ -156,11 +157,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Сторож з'єднання живе весь час роботи — і у вікні, і в треї.
     netwatch::start();
 
-    if args.iter().any(|a| a == "--tray") {
+    let tray = args.iter().any(|a| a == "--tray");
+    if tray {
         // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
         slint::Timer::single_shot(std::time::Duration::from_secs(2), system::trim_memory);
     } else {
-        ui::show();
+        ui::launch(opti_core::splash::wanted(tray, screenshot_mode, app.settings().splash));
     }
     slint::run_event_loop_until_quit()?;
 

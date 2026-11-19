@@ -7,6 +7,11 @@ export global Theme {
     // коли змінюється розмір (прив'язка напряму дала б коло через розкладку).
     in-out property <length> window-width: 1120px;
     in-out property <length> window-height: 720px;
+    // Плитка бічної панелі: 12 px поля вікна + 10 px поля панелі. Одне й те саме для Rail і заставки,
+    // яка летить у це місце (панель від ширини вікна не залежить).
+    out property <length> rail-tile-x: 22px;
+    out property <length> rail-tile-size: 40px;
+    out property <length> rail-eye-size: 18px;
 
     out property <color> bg: dark ? #0b0b0c : #e9e9eb;
     out property <color> card: dark ? #141415 : #ffffff;

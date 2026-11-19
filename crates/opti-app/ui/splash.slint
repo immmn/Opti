@@ -1,0 +1,63 @@
+// Заставка: велика плитка із заплющеним оком, під нею «Opti» і смуга. Коли вікно готове,
+// плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail).
+// Без `opacity`: лише положення, розмір і колір.
+
+import { Theme } from "theme.slint";
+import { Eye } from "eye.slint";
+
+export component Splash inherits Rectangle {
+    in property <float> open;
+    in property <float> bar;
+    in property <float> fly;
+
+    // Початок польоту: по центру вікна, на 24 px вище центру. Рахується від живого розміру вікна.
+    property <length> big: 96px;
+    property <length> start-x: (Theme.window-width - big) / 2;
+    property <length> start-y: Theme.window-height / 2 - 24px - big / 2;
+    property <length> tile: big + (Theme.rail-tile-size - big) * fly;
+    property <length> eye-size: big * 0.72 + (Theme.rail-eye-size - big * 0.72) * fly;
+    property <length> track-y: start-y + big + 16px + 30px + 14px + Theme.window-height / 2 * fly;
+
+    // Тло закриває вікно, поки око стоїть; у польоті воно прозоре, щоб було видно бічну панель.
+    background: fly > 0 ? transparent : Theme.bg;
+
+    Text {
+        x: 0px;
+        y: start-y + big + 16px + Theme.window-height / 2 * fly;
+        width: parent.width;
+        horizontal-alignment: center;
+        text: "Opti";
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 600;
+    }
+    Rectangle {
+        x: (parent.width - 160px) / 2;
+        y: track-y;
+        width: 160px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.track;
+        Rectangle {
+            x: 0px;
+            width: 160px * bar;
+            height: parent.height;
+            border-radius: 1.5px;
+            background: Theme.text;
+        }
+    }
+    Rectangle {
+        x: start-x + (Theme.rail-tile-x - start-x) * fly;
+        y: start-y + (Theme.rail-tile-x - start-y) * fly;
+        width: tile;
+        height: tile;
+        border-radius: 0.22 * big + (12px - 0.22 * big) * fly;
+        background: Theme.invert;
+        Eye {
+            size: eye-size;
+            open: root.open;
+            ink: Theme.invert-text;
+            paper: Theme.invert;
+        }
+    }
+}

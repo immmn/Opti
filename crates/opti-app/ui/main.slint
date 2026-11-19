@@ -13,6 +13,7 @@ import { Disk, DiskPage, DriveChip, Crumb, Arc, ItemRow, BigRow } from "disk.sli
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Net, NetPage, NetRow, NetChip } from "net.slint";
 import { Eye } from "eye.slint";
+import { Splash } from "splash.slint";
 
 export { Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
@@ -26,6 +27,13 @@ export global Shell {
     callback open-page(string);
     callback toggle-theme();
     callback toggle-language();
+    // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
+    // Без заставки вони в стані «скінчилось» — нічого не зсунуто.
+    in property <bool> splash: false;
+    in property <float> splash-open: 1;
+    in property <float> splash-bar: 1;
+    in property <float> splash-fly: 1;
+    in property <float> splash-intro: 1;
 }
 
 // Кнопка розділу: активна — світла плашка, решта — лише іконка.
@@ -67,12 +75,13 @@ component Rail inherits Card {
         padding: 10px;
         spacing: 8px;
 
+        // Поки йде заставка, на цьому місці летить її плитка.
         Rectangle {
-            height: 40px;
+            height: Theme.rail-tile-size;
             border-radius: 12px;
-            background: Theme.invert;
-            Eye {
-                size: 18px;
+            background: Shell.splash ? transparent : Theme.invert;
+            if !Shell.splash : Eye {
+                size: Theme.rail-eye-size;
                 ink: Theme.invert-text;
                 paper: Theme.invert;
             }
@@ -221,17 +230,40 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             padding: 12px;
             spacing: Theme.gap;
-            Rail { }
-            if Shell.page == "home" : HomePage { }
-            if Shell.page == "sound" : SoundPage { }
-            if Shell.page == "play" : PlayPage { }
-            if Shell.page == "clean" : CleanPage { }
-            if Shell.page == "tweaks" : TweaksPage { }
-            if Shell.page == "startup" : StartupPage { }
-            if Shell.page == "procs" : ProcsPage { }
-            if Shell.page == "disk" : DiskPage { }
-            if Shell.page == "net" : NetPage { }
-            if Shell.page == "health" : HealthPage { }
+            Rectangle {
+                width: 60px;
+                Rail {
+                    x: -(1 - Shell.splash-intro) * 80px;
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    y: (1 - Shell.splash-intro) * Theme.window-height / 3;
+                    width: parent.width;
+                    height: parent.height;
+                    if Shell.page == "home" : HomePage { width: parent.width; height: parent.height; }
+                    if Shell.page == "sound" : SoundPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "play" : PlayPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "clean" : CleanPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "tweaks" : TweaksPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "startup" : StartupPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "procs" : ProcsPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "disk" : DiskPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "net" : NetPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
+                }
+            }
         }
+    }
+
+    if Shell.splash : Splash {
+        width: parent.width;
+        height: parent.height;
+        open: Shell.splash-open;
+        bar: Shell.splash-bar;
+        fly: Shell.splash-fly;
     }
 }

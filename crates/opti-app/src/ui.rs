@@ -15,12 +15,12 @@ use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
-use opti_core::{hotkey, i18n, nav};
+use opti_core::{hotkey, i18n, nav, splash};
 use opti_win::{apo, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
@@ -38,6 +38,8 @@ thread_local! {
     static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
     /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
     static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Таймер заставки: живе лише поки йде заставка, після неї його звільнено.
+    static SPLASH_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     /// Завантаження плагіна шумоприглушення: (чи триває, текст перебігу чи підсумку).
     static DENOISE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
 }
@@ -187,19 +189,24 @@ pub(crate) fn window() -> Option<MainWindow> {
     WINDOW.with(|w| w.borrow().as_ref().map(|ui| ui.clone_strong()))
 }
 
+/// Вікно, що вже є, або щойно збудоване.
+fn ensure_window() -> Option<MainWindow> {
+    if let Some(ui) = window() {
+        return Some(ui);
+    }
+    let Ok(ui) = build() else {
+        state::log("window: could not be created");
+        return None;
+    };
+    state::log("window: built");
+    WINDOW.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
+    Some(ui)
+}
+
 /// Показує вікно; якщо його вивантажено — будує заново.
 pub fn show() {
-    let ui = match window() {
-        Some(ui) => ui,
-        None => {
-            let Ok(ui) = build() else {
-                state::log("window: could not be created");
-                return;
-            };
-            state::log("window: built");
-            WINDOW.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
-            ui
-        }
+    let Some(ui) = ensure_window() else {
+        return;
     };
     ui.global::<Shell>().set_page(page().into());
     enter(&page());
@@ -213,6 +220,50 @@ pub fn show() {
     procpage::watch(page() == "procs");
     diskpage::watch(page() == "disk");
     netpage::watch(page() == "net");
+}
+
+/// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
+fn apply_splash(ui: &MainWindow, frame: &splash::Frame) {
+    let shell = ui.global::<Shell>();
+    shell.set_splash(!frame.done);
+    shell.set_splash_open(if frame.done { 1.0 } else { frame.open });
+    shell.set_splash_bar(if frame.done { 1.0 } else { frame.bar });
+    shell.set_splash_fly(if frame.done { 1.0 } else { frame.fly });
+    shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
+}
+
+/// Запуск вікна: з `splash` — із заставкою (див. `opti_core::splash`), інакше як `show`.
+/// Заставка вмикається до першого `show()`, тож першим кадром уже йде вона.
+pub fn launch(splash: bool) {
+    if !splash {
+        show();
+        return;
+    }
+    let Some(ui) = ensure_window() else {
+        return;
+    };
+    apply_splash(&ui, &splash::frame(0, None));
+    let start = Instant::now();
+    show();
+    // Вікно побудовано й заповнено — готове; смужка може дійти до кінця.
+    let ready_at = elapsed_ms(start);
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+        let frame = splash::frame(elapsed_ms(start), Some(ready_at));
+        let ui = window();
+        if let Some(ui) = &ui {
+            apply_splash(ui, &frame);
+        }
+        // Кінець чи закрите вікно (заставку скасовано): таймер зупинено й звільнено.
+        if frame.done || ui.is_none() {
+            SPLASH_TIMER.with(|t| t.borrow_mut().take());
+        }
+    });
+    SPLASH_TIMER.with(|t| *t.borrow_mut() = Some(timer));
+}
+
+fn elapsed_ms(start: Instant) -> u32 {
+    u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
 /// Ставить на вікно значок, що відповідає темі панелі завдань (у потоці інтерфейсу).
@@ -894,6 +945,12 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         netpage::screenshot_load();
     }
     show();
+    // OPTI_SCREENSHOT_SPLASH=<мс> — кадр заставки на цю мілісекунду (вікно вважається готовим одразу).
+    if let Some(ms) = std::env::var("OPTI_SCREENSHOT_SPLASH").ok().and_then(|v| v.parse().ok()) {
+        if let Some(ui) = window() {
+            apply_splash(&ui, &splash::frame(ms, Some(0)));
+        }
+    }
     // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),
     // щоб перевіряти, як сторінки поводяться у вузькому чи низькому вікні.
     if let Some((w, h)) = std::env::var("OPTI_SCREENSHOT_SIZE")
