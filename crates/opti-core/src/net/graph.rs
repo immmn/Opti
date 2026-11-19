@@ -21,7 +21,10 @@ pub struct Conn {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServerKey {
+    /// Сервер без відомого імені: окремий вузол, поки адреса не розв'язалась.
     Ip(IpAddr),
+    /// Сервер з відомим коротким іменем (нижній регістр): усі його адреси — один вузол.
+    Name(String),
     Local,
     Others,
 }
@@ -37,6 +40,8 @@ pub struct ServerNode {
     pub key: ServerKey,
     pub label: String,
     pub conns: usize,
+    /// Адреси вузла (для підказки), за зростанням; для `Local` і `Others` порожні.
+    pub ips: Vec<IpAddr>,
 }
 
 pub struct Link {
@@ -50,6 +55,8 @@ pub struct Graph {
     pub apps: Vec<AppNode>,
     pub servers: Vec<ServerNode>,
     pub links: Vec<Link>,
+    /// Скільки різних серверів сховано у вузлі «+N інших» (Локальна мережа теж рахується).
+    pub hidden: usize,
 }
 
 /// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) → IPv4; решта без змін.
@@ -82,28 +89,23 @@ const SECOND_LEVEL: [&str; 17] = [
 
 /// Лишає зареєстровану частину домену: `lb-1.iad.github.com.` → `github.com`.
 pub fn short_domain(host: &str) -> String {
-    let host = host.trim_end_matches('.');
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     let labels: Vec<&str> = host.split('.').collect();
     let n = labels.len();
     if n <= 2 {
-        return host.to_string();
+        return host;
     }
-    let last_two = format!("{}.{}", labels[n - 2], labels[n - 1]).to_ascii_lowercase();
+    let last_two = format!("{}.{}", labels[n - 2], labels[n - 1]);
     let take = if SECOND_LEVEL.contains(&last_two.as_str()) { 3 } else { 2 };
     labels[n - take..].join(".")
 }
 
-/// Лишає перші `limit` елементів (вони вже в порядку рангу) і ставить їх у порядку `prev`;
-/// нові ключі йдуть після наявних, у порядку рангу.
-fn pick_ordered<T, K: Eq + std::hash::Hash>(
-    mut items: Vec<T>,
-    limit: usize,
-    key: impl Fn(&T) -> K,
-    prev: &HashMap<K, usize>,
-) -> Vec<T> {
+/// Лишає перші `limit` елементів (вони вже в порядку рангу) і ставить їх у порядку `prev_pos`
+/// (попереднє місце елемента, якщо було); нові йдуть після наявних, у порядку рангу.
+fn pick_ordered<T>(mut items: Vec<T>, limit: usize, prev_pos: impl Fn(&T) -> Option<usize>) -> Vec<T> {
     items.truncate(limit);
     // sort_by_key стабільний: нові (usize::MAX) лишаються в порядку рангу.
-    items.sort_by_key(|i| prev.get(&key(i)).copied().unwrap_or(usize::MAX));
+    items.sort_by_key(|i| prev_pos(i).unwrap_or(usize::MAX));
     items
 }
 
@@ -117,7 +119,7 @@ pub fn build(conns: &[Conn], names: &dyn Fn(IpAddr) -> Option<String>, prev: &Gr
     let mut ranked: Vec<(&str, &str, usize)> = app_stats.into_iter().map(|(k, (n, c))| (k, n, c)).collect();
     ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
     let prev_apps: HashMap<&str, usize> = prev.apps.iter().enumerate().map(|(i, a)| (a.key.as_str(), i)).collect();
-    let apps: Vec<AppNode> = pick_ordered(ranked, MAX_APPS, |a| a.0, &prev_apps)
+    let apps: Vec<AppNode> = pick_ordered(ranked, MAX_APPS, |a| prev_apps.get(a.0).copied())
         .into_iter()
         .map(|(key, name, conns)| AppNode {
             key: key.to_string(),
@@ -127,35 +129,58 @@ pub fn build(conns: &[Conn], names: &dyn Fn(IpAddr) -> Option<String>, prev: &Gr
         .collect();
     let app_index: HashMap<&str, usize> = apps.iter().enumerate().map(|(i, a)| (a.key.as_str(), i)).collect();
 
-    // Сервери: рахуємо лише з'єднання показаних програм.
+    // Сервери: рахуємо лише з'єднання показаних програм. Відоме ім'я об'єднує адреси в один вузол.
     let mut pair_counts: HashMap<(usize, ServerKey), usize> = HashMap::new();
-    let mut server_counts: HashMap<ServerKey, usize> = HashMap::new();
+    let mut server_counts: HashMap<ServerKey, (usize, Vec<IpAddr>)> = HashMap::new();
     for c in conns {
         let Some(&a) = app_index.get(c.app_key.as_str()) else { continue };
         let ip = canonical(c.remote);
-        let k = if is_local(ip) { ServerKey::Local } else { ServerKey::Ip(ip) };
+        let (k, member) = if is_local(ip) {
+            (ServerKey::Local, None)
+        } else {
+            let k = names(ip).map_or(ServerKey::Ip(ip), |n| ServerKey::Name(n.to_lowercase()));
+            (k, Some(ip))
+        };
         *pair_counts.entry((a, k.clone())).or_default() += 1;
-        *server_counts.entry(k).or_default() += 1;
+        let entry = server_counts.entry(k).or_default();
+        entry.0 += 1;
+        if let Some(ip) = member {
+            if !entry.1.contains(&ip) {
+                entry.1.push(ip);
+            }
+        }
     }
-    let mut ranked: Vec<(ServerKey, usize)> = server_counts.into_iter().collect();
+    let mut ranked: Vec<(ServerKey, usize, Vec<IpAddr>)> =
+        server_counts.into_iter().map(|(k, (n, mut ips))| (k, n, { ips.sort(); ips })).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let overflow = ranked.len() > MAX_SERVERS;
     let normal = if overflow { MAX_SERVERS - 1 } else { MAX_SERVERS };
     let dropped: usize = ranked.iter().skip(normal).map(|s| s.1).sum();
-    let prev_servers: HashMap<ServerKey, usize> =
-        prev.servers.iter().enumerate().map(|(i, s)| (s.key.clone(), i)).collect();
-    let mut servers: Vec<ServerNode> = pick_ordered(ranked, normal, |s| s.0.clone(), &prev_servers)
-        .into_iter()
-        .map(|(key, conns)| {
-            let label = match &key {
-                ServerKey::Ip(ip) => names(*ip).unwrap_or_else(|| ip.to_string()),
-                _ => String::new(),
-            };
-            ServerNode { key, label, conns }
-        })
-        .collect();
+    let hidden = if overflow { ranked.len() - normal } else { 0 };
+    // Місце вузла — найраніше з місць його ключа й адрес у попередньому графі: злитий вузол не стрибає.
+    let mut prev_key: HashMap<&ServerKey, usize> = HashMap::new();
+    let mut prev_ip: HashMap<IpAddr, usize> = HashMap::new();
+    for (i, s) in prev.servers.iter().enumerate() {
+        prev_key.insert(&s.key, i);
+        for ip in &s.ips {
+            prev_ip.entry(*ip).or_insert(i);
+        }
+    }
+    let mut servers: Vec<ServerNode> = pick_ordered(ranked, normal, |(key, _, ips)| {
+        prev_key.get(key).copied().into_iter().chain(ips.iter().filter_map(|ip| prev_ip.get(ip).copied())).min()
+    })
+    .into_iter()
+    .map(|(key, conns, ips)| {
+        let label = match &key {
+            ServerKey::Name(n) => n.clone(),
+            ServerKey::Ip(ip) => ip.to_string(),
+            _ => String::new(),
+        };
+        ServerNode { key, label, conns, ips }
+    })
+    .collect();
     if overflow {
-        servers.push(ServerNode { key: ServerKey::Others, label: String::new(), conns: dropped });
+        servers.push(ServerNode { key: ServerKey::Others, label: String::new(), conns: dropped, ips: Vec::new() });
     }
     let server_index: HashMap<&ServerKey, usize> = servers.iter().enumerate().map(|(i, s)| (&s.key, i)).collect();
 
@@ -168,7 +193,7 @@ pub fn build(conns: &[Conn], names: &dyn Fn(IpAddr) -> Option<String>, prev: &Gr
     let mut links: Vec<Link> =
         link_counts.into_iter().map(|((app, server), conns)| Link { app, server, conns }).collect();
     links.sort_by_key(|l| (l.app, l.server));
-    Graph { apps, servers, links }
+    Graph { apps, servers, links, hidden }
 }
 
 #[cfg(test)]
@@ -302,8 +327,71 @@ mod tests {
         assert_eq!(prev.servers[i].label, "1.2.3.4");
         let names = |x: IpAddr| (x == ip("1.2.3.4")).then(|| "example.com".to_string());
         let g = build(&conns, &names, &prev);
-        assert_eq!(g.servers[i].key, ServerKey::Ip(ip("1.2.3.4")));
+        assert_eq!(g.servers[i].key, ServerKey::Name("example.com".into()));
         assert_eq!(g.servers[i].label, "example.com");
+        assert_eq!(g.servers[i].ips, [ip("1.2.3.4")]);
+    }
+
+    fn named<'a>(pairs: &'a [(&str, &str)]) -> impl Fn(IpAddr) -> Option<String> + 'a {
+        move |x| pairs.iter().find(|p| ip(p.0) == x).map(|p| p.1.to_string())
+    }
+
+    #[test]
+    fn same_name_ips_make_one_node_and_one_link() {
+        let conns = [conn("a", "140.82.1.1"), conn("a", "140.82.1.2"), conn("b", "140.82.1.2"), conn("a", "9.9.9.9")];
+        let names = named(&[("140.82.1.1", "github.com"), ("140.82.1.2", "github.com")]);
+        let g = build(&conns, &names, &Graph::default());
+        assert_eq!(g.servers.len(), 2);
+        let gh = g.servers.iter().position(|s| s.key == ServerKey::Name("github.com".into())).expect("вузол");
+        assert_eq!(g.servers[gh].conns, 3);
+        assert_eq!(g.servers[gh].ips, [ip("140.82.1.1"), ip("140.82.1.2")]);
+        let from_a: Vec<_> = g.links.iter().filter(|l| l.app == 0 && l.server == gh).collect();
+        assert_eq!(from_a.len(), 1);
+        assert_eq!(from_a[0].conns, 2);
+    }
+
+    #[test]
+    fn grouping_ignores_name_case() {
+        let conns = [conn("a", "1.1.1.1"), conn("a", "2.2.2.2")];
+        let names = named(&[("1.1.1.1", "GitHub.com"), ("2.2.2.2", "github.COM")]);
+        let g = build(&conns, &names, &Graph::default());
+        assert_eq!(g.servers.len(), 1);
+        assert_eq!(g.servers[0].label, "github.com");
+        assert_eq!(short_domain("LB-1.IAD.GitHub.com."), "github.com");
+        assert_eq!(short_domain("WWW.Bbc.CO.uk"), "bbc.co.uk");
+    }
+
+    #[test]
+    fn merged_node_keeps_earliest_place() {
+        // Три різні адреси: 3.3.3.3 (найбільше з'єднань) — перша, далі 1.1.1.1 і 2.2.2.2.
+        let conns: Vec<Conn> = ["3.3.3.3", "3.3.3.3", "3.3.3.3", "1.1.1.1", "1.1.1.1", "2.2.2.2"]
+            .iter()
+            .map(|r| conn("a", r))
+            .collect();
+        let prev = build(&conns, &no_names, &Graph::default());
+        let order: Vec<_> = prev.servers.iter().map(|s| s.key.clone()).collect();
+        assert_eq!(order, [3, 1, 2].map(|n| ServerKey::Ip(ip(&format!("{n}.{n}.{n}.{n}")))));
+        // 3.3.3.3 і 2.2.2.2 дістали одне ім'я: вузол стає на місце 3.3.3.3, 1.1.1.1 лишається другим.
+        let names = named(&[("3.3.3.3", "x.com"), ("2.2.2.2", "x.com")]);
+        let g = build(&conns, &names, &prev);
+        let keys: Vec<_> = g.servers.iter().map(|s| s.key.clone()).collect();
+        assert_eq!(keys, [ServerKey::Name("x.com".into()), ServerKey::Ip(ip("1.1.1.1"))]);
+        assert_eq!(g.servers[0].conns, 4);
+    }
+
+    #[test]
+    fn hidden_counts_distinct_nodes_after_merge() {
+        // 12 адрес; пара з однаковим іменем зливається: вузлів 11 → 9 показаних і «інші» з двох.
+        let conns: Vec<Conn> = (1..=12).map(|i| conn("a", &format!("8.8.8.{i}"))).collect();
+        let g = build(&conns, &no_names, &Graph::default());
+        assert_eq!(g.hidden, 3);
+        let names = named(&[("8.8.8.1", "x.com"), ("8.8.8.2", "x.com")]);
+        let g = build(&conns, &names, &Graph::default());
+        assert_eq!(g.servers.len(), MAX_SERVERS);
+        assert_eq!(g.hidden, 2);
+        // Усе вміщується — нічого не сховано.
+        let g = build(&conns[..9], &names, &Graph::default());
+        assert_eq!(g.hidden, 0);
     }
 
     #[test]

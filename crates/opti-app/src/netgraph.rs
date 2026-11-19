@@ -8,7 +8,7 @@
 use crate::models::bind;
 use crate::{GraphGeo, GraphLink, GraphNode, Net};
 use opti_core::i18n;
-use opti_core::net::graph::{self, canonical, is_local, short_domain, Conn, Graph, ServerKey};
+use opti_core::net::graph::{self, short_domain, Conn, Graph, ServerKey};
 use opti_core::settings::{effective_motion, GraphLines, Motion};
 use opti_core::system::format::plural_form;
 use opti_core::system::tier::Tier;
@@ -257,21 +257,13 @@ fn centers(n: usize) -> Vec<f32> {
     (0..n).map(|i| (i as f32 + 0.5) / n as f32).collect()
 }
 
-/// Скільки різних зовнішніх серверів сховано у вузлі «+N інших»: усі різні адреси з'єднань показаних
-/// програм мінус показані сервери-адреси.
-fn hidden_servers(g: &Graph, conns: &[Conn]) -> usize {
-    let shown_apps: HashSet<&str> = g.apps.iter().map(|a| a.key.as_str()).collect();
-    let all: HashSet<IpAddr> = conns
-        .iter()
-        .filter(|c| shown_apps.contains(c.app_key.as_str()))
-        .map(|c| canonical(c.remote))
-        .filter(|ip| !is_local(*ip))
-        .collect();
-    let shown = g.servers.iter().filter(|s| matches!(s.key, ServerKey::Ip(_))).count();
-    // Локальна мережа теж могла потрапити під «інших».
-    let local_hidden = !g.servers.iter().any(|s| s.key == ServerKey::Local)
-        && conns.iter().any(|c| shown_apps.contains(c.app_key.as_str()) && is_local(c.remote));
-    all.len().saturating_sub(shown) + usize::from(local_hidden)
+/// Адреси сервера для підказки: перші три й «+N» для решти.
+fn ips_text(ips: &[IpAddr]) -> String {
+    let shown: Vec<String> = ips.iter().take(3).map(IpAddr::to_string).collect();
+    match ips.len().saturating_sub(3) {
+        0 => shown.join(", "),
+        more => format!("{} +{more}", shown.join(", ")),
+    }
 }
 
 /// Біти зв'язків вузла: біт j — є лінія до вузла j іншої колонки (вузлів не більше 10).
@@ -297,7 +289,7 @@ fn servers_text(n: usize) -> String {
     i18n::tv(servers_key(n), &[("n", &n.to_string())])
 }
 
-fn view(g: &Graph, conns: &[Conn]) -> View {
+fn view(g: &Graph) -> View {
     let ay = centers(g.apps.len());
     let sy = centers(g.servers.len());
     let apps = g
@@ -328,17 +320,17 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
         .enumerate()
         .map(|(i, (s, &y))| {
             let (label, kind, count) = match s.key {
-                ServerKey::Ip(_) => (s.label.clone(), "server", s.conns),
+                ServerKey::Ip(_) | ServerKey::Name(_) => (s.label.clone(), "server", s.conns),
                 ServerKey::Local => (i18n::t("net.graph.local"), "local", s.conns),
                 ServerKey::Others => {
-                    let n = hidden_servers(g, conns).max(1);
+                    let n = g.hidden.max(1);
                     (i18n::tv("net.graph.others", &[("n", &n.to_string())]), "others", n)
                 }
             };
             let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| l.app));
-            // Підказка: ім'я (або адреса), адреса, якщо є ім'я, і кількість з'єднань.
+            // Підказка: ім'я (або адреса), адреси, якщо є ім'я, і кількість з'єднань.
             let detail = match s.key {
-                ServerKey::Ip(ip) if label != ip.to_string() => format!("{ip}\n{}", conns_text(s.conns)),
+                ServerKey::Name(_) => format!("{}\n{}", ips_text(&s.ips), conns_text(s.conns)),
                 _ => conns_text(s.conns),
             };
             GraphNode {
@@ -368,7 +360,7 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
 
 /// Показує граф у вікні (кличе `netpage::fill`).
 pub fn fill(g: &Net, down: f64) {
-    let (view, ready) = with_state(|s| (view(&s.graph, &s.conns), s.ready));
+    let (view, ready) = with_state(|s| (view(&s.graph), s.ready));
     let motion = state_motion();
     g.set_graph_ready(ready);
     g.set_graph_motion(motion);
@@ -552,7 +544,7 @@ mod tests {
     fn pending_name_shows_ip() {
         let conns = [Conn { app_key: "a.exe".into(), app_name: "A".into(), remote: "1.2.3.4".parse().expect("ip") }];
         let g = graph::build(&conns, &|_| None, &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         assert_eq!(v.servers.len(), 1);
         assert_eq!(v.servers[0].label.as_str(), "1.2.3.4");
         assert_eq!(v.servers[0].kind.as_str(), "server");
@@ -564,7 +556,7 @@ mod tests {
         let conns = sample_conns(&json);
         let names: HashMap<IpAddr, String> = sample_hosts(&json).into_iter().collect();
         let g = graph::build(&conns, &|ip| names.get(&ip).cloned(), &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         assert_eq!(v.apps.len(), 5);
         assert_eq!(v.servers.len(), 7);
         assert_eq!(v.apps.iter().map(|n| n.count).sum::<i32>(), 16);
@@ -618,7 +610,7 @@ mod tests {
         let conns = sample_conns(&json);
         let names: HashMap<IpAddr, String> = sample_hosts(&json).into_iter().collect();
         let g = graph::build(&conns, &|ip| names.get(&ip).cloned(), &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         for l in &v.links {
             assert!(v.apps[l.app as usize].peers >> l.server & 1 == 1);
             assert!(v.servers[l.server as usize].peers >> l.app & 1 == 1);
@@ -631,7 +623,7 @@ mod tests {
 
     fn others_of(conns: &[Conn]) -> GraphNode {
         let g = graph::build(conns, &|_| None, &Graph::default());
-        let v = view(&g, conns);
+        let v = view(&g);
         v.servers.into_iter().find(|n| n.kind.as_str() == "others").expect("вузол інших")
     }
 
@@ -681,7 +673,7 @@ mod tests {
         let conns = sample_conns(&json);
         let names: HashMap<IpAddr, String> = sample_hosts(&json).into_iter().collect();
         let g = graph::build(&conns, &|ip| names.get(&ip).cloned(), &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         let chrome = v.apps.iter().find(|n| n.label.as_str() == "Google Chrome").expect("Chrome");
         assert_eq!(chrome.tip.as_str(), "Google Chrome");
         assert!(chrome.tip_detail.contains(&conns_text(5)), "{}", chrome.tip_detail);
@@ -695,7 +687,7 @@ mod tests {
         let conns: Vec<Conn> = (0..3).map(|_| conn("1.2.3.4")).chain([conn("5.6.7.8")]).collect();
         let named_ip: IpAddr = "1.2.3.4".parse().expect("ip");
         let g = graph::build(&conns, &|ip| (ip == named_ip).then(|| "example.com".to_string()), &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         let named = v.servers.iter().find(|n| n.tip.as_str() == "example.com").expect("з іменем");
         assert!(
             named.tip_detail.contains("1.2.3.4") && named.tip_detail.contains(&conns_text(3)),
@@ -707,11 +699,18 @@ mod tests {
     }
 
     #[test]
+    fn server_tip_lists_first_three_addresses_and_rest_count() {
+        let ips: Vec<IpAddr> = (1..=5).map(|i| format!("8.8.8.{i}").parse().expect("ip")).collect();
+        assert_eq!(ips_text(&ips[..2]), "8.8.8.1, 8.8.8.2");
+        assert_eq!(ips_text(&ips), "8.8.8.1, 8.8.8.2, 8.8.8.3 +2");
+    }
+
+    #[test]
     fn local_and_others_tips_have_connection_count() {
         let mut conns: Vec<Conn> = (1..=11).map(|i| conn(&format!("1.1.1.{i}"))).collect();
         conns.extend((0..5).map(|_| conn("192.168.1.5")));
         let g = graph::build(&conns, &|_| None, &Graph::default());
-        let v = view(&g, &conns);
+        let v = view(&g);
         let local = v.servers.iter().find(|n| n.kind.as_str() == "local").expect("локальна");
         assert_eq!(local.tip.as_str(), i18n::t("net.graph.local"));
         assert_eq!(local.tip_detail.as_str(), conns_text(5));
