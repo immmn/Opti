@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 /// Скільки імен тримає кеш.
 const NAME_CACHE: usize = 512;
+/// Скільки потоків імен працює одночасно: зворотний DNS довгий, а адрес у черзі багато.
+const NAME_WORKERS: usize = 4;
 /// Як часто потік імен віддає знайдене вікну, поки черга ще не порожня.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
@@ -79,9 +81,14 @@ thread_local! {
 
 /// Потік збору працює (не більше одного).
 static COLLECTING: AtomicBool = AtomicBool::new(false);
-/// Черга адрес для імен і прапор «потік імен живий» — під одним замком, щоб потік не вийшов,
+/// Черга адрес для імен і кількість живих потоків імен — під одним замком, щоб потік не вийшов,
 /// поки хтось щойно поставив адресу.
-static QUEUE: Mutex<(VecDeque<IpAddr>, bool)> = Mutex::new((VecDeque::new(), false));
+static QUEUE: Mutex<(VecDeque<IpAddr>, usize)> = Mutex::new((VecDeque::new(), 0));
+/// Розв'язані адреси: `None` — імені немає.
+type Names = Vec<(IpAddr, Option<String>)>;
+/// Знайдені імена, ще не віддані вікну, й момент останньої віддачі: спільні для всіх потоків імен,
+/// щоб вікно оновлювалось не частіше раз на секунду.
+static DONE: Mutex<Option<(Names, Instant)>> = Mutex::new(None);
 /// Назви програм за шляхом файлу: опис читається з диска один раз.
 static APP_NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
@@ -178,55 +185,74 @@ fn rebuild() {
     enqueue(unknown);
 }
 
-/// Ставить адреси в чергу й будить потік імен, якщо він не працює.
+/// Скільки нових потоків імен треба, щоб обслужити `queued` адрес, коли вже працює `workers`.
+fn workers_to_spawn(queued: usize, workers: usize) -> usize {
+    queued.min(NAME_WORKERS).saturating_sub(workers)
+}
+
+/// Ставить адреси в чергу й будить потоки імен: стільки, скільки треба (до `NAME_WORKERS`).
 fn enqueue(ips: Vec<IpAddr>) {
     if ips.is_empty() {
         return;
     }
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     q.0.extend(ips);
-    if q.1 {
-        return;
-    }
-    q.1 = true;
-    let spawned = std::thread::Builder::new().name("opti-net-names".into()).spawn(resolve_queue);
-    if spawned.is_err() {
-        q.1 = false;
-        q.0.clear();
-        drop(q);
-        with_state(|s| s.asked.clear());
+    for _ in 0..workers_to_spawn(q.0.len(), q.1) {
+        q.1 += 1;
+        if std::thread::Builder::new().name("opti-net-names".into()).spawn(resolve_queue).is_err() {
+            q.1 -= 1;
+            if q.1 == 0 {
+                q.0.clear();
+                drop(q);
+                with_state(|s| s.asked.clear());
+            }
+            return;
+        }
     }
 }
 
-/// Потік імен: розв'язує адреси з черги й виходить, коли вона порожня.
+/// Потік імен: розв'язує адреси з черги й виходить, коли вона порожня; останній, що вийшов,
+/// віддає вікну все знайдене.
 fn resolve_queue() {
-    let mut done: Vec<(IpAddr, Option<String>)> = Vec::new();
-    let mut last = Instant::now();
     loop {
         let ip = {
             let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
             match q.0.pop_front() {
                 Some(ip) => ip,
                 None => {
-                    q.1 = false;
+                    q.1 -= 1;
+                    let last = q.1 == 0;
                     drop(q);
-                    flush(done);
+                    if last {
+                        flush(take_done(true));
+                    }
                     return;
                 }
             }
         };
         let name = tcptable::reverse_name(ip).map(|n| short_domain(&n));
-        done.push((ip, name));
-        // Одне оновлення на пачку: не частіше раз на секунду, а останнє — коли черга спорожніла.
-        if last.elapsed() >= FLUSH_EVERY {
-            flush(std::mem::take(&mut done));
-            last = Instant::now();
-        }
+        // Одне оновлення на пачку: не частіше раз на секунду.
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        done.get_or_insert_with(|| (Vec::new(), Instant::now())).0.push((ip, name));
+        drop(done);
+        flush(take_done(false));
     }
 }
 
+/// Забирає знайдені імена: `all` — усі (потік виходить), інакше лише якщо від останньої віддачі
+/// минула секунда.
+fn take_done(all: bool) -> Names {
+    let mut guard = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((items, last)) = guard.as_mut() else { return Vec::new() };
+    if !all && last.elapsed() < FLUSH_EVERY {
+        return Vec::new();
+    }
+    *last = Instant::now();
+    std::mem::take(items)
+}
+
 /// Кладе знайдені імена в кеш і перебудовує граф один раз.
-fn flush(done: Vec<(IpAddr, Option<String>)>) {
+fn flush(done: Names) {
     if done.is_empty() {
         return;
     }
@@ -764,6 +790,16 @@ mod tests {
     fn single_node_is_centered() {
         assert_eq!(centers(1), [0.5]);
         assert!(centers(0).is_empty());
+    }
+
+    #[test]
+    fn name_workers_are_capped_and_only_as_needed() {
+        assert_eq!(workers_to_spawn(0, 0), 0);
+        assert_eq!(workers_to_spawn(1, 0), 1);
+        assert_eq!(workers_to_spawn(3, 1), 2);
+        assert_eq!(workers_to_spawn(50, 0), NAME_WORKERS);
+        assert_eq!(workers_to_spawn(50, NAME_WORKERS), 0);
+        assert_eq!(workers_to_spawn(2, 3), 0);
     }
 
     #[test]
