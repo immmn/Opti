@@ -11,7 +11,7 @@
 use crate::models::bind;
 use crate::netfix::{self, Outcome};
 use crate::netwatch::{self, Live, HISTORY};
-use crate::{chart, netgraph, nettest, speedtest, state, MainWindow, Net, NetChip, NetRow};
+use crate::{chart, netgraph, nettest, speedtest, state, GraphGeo, MainWindow, Net, NetChip, NetRow};
 use opti_core::i18n;
 use opti_core::net::advice::{self, AdviceInput};
 use opti_core::net::dns::{self, Measured};
@@ -19,6 +19,7 @@ use opti_core::net::fixes::{Backup, Fix, FixState};
 use opti_core::net::journal::Journal;
 use opti_core::net::speedtest as stats;
 use opti_core::net::watch::{By, Kind, Outage, Probe};
+use opti_core::settings::GraphLines;
 use opti_core::system::format::speed;
 use opti_core::system::history::nice_ceiling;
 use opti_win::dnsset;
@@ -454,7 +455,12 @@ fn dns_test() {
 }
 
 pub fn connect(ui: &MainWindow) {
+    crate::netgraph::install_geometry(&ui.global::<GraphGeo>());
     let g = ui.global::<Net>();
+    g.on_set_graph_lines(|dots| {
+        state::app().update_settings(|s| s.graph_lines = if dots { GraphLines::Dots } else { GraphLines::Solid });
+        crate::ui::refresh_net();
+    });
     g.on_clear_journal(|| {
         if with_page(|p| p.sample.is_none()) {
             netwatch::clear_journal();

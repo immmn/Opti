@@ -2,7 +2,7 @@
 // праворуч — шкала стану комп'ютера та відомості про систему.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, PillButton, Dot } from "widgets.slint";
+import { Card, Chip, PillButton, Dot, Tip, TipDelay } from "widgets.slint";
 
 export struct StatCard {
     label: string,
@@ -343,31 +343,15 @@ component LoadChart inherits Card {
                 border-width: 2px;
                 border-color: Theme.text;
             }
-            if plot.show-tip : Rectangle {
-                width: tip-layout.preferred-width;
-                height: 30px;
+            // Підказка з затримкою на першу появу (див. `TipDelay`), далі ходить за курсором без неї.
+            tip-delay := TipDelay {
+                inside: plot.show-tip;
+            }
+            if tip-delay.open && plot.show-tip : Tip {
+                title: Home.chart-labels[plot.index];
+                detail: Home.chart-times[plot.index];
                 x: clamp(plot.tip-x - self.width / 2, 0px, plot.width - self.width);
-                y: max(0px, plot.tip-y - 42px);
-                border-radius: 15px;
-                background: Theme.invert;
-                tip-layout := HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 6px;
-                    Text {
-                        text: Home.chart-labels[plot.index];
-                        color: Theme.invert-text;
-                        font-size: 12px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: Home.chart-times[plot.index];
-                        color: Theme.invert-text.with-alpha(0.6);
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                }
+                y: max(0px, plot.tip-y - self.height - 12px);
             }
         }
     }

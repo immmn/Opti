@@ -878,5 +878,13 @@
   "net.graph.others": "+{n} інших",
   "net.graph.system": "Система",
   "net.graph.empty": "Зараз жодна програма не з'єднана з інтернетом",
-  "net.graph.pulse-note": "Пульс — загальний трафік адаптера"
+  "net.graph.pulse-note": "Пульс — загальний трафік адаптера",
+  "net.graph.lines.dots": "Точки",
+  "net.graph.lines.solid": "Лінії",
+  "net.graph.tip.conns_one": "{n} з'єднання",
+  "net.graph.tip.conns_few": "{n} з'єднання",
+  "net.graph.tip.conns_many": "{n} з'єднань",
+  "net.graph.tip.servers_one": "{n} сервер",
+  "net.graph.tip.servers_few": "{n} сервери",
+  "net.graph.tip.servers_many": "{n} серверів"
 }

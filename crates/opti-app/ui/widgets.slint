@@ -237,3 +237,63 @@ export component Dot inherits Rectangle {
     height: 8px;
     border-radius: 4px;
 }
+
+// Підказка біля курсора: майже чорний прямокутник із закругленими кутами в обох темах, білий текст.
+// У темній темі — обведення 1 px (інакше зливається з карткою). Розмір за вмістом; положення задає
+// той, хто її показує. Рядок `detail` може мати кілька рядків (розділювач — перенос).
+export component Tip inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <length> max-w: 280px;
+
+    width: min(lay.preferred-width, root.max-w);
+    height: lay.preferred-height;
+    border-radius: 8px;
+    background: #0b0b0c;
+    border-width: Theme.dark ? 1px : 0px;
+    border-color: Theme.track;
+
+    lay := VerticalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        if root.detail != "" : Text {
+            text: root.detail;
+            color: #a1a1a6;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// Затримка підказки: 500 мс лише на першу появу після входу курсора в область. Поки курсор у
+// області, `open` лишається істинним (підказка ходить за курсором без затримки); вихід гасить її одразу.
+// Таймер тікає лише поки курсор у області й підказки ще немає.
+export component TipDelay inherits Rectangle {
+    in property <bool> inside;
+    out property <bool> open: false;
+
+    width: 0px;
+    height: 0px;
+    changed inside => {
+        if !root.inside {
+            root.open = false;
+        }
+    }
+    Timer {
+        running: root.inside && !root.open;
+        interval: 500ms;
+        triggered => {
+            root.open = true;
+        }
+    }
+}

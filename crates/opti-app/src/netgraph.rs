@@ -6,10 +6,11 @@
 //! інтерфейсу, тож замків майже немає.
 
 use crate::models::bind;
-use crate::{GraphLink, GraphNode, Net};
+use crate::{GraphGeo, GraphLink, GraphNode, Net};
 use opti_core::i18n;
 use opti_core::net::graph::{self, canonical, is_local, short_domain, Conn, Graph, ServerKey};
-use opti_core::settings::{effective_motion, Motion};
+use opti_core::settings::{effective_motion, GraphLines, Motion};
+use opti_core::system::format::plural_form;
 use opti_core::system::tier::Tier;
 use opti_win::{procs, tcptable};
 use slint::VecModel;
@@ -278,6 +279,24 @@ fn peers(others: impl Iterator<Item = usize>) -> i32 {
     others.fold(0, |bits, j| bits | 1 << j)
 }
 
+/// Ключ слова «з'єднання» за українськими правилами множини.
+fn conns_key(n: usize) -> &'static str {
+    ["net.graph.tip.conns_one", "net.graph.tip.conns_few", "net.graph.tip.conns_many"][plural_form(n)]
+}
+
+/// Ключ слова «сервер» за українськими правилами множини.
+fn servers_key(n: usize) -> &'static str {
+    ["net.graph.tip.servers_one", "net.graph.tip.servers_few", "net.graph.tip.servers_many"][plural_form(n)]
+}
+
+fn conns_text(n: usize) -> String {
+    i18n::tv(conns_key(n), &[("n", &n.to_string())])
+}
+
+fn servers_text(n: usize) -> String {
+    i18n::tv(servers_key(n), &[("n", &n.to_string())])
+}
+
 fn view(g: &Graph, conns: &[Conn]) -> View {
     let ay = centers(g.apps.len());
     let sy = centers(g.servers.len());
@@ -293,6 +312,13 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
             y,
             kind: "app".into(),
             peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| l.server)),
+            tip: if a.key.is_empty() { i18n::t("net.graph.system") } else { a.name.clone() }.into(),
+            tip_detail: format!(
+                "{}\n{}",
+                conns_text(a.conns),
+                servers_text(g.links.iter().filter(|l| l.app == i).count())
+            )
+            .into(),
         })
         .collect();
     let servers = g
@@ -310,7 +336,20 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
                 }
             };
             let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| l.app));
-            GraphNode { label: label.into(), count: count as i32, y, kind: kind.into(), peers }
+            // Підказка: ім'я (або адреса), адреса, якщо є ім'я, і кількість з'єднань.
+            let detail = match s.key {
+                ServerKey::Ip(ip) if label != ip.to_string() => format!("{ip}\n{}", conns_text(s.conns)),
+                _ => conns_text(s.conns),
+            };
+            GraphNode {
+                tip: label.clone().into(),
+                tip_detail: detail.into(),
+                label: label.into(),
+                count: count as i32,
+                y,
+                kind: kind.into(),
+                peers,
+            }
         })
         .collect();
     let links = g
@@ -334,6 +373,8 @@ pub fn fill(g: &Net, down: f64) {
     g.set_graph_ready(ready);
     g.set_graph_motion(motion);
     g.set_graph_pulse(pulse(down));
+    let lines = crate::state::app().settings().graph_lines;
+    g.set_graph_dots(lines == GraphLines::Dots);
     APPS.with(|m| bind(m, view.apps, || g.get_graph_apps(), |v| g.set_graph_apps(v)));
     SERVERS.with(|m| bind(m, view.servers, || g.get_graph_servers(), |v| g.set_graph_servers(v)));
     LINKS.with(|m| bind(m, view.links, || g.get_graph_links(), |v| g.set_graph_links(v)));
@@ -362,6 +403,81 @@ pub fn pulse(down_bytes_per_sec: f64) -> f32 {
         return 0.0;
     }
     ((down_bytes_per_sec / LOW).ln() / (HIGH / LOW).ln()).clamp(0.0, 1.0) as f32
+}
+
+// ---------------------------------------------------------------- точки
+
+/// Крок між центрами точок уздовж лінії, px.
+const DOT_STEP: f32 = 7.0;
+
+/// Діаметр точки за кількістю з'єднань пари: 1 — 2 px, 2–3 — 3 px, від 4 — 4 px.
+fn dot_diameter(conns: i32) -> f32 {
+    match conns {
+        ..=1 => 2.0,
+        2..=3 => 3.0,
+        _ => 4.0,
+    }
+}
+
+/// Центри точок уздовж кубічної кривої лінії (ручки посередині за x, на висотах кінців) із рівним
+/// кроком по ДОВЖИНІ кривої, а не за параметром t. Перша й остання точки відступають від країв
+/// на радіус, щоб не впиратися в пігулки.
+fn dot_points(x0: f32, xm: f32, x3: f32, y1: f32, y2: f32, d: f32) -> Vec<(f32, f32)> {
+    const SAMPLES: usize = 96;
+    let at = |t: f32| {
+        let u = 1.0 - t;
+        let (a, b, c, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+        (a * x0 + (b + c) * xm + e * x3, (a + b) * y1 + (c + e) * y2)
+    };
+    // Накопичена довжина у вибраних точках кривої.
+    let mut table = Vec::with_capacity(SAMPLES + 1);
+    let mut prev = at(0.0);
+    let mut len = 0.0;
+    table.push((0.0, 0.0));
+    for i in 1..=SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let p = at(t);
+        len += (p.0 - prev.0).hypot(p.1 - prev.1);
+        table.push((len, t));
+        prev = p;
+    }
+    let span = len - d;
+    if span <= 0.0 {
+        return Vec::new();
+    }
+    // Ціла кількість проміжків: крок трохи відхиляється від DOT_STEP, зате кінці рівно на місці.
+    let n = (span / DOT_STEP).round().max(1.0) as usize;
+    let mut j = 0;
+    (0..=n)
+        .map(|i| {
+            let s = d / 2.0 + span * i as f32 / n as f32;
+            while j + 2 < table.len() && table[j + 1].0 < s {
+                j += 1;
+            }
+            let (s0, t0) = table[j];
+            let (s1, t1) = table[j + 1];
+            let t = if s1 > s0 { t0 + (t1 - t0) * (s - s0) / (s1 - s0) } else { t0 };
+            at(t)
+        })
+        .collect()
+}
+
+/// Команди контуру: кожна точка — суцільне коло радіуса `r` (дві дуги), що Slint заливає.
+fn dots_commands(points: &[(f32, f32)], r: f32) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(points.len() * 48);
+    for (x, y) in points {
+        let _ = write!(out, "M{:.2} {y:.2}a{r} {r} 0 1 0 {:.1} 0a{r} {r} 0 1 0 {:.1} 0z ", x - r, 2.0 * r, -2.0 * r);
+    }
+    out
+}
+
+/// Підключає геометрію точок до Slint: лінія з параметрів у px дає рядок команд контуру.
+pub fn install_geometry(geo: &GraphGeo<'_>) {
+    geo.on_dots(|x0, xm, x3, y1, y2, conns| {
+        let d = dot_diameter(conns);
+        dots_commands(&dot_points(x0, xm, x3, y1, y2, d), d / 2.0).into()
+    });
 }
 
 // ---------------------------------------------------------------- знімок
@@ -539,6 +655,110 @@ mod tests {
         let n = others_of(&conns);
         assert_eq!(n.count, 3);
         assert!(n.label.as_str().contains('3'), "{}", n.label);
+    }
+
+    #[test]
+    fn conns_key_follows_ukrainian_plurals() {
+        let keys: Vec<_> = [1, 2, 5, 11, 21].iter().map(|&n| conns_key(n)).collect();
+        assert_eq!(
+            keys,
+            [
+                "net.graph.tip.conns_one",
+                "net.graph.tip.conns_few",
+                "net.graph.tip.conns_many",
+                "net.graph.tip.conns_many",
+                "net.graph.tip.conns_one"
+            ]
+        );
+        assert_eq!(servers_key(1), "net.graph.tip.servers_one");
+        assert_eq!(servers_key(3), "net.graph.tip.servers_few");
+        assert_eq!(servers_key(11), "net.graph.tip.servers_many");
+    }
+
+    #[test]
+    fn app_tip_has_name_connections_and_servers() {
+        let json = sample();
+        let conns = sample_conns(&json);
+        let names: HashMap<IpAddr, String> = sample_hosts(&json).into_iter().collect();
+        let g = graph::build(&conns, &|ip| names.get(&ip).cloned(), &Graph::default());
+        let v = view(&g, &conns);
+        let chrome = v.apps.iter().find(|n| n.label.as_str() == "Google Chrome").expect("Chrome");
+        assert_eq!(chrome.tip.as_str(), "Google Chrome");
+        assert!(chrome.tip_detail.contains(&conns_text(5)), "{}", chrome.tip_detail);
+        assert!(chrome.tip_detail.contains(&servers_text(2)), "{}", chrome.tip_detail);
+        let system = v.apps.iter().find(|n| n.label.as_str() == i18n::t("net.graph.system")).expect("Система");
+        assert_eq!(system.tip, system.label);
+    }
+
+    #[test]
+    fn server_tip_shows_name_and_address_or_just_address() {
+        let conns: Vec<Conn> = (0..3).map(|_| conn("1.2.3.4")).chain([conn("5.6.7.8")]).collect();
+        let named_ip: IpAddr = "1.2.3.4".parse().expect("ip");
+        let g = graph::build(&conns, &|ip| (ip == named_ip).then(|| "example.com".to_string()), &Graph::default());
+        let v = view(&g, &conns);
+        let named = v.servers.iter().find(|n| n.tip.as_str() == "example.com").expect("з іменем");
+        assert!(
+            named.tip_detail.contains("1.2.3.4") && named.tip_detail.contains(&conns_text(3)),
+            "{}",
+            named.tip_detail
+        );
+        let bare = v.servers.iter().find(|n| n.tip.as_str() == "5.6.7.8").expect("без імені");
+        assert_eq!(bare.tip_detail.as_str(), conns_text(1));
+    }
+
+    #[test]
+    fn local_and_others_tips_have_connection_count() {
+        let mut conns: Vec<Conn> = (1..=11).map(|i| conn(&format!("1.1.1.{i}"))).collect();
+        conns.extend((0..5).map(|_| conn("192.168.1.5")));
+        let g = graph::build(&conns, &|_| None, &Graph::default());
+        let v = view(&g, &conns);
+        let local = v.servers.iter().find(|n| n.kind.as_str() == "local").expect("локальна");
+        assert_eq!(local.tip.as_str(), i18n::t("net.graph.local"));
+        assert_eq!(local.tip_detail.as_str(), conns_text(5));
+        let others = v.servers.iter().find(|n| n.kind.as_str() == "others").expect("інші");
+        assert_eq!(others.tip, others.label);
+        assert_eq!(others.tip_detail.as_str(), conns_text(3));
+    }
+
+    fn gaps(p: &[(f32, f32)]) -> Vec<f32> {
+        p.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).collect()
+    }
+
+    #[test]
+    fn dots_are_evenly_spaced_along_the_curve_and_reach_both_ends() {
+        // Крута крива: рівність за довжиною, а не за t (за t точки на крутому місці збивалися б).
+        let p = dot_points(100.0, 300.0, 500.0, 20.0, 240.0, 3.0);
+        let (first, last) = (p[0], p[p.len() - 1]);
+        assert!((first.0 - 101.5).abs() < 0.2 && (first.1 - 20.0).abs() < 1.5, "{first:?}");
+        assert!((last.0 - 498.5).abs() < 0.2 && (last.1 - 240.0).abs() < 1.5, "{last:?}");
+        // Хорди між сусідніми точками майже однакові (хорда трохи коротша за дугу на вигині).
+        let g = gaps(&p);
+        let (min, max) = g.iter().fold((f32::MAX, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(max - min < 0.8, "кроки {min}..{max}");
+        assert!(min > 5.5 && max < 7.5, "кроки {min}..{max}");
+    }
+
+    #[test]
+    fn dots_work_for_level_lines_and_all_diameters() {
+        // Рівні y (баг тісної рамки): пряма вздовж x, точки на тій самій висоті.
+        for d in [2.0, 3.0, 4.0] {
+            let p = dot_points(50.0, 200.0, 350.0, 80.0, 80.0, d);
+            assert!(p.iter().all(|q| (q.1 - 80.0).abs() < 0.001));
+            assert!((p[0].0 - (50.0 + d / 2.0)).abs() < 0.05);
+            assert!((p[p.len() - 1].0 - (350.0 - d / 2.0)).abs() < 0.05);
+            let g = gaps(&p);
+            assert!(g.iter().all(|x| (x - g[0]).abs() < 0.05));
+        }
+        assert!(dot_points(10.0, 11.0, 12.0, 5.0, 5.0, 4.0).is_empty());
+        assert_eq!([1, 2, 3, 4, 9].map(dot_diameter), [2.0, 3.0, 3.0, 4.0, 4.0]);
+    }
+
+    #[test]
+    fn dots_commands_have_one_closed_circle_per_point() {
+        let c = dots_commands(&[(3.0, 2.0), (8.0, 2.5)], 1.5);
+        assert_eq!(c.matches('M').count(), 2);
+        assert_eq!(c.matches('z').count(), 2);
+        assert!(c.starts_with("M1.50 2.00a1.5 1.5 0 1 0 3.0 0a1.5 1.5 0 1 0 -3.0 0z"), "{c}");
     }
 
     #[test]

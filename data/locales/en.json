@@ -878,5 +878,13 @@
   "net.graph.others": "+{n} more",
   "net.graph.system": "System",
   "net.graph.empty": "No program is connected to the internet right now",
-  "net.graph.pulse-note": "Pulse follows the adapter's total traffic"
+  "net.graph.pulse-note": "Pulse follows the adapter's total traffic",
+  "net.graph.lines.dots": "Dots",
+  "net.graph.lines.solid": "Lines",
+  "net.graph.tip.conns_one": "{n} connection",
+  "net.graph.tip.conns_few": "{n} connections",
+  "net.graph.tip.conns_many": "{n} connections",
+  "net.graph.tip.servers_one": "{n} server",
+  "net.graph.tip.servers_few": "{n} servers",
+  "net.graph.tip.servers_many": "{n} servers"
 }

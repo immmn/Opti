@@ -34,6 +34,26 @@ pub struct Settings {
     /// Заставка при запуску вікна.
     #[serde(deserialize_with = "lenient_splash")]
     pub splash: bool,
+    /// «Мережа»: лінії зв'язків — з точок чи суцільні.
+    #[serde(deserialize_with = "lenient_graph_lines")]
+    pub graph_lines: GraphLines,
+}
+
+/// Вигляд ліній на схемі «Зв'язки».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphLines {
+    /// Ряд круглих точок (типово).
+    #[default]
+    Dots,
+    /// Суцільна лінія.
+    Solid,
+}
+
+/// Невідоме значення — типове (`Dots`), а не помилка всього файлу налаштувань.
+fn lenient_graph_lines<'de, D: serde::Deserializer<'de>>(de: D) -> Result<GraphLines, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// Сторож з'єднання. Обидва перемикачі типово ввімкнені.
@@ -239,6 +259,7 @@ impl Default for Settings {
             motion: None,
             net: NetSettings::default(),
             splash: true,
+            graph_lines: GraphLines::Dots,
         }
     }
 }
@@ -390,6 +411,23 @@ mod tests {
         assert_eq!(Settings::load_checked(&path), None);
         assert_eq!(Settings::load_checked(Path::new("Z:/no/such/settings.json")), Some(Settings::default()));
         let _ = fs::remove_dir_all(path.parent().expect("тека"));
+    }
+
+    #[test]
+    fn graph_lines_default_to_dots_and_survive_bad_value() {
+        assert_eq!(Settings::default().graph_lines, GraphLines::Dots);
+        let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
+        assert_eq!(s.graph_lines, GraphLines::Dots);
+        for bad in ["\"dashed\"", "\"Solid\"", "3", "null", "true"] {
+            let json = format!(r#"{{ "theme": "light", "graph_lines": {bad} }}"#);
+            let s: Settings = serde_json::from_str(&json).expect("читається");
+            assert_eq!((s.graph_lines, s.theme.as_str()), (GraphLines::Dots, "light"), "{bad}");
+        }
+        let solid = Settings { graph_lines: GraphLines::Solid, ..Settings::default() };
+        let json = serde_json::to_string(&solid).expect("запис");
+        assert!(json.contains(r#""graph_lines":"solid""#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").graph_lines, GraphLines::Solid);
+        assert!(serde_json::to_string(&Settings::default()).expect("запис").contains(r#""graph_lines":"dots""#));
     }
 
     #[test]

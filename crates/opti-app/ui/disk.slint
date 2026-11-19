@@ -2,7 +2,7 @@
 // глибше) і списком найбільших файлів. Геометрію кілець і влучання курсором рахує Rust.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, IconButton, PillButton } from "widgets.slint";
+import { Card, Chip, IconButton, PillButton, Tip, TipDelay } from "widgets.slint";
 
 export struct DriveChip {
     letter: string,
@@ -523,35 +523,17 @@ component Chart inherits Rectangle {
             clicked => { Disk.chart-click(self.mouse-x, self.mouse-y); }
         }
 
-        // Підказка біля курсора: назва й розмір; не виходить за межі квадрата.
+        // Підказка біля курсора: назва й розмір, з затримкою (див. `TipDelay`); не виходить за межі квадрата.
         // Спершу верхня межа, потім нижня: підказка ширша за квадрат лишається від 0, а не зсувається за край.
-        if Disk.hover >= 0 && touch.has-hover : Rectangle {
-            width: min(tip.preferred-width, 280px, square.width);
-            height: 30px;
+        tip-delay := TipDelay {
+            inside: Disk.hover >= 0 && touch.has-hover;
+        }
+        if tip-delay.open && Disk.hover >= 0 && touch.has-hover : Tip {
+            title: Disk.hover-title;
+            detail: Disk.hover-size;
+            max-w: square.width;
             x: max(0px, min(touch.mouse-x + 14px, square.width - self.width));
-            y: max(0px, min(touch.mouse-y - 40px, square.height - self.height));
-            border-radius: 15px;
-            background: Theme.invert;
-            tip := HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 8px;
-                Text {
-                    text: Disk.hover-title;
-                    color: Theme.invert-text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                Text {
-                    text: Disk.hover-size;
-                    color: Theme.invert-text;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-            }
+            y: max(0px, min(touch.mouse-y - self.height - 10px, square.height - self.height));
         }
     }
 }

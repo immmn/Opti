@@ -50,6 +50,8 @@ export global Net {
     in property <bool> graph-ready;
     in property <int> graph-motion;
     in property <float> graph-pulse;
+    // Лінії схеми з точок (true) чи суцільні.
+    in property <bool> graph-dots: true;
 
     in property <string> connection;
     // "ok", "warn", "bad" або "unknown"
@@ -116,6 +118,7 @@ export global Net {
     callback undo(string);
     callback set-watch(bool);
     callback set-reconnect(bool);
+    callback set-graph-lines(bool);
     callback test-clicked();
     callback dns-test();
     callback chart-resized();
@@ -701,6 +704,8 @@ export component NetPage inherits Rectangle {
                         ready: Net.graph-ready;
                         motion: Net.graph-motion;
                         pulse: Net.graph-pulse;
+                        dots: Net.graph-dots;
+                        lines-changed(dots) => { Net.set-graph-lines(dots); }
                     }
                     ping := PingCard {
                         x: 0px;

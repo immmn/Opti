@@ -126,6 +126,15 @@ pub fn greeting_key(hour: u32) -> &'static str {
     }
 }
 
+/// Форма множини за українськими правилами: 0 — «1 з'єднання», 1 — «2 з'єднання», 2 — «5 з'єднань».
+pub fn plural_form(n: usize) -> usize {
+    match (n % 10, n % 100) {
+        (1, r) if r != 11 => 0,
+        (2..=4, r) if !(12..=14).contains(&r) => 1,
+        _ => 2,
+    }
+}
+
 /// Ключ підсумку «N речей варто виправити» за українськими правилами множини.
 pub fn things_key(n: usize) -> &'static str {
     match (n % 10, n % 100) {
@@ -189,6 +198,12 @@ mod tests {
         assert_eq!(greeting_key(13), "home.day");
         assert_eq!(greeting_key(20), "home.evening");
         assert_eq!(greeting_key(2), "home.night");
+    }
+
+    #[test]
+    fn plural_form_follows_ukrainian_plurals() {
+        let forms: Vec<_> = [0, 1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].iter().map(|&n| plural_form(n)).collect();
+        assert_eq!(forms, [2, 0, 1, 1, 2, 2, 2, 2, 0, 1, 2, 0, 2]);
     }
 
     #[test]
