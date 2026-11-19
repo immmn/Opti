@@ -11,7 +11,7 @@
 use crate::models::bind;
 use crate::netfix::{self, Outcome};
 use crate::netwatch::{self, Live, HISTORY};
-use crate::{chart, nettest, speedtest, state, MainWindow, Net, NetChip, NetRow};
+use crate::{chart, netgraph, nettest, speedtest, state, MainWindow, Net, NetChip, NetRow};
 use opti_core::i18n;
 use opti_core::net::advice::{self, AdviceInput};
 use opti_core::net::dns::{self, Measured};
@@ -200,6 +200,7 @@ pub fn watch(on: bool) {
                 p.speed = None;
             });
             timer.start(slint::TimerMode::Repeated, TICK, tick);
+            netgraph::poll();
         }
     });
 }
@@ -215,6 +216,7 @@ fn tick() {
     } else {
         refresh_wifi();
     }
+    netgraph::poll();
     crate::ui::refresh_net();
 }
 
@@ -553,6 +555,9 @@ struct Sample {
     /// Результати тесту DNS: (назва, мс; `null` — не відповідає). Немає — тесту ще не було.
     #[serde(default)]
     dns: Option<Vec<(String, Option<u32>)>>,
+    /// З'єднання для картки «Зв'язки»: `{"app", "host", "conns"}`.
+    #[serde(default)]
+    graph: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -745,6 +750,7 @@ pub fn screenshot_load() {
     with_page(|p| {
         match sample {
             Some(sample) => {
+                netgraph::load_sample(&sample.graph);
                 p.speed = sample.speed;
                 p.busy = sample.busy.clone();
                 p.test_sample = Some(
@@ -900,6 +906,7 @@ pub fn fill(ui: &MainWindow) {
     NETWORKS.with(|m| bind(m, view.networks, || g.get_networks(), |v| g.set_networks(v)));
     TIPS.with(|m| bind(m, view.tips, || g.get_tips(), |v| g.set_tips(v)));
     g.set_tips_note(view.tips_note.into());
+    netgraph::fill(&g);
     fill_tests(&g);
 }
 

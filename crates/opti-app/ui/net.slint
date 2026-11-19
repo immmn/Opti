@@ -4,6 +4,7 @@
 
 import { Theme, Tr } from "theme.slint";
 import { Card, PillButton, Dot, Toggle } from "widgets.slint";
+import { GraphNode, GraphLink, GraphCard } from "netgraph.slint";
 
 // Пункт зведення.
 export struct NetChip {
@@ -40,6 +41,15 @@ export global Net {
     in property <bool> wifi;
     // Виправлення триває: інші кнопки дій вимкнені.
     in property <bool> busy;
+
+    // Картка «Зв'язки»: вузли програм і серверів, лінії, чи було перше опитування, рівень анімацій
+    // (0 Off, 1 Transitions, 2 Live) і пульс 0..1 (для анімації).
+    in property <[GraphNode]> graph-apps;
+    in property <[GraphNode]> graph-servers;
+    in property <[GraphLink]> graph-links;
+    in property <bool> graph-ready;
+    in property <int> graph-motion;
+    in property <float> graph-pulse;
 
     in property <string> connection;
     // "ok", "warn", "bad" або "unknown"
@@ -681,9 +691,19 @@ export component NetPage inherits Rectangle {
                     width: list.width;
                     height: max(self.left-end, settings.y + settings.height);
 
-                    ping := PingCard {
+                    graph := GraphCard {
                         x: 0px;
                         y: 0px;
+                        width: grid.width;
+                        apps: Net.graph-apps;
+                        servers: Net.graph-servers;
+                        links: Net.graph-links;
+                        ready: Net.graph-ready;
+                        motion: Net.graph-motion;
+                        pulse: Net.graph-pulse;
+                    }                    ping := PingCard {
+                        x: 0px;
+                        y: graph.height + Theme.gap;
                         width: grid.column;
                     }
                     speed := SpeedCard {
@@ -728,7 +748,7 @@ export component NetPage inherits Rectangle {
                     }
                     journal := RowsCard {
                         x: grid.right-x;
-                        y: grid.wide ? 0px : grid.left-end + Theme.gap;
+                        y: grid.wide ? graph.height + Theme.gap : grid.left-end + Theme.gap;
                         width: grid.column;
                         title: Tr.t("net.card.journal");
                         rows: Net.journal;

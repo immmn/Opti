@@ -1,0 +1,144 @@
+// Картка «Зв'язки» на вкладці «Мережа»: програми ліворуч, сервери праворуч, лінії між ними.
+// Вузли, підписи й положення (частка висоти схеми) готує Rust (netgraph.rs).
+
+import { Theme, Tr } from "theme.slint";
+import { Card } from "widgets.slint";
+
+export struct GraphNode {
+    // уже перекладений підпис (для «Локальна мережа», «+N інших», «Система» — теж)
+    label: string,
+    count: int,
+    // центр вузла як частка висоти схеми, 0..1
+    y: float,
+    // "app", "server", "local" або "others"
+    kind: string,
+}
+
+export struct GraphLink {
+    // індекси у списках програм і серверів
+    app: int,
+    server: int,
+    conns: int,
+    // центри кінців лінії як частка висоти схеми
+    y1: float,
+    y2: float,
+}
+
+// Вузол-«пігулка» фіксованої ширини: назва обрізається, праворуч лічильник.
+component Pill inherits Rectangle {
+    in property <GraphNode> node;
+    in property <length> pill-w;
+    in property <length> pill-h;
+
+    width: root.pill-w;
+    height: root.pill-h;
+    border-radius: self.height / 2;
+    background: Theme.raised;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.node.label;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // У «+N інших» число вже в підписі.
+        if root.node.kind != "others" : Text {
+            text: root.node.count;
+            color: Theme.text-3;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component GraphCard inherits Card {
+    in property <[GraphNode]> apps;
+    in property <[GraphNode]> servers;
+    in property <[GraphLink]> links;
+    // Перше опитування вже було: до нього картка порожня, без мигання тексту.
+    in property <bool> ready;
+    // 0 Off, 1 Transitions, 2 Live (Task 4)
+    in property <int> motion;
+    // 0..1 (Task 4)
+    in property <float> pulse;
+
+    property <length> pad: 18px;
+    property <length> head: 48px;
+    property <length> diagram-h: 260px;
+    property <length> diagram-w: self.width - 2 * self.pad;
+    property <length> col-w: self.diagram-w * 0.3;
+    property <length> pill-h: 22px;
+
+    height: root.head + root.diagram-h + 16px;
+
+    Text {
+        x: root.pad;
+        y: 14px;
+        text: Tr.t("net.card.links");
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    area := Rectangle {
+        x: root.pad;
+        y: root.head;
+        width: root.diagram-w;
+        height: root.diagram-h;
+
+        // Лінії — під вузлами: від правого краю програми до лівого краю сервера.
+        for l in root.links : Path {
+            x: 0px;
+            y: 0px;
+            width: area.width;
+            height: area.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            stroke: Theme.text-3;
+            stroke-width: l.conns >= 4 ? 3px : l.conns >= 2 ? 2px : 1px;
+            MoveTo {
+                x: root.col-w / 1px;
+                y: l.y1 * area.height / 1px;
+            }
+            CubicTo {
+                control-1-x: (root.col-w + (area.width - 2 * root.col-w) / 2) / 1px;
+                control-1-y: l.y1 * area.height / 1px;
+                control-2-x: (root.col-w + (area.width - 2 * root.col-w) / 2) / 1px;
+                control-2-y: l.y2 * area.height / 1px;
+                x: (area.width - root.col-w) / 1px;
+                y: l.y2 * area.height / 1px;
+            }
+        }
+
+        for a in root.apps : Pill {
+            x: 0px;
+            y: a.y * area.height - self.height / 2;
+            pill-w: root.col-w;
+            pill-h: root.pill-h;
+            node: a;
+        }
+        for s in root.servers : Pill {
+            x: area.width - root.col-w;
+            y: s.y * area.height - self.height / 2;
+            pill-w: root.col-w;
+            pill-h: root.pill-h;
+            node: s;
+        }
+
+        if root.ready && root.apps.length == 0 : Text {
+            width: parent.width;
+            height: parent.height;
+            text: Tr.t("net.graph.empty");
+            color: Theme.text-3;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}

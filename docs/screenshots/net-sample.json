@@ -55,6 +55,16 @@
     { "start": 260000, "secs": 21, "kind": "wifi_dropped", "network": "Home", "reason": "The network is disconnected by the driver.", "code": 0, "reconnected": "opti" },
     { "start": 400000, "secs": 16, "kind": "gateway_silent", "network": "Home" }
   ],
+  "graph": [
+    { "app": "Google Chrome", "host": "youtube.com", "conns": 3 },
+    { "app": "Google Chrome", "host": "googleapis.com", "conns": 2 },
+    { "app": "Discord", "host": "discord.com", "conns": 4 },
+    { "app": "Steam", "host": "steamserver.net", "conns": 2 },
+    { "app": "Steam", "host": "local", "conns": 1 },
+    { "app": "Spotify", "host": "scdn.co", "conns": 2 },
+    { "app": "Spotify", "host": "93.184.216.34", "conns": 1 },
+    { "app": "", "host": "local", "conns": 1 }
+  ],
   "speed": [1550000, 120000],
   "backup": { "dns": [{ "adapter": "{00000000-0000-0000-0000-000000000001}", "manual": false, "servers": [] }] },
   "speed_test": {

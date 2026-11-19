@@ -29,6 +29,7 @@ mod home;
 mod keycapture;
 mod models;
 mod netfix;
+mod netgraph;
 mod nettest;
 mod netpage;
 mod netwatch;
