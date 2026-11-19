@@ -10,10 +10,10 @@ export component Eye inherits Rectangle {
     // Y контрольних точок верхнього контуру й краю повіки
     property <float> lid: 21 + (1 - open) * 28;
     property <float> edge: 33 + (1 - open) * 16;
-    // Спрощення дрібних розмірів (як у .ico 16 і 24): t1 — 16..24 px, t2 — 24..32 px.
+    // Спрощення дрібних розмірів (як у .ico 16 і 24; міряються у фізичних пікселях): t1 — 16..24 px, t2 — 24..32 px.
     // Менша кругла зіниця посередині без відблиску, трохи товстіший контур.
-    property <float> t1: Math.min(Math.max((size / 1px - 16) / 8, 0), 1);
-    property <float> t2: Math.min(Math.max((size / 1px - 24) / 8, 0), 1);
+    property <float> t1: Math.min(Math.max((size / 1phx - 16) / 8, 0), 1);
+    property <float> t2: Math.min(Math.max((size / 1phx - 24) / 8, 0), 1);
     property <float> pupil-y: 34 + 3 * t2;
     property <float> pupil-r: 5.5 + 0.5 * t1 + 5 * t2;
     property <float> glint-r: 3.1 * t2;

@@ -72,7 +72,7 @@ component NavButton inherits Rectangle {
 component Rail inherits Card {
     width: 60px;
     VerticalLayout {
-        padding: 10px;
+        padding: Theme.rail-pad;
         spacing: 8px;
 
         // Поки йде заставка, на цьому місці летить її плитка.
@@ -228,7 +228,7 @@ export component MainWindow inherits Window {
         }
 
         HorizontalLayout {
-            padding: 12px;
+            padding: Theme.window-pad;
             spacing: Theme.gap;
             Rectangle {
                 width: 60px;
