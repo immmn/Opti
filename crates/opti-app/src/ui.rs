@@ -19,6 +19,7 @@ use opti_core::{hotkey, i18n, nav, splash};
 use opti_win::{apo, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,6 +27,8 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
+    /// Коли вікно вперше намалювалося після запуску заставки (`watch_redraws`).
+    static FIRST_PAINT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Відкритий розділ — переживає вивантаження вікна.
@@ -234,6 +237,35 @@ fn apply_splash(ui: &MainWindow, frame: &splash::Frame) {
     shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
 }
 
+/// Один обробник подій winit на кожне створене вікно: перший `RedrawRequested` рушає годинник
+/// заставки, а коли Windows втратила вміст вікна — рендерер віддає на екран усе вікно, а не лише
+/// змінене (правка №3 у `vendor/README.md`).
+fn watch_redraws(ui: &MainWindow) {
+    ui.window().on_winit_window_event(|window, event| {
+        let lost = match event {
+            // WM_PAINT від системи має недійсну область; winit надсилає подію до `DefWindowProcW`,
+            // тож область ще не очищена. Власні перемальовування winit її не мають.
+            WindowEvent::RedrawRequested => {
+                if FIRST_PAINT.get().is_none() {
+                    FIRST_PAINT.set(Some(Instant::now()));
+                }
+                window.with_winit_window(|w| {
+                    matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Win32(h)) if system::has_update_region(h.hwnd.get()))
+                }) == Some(true)
+            }
+            WindowEvent::Resized(_)
+            | WindowEvent::Occluded(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::ThemeChanged(_) => true,
+            _ => false,
+        };
+        if lost {
+            i_slint_renderer_software::request_full_present();
+        }
+        EventResult::Propagate
+    });
+}
+
 /// Запуск вікна: з `splash` — із заставкою (див. `opti_core::splash`), інакше як `show`.
 /// Заставка вмикається до першого `show()`, тож першим кадром уже йде вона.
 pub fn launch(splash: bool) {
@@ -247,26 +279,18 @@ pub fn launch(splash: bool) {
     apply_splash(&ui, &splash::frame(0, None));
     // Годинник заставки йде від першого малювання вікна: рідне вікно створюється й малюється вже в циклі
     // подій, тож відлік від `show()` з'їв би початок (заплющене око) ще за кадром. Програмний рендерер
-    // не має `set_rendering_notifier`, тому беремо `RedrawRequested` з winit; після старту годинника
-    // обробник нічого не робить.
-    let clock: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
-    let seen = clock.clone();
-    ui.window().on_winit_window_event(move |_, event| {
-        if seen.get().is_none() && matches!(event, WindowEvent::RedrawRequested) {
-            seen.set(Some(Instant::now()));
-        }
-        EventResult::Propagate
-    });
+    // не має `set_rendering_notifier`, тому беремо `RedrawRequested` з winit (див. `watch_redraws`).
+    FIRST_PAINT.set(None);
     let shown = Instant::now();
     show();
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
         let ui = window();
         // Вікно, що так і не намалювалося (згорнуте, сховане), не тримає заставку вічно.
-        if clock.get().is_none() && shown.elapsed() > PAINT_WAIT {
-            clock.set(Some(Instant::now()));
+        if FIRST_PAINT.get().is_none() && shown.elapsed() > PAINT_WAIT {
+            FIRST_PAINT.set(Some(Instant::now()));
         }
-        let Some(start) = clock.get() else {
+        let Some(start) = FIRST_PAINT.get() else {
             if ui.is_none() {
                 SPLASH_TIMER.with(|t| t.borrow_mut().take());
             }
@@ -417,6 +441,7 @@ pub(crate) fn input_tab() -> bool {
 
 fn build() -> Result<MainWindow, slint::PlatformError> {
     let ui = MainWindow::new()?;
+    watch_redraws(&ui);
     let app = state::app();
 
     ui.global::<Tr>().on_lookup(|key, lang| i18n::tl(&lang, &key).into());

@@ -30,6 +30,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::pin::Pin;
+use core::sync::atomic::Ordering;
 use euclid::Length;
 use fixed::Fixed;
 #[cfg(feature = "std")]
@@ -69,6 +70,15 @@ type PhysicalBorderRadius = BorderRadius<i16, PhysicalPx>;
 pub use i_slint_core::partial_renderer::RepaintBufferType;
 
 use fonts::with_font;
+
+/// Opti: чи віддати на екран усе вікно наступним `render()` (див. правку в кінці `render()`).
+static FULL_PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+/// Opti: наступний `render()` поверне область усього вікна. Кличуть, коли Windows втратила вміст
+/// вікна й просить перемалювати його цілком.
+pub fn request_full_present() {
+    FULL_PRESENT.store(true, Ordering::Relaxed);
+}
 
 /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
 ///
@@ -704,17 +714,20 @@ impl SoftwareRenderer {
 
                 self.measure_frame_rendered(&mut renderer);
 
-                // Opti: малюємо лише змінене, але повідомляємо про все вікно, щоб на екран
-                // копіювався повний кадр. Після згортання, перекриття тощо Windows втрачає
-                // вміст вікна й просить перемалювати його цілком; якщо ж копіювати тільки
-                // змінені частини (або нічого, коли змін немає), решта вікна лишається
-                // старою чи чужою картинкою. Буфер завжди містить актуальний кадр, а копія
-                // 1120×720 пікселів — частки мілісекунди.
-                let _ = dirty_region;
-                let full = screen_rect.transformed(rotation).to_box2d();
-                PhysicalRegion {
-                    rectangles: core::array::from_fn(|i| if i == 0 { full } else { Default::default() }),
-                    count: 1,
+                // Opti: на екран віддаємо лише змінене (як у Slint без правки). Усе вікно —
+                // тільки коли застосунок попросив `request_full_present()`: Windows втратила
+                // вміст вікна (після згортання, перекриття, виходу за край екрана тощо) і
+                // просить перемалювати його цілком, а Slint, у якого нічого не змінилося,
+                // нічого б не показав — лишалися шматки старої чи чужої картинки. Буфер завжди
+                // містить актуальний кадр. Прапорець скидається тут; перший кадр — повний.
+                if FULL_PRESENT.swap(false, Ordering::Relaxed) {
+                    let full = screen_rect.transformed(rotation).to_box2d();
+                    PhysicalRegion {
+                        rectangles: core::array::from_fn(|i| if i == 0 { full } else { Default::default() }),
+                        count: 1,
+                    }
+                } else {
+                    dirty_region
                 }
             })
             .unwrap_or_default()
