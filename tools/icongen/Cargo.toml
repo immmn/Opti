@@ -1,0 +1,11 @@
+[package]
+name = "icongen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Окремий інструмент: не член робочого простору Opti (власна таблиця [workspace]).
+[workspace]
+
+[dependencies]
+resvg = { version = "0.48", default-features = false }

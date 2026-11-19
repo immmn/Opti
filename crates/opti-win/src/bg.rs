@@ -555,3 +555,28 @@ unsafe extern "system" fn osd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
     }
 }
+
+#[cfg(test)]
+/// Ширини записів каталогу `.ico` у порядку файлу (0 означає 256).
+fn ico_sizes(bytes: &[u8]) -> Vec<i32> {
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    (0..count).map(|i| bytes[6 + i * 16]).map(|w| if w == 0 { 256 } else { i32::from(w) }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eye_icons_have_every_size() {
+        for ico in [
+            &include_bytes!("../../opti-app/assets/eye-tile-light.ico")[..],
+            &include_bytes!("../../opti-app/assets/eye-tile-dark.ico")[..],
+        ] {
+            assert_eq!(ico_sizes(ico), vec![16, 24, 32, 48, 64, 256]);
+            for want in [16, 24, 32, 48] {
+                assert!(!icon_from_ico(ico, want).is_null());
+            }
+        }
+    }
+}
