@@ -21,6 +21,7 @@ pub mod reg;
 pub mod services;
 pub mod startup;
 pub mod system;
+pub mod tcptable;
 pub mod tweaksys;
 pub mod watch;
 pub mod wifipower;
