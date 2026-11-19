@@ -13,18 +13,21 @@ const DARK: (&str, &str) = ("#111112", "#ffffff");
 
 /// SVG плитки з оком; креслення в полі 64 × 64, дрібні розміри мають власні спрощення.
 fn svg(size: u32, tile: &str, ink: &str) -> String {
-    // (обведення, радіус відблиску — 0 означає «немає», радіус зіниці)
+    // Дрібні розміри (16, 24): без відблиску, менша зіниця цілком у розкритті ока, без кліпу повікою.
+    // Решта: (обведення, радіус відблиску, радіус зіниці) за кресленням.
+    let small = size <= 24;
     let (stroke, glint, pupil) = if size <= 16 {
-        (7.5, 0.0, 12.0)
+        (7.0, 0.0, 5.5)
     } else if size <= 24 {
-        (6.5, 3.6, 11.5)
+        (6.0, 0.0, 6.0)
     } else {
         (5.5, 3.1, 11.0)
     };
     let outline = "M6 33 C16 21 48 21 58 33 C48 49 16 49 6 33 Z";
     let glint = if glint > 0.0 { format!(r#"<circle cx="36.2" cy="34.2" r="{glint}" fill="{tile}"/>"#) } else { String::new() };
+    let (cy, clip) = if small { (34, "") } else { (37, r#" clip-path="url(#e)""#) };
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><clipPath id="e"><path d="{outline}"/></clipPath></defs><rect width="64" height="64" rx="14.08" fill="{tile}"/><g transform="translate(32 32) scale(0.72) translate(-32 -32)"><g clip-path="url(#e)"><circle cx="32" cy="37" r="{pupil}" fill="{ink}"/>{glint}</g><path d="{outline}" fill="none" stroke="{ink}" stroke-width="{stroke}" stroke-linejoin="round"/></g></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><clipPath id="e"><path d="{outline}"/></clipPath></defs><rect width="64" height="64" rx="14.08" fill="{tile}"/><g transform="translate(32 32) scale(0.72) translate(-32 -32)"><g{clip}><circle cx="32" cy="{cy}" r="{pupil}" fill="{ink}"/>{glint}</g><path d="{outline}" fill="none" stroke="{ink}" stroke-width="{stroke}" stroke-linejoin="round"/></g></svg>"#
     )
 }
 
