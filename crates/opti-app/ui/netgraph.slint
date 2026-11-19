@@ -41,6 +41,11 @@ component Pill inherits Rectangle {
 
     // Поява: спершу вузол закритий кольором картки, далі колір плавно знімається.
     property <bool> shown: false;
+    // Під вказівником опинився інший вузол (порядок змінився) — наведення цього індексу скидається.
+    property <string> label: root.node.label;
+    changed label => {
+        root.hover-changed(false);
+    }
     property <bool> dim: (self.hover-self >= 0 || self.hover-other >= 0) && self.hover-self != self.idx
         && !self.linked(self.node.peers, self.hover-other);
 
@@ -111,21 +116,37 @@ component Dot inherits Rectangle {
     in property <float> y1;
     in property <float> y2;
 
-    // період 2 с − 1,4 с · пульс; фаза зсунута за номером лінії
+    // період 2 с − 1,4 с · пульс; початкова фаза зсунута за номером лінії
     property <float> period: 2000 - 1400 * root.pulse;
-    property <float> phase: Math.mod(animation-tick() / 1ms / self.period + root.index * 0.37, 1);
-    // a — частка шляху від сервера, b = 1 − a: на початку крапка біля сервера (x3, y2)
-    property <float> a: self.phase;
+    // Фаза рахується від опорної точки (фаза й мить), а період береться з `cur-period`, що змінюється
+    // лише разом із перенесенням опорної точки: при зміні пульсу крапка не стрибає.
+    property <float> cur-period: 2000;
+    property <float> anchor-phase: root.index * 0.37;
+    property <float> anchor-tick: 0;
+    property <float> phase: Math.mod(self.anchor-phase + (animation-tick() / 1ms - self.anchor-tick) / self.cur-period, 1);
+    // b — частка шляху від сервера (1 − phase): на початку фази крапка біля сервера (x3, y2),
+    // далі біжить до програми (x0, y1); a = 1 − b
     property <float> b: 1 - self.phase;
+    property <float> a: self.phase;
 
     width: 4px;
     height: 4px;
     border-radius: 2px;
     background: Theme.text;
-    x: (root.b * root.b * root.b * root.x0 + 3 * root.b * root.b * root.a * root.xm
-        + 3 * root.b * root.a * root.a * root.xm + root.a * root.a * root.a * root.x3) * 1px - 2px;
-    y: ((root.b * root.b * root.b + 3 * root.b * root.b * root.a) * root.y1
-        + (3 * root.b * root.a * root.a + root.a * root.a * root.a) * root.y2) * 1px - 2px;
+    init => {
+        root.cur-period = root.period;
+        root.anchor-tick = animation-tick() / 1ms;
+    }
+    changed period => {
+        // Спершу фіксуємо нинішню фазу за старим періодом, потім міняємо період.
+        root.anchor-phase = root.phase;
+        root.anchor-tick = animation-tick() / 1ms;
+        root.cur-period = root.period;
+    }
+    x: (root.a * root.a * root.a * root.x0 + 3 * root.a * root.a * root.b * root.xm
+        + 3 * root.a * root.b * root.b * root.xm + root.b * root.b * root.b * root.x3) * 1px - 2px;
+    y: ((root.a * root.a * root.a + 3 * root.a * root.a * root.b) * root.y1
+        + (3 * root.a * root.b * root.b + root.b * root.b * root.b) * root.y2) * 1px - 2px;
 }
 
 // Лінія між програмою й сервером: кольором показує наведення, кінці плавно їздять разом із вузлами.
@@ -220,8 +241,18 @@ export component GraphCard inherits Card {
     property <int> hover-server: -1;
     property <int> ha: root.hover-app < root.apps.length ? root.hover-app : -1;
     property <int> hs: root.hover-server < root.servers.length ? root.hover-server : -1;
+    // Кількість вузлів змінилась — наведення скидається (зниклий вузол не повідомить, що курсор пішов).
+    property <int> n-apps: root.apps.length;
+    property <int> n-servers: root.servers.length;
+    changed n-apps => {
+        root.hover-app = -1;
+    }
+    changed n-servers => {
+        root.hover-server = -1;
+    }
 
-    height: root.head + root.diagram-h + 30px;
+    // Підпис пульсу є лише в «Живе»: у решті режимів нижнього поля під нього немає.
+    height: root.head + root.diagram-h + (root.motion == 2 ? 30px : 16px);
 
     Text {
         x: root.pad;
@@ -308,5 +339,7 @@ export component GraphCard inherits Card {
         text: Tr.t("net.graph.pulse-note");
         color: Theme.text-3;
         font-size: 11px;
+        width: root.width - 2 * root.pad;
+        overflow: elide;
     }
 }

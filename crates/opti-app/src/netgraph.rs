@@ -477,6 +477,16 @@ mod tests {
     }
 
     #[test]
+    fn pulse_edges() {
+        assert_eq!(pulse(12_500_000.0), 1.0);
+        assert_eq!(pulse(f64::NAN), 0.0);
+        assert_eq!(pulse(-5.0), 0.0);
+        assert_eq!(pulse(f64::NEG_INFINITY), 0.0);
+        let low = pulse(2_001.0);
+        assert!(low > 0.0 && low < 0.01, "{low}");
+    }
+
+    #[test]
     fn motion_maps_to_graph_motion() {
         assert_eq!(motion_level(Some(Motion::Off), Tier::Max), 0);
         assert_eq!(motion_level(Some(Motion::Transitions), Tier::Lite), 1);
