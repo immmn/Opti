@@ -374,20 +374,21 @@ export component GraphCard inherits Card {
         delay := TipDelay {
             inside: root.ha >= 0 || root.hs >= 0;
         }
-        // Підказка над вузлом, а коли зверху немає місця — під ним.
+        // Підказка збоку від вузла, у проміжку між колонками (вузли не перекриває, лінії — може),
+        // по центру вузла за висотою й не виходить за схему.
         if delay.open && root.ha >= 0 : Tip {
-            property <length> top: root.apps[root.ha].y * area.height - root.pill-h / 2;
             title: root.apps[root.ha].tip;
             detail: root.apps[root.ha].tip-detail;
-            x: 0px;
-            y: self.top - self.height - 4px >= 0px ? self.top - self.height - 4px : self.top + root.pill-h + 4px;
+            max-w: area.width - 2 * root.col-w - 16px;
+            x: root.col-w + 8px;
+            y: max(0px, min(root.apps[root.ha].y * area.height - self.height / 2, area.height - self.height));
         }
         if delay.open && root.hs >= 0 : Tip {
-            property <length> top: root.servers[root.hs].y * area.height - root.pill-h / 2;
             title: root.servers[root.hs].tip;
             detail: root.servers[root.hs].tip-detail;
-            x: area.width - self.width;
-            y: self.top - self.height - 4px >= 0px ? self.top - self.height - 4px : self.top + root.pill-h + 4px;
+            max-w: area.width - 2 * root.col-w - 16px;
+            x: area.width - root.col-w - 8px - self.width;
+            y: max(0px, min(root.servers[root.hs].y * area.height - self.height / 2, area.height - self.height));
         }
 
         if root.ready && root.apps.length == 0 : Text {
