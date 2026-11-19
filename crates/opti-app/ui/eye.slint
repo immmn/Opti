@@ -1,0 +1,63 @@
+// Око знака з фігур Path: поле 64 × 64 розтягується на весь `size`.
+// Без `opacity` і обрізання: частини «поза оком» малюються кольором плитки (`paper`).
+
+export component Eye inherits Rectangle {
+    in property <length> size;
+    // Підйом повіки: 0 — заплющене, 1 — напівприкрите, як у знаку.
+    in property <float> open: 1;
+    in property <color> ink;
+    in property <color> paper;
+    // Y контрольних точок верхнього контуру й краю повіки
+    property <float> lid: 21 + (1 - open) * 28;
+    property <float> edge: 33 + (1 - open) * 16;
+
+    width: size;
+    height: size;
+
+    // Зіниця
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: root.ink;
+        commands: "M 21 37 A 11 11 0 1 0 43 37 A 11 11 0 1 0 21 37 Z";
+    }
+    // Відблиск
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: root.paper;
+        commands: "M 33.1 34.2 A 3.1 3.1 0 1 0 39.3 34.2 A 3.1 3.1 0 1 0 33.1 34.2 Z";
+    }
+    // Поза оком, верхня частина: опускається разом із повікою
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: root.paper;
+        commands: "M -9 -9 L 73 -9 L 73 " + root.edge + " L 58 33 C 48 " + root.lid + " 16 " + root.lid + " 6 33 L -9 " + root.edge + " Z";
+    }
+    // Поза оком, нижня частина
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        fill: root.paper;
+        commands: "M -9 73 L 73 73 L 73 33 L 58 33 C 48 49 16 49 6 33 L -9 33 Z";
+    }
+    // Контур
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        stroke: root.ink;
+        stroke-width: root.size * 5.5 / 64;
+        commands: "M 6 33 C 16 " + root.lid + " 48 " + root.lid + " 58 33 C 48 49 16 49 6 33 Z";
+    }
+}
