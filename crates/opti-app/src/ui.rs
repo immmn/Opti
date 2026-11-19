@@ -18,7 +18,9 @@ use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav, splash};
 use opti_win::{apo, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::cell::RefCell;
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -243,14 +245,35 @@ pub fn launch(splash: bool) {
         return;
     };
     apply_splash(&ui, &splash::frame(0, None));
-    let start = Instant::now();
+    // Годинник заставки йде від першого малювання вікна: рідне вікно створюється й малюється вже в циклі
+    // подій, тож відлік від `show()` з'їв би початок (заплющене око) ще за кадром. Програмний рендерер
+    // не має `set_rendering_notifier`, тому беремо `RedrawRequested` з winit; після старту годинника
+    // обробник нічого не робить.
+    let clock: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+    let seen = clock.clone();
+    ui.window().on_winit_window_event(move |_, event| {
+        if seen.get().is_none() && matches!(event, WindowEvent::RedrawRequested) {
+            seen.set(Some(Instant::now()));
+        }
+        EventResult::Propagate
+    });
+    let shown = Instant::now();
     show();
-    // Вікно побудовано й заповнено — готове; смужка може дійти до кінця.
-    let ready_at = elapsed_ms(start);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
-        let frame = splash::frame(elapsed_ms(start), Some(ready_at));
         let ui = window();
+        // Вікно, що так і не намалювалося (згорнуте, сховане), не тримає заставку вічно.
+        if clock.get().is_none() && shown.elapsed() > PAINT_WAIT {
+            clock.set(Some(Instant::now()));
+        }
+        let Some(start) = clock.get() else {
+            if ui.is_none() {
+                SPLASH_TIMER.with(|t| t.borrow_mut().take());
+            }
+            return;
+        };
+        // Вікно вже заповнене першим кадром — готове; смужка може дійти до кінця.
+        let frame = splash::frame(elapsed_ms(start), Some(0));
         if let Some(ui) = &ui {
             apply_splash(ui, &frame);
         }
@@ -261,6 +284,9 @@ pub fn launch(splash: bool) {
     });
     SPLASH_TIMER.with(|t| *t.borrow_mut() = Some(timer));
 }
+
+/// Скільки чекати першого малювання, перш ніж запустити годинник заставки без нього.
+const PAINT_WAIT: Duration = Duration::from_secs(3);
 
 fn elapsed_ms(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
