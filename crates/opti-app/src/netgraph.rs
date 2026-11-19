@@ -5,7 +5,6 @@
 //! `opti-net-names`: він живе, лише поки в черзі є адреси. Усе інше (граф, кеш, моделі) — у потоці
 //! інтерфейсу, тож замків майже немає.
 
-use crate::models::bind;
 use crate::{GraphGeo, GraphLink, GraphNode, Net};
 use opti_core::i18n;
 use opti_core::net::graph::{self, short_domain, Conn, Graph, ServerKey};
@@ -13,7 +12,7 @@ use opti_core::settings::{effective_motion, GraphLines, Motion};
 use opti_core::system::format::plural_form;
 use opti_core::system::tier::Tier;
 use opti_win::{procs, tcptable};
-use slint::VecModel;
+use slint::{Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -382,6 +381,39 @@ fn view(g: &Graph) -> View {
         })
         .collect();
     View { apps, servers, links }
+}
+
+/// Переносить рядки в модель, не перестворюючи її: спільний початок оновлюється на місці (лише
+/// відмінні рядки), зайвий хвіст знімається, новий дописується. `models::sync` при зміні кількості
+/// підставляє весь вектор, а Slint тоді знищує всі елементи: вузли не їздили б, поява й фаза крапок
+/// починалися б заново.
+fn sync_rows<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: Vec<T>) {
+    let have = model.row_count();
+    for (i, row) in rows.iter().enumerate().take(have) {
+        if model.row_data(i).as_ref() != Some(row) {
+            model.set_row_data(i, row.clone());
+        }
+    }
+    for i in (rows.len()..have).rev() {
+        model.remove(i);
+    }
+    for row in rows.into_iter().skip(have) {
+        model.push(row);
+    }
+}
+
+/// Як `models::bind`, але з `sync_rows`.
+fn bind<T: Clone + PartialEq + 'static>(
+    model: &Rc<VecModel<T>>,
+    rows: Vec<T>,
+    get: impl Fn() -> ModelRc<T>,
+    set: impl Fn(ModelRc<T>),
+) {
+    sync_rows(model, rows);
+    let wanted = ModelRc::from(model.clone());
+    if get() != wanted {
+        set(wanted);
+    }
 }
 
 /// Показує граф у вікні (кличе `netpage::fill`).
@@ -790,6 +822,17 @@ mod tests {
     fn single_node_is_centered() {
         assert_eq!(centers(1), [0.5]);
         assert!(centers(0).is_empty());
+    }
+
+    #[test]
+    fn sync_rows_grows_and_shrinks_at_the_tail() {
+        let model = Rc::new(VecModel::from(vec![1, 2, 3]));
+        sync_rows(&model, vec![1, 5, 3, 4]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5, 3, 4]);
+        sync_rows(&model, vec![1, 5]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5]);
+        sync_rows(&model, vec![]);
+        assert_eq!(model.row_count(), 0);
     }
 
     #[test]

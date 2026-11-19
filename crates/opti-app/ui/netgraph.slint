@@ -21,7 +21,7 @@ export struct GraphNode {
 
 // Геометрію точок рахує Rust (netgraph.rs): рівний крок по довжині кубічної кривої.
 // Параметри: x початку, x ручок, x кінця, y початку, y кінця (усе в px), кількість з'єднань пари.
-// Повертає команди контуру: кожна точка — відрізок-«крапка» з круглими кінцями.
+// Повертає команди контуру: кожна точка — суцільне коло з двох дуг.
 export global GraphGeo {
     pure callback dots(float, float, float, float, float, int) -> string;
 }
@@ -64,8 +64,14 @@ component Pill inherits Rectangle {
         duration: root.motion >= 1 ? 250ms : 0ms;
         easing: ease-in-out;
     }
-    init => {
-        root.shown = true;
+    // Після першого кадру: у тому ж кадрі, що й `init`, анімований колір не побачив би зміни.
+    // Лише поки `shown` хибне — далі таймер стоїть і не тікає.
+    Timer {
+        running: !root.shown;
+        interval: 1ms;
+        triggered => {
+            root.shown = true;
+        }
     }
 
     HorizontalLayout {
@@ -177,8 +183,14 @@ component Link inherits Rectangle {
         duration: root.motion >= 1 ? 250ms : 0ms;
         easing: ease-in-out;
     }
-    init => {
-        root.shown = true;
+    // Після першого кадру: у тому ж кадрі, що й `init`, анімований колір не побачив би зміни.
+    // Лише поки `shown` хибне — далі таймер стоїть і не тікає.
+    Timer {
+        running: !root.shown;
+        interval: 1ms;
+        triggered => {
+            root.shown = true;
+        }
     }
 
     if root.dots : Path {
