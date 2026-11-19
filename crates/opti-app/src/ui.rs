@@ -206,6 +206,8 @@ pub fn show() {
     fill(&ui);
     let _ = ui.show();
     apply_icon();
+    // Під час першого показу до запуску циклу подій рідне вікно ще не створене — повторюємо вже в циклі.
+    let _ = slint::invoke_from_event_loop(apply_icon);
     ui.window().set_minimized(false);
     home::watch(page() == "home");
     procpage::watch(page() == "procs");
