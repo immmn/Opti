@@ -10,6 +10,7 @@ use crate::{GraphLink, GraphNode, Net};
 use opti_core::i18n;
 use opti_core::net::graph::{self, canonical, is_local, short_domain, Conn, Graph, ServerKey};
 use opti_core::settings::{effective_motion, Motion};
+use opti_core::system::tier::Tier;
 use opti_win::{procs, tcptable};
 use slint::VecModel;
 use std::cell::RefCell;
@@ -272,6 +273,11 @@ fn hidden_servers(g: &Graph, conns: &[Conn]) -> usize {
     all.len().saturating_sub(shown) + usize::from(local_hidden)
 }
 
+/// Біти зв'язків вузла: біт j — є лінія до вузла j іншої колонки (вузлів не більше 10).
+fn peers(others: impl Iterator<Item = usize>) -> i32 {
+    others.fold(0, |bits, j| bits | 1 << j)
+}
+
 fn view(g: &Graph, conns: &[Conn]) -> View {
     let ay = centers(g.apps.len());
     let sy = centers(g.servers.len());
@@ -279,19 +285,22 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
         .apps
         .iter()
         .zip(&ay)
-        .map(|(a, &y)| GraphNode {
+        .enumerate()
+        .map(|(i, (a, &y))| GraphNode {
             // Невідомий процес (порожній ключ) показується як «Система».
             label: if a.key.is_empty() { i18n::t("net.graph.system") } else { a.name.clone() }.into(),
             count: a.conns as i32,
             y,
             kind: "app".into(),
+            peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| l.server)),
         })
         .collect();
     let servers = g
         .servers
         .iter()
         .zip(&sy)
-        .map(|(s, &y)| {
+        .enumerate()
+        .map(|(i, (s, &y))| {
             let (label, kind, count) = match s.key {
                 ServerKey::Ip(_) => (s.label.clone(), "server", s.conns),
                 ServerKey::Local => (i18n::t("net.graph.local"), "local", s.conns),
@@ -300,7 +309,8 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
                     (i18n::tv("net.graph.others", &[("n", &n.to_string())]), "others", n)
                 }
             };
-            GraphNode { label: label.into(), count: count as i32, y, kind: kind.into() }
+            let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| l.app));
+            GraphNode { label: label.into(), count: count as i32, y, kind: kind.into(), peers }
         })
         .collect();
     let links = g
@@ -318,11 +328,12 @@ fn view(g: &Graph, conns: &[Conn]) -> View {
 }
 
 /// Показує граф у вікні (кличе `netpage::fill`).
-pub fn fill(g: &Net) {
+pub fn fill(g: &Net, down: f64) {
     let (view, ready) = with_state(|s| (view(&s.graph, &s.conns), s.ready));
     let motion = state_motion();
     g.set_graph_ready(ready);
     g.set_graph_motion(motion);
+    g.set_graph_pulse(pulse(down));
     APPS.with(|m| bind(m, view.apps, || g.get_graph_apps(), |v| g.set_graph_apps(v)));
     SERVERS.with(|m| bind(m, view.servers, || g.get_graph_servers(), |v| g.set_graph_servers(v)));
     LINKS.with(|m| bind(m, view.links, || g.get_graph_links(), |v| g.set_graph_links(v)));
@@ -331,11 +342,26 @@ pub fn fill(g: &Net) {
 /// Рівень анімацій для Slint: 0 — вимкнено, 1 — переходи, 2 — жива.
 fn state_motion() -> i32 {
     let setting = crate::state::app().settings().motion;
-    match effective_motion(setting, crate::home::tier()) {
+    motion_level(setting, crate::home::tier())
+}
+
+fn motion_level(setting: Option<Motion>, tier: Tier) -> i32 {
+    match effective_motion(setting, tier) {
         Motion::Off => 0,
         Motion::Transitions => 1,
         Motion::Live => 2,
     }
+}
+
+/// Пульс крапок 0..1 за швидкістю прийому: нижче 2 КБ/с — 0 (крапок немає), далі логарифмічно
+/// до 1 при 12,5 МБ/с (≈ 100 Мбіт/с).
+pub fn pulse(down_bytes_per_sec: f64) -> f32 {
+    const LOW: f64 = 2_000.0;
+    const HIGH: f64 = 12_500_000.0;
+    if down_bytes_per_sec.is_nan() || down_bytes_per_sec <= LOW {
+        return 0.0;
+    }
+    ((down_bytes_per_sec / LOW).ln() / (HIGH / LOW).ln()).clamp(0.0, 1.0) as f32
 }
 
 // ---------------------------------------------------------------- знімок
@@ -440,6 +466,37 @@ mod tests {
         let l = &v.links[0];
         assert_eq!(l.y1, v.apps[l.app as usize].y);
         assert_eq!(l.y2, v.servers[l.server as usize].y);
+    }
+
+    #[test]
+    fn pulse_is_zero_when_idle_and_grows_with_traffic() {
+        assert_eq!(pulse(0.0), 0.0);
+        assert_eq!(pulse(1_000.0), 0.0);
+        assert!(pulse(100_000.0) > 0.0 && pulse(100_000.0) < pulse(5_000_000.0));
+        assert_eq!(pulse(50_000_000.0), 1.0);
+    }
+
+    #[test]
+    fn motion_maps_to_graph_motion() {
+        assert_eq!(motion_level(Some(Motion::Off), Tier::Max), 0);
+        assert_eq!(motion_level(Some(Motion::Transitions), Tier::Lite), 1);
+        assert_eq!(motion_level(Some(Motion::Live), Tier::Lite), 2);
+        assert_eq!(motion_level(None, Tier::Lite), 0);
+        assert_eq!(motion_level(None, Tier::Standard), 1);
+    }
+
+    #[test]
+    fn peers_mark_linked_nodes() {
+        assert_eq!(peers([0usize, 3].into_iter()), 0b1001);
+        let json = sample();
+        let conns = sample_conns(&json);
+        let names: HashMap<IpAddr, String> = sample_hosts(&json).into_iter().collect();
+        let g = graph::build(&conns, &|ip| names.get(&ip).cloned(), &Graph::default());
+        let v = view(&g, &conns);
+        for l in &v.links {
+            assert!(v.apps[l.app as usize].peers >> l.server & 1 == 1);
+            assert!(v.servers[l.server as usize].peers >> l.app & 1 == 1);
+        }
     }
 
     fn conn(ip: &str) -> Conn {

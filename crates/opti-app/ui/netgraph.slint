@@ -12,6 +12,8 @@ export struct GraphNode {
     y: float,
     // "app", "server", "local" або "others"
     kind: string,
+    // зв'язки з вузлами іншої колонки: біт j — є лінія до вузла j (для підсвітки при наведенні)
+    peers: int,
 }
 
 export struct GraphLink {
@@ -29,11 +31,35 @@ component Pill inherits Rectangle {
     in property <GraphNode> node;
     in property <length> pill-w;
     in property <length> pill-h;
+    in property <int> idx;
+    // 0 Off, 1 Transitions, 2 Live
+    in property <int> motion;
+    // Що наведено у своїй колонці й в іншій (-1 — нічого).
+    in property <int> hover-self;
+    in property <int> hover-other;
+    callback hover-changed(bool);
+
+    // Поява: спершу вузол закритий кольором картки, далі колір плавно знімається.
+    property <bool> shown: false;
+    property <bool> dim: (self.hover-self >= 0 || self.hover-other >= 0) && self.hover-self != self.idx
+        && !self.linked(self.node.peers, self.hover-other);
+
+    pure function linked(peers: int, j: int) -> bool {
+        return j >= 0 && Math.mod(Math.floor(peers / Math.pow(2, j)), 2) == 1;
+    }
 
     width: root.pill-w;
     height: root.pill-h;
     border-radius: self.height / 2;
     background: Theme.raised;
+    animate y {
+        duration: root.motion >= 1 ? 250ms : 0ms;
+        easing: ease-in-out;
+    }
+    init => {
+        root.shown = true;
+    }
+
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -41,10 +67,13 @@ component Pill inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.node.label;
-            color: Theme.text;
+            color: root.dim ? Theme.text-3 : Theme.text;
             font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
+            animate color {
+                duration: root.motion >= 1 ? 120ms : 0ms;
+            }
         }
         // У «+N інших» число вже в підписі.
         if root.node.kind != "others" : Text {
@@ -54,6 +83,119 @@ component Pill inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    // Покривало кольору картки: знімається за 250 мс (без opacity).
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: root.shown ? Theme.card.transparentize(1) : Theme.card;
+        animate background {
+            duration: root.motion >= 1 ? 250ms : 0ms;
+            easing: ease-in-out;
+        }
+    }
+    TouchArea {
+        changed has-hover => {
+            root.hover-changed(self.has-hover);
+        }
+    }
+}
+
+// Крапка, що біжить від сервера до програми по кубічній кривій лінії. Існує лише в «Живе» з трафіком
+// (див. `if` у Link): лише тоді `animation-tick()` викликається.
+component Dot inherits Rectangle {
+    in property <int> index;
+    in property <float> pulse;
+    // x0, xm, x3 і y1, y2 лінії в пікселях
+    in property <float> x0;
+    in property <float> xm;
+    in property <float> x3;
+    in property <float> y1;
+    in property <float> y2;
+
+    // період 2 с − 1,4 с · пульс; фаза зсунута за номером лінії
+    property <float> period: 2000 - 1400 * root.pulse;
+    property <float> phase: Math.mod(animation-tick() / 1ms / self.period + root.index * 0.37, 1);
+    // a — частка шляху від сервера, b = 1 − a: на початку крапка біля сервера (x3, y2)
+    property <float> a: self.phase;
+    property <float> b: 1 - self.phase;
+
+    width: 4px;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.text;
+    x: (root.b * root.b * root.b * root.x0 + 3 * root.b * root.b * root.a * root.xm
+        + 3 * root.b * root.a * root.a * root.xm + root.a * root.a * root.a * root.x3) * 1px - 2px;
+    y: ((root.b * root.b * root.b + 3 * root.b * root.b * root.a) * root.y1
+        + (3 * root.b * root.a * root.a + root.a * root.a * root.a) * root.y2) * 1px - 2px;
+}
+
+// Лінія між програмою й сервером: кольором показує наведення, кінці плавно їздять разом із вузлами.
+component Link inherits Rectangle {
+    in property <GraphLink> link;
+    in property <int> index;
+    in property <int> motion;
+    in property <float> pulse;
+    in property <int> hover-app;
+    in property <int> hover-server;
+    in property <length> col-w;
+
+    property <bool> shown: false;
+    property <float> y1: root.link.y1;
+    property <float> y2: root.link.y2;
+    property <bool> active: root.hover-app >= 0 || root.hover-server >= 0;
+    property <bool> mine: root.hover-app == root.link.app || root.hover-server == root.link.server;
+    property <float> xm: (root.col-w + (root.width - 2 * root.col-w) / 2) / 1px;
+    // Запас рамки фігури під товщину лінії (до 3 px) і згладжування.
+    property <length> pad: 3px;
+    property <length> top: Math.min(root.y1, root.y2) * root.height - root.pad;
+
+    animate y1 {
+        duration: root.motion >= 1 ? 250ms : 0ms;
+        easing: ease-in-out;
+    }
+    animate y2 {
+        duration: root.motion >= 1 ? 250ms : 0ms;
+        easing: ease-in-out;
+    }
+    init => {
+        root.shown = true;
+    }
+
+    // Рамка фігури тісна (лише розмах по висоті): програмний рендерер
+    // розтеризує всю рамку при кожній зміні під нею, а крапки змінюють кадр постійно.
+    Path {
+        x: 0px;
+        y: root.top;
+        width: root.width;
+        height: Math.abs(root.y2 - root.y1) * root.height + 2 * root.pad;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: !root.shown ? Theme.card : !root.active ? Theme.text-3 : root.mine ? Theme.text : Theme.track;
+        stroke-width: root.link.conns >= 4 ? 3px : root.link.conns >= 2 ? 2px : 1px;
+        animate stroke {
+            duration: root.motion >= 1 ? 120ms : 0ms;
+        }
+        MoveTo {
+            x: root.col-w / 1px;
+            y: (root.y1 * root.height - root.top) / 1px;
+        }
+        CubicTo {
+            control-1-x: root.xm;
+            control-1-y: (root.y1 * root.height - root.top) / 1px;
+            control-2-x: root.xm;
+            control-2-y: (root.y2 * root.height - root.top) / 1px;
+            x: (root.width - root.col-w) / 1px;
+            y: (root.y2 * root.height - root.top) / 1px;
+        }
+    }
+    if root.motion == 2 && root.pulse > 0 : Dot {
+        index: root.index;
+        pulse: root.pulse;
+        x0: root.col-w / 1px;
+        xm: root.xm;
+        x3: (root.width - root.col-w) / 1px;
+        y1: root.y1 * root.height / 1px;
+        y2: root.y2 * root.height / 1px;
+    }
 }
 
 export component GraphCard inherits Card {
@@ -62,9 +204,9 @@ export component GraphCard inherits Card {
     in property <[GraphLink]> links;
     // Перше опитування вже було: до нього картка порожня, без мигання тексту.
     in property <bool> ready;
-    // 0 Off, 1 Transitions, 2 Live (Task 4)
+    // 0 Off, 1 Transitions, 2 Live
     in property <int> motion;
-    // 0..1 (Task 4)
+    // 0..1: загальний трафік адаптера
     in property <float> pulse;
 
     property <length> pad: 18px;
@@ -73,8 +215,13 @@ export component GraphCard inherits Card {
     property <length> diagram-w: self.width - 2 * self.pad;
     property <length> col-w: self.diagram-w * 0.3;
     property <length> pill-h: 22px;
+    // Наведений вузол (-1 — жодного); індекс за межами списку (вузол зник) не рахується.
+    property <int> hover-app: -1;
+    property <int> hover-server: -1;
+    property <int> ha: root.hover-app < root.apps.length ? root.hover-app : -1;
+    property <int> hs: root.hover-server < root.servers.length ? root.hover-server : -1;
 
-    height: root.head + root.diagram-h + 16px;
+    height: root.head + root.diagram-h + 30px;
 
     Text {
         x: root.pad;
@@ -92,42 +239,55 @@ export component GraphCard inherits Card {
         height: root.diagram-h;
 
         // Лінії — під вузлами: від правого краю програми до лівого краю сервера.
-        for l in root.links : Path {
+        for l[i] in root.links : Link {
             x: 0px;
             y: 0px;
             width: area.width;
             height: area.height;
-            viewbox-width: self.width / 1px;
-            viewbox-height: self.height / 1px;
-            stroke: Theme.text-3;
-            stroke-width: l.conns >= 4 ? 3px : l.conns >= 2 ? 2px : 1px;
-            MoveTo {
-                x: root.col-w / 1px;
-                y: l.y1 * area.height / 1px;
-            }
-            CubicTo {
-                control-1-x: (root.col-w + (area.width - 2 * root.col-w) / 2) / 1px;
-                control-1-y: l.y1 * area.height / 1px;
-                control-2-x: (root.col-w + (area.width - 2 * root.col-w) / 2) / 1px;
-                control-2-y: l.y2 * area.height / 1px;
-                x: (area.width - root.col-w) / 1px;
-                y: l.y2 * area.height / 1px;
-            }
+            link: l;
+            index: i;
+            motion: root.motion;
+            pulse: root.pulse;
+            hover-app: root.ha;
+            hover-server: root.hs;
+            col-w: root.col-w;
         }
 
-        for a in root.apps : Pill {
+        for a[i] in root.apps : Pill {
             x: 0px;
             y: a.y * area.height - self.height / 2;
             pill-w: root.col-w;
             pill-h: root.pill-h;
             node: a;
+            idx: i;
+            motion: root.motion;
+            hover-self: root.ha;
+            hover-other: root.hs;
+            hover-changed(h) => {
+                if h {
+                    root.hover-app = i;
+                } else if root.hover-app == i {
+                    root.hover-app = -1;
+                }
+            }
         }
-        for s in root.servers : Pill {
+        for s[i] in root.servers : Pill {
             x: area.width - root.col-w;
             y: s.y * area.height - self.height / 2;
             pill-w: root.col-w;
             pill-h: root.pill-h;
             node: s;
+            idx: i;
+            motion: root.motion;
+            hover-self: root.hs;
+            hover-other: root.ha;
+            hover-changed(h) => {
+                if h {
+                    root.hover-server = i;
+                } else if root.hover-server == i {
+                    root.hover-server = -1;
+                }
+            }
         }
 
         if root.ready && root.apps.length == 0 : Text {
@@ -140,5 +300,13 @@ export component GraphCard inherits Card {
             vertical-alignment: center;
             wrap: word-wrap;
         }
+    }
+
+    if root.motion == 2 : Text {
+        x: root.pad;
+        y: root.head + root.diagram-h + 8px;
+        text: Tr.t("net.graph.pulse-note");
+        color: Theme.text-3;
+        font-size: 11px;
     }
 }

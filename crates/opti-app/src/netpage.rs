@@ -906,7 +906,8 @@ pub fn fill(ui: &MainWindow) {
     NETWORKS.with(|m| bind(m, view.networks, || g.get_networks(), |v| g.set_networks(v)));
     TIPS.with(|m| bind(m, view.tips, || g.get_tips(), |v| g.set_tips(v)));
     g.set_tips_note(view.tips_note.into());
-    netgraph::fill(&g);
+    let down = with_page(|p| p.speed.map_or(0.0, |s| s.0));
+    netgraph::fill(&g, down);
     fill_tests(&g);
 }
 
