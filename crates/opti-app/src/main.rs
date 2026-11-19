@@ -162,7 +162,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
         slint::Timer::single_shot(std::time::Duration::from_secs(2), system::trim_memory);
     } else {
-        ui::launch(opti_core::splash::wanted(tray, screenshot_mode, app.settings().splash));
+        // Окремий `let`: захисник `settings()` не має дожити до `launch`, інакше `show()` блокує той самий м'ютекс.
+        let splash_setting = app.settings().splash;
+        ui::launch(opti_core::splash::wanted(tray, screenshot_mode, splash_setting));
     }
     slint::run_event_loop_until_quit()?;
 
