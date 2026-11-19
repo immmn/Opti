@@ -19,9 +19,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Скільки імен тримає кеш.
 const NAME_CACHE: usize = 512;
+/// Як часто потік імен віддає знайдене вікну, поки черга ще не порожня.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 /// Кеш імен серверів із витісненням найстарших: `None` — імені немає (теж відповідь).
 #[derive(Default)]
@@ -195,6 +198,8 @@ fn enqueue(ips: Vec<IpAddr>) {
 
 /// Потік імен: розв'язує адреси з черги й виходить, коли вона порожня.
 fn resolve_queue() {
+    let mut done: Vec<(IpAddr, Option<String>)> = Vec::new();
+    let mut last = Instant::now();
     loop {
         let ip = {
             let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -202,20 +207,37 @@ fn resolve_queue() {
                 Some(ip) => ip,
                 None => {
                     q.1 = false;
+                    drop(q);
+                    flush(done);
                     return;
                 }
             }
         };
         let name = tcptable::reverse_name(ip).map(|n| short_domain(&n));
-        let _ = slint::invoke_from_event_loop(move || {
-            with_state(|s| {
+        done.push((ip, name));
+        // Одне оновлення на пачку: не частіше раз на секунду, а останнє — коли черга спорожніла.
+        if last.elapsed() >= FLUSH_EVERY {
+            flush(std::mem::take(&mut done));
+            last = Instant::now();
+        }
+    }
+}
+
+/// Кладе знайдені імена в кеш і перебудовує граф один раз.
+fn flush(done: Vec<(IpAddr, Option<String>)>) {
+    if done.is_empty() {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        with_state(|s| {
+            for (ip, name) in done {
                 s.names.insert(ip, name);
                 s.asked.remove(&ip);
-            });
-            rebuild();
-            crate::ui::refresh_net();
+            }
         });
-    }
+        rebuild();
+        crate::ui::refresh_net();
+    });
 }
 
 // ---------------------------------------------------------------- показ
@@ -244,7 +266,10 @@ fn hidden_servers(g: &Graph, conns: &[Conn]) -> usize {
         .filter(|ip| !is_local(*ip))
         .collect();
     let shown = g.servers.iter().filter(|s| matches!(s.key, ServerKey::Ip(_))).count();
-    all.len().saturating_sub(shown)
+    // Локальна мережа теж могла потрапити під «інших».
+    let local_hidden = !g.servers.iter().any(|s| s.key == ServerKey::Local)
+        && conns.iter().any(|c| shown_apps.contains(c.app_key.as_str()) && is_local(c.remote));
+    all.len().saturating_sub(shown) + usize::from(local_hidden)
 }
 
 fn view(g: &Graph, conns: &[Conn]) -> View {
@@ -415,6 +440,38 @@ mod tests {
         let l = &v.links[0];
         assert_eq!(l.y1, v.apps[l.app as usize].y);
         assert_eq!(l.y2, v.servers[l.server as usize].y);
+    }
+
+    fn conn(ip: &str) -> Conn {
+        Conn { app_key: "a.exe".into(), app_name: "A".into(), remote: ip.parse().expect("ip") }
+    }
+
+    fn others_of(conns: &[Conn]) -> GraphNode {
+        let g = graph::build(conns, &|_| None, &Graph::default());
+        let v = view(&g, conns);
+        v.servers.into_iter().find(|n| n.kind.as_str() == "others").expect("вузол інших")
+    }
+
+    #[test]
+    fn others_counts_hidden_servers() {
+        // 11 адрес по 2 з'єднання й локальна з 1: ліміт 10 — під «інших» йдуть 2 адреси й Локальна.
+        let mut conns = Vec::new();
+        for i in 1..=11 {
+            for _ in 0..2 {
+                conns.push(conn(&format!("1.1.1.{i}")));
+            }
+        }
+        conns.push(conn("192.168.1.5"));
+        let n = others_of(&conns);
+        assert_eq!(n.count, 3);
+        assert!(n.label.as_str().contains('3'), "{}", n.label);
+
+        // Локальна на видноті (5 з'єднань), 11 адрес по одному: сховано 3 адреси.
+        let mut conns: Vec<Conn> = (1..=11).map(|i| conn(&format!("1.1.1.{i}"))).collect();
+        conns.extend((0..5).map(|_| conn("192.168.1.5")));
+        let n = others_of(&conns);
+        assert_eq!(n.count, 3);
+        assert!(n.label.as_str().contains('3'), "{}", n.label);
     }
 
     #[test]
