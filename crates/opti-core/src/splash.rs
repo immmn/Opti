@@ -59,7 +59,7 @@ pub fn frame(elapsed_ms: u32, ready_at_ms: Option<u32>) -> Frame {
     let Some(ready) = ready_at_ms else {
         return Frame { open, bar, fly: 0.0, intro: 0.0, done: false };
     };
-    let fly_at = MIN_FLY_AT.max(ready + AFTER_READY);
+    let fly_at = MIN_FLY_AT.max(ready.saturating_add(AFTER_READY));
     let intro_at = fly_at + INTRO_DELAY;
     Frame {
         open,
