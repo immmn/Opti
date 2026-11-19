@@ -5,6 +5,7 @@
 //! Підказка — вікно без активації (`WS_EX_NOACTIVATE`): вона не забирає фокус у гри.
 
 use crate::wide;
+use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc, Mutex};
@@ -62,6 +63,8 @@ pub enum Event {
     Hotkey(i32),
     /// Повідомлення від іншої копії програми (`EXTERNAL_*`).
     External(usize),
+    /// Змінилася тема Windows: значок у треї вже замінено службою; вікну теж варто оновити значок.
+    ThemeChanged,
 }
 
 /// Пункт меню трея. `id == 0` — роздільник.
@@ -101,7 +104,8 @@ struct Ctx {
     on_event: Box<dyn Fn(Event)>,
     menu: Box<dyn Fn() -> Vec<MenuItem>>,
     shared: Arc<Mutex<Shared>>,
-    icon: HICON,
+    icon: Cell<HICON>,
+    icons: [&'static [u8]; 2],
     osd: HWND,
     font_small: HFONT,
     font_big: HFONT,
@@ -186,10 +190,11 @@ pub fn post_to_running(code: usize) -> bool {
     }
 }
 
-/// Запускає фонову службу. `icon` — вміст `.ico`-файла.
+/// Запускає фонову службу. `icons` — вміст двох `.ico`-файлів: світла й темна плитка;
+/// значок у треї обирається за темою панелі завдань.
 ///
 /// `on_event` і `menu` викликаються в потоці служби; довгу роботу в них робити не можна.
-pub fn spawn<E, M>(icon: &'static [u8], tooltip: &str, on_event: E, menu: M) -> Option<Handle>
+pub fn spawn<E, M>(icons: [&'static [u8]; 2], tooltip: &str, on_event: E, menu: M) -> Option<Handle>
 where
     E: Fn(Event) + Send + 'static,
     M: Fn() -> Vec<MenuItem> + Send + 'static,
@@ -199,14 +204,14 @@ where
     let thread_shared = shared.clone();
     std::thread::Builder::new()
         .name("opti-service".into())
-        .spawn(move || run(icon, thread_shared, Box::new(on_event), Box::new(menu), tx))
+        .spawn(move || run(icons, thread_shared, Box::new(on_event), Box::new(menu), tx))
         .ok()?;
     let hwnd = rx.recv().ok()?;
     (hwnd != 0).then_some(Handle { hwnd, shared })
 }
 
 fn run(
-    icon: &'static [u8],
+    icons: [&'static [u8]; 2],
     shared: Arc<Mutex<Shared>>,
     on_event: Box<dyn Fn(Event)>,
     menu: Box<dyn Fn() -> Vec<MenuItem>>,
@@ -273,7 +278,8 @@ fn run(
             on_event,
             menu,
             shared,
-            icon: icon_from_ico(icon, GetSystemMetrics(SM_CXSMICON)),
+            icon: Cell::new(tray_icon_for_theme(icons)),
+            icons,
             osd,
             font_small: font(12.0, 400),
             font_big: font(19.0, 600),
@@ -294,7 +300,7 @@ fn run(
         let ctx = Box::from_raw(ctx);
         DeleteObject(ctx.font_small);
         DeleteObject(ctx.font_big);
-        DestroyIcon(ctx.icon);
+        DestroyIcon(ctx.icon.get());
     }
 }
 
@@ -327,7 +333,7 @@ unsafe fn ctx_of<'a>(hwnd: HWND) -> Option<&'a Ctx> {
 }
 
 /// Значок із вмісту `.ico`: найближчий за розміром до потрібного.
-fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
+pub fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
     let u16_at = |pos: usize| bytes.get(pos..pos + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32_at = |pos: usize| bytes.get(pos..pos + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let mut best: Option<(i32, usize, usize)> = None; // (оцінка, зсув, розмір)
@@ -362,6 +368,25 @@ fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
     }
 }
 
+/// Чи `lparam` повідомлення `WM_SETTINGCHANGE` указує на рядок «ImmersiveColorSet» (зміна теми).
+unsafe fn is_immersive_color_set(text: *const u16) -> bool {
+    let want = wide("ImmersiveColorSet");
+    // SAFETY: для WM_SETTINGCHANGE lParam — рядок із нулем; читаємо не далі за його кінець.
+    unsafe {
+        want.iter().enumerate().all(|(i, &unit)| {
+            // Усі попередні одиниці збіглися, тож ми ще не пройшли нуль рядка.
+            *text.add(i) == unit
+        })
+    }
+}
+
+/// Малий значок трею з `.ico`, що відповідає теме панелі завдань.
+fn tray_icon_for_theme(icons: [&'static [u8]; 2]) -> HICON {
+    // SAFETY: GetSystemMetrics не має передумов.
+    let want = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    icon_from_ico(crate::winicon::pick(crate::winicon::taskbar_light(), icons), want)
+}
+
 fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
     // SAFETY: структура повністю ініціалізована; підказку обрізаємо під розмір поля.
     unsafe {
@@ -371,7 +396,7 @@ fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
         data.uID = 1;
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
-        data.hIcon = ctx.icon;
+        data.hIcon = ctx.icon.get();
         let tip = wide(&ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).tip);
         let len = tip.len().min(data.szTip.len() - 1);
         data.szTip[..len].copy_from_slice(&tip[..len]);
@@ -512,6 +537,15 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             }
             WM_UNREG_HOTKEY => {
                 UnregisterHotKey(hwnd, wparam as i32);
+                0
+            }
+            WM_SETTINGCHANGE => {
+                if lparam != 0 && is_immersive_color_set(lparam as *const u16) {
+                    let old = ctx.icon.replace(tray_icon_for_theme(ctx.icons));
+                    tray_icon(hwnd, ctx, NIM_MODIFY);
+                    DestroyIcon(old);
+                    (ctx.on_event)(Event::ThemeChanged);
+                }
                 0
             }
             WM_EXTERNAL => {

@@ -16,7 +16,7 @@ use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav};
-use opti_win::{apo, system};
+use opti_win::{apo, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -205,11 +205,17 @@ pub fn show() {
     enter(&page());
     fill(&ui);
     let _ = ui.show();
+    apply_icon();
     ui.window().set_minimized(false);
     home::watch(page() == "home");
     procpage::watch(page() == "procs");
     diskpage::watch(page() == "disk");
     netpage::watch(page() == "net");
+}
+
+/// Ставить на вікно значок, що відповідає темі панелі завдань (у потоці інтерфейсу).
+pub fn apply_icon() {
+    winicon::apply_to_ui_windows(winicon::pick(winicon::taskbar_light(), crate::ICONS));
 }
 
 pub fn refresh() {

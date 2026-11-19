@@ -54,7 +54,9 @@ use opti_win::bg::{self, Event};
 use opti_win::system;
 use state::Action;
 
-const ICON: &[u8] = include_bytes!("../../../icon.ico");
+/// Значки програми: світла й темна плитка ока (див. `opti_win::winicon::pick`).
+const ICONS: [&[u8]; 2] =
+    [include_bytes!("../assets/eye-tile-light.ico"), include_bytes!("../assets/eye-tile-dark.ico")];
 const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -137,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return ui::screenshot(&path);
     }
 
-    let service = bg::spawn(ICON, "Opti", on_event, || state::app().tray_menu());
+    let service = bg::spawn(ICONS, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
         service.is_some(),
@@ -187,6 +189,9 @@ fn on_event(event: Event) {
     };
     match event {
         Event::Open | Event::External(bg::EXTERNAL_SHOW) => ui::request_show(),
+        Event::ThemeChanged => {
+            let _ = slint::invoke_from_event_loop(ui::apply_icon);
+        }
         Event::Hotkey(state::HOTKEY_NEXT) => act(Action::Step(1)),
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),
