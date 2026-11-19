@@ -6,6 +6,7 @@
 pub mod advice;
 pub mod dns;
 pub mod fixes;
+pub mod graph;
 pub mod journal;
 pub mod speedtest;
 pub mod watch;
