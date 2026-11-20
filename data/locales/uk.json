@@ -676,6 +676,7 @@
   "health.point_done": "Точку відновлення створено",
   "health.point_skipped": "Windows уже створила точку менше доби тому",
   "health.point_failed": "Не вдалося створити точку (код {code}) — можливо, захист системи вимкнено",
+  "health.point_launch_failed": "Не вдалося створити точку відновлення",
   "health.more_working": "Збираю детальне…",
   "health.cancelled": "Скасовано",
   "health.more_failed": "Не вдалося отримати детальне",

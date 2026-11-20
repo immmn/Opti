@@ -387,7 +387,7 @@ pub fn sync(ui: &MainWindow) {
         Some(f) => {
             sound.set_sel_exists(true);
             sound.set_sel_kind(kind_label(f).into());
-            sound.set_sel_fc(edit::format_fc(f.fc, &i18n::t("unit.hz"), &i18n::t("unit.khz")).into());
+            sound.set_sel_fc(edit::format_fc(f.fc, &i18n::t("unit.hz"), &i18n::t("unit.khz"), i18n::language()).into());
             sound.set_sel_gain(format!("{} {}", signed(f.gain), i18n::t("unit.db")).into());
             sound.set_sel_q(apo_format::number(f.q).into());
             sound.set_sel_has_gain(f.has_gain());

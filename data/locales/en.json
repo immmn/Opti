@@ -676,6 +676,7 @@
   "health.point_done": "Restore point created",
   "health.point_skipped": "Windows already created a restore point less than a day ago",
   "health.point_failed": "Could not create a restore point (code {code}) — System Protection may be turned off",
+  "health.point_launch_failed": "Could not create a restore point",
   "health.more_working": "Collecting details…",
   "health.cancelled": "Cancelled",
   "health.more_failed": "Could not get the details",

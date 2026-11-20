@@ -6,9 +6,10 @@
 //! поки Opti відкрита. Поки вкладку не видно, сторінка не тримає ні потоків, ні таймерів.
 
 use crate::models::bind;
+use crate::status::{Arg, Status};
 use crate::{helperfile, state, tweakstate, Health, Issue, Line, MainWindow};
 use opti_core::i18n;
-use opti_core::system::format::{bytes, count, things_key};
+use opti_core::system::format::{bytes, count, decimal_in, things_key};
 use opti_core::system::health::{
     self as model, Bus, Card, Created, Details, Disk, Finding, Level, Media, Open, Snapshot, Verdict,
 };
@@ -58,7 +59,7 @@ struct Page {
     collecting: bool,
     /// Процес з правами або створення точки триває: кнопки «Показати детальніше» й «Створити» вимкнені.
     elevating: bool,
-    status: (String, Tone),
+    status: Option<Status<Tone>>,
 }
 
 thread_local! {
@@ -69,7 +70,7 @@ thread_local! {
             details: None,
             collecting: false,
             elevating: false,
-            status: (String::new(), Tone::Ok),
+            status: None,
         })
     };
     static ISSUES: Rc<VecModel<Issue>> = Rc::new(VecModel::default());
@@ -193,13 +194,13 @@ fn elevated_of(launch: Launch, text: Option<&str>) -> Elevated {
 }
 
 /// Почати дію з правами: друга, поки триває перша, не починається.
-fn begin(busy_key: &str) -> bool {
+fn begin(busy_key: &'static str) -> bool {
     let started = with_page(|p| {
         if p.elevating {
             return false;
         }
         p.elevating = true;
-        p.status = (i18n::t(busy_key), Tone::Neutral);
+        p.status = Some(Status::new(busy_key, Tone::Neutral));
         true
     });
     if started {
@@ -248,10 +249,11 @@ fn finish(result: Elevated, point: bool) {
     with_page(|p| {
         p.elevating = false;
         p.status = match result {
-            Elevated::Cancelled => (i18n::t("health.cancelled"), Tone::Neutral),
-            Elevated::Failed => (i18n::t("health.more_failed"), Tone::Warn),
+            Elevated::Cancelled => Some(Status::new("health.cancelled", Tone::Neutral)),
+            Elevated::Failed if point => Some(Status::new("health.point_launch_failed", Tone::Warn)),
+            Elevated::Failed => Some(Status::new("health.more_failed", Tone::Warn)),
             Elevated::Got(details) => {
-                let status = if point { point_status(details.created) } else { (String::new(), Tone::Ok) };
+                let status = if point { Some(point_status(details.created)) } else { None };
                 p.details = Some(details);
                 status
             }
@@ -260,14 +262,14 @@ fn finish(result: Elevated, point: bool) {
     crate::ui::refresh_health();
 }
 
-fn point_status(created: Option<Created>) -> (String, Tone) {
+fn point_status(created: Option<Created>) -> Status<Tone> {
     match created {
-        Some(Created::Done) => (i18n::t("health.point_done"), Tone::Ok),
+        Some(Created::Done) => Status::new("health.point_done", Tone::Ok),
         // Не «створено» і не помилка: Windows прийняла запит, але точки ми не побачили.
-        Some(Created::Unconfirmed) => (i18n::t("health.point_unconfirmed"), Tone::Neutral),
-        Some(Created::Skipped) => (i18n::t("health.point_skipped"), Tone::Ok),
-        Some(Created::Failed(code)) => (i18n::tv("health.point_failed", &[("code", &code.to_string())]), Tone::Warn),
-        None => (i18n::t("health.more_failed"), Tone::Warn),
+        Some(Created::Unconfirmed) => Status::new("health.point_unconfirmed", Tone::Neutral),
+        Some(Created::Skipped) => Status::new("health.point_skipped", Tone::Ok),
+        Some(Created::Failed(code)) => Status::new("health.point_failed", Tone::Warn).with("code", Arg::Text(code.to_string())),
+        None => Status::new("health.more_failed", Tone::Warn),
     }
 }
 
@@ -344,9 +346,10 @@ pub fn fill(ui: &MainWindow) {
     g.set_refreshing(ready && collecting);
     g.set_admin(admin);
     g.set_elevating(elevating);
-    g.set_status(status.0.into());
-    g.set_status_ok(status.1 == Tone::Ok);
-    g.set_status_neutral(status.1 == Tone::Neutral);
+    let tone = status.as_ref().map(|s| s.tone);
+    g.set_status(status.as_ref().map(Status::text).unwrap_or_default().into());
+    g.set_status_ok(tone.is_none_or(|t| t == Tone::Ok));
+    g.set_status_neutral(tone == Some(Tone::Neutral));
     g.set_summary(view.summary.into());
     g.set_summary_level(view.summary_level.into());
     ISSUES.with(|m| bind(m, view.issues, || g.get_issues(), |v| g.set_issues(v)));
@@ -588,7 +591,11 @@ fn gpu_line(gpu: &model::Gpu) -> Line {
 
 /// Секунди з однією цифрою після коми: 14 230 мс → «14.2».
 fn seconds(ms: u32) -> String {
-    format!("{:.1}", f64::from(ms) / 1000.0)
+    seconds_in(ms, i18n::language())
+}
+
+fn seconds_in(ms: u32, lang: &str) -> String {
+    decimal_in(&format!("{:.1}", f64::from(ms) / 1000.0), lang)
 }
 
 #[cfg(test)]
@@ -614,9 +621,9 @@ mod tests {
 
     #[test]
     fn unconfirmed_point_is_neutral() {
-        let (text, tone) = point_status(Some(Created::Unconfirmed));
-        assert_eq!(text, i18n::t("health.point_unconfirmed"));
-        assert!(tone == Tone::Neutral);
+        let status = point_status(Some(Created::Unconfirmed));
+        assert_eq!(status.text_in("en"), i18n::tl("en", "health.point_unconfirmed"));
+        assert!(status.tone == Tone::Neutral);
     }
 
     #[test]
@@ -660,8 +667,9 @@ mod tests {
 
     #[test]
     fn boot_seconds_have_one_decimal() {
-        assert_eq!(seconds(14_230), "14.2");
-        assert_eq!(seconds(9_000), "9.0");
+        assert_eq!(seconds_in(14_230, "en"), "14.2");
+        assert_eq!(seconds_in(9_000, "en"), "9.0");
+        assert_eq!(seconds_in(14_230, "uk"), "14,2");
     }
 
     #[test]

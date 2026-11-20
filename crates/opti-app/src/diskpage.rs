@@ -5,6 +5,7 @@
 //! доки відкрита вкладка). Переміщення в Кошик — лише після підтвердження й лише не системного.
 
 use crate::models::bind;
+use crate::status::{Arg, Status};
 use crate::{state, Arc as ArcRow, BigRow, Crumb, Disk, DriveChip, ItemRow, MainWindow};
 use opti_core::disk::guard::Protected;
 use opti_core::disk::sunburst::{self, Item, Segment};
@@ -102,7 +103,8 @@ struct Page {
     view: &'static str,
     pending: Option<Pending>,
     /// Підсумок дії: (текст, тон). Порожній текст — підзаголовок.
-    status: (String, Tone),
+    /// Підсумок під заголовком; `None` — порожній.
+    status: Option<Status<Tone>>,
     /// Переміщення в Кошик триває: друге не починаємо, кнопки кошика вимкнені.
     recycling: bool,
     animation: Option<Instant>,
@@ -133,7 +135,7 @@ impl Page {
             selected: -1,
             view: "rings",
             pending: None,
-            status: (String::new(), Tone::Ok),
+            status: None,
             recycling: false,
             animation: None,
         }
@@ -368,7 +370,7 @@ pub fn open() {
         p.drives = drives;
         // «Переміщую в кошик…» лишається, доки не прийде підсумок.
         if !p.recycling {
-            p.status.0.clear();
+            p.status = None;
         }
         p.pending = None;
     });
@@ -423,7 +425,7 @@ pub fn forget() {
         p.generation += 1;
         p.phase = Phase::Idle;
         p.pending = None;
-        p.status.0.clear();
+        p.status = None;
         p.drop_tree();
     });
     ARCS.with(|m| m.set_vec(Vec::new()));
@@ -442,7 +444,7 @@ fn start_scan() {
         p.generation += 1;
         p.phase = Phase::Scanning;
         p.tick = 0;
-        p.status.0.clear();
+        p.status = None;
         let scan = Scan { cancel: Arc::new(AtomicBool::new(false)), progress: Arc::new(Progress::default()) };
         let handles = (Arc::clone(&scan.cancel), Arc::clone(&scan.progress));
         p.scan = Some(scan);
@@ -499,7 +501,7 @@ fn scanned(generation: u64, letter: char, tree: Option<Tree>, elapsed: Duration)
         with_page(|p| {
             p.phase = Phase::Idle;
             p.scan = None;
-            p.status = (i18n::tv("disk.scan.failed", &[("drive", &format!("{letter}:"))]), Tone::Warn);
+            p.status = Some(Status::new("disk.scan.failed", Tone::Warn).with("drive", Arg::Text(format!("{letter}:"))));
         });
         crate::ui::refresh_disk();
         return;
@@ -668,14 +670,14 @@ fn confirm_recycle() {
     }
     let generation = with_page(|p| {
         if !allowed {
-            p.status = (i18n::t("disk.recycle.refused"), Tone::Warn);
+            p.status = Some(Status::new("disk.recycle.refused", Tone::Warn));
             return None;
         }
         if p.recycling {
             return None;
         }
         p.recycling = true;
-        p.status = (i18n::t("disk.recycling"), Tone::Busy);
+        p.status = Some(Status::new("disk.recycling", Tone::Busy));
         Some(p.generation)
     });
     crate::ui::refresh_disk();
@@ -709,7 +711,7 @@ fn recycled(generation: u64, pending: &Pending, result: Recycled) {
         state::log(&format!("disk: recycled {} {}", pending.path.display(), pending.size));
     }
     let (key, tone) = recycle_status(result, gone, pending.folder);
-    let status = (i18n::tv(key, &[("size", &bytes(pending.size))]), tone);
+    let status = Some(Status::new(key, tone).with("size", Arg::Bytes(pending.size)));
     // Зайняте місце на дисках змінилось (Кошик теж на диску, а видалене назавжди — звільнило місце).
     let all = drives();
     let rebuilt = with_page(|p| {
@@ -744,7 +746,7 @@ pub fn connect(ui: &MainWindow) {
             }
             p.drive = Some(letter);
             p.phase = Phase::Idle;
-            p.status.0.clear();
+            p.status = None;
             p.drop_tree();
             true
         });
@@ -830,9 +832,10 @@ pub fn fill(ui: &MainWindow) {
         g.set_progress(i18n::tv("disk.progress", &[("files", &count(files)), ("size", &bytes(done))]).into());
         g.set_tick(p.tick);
         g.set_view(p.view.into());
-        g.set_status(p.status.0.as_str().into());
-        g.set_status_ok(p.status.1 == Tone::Ok);
-        g.set_status_busy(p.status.1 == Tone::Busy);
+        let tone = p.status.as_ref().map(|s| s.tone);
+        g.set_status(p.status.as_ref().map(Status::text).unwrap_or_default().into());
+        g.set_status_ok(tone == Some(Tone::Ok));
+        g.set_status_busy(tone == Some(Tone::Busy));
         g.set_recycling(p.recycling);
         // На рівні Lite вихід із вкладки скасовує сканування (ruling 6) — так і пишемо.
         let lite = crate::home::tier() == Tier::Lite;

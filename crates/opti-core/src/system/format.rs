@@ -2,27 +2,51 @@
 
 use crate::i18n;
 
-/// «1.2 ГБ». Одиниці беруться з ключів `size.*` поточної мови.
+/// «1,2 ГБ». Одиниці й роздільник — з поточної мови.
 pub fn bytes(n: u64) -> String {
+    bytes_in(n, i18n::language())
+}
+
+/// Те саме вказаною мовою.
+pub fn bytes_in(n: u64, lang: &str) -> String {
     let units = ["size.b", "size.kb", "size.mb", "size.gb", "size.tb"];
     let mut value = n as f64;
     for (i, unit) in units.iter().enumerate() {
         if value < 1024.0 || i == units.len() - 1 {
-            let unit = i18n::t(unit);
-            return if i == 0 { format!("{value:.0} {unit}") } else { format!("{} {unit}", one_decimal(value)) };
+            let unit = i18n::tl(lang, unit);
+            return if i == 0 {
+                format!("{value:.0} {unit}")
+            } else {
+                format!("{} {unit}", decimal_in(&one_decimal_plain(value), lang))
+            };
         }
         value /= 1024.0;
     }
     unreachable!("цикл завжди повертає значення на останній одиниці")
 }
 
-/// Один знак після коми, але без «.0» і без знака для великих чисел: «12», «1.5», «240».
+/// Один знак після коми, але без «.0» і без знака для великих чисел: «12», «1,5», «240».
+/// Роздільник — за поточною мовою.
 pub fn one_decimal(value: f64) -> String {
+    decimal_in(&one_decimal_plain(value), i18n::language())
+}
+
+fn one_decimal_plain(value: f64) -> String {
     if value >= 100.0 {
         return format!("{value:.0}");
     }
     let text = format!("{value:.1}");
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+}
+
+/// Десяткова крапка в числовому тексті → роздільник мови: українською кома.
+pub fn decimal_in(text: &str, lang: &str) -> String {
+    if lang == "uk" { text.replace('.', ",") } else { text.to_string() }
+}
+
+/// Число з поля вводу: і кома, і крапка.
+pub fn parse_decimal(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse().ok()
 }
 
 /// Ціле число з розділювачем розрядів: «46 983». Розділювач — вузький нерозривний пробіл,
@@ -150,11 +174,25 @@ mod tests {
 
     #[test]
     fn bytes_use_the_largest_fitting_unit() {
-        i18n::set_language("en");
-        assert_eq!(bytes(512), "512 B");
-        assert_eq!(bytes(1536), "1.5 KB");
-        assert_eq!(bytes(5 * 1024 * 1024 * 1024), "5 GB");
-        assert_eq!(bytes(476 * 1024 * 1024 * 1024), "476 GB");
+        assert_eq!(bytes_in(512, "en"), "512 B");
+        assert_eq!(bytes_in(1536, "en"), "1.5 KB");
+        assert_eq!(bytes_in(5 * 1024 * 1024 * 1024, "en"), "5 GB");
+        assert_eq!(bytes_in(476 * 1024 * 1024 * 1024, "en"), "476 GB");
+        assert_eq!(bytes_in(1536, "uk"), "1,5 КБ");
+    }
+
+    #[test]
+    fn decimal_follows_language() {
+        assert_eq!(decimal_in("62.6", "uk"), "62,6");
+        assert_eq!(decimal_in("62.6", "en"), "62.6");
+        assert_eq!(decimal_in("120", "uk"), "120");
+    }
+
+    #[test]
+    fn parse_decimal_accepts_comma() {
+        assert_eq!(parse_decimal("2,5"), Some(2.5));
+        assert_eq!(parse_decimal(" 2.5 "), Some(2.5));
+        assert_eq!(parse_decimal("abc"), None);
     }
 
     #[test]

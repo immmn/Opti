@@ -108,11 +108,11 @@ pub fn new_filter(existing: &[Filter]) -> Filter {
 }
 
 /// Частота для підпису: «80 Гц», «2.5 кГц». Одиниці — з перекладу.
-pub fn format_fc(fc: f64, hz: &str, khz: &str) -> String {
+pub fn format_fc(fc: f64, hz: &str, khz: &str, lang: &str) -> String {
     if fc >= 1000.0 {
         let k = fc / 1000.0;
         let text = if k >= 10.0 { format!("{k:.0}") } else { format!("{k:.1}") };
-        format!("{} {khz}", text.trim_end_matches(".0"))
+        format!("{} {khz}", crate::system::format::decimal_in(text.trim_end_matches(".0"), lang))
     } else {
         format!("{fc:.0} {hz}")
     }
@@ -199,9 +199,10 @@ mod tests {
 
     #[test]
     fn frequencies_are_formatted_for_people() {
-        assert_eq!(format_fc(80.0, "Hz", "kHz"), "80 Hz");
-        assert_eq!(format_fc(2500.0, "Hz", "kHz"), "2.5 kHz");
-        assert_eq!(format_fc(1000.0, "Hz", "kHz"), "1 kHz");
-        assert_eq!(format_fc(16000.0, "Hz", "kHz"), "16 kHz");
+        assert_eq!(format_fc(80.0, "Hz", "kHz", "en"), "80 Hz");
+        assert_eq!(format_fc(2500.0, "Hz", "kHz", "en"), "2.5 kHz");
+        assert_eq!(format_fc(2500.0, "Гц", "кГц", "uk"), "2,5 кГц");
+        assert_eq!(format_fc(1000.0, "Hz", "kHz", "en"), "1 kHz");
+        assert_eq!(format_fc(16000.0, "Hz", "kHz", "en"), "16 kHz");
     }
 }

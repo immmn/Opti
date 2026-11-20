@@ -38,6 +38,7 @@ mod playpage;
 mod procpage;
 mod speedtest;
 mod startpage;
+mod status;
 mod state;
 mod tweakpage;
 mod tweakstate;
