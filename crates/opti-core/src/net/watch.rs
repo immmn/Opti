@@ -34,11 +34,11 @@ const NOT_RECORDED: [u32; 3] = [5, 11, 13];
 pub const RECONNECT_ATTEMPTS: u32 = 6;
 
 /// Скільки чекати після попередньої спроби перед спробою номер `attempt` (з нуля): 2 с · 2^n, не
-/// більше хвилини. `None` — спробу пропустити: вичерпано [`RECONNECT_ATTEMPTS`] або мережі профілю
-/// немає серед видимих. Порожній `visible` — «невідомо» (немає дозволу на розташування), а не
-/// «мережі не видно»: він не заважає.
-pub fn reconnect_delay(attempt: u32, visible: &[String], profile_ssid: &str) -> Option<std::time::Duration> {
-    if attempt >= RECONNECT_ATTEMPTS || (!visible.is_empty() && !visible.iter().any(|s| s == profile_ssid)) {
+/// більше хвилини. `None` — спробу пропустити: вичерпано [`RECONNECT_ATTEMPTS`] або справжнього SSID
+/// профілю немає серед видимих. Порожній `visible` — «невідомо» (немає дозволу на розташування), а
+/// не «мережі не видно»; `ssid == None` (не вдалося з'ясувати чи мережа прихована) — теж не заважає.
+pub fn reconnect_delay(attempt: u32, visible: &[String], ssid: Option<&str>) -> Option<std::time::Duration> {
+    if attempt >= RECONNECT_ATTEMPTS || ssid.is_some_and(|ssid| !visible.is_empty() && !visible.iter().any(|s| s == ssid)) {
         return None;
     }
     Some(std::time::Duration::from_secs((2u64 << attempt).min(60)))
@@ -54,8 +54,8 @@ pub struct Retry {
 
 impl Retry {
     /// Чи пробувати зараз (`at` — мілісекунди монотонного годинника); якщо так, спробу враховано.
-    pub fn allow(&mut self, at: u64, visible: &[String], profile_ssid: &str) -> bool {
-        let Some(delay) = reconnect_delay(self.attempts, visible, profile_ssid) else { return false };
+    pub fn allow(&mut self, at: u64, visible: &[String], ssid: Option<&str>) -> bool {
+        let Some(delay) = reconnect_delay(self.attempts, visible, ssid) else { return false };
         let due = self.last.is_none_or(|last| at.saturating_sub(last) >= delay.as_millis() as u64);
         if due {
             self.attempts += 1;
@@ -592,22 +592,36 @@ mod tests {
 
     #[test]
     fn invisible_profile_skips_attempt() {
-        assert_eq!(reconnect_delay(0, &names(&["Other"]), "Home"), None);
-        assert!(reconnect_delay(0, &names(&["Other", "Home"]), "Home").is_some());
+        assert_eq!(reconnect_delay(0, &names(&["Other"]), Some("Home")), None);
+        assert!(reconnect_delay(0, &names(&["Other", "Home"]), Some("Home")).is_some());
+    }
+
+    #[test]
+    fn renamed_profile_is_checked_by_its_real_ssid() {
+        // Профіль «Home 2» веде до мережі «Home»: вона видна, спробу не пропускаємо.
+        assert!(reconnect_delay(0, &names(&["Home", "Other"]), Some("Home")).is_some());
+    }
+
+    #[test]
+    fn unresolved_or_hidden_ssid_always_tries() {
+        // `None` — SSID невідомий чи мережа прихована (її в списку не буває).
+        assert_eq!(reconnect_delay(0, &names(&["Other"]), None), Some(Duration::from_secs(2)));
+        let mut retry = Retry::default();
+        assert!(retry.allow(0, &names(&["Other"]), None));
     }
 
     #[test]
     fn empty_visible_list_does_not_block() {
         // Порожній список — «невідомо» (немає дозволу на розташування), а не «мережі не видно».
-        assert_eq!(reconnect_delay(0, &[], "Home"), Some(Duration::from_secs(2)));
+        assert_eq!(reconnect_delay(0, &[], Some("Home")), Some(Duration::from_secs(2)));
     }
 
     #[test]
     fn backoff_doubles_and_caps() {
-        let secs: Vec<_> = (0..6).map(|a| reconnect_delay(a, &[], "Home").map(|d| d.as_secs())).collect();
+        let secs: Vec<_> = (0..6).map(|a| reconnect_delay(a, &[], Some("Home")).map(|d| d.as_secs())).collect();
         assert_eq!(secs, [Some(2), Some(4), Some(8), Some(16), Some(32), Some(60)]);
-        assert_eq!(reconnect_delay(6, &[], "Home"), None);
-        assert_eq!(reconnect_delay(u32::MAX, &[], "Home"), None);
+        assert_eq!(reconnect_delay(6, &[], Some("Home")), None);
+        assert_eq!(reconnect_delay(u32::MAX, &[], Some("Home")), None);
     }
 
     #[test]
@@ -615,20 +629,20 @@ mod tests {
         let mut retry = Retry::default();
         let seen = names(&["Home"]);
         // Мережі не видно: спроба пропущена й не рахується.
-        assert!(!retry.allow(0, &names(&["Other"]), "Home"));
-        assert!(retry.allow(0, &seen, "Home"));
+        assert!(!retry.allow(0, &names(&["Other"]), Some("Home")));
+        assert!(retry.allow(0, &seen, Some("Home")));
         // Друга спроба — не раніше за 4 с після першої.
-        assert!(!retry.allow(3_999, &seen, "Home"));
-        assert!(retry.allow(4_000, &seen, "Home"));
+        assert!(!retry.allow(3_999, &seen, Some("Home")));
+        assert!(retry.allow(4_000, &seen, Some("Home")));
         // Шість спроб — і досить, поки з'єднання не повернулося.
         let mut at = 4_000;
         for _ in 0..4 {
             at += 60_000;
-            assert!(retry.allow(at, &seen, "Home"));
+            assert!(retry.allow(at, &seen, Some("Home")));
         }
-        assert!(!retry.allow(at + 600_000, &seen, "Home"));
+        assert!(!retry.allow(at + 600_000, &seen, Some("Home")));
         retry.reset();
-        assert!(retry.allow(at + 600_001, &seen, "Home"));
+        assert!(retry.allow(at + 600_001, &seen, Some("Home")));
     }
 
 

@@ -530,10 +530,13 @@ fn reconnect(profile: &str) {
         return;
     }
     let Some(wifi) = wlan::interface().filter(|w| w.radio_on && !w.connected) else { return };
+    // Назва профілю не завжди збігається з SSID («Home 2»), а прихована мережа в списку не буває:
+    // без справжнього SSID видимість вважаємо невідомою й пробуємо.
+    let ssid = wlan::profile_ssid(&wifi.guid, profile);
     let visible: Vec<String> = wlan::visible(&wifi.guid).into_iter().map(|b| b.ssid).collect();
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let at = ms(EPOCH.get_or_init(Instant::now).elapsed());
-    if lock(&RETRY).get_or_insert_with(Retry::default).allow(at, &visible, profile) {
+    if lock(&RETRY).get_or_insert_with(Retry::default).allow(at, &visible, ssid.as_deref()) {
         wlan::connect(&wifi.guid, profile);
     }
 }

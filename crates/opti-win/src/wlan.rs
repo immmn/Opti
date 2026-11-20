@@ -431,6 +431,29 @@ fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     }
 }
 
+/// SSID з XML профілю (`<SSIDConfig><SSID><name>`). `None` — SSID не знайдено, порожній чи профіль
+/// прихованої мережі (`<nonBroadcast>true`): її в списку видимих немає, і це не «поза зоною».
+fn ssid_of(xml: &str) -> Option<String> {
+    let config = &xml[xml.find("<SSIDConfig")?..];
+    if element(config, "nonBroadcast").is_some_and(|v| v.trim() == "true") {
+        return None;
+    }
+    let ssid = element(&config[config.find("<SSID>")?..], "name")?;
+    let ssid = ssid
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    (!ssid.is_empty()).then_some(ssid)
+}
+
+/// Справжній SSID профілю, який можна шукати серед видимих (лише читання, `WlanGetProfile`).
+pub fn profile_ssid(guid: &str, name: &str) -> Option<String> {
+    let (guid, client) = (parse_guid(guid)?, Client::open().ok()?);
+    ssid_of(&profile_xml(&client, &guid, name).ok()?.0)
+}
+
 /// Режим `connectionMode`; без елемента — «auto», як у Windows за замовчуванням.
 fn mode_is_auto(xml: &str) -> bool {
     element(xml, "connectionMode").is_none_or(|mode| mode.trim() != "manual")
@@ -715,6 +738,25 @@ mod tests {
         assert!(manual.contains("manual"));
         assert!(!manual.contains("auto</connectionMode>"));
         assert_eq!(replace_mode(&manual, true), "<connectionMode>auto</connectionMode>");
+    }
+
+    fn profile(name: &str, ssid: &str, hidden: &str) -> String {
+        format!(
+            "<WLANProfile><name>{name}</name><SSIDConfig><SSID><name>{ssid}</name></SSID>{hidden}</SSIDConfig><connectionType>ESS</connectionType></WLANProfile>"
+        )
+    }
+
+    #[test]
+    fn renamed_profile_resolves_to_its_real_ssid() {
+        assert_eq!(ssid_of(&profile("Home 2", "Home", "")).as_deref(), Some("Home"));
+        assert_eq!(ssid_of(&profile("a", "Caf&amp;e", "<nonBroadcast>false</nonBroadcast>")).as_deref(), Some("Caf&e"));
+    }
+
+    #[test]
+    fn hidden_or_unreadable_profile_has_no_ssid_to_check() {
+        assert_eq!(ssid_of(&profile("Home", "Home", "<nonBroadcast>true</nonBroadcast>")), None);
+        assert_eq!(ssid_of("<WLANProfile><name>x</name></WLANProfile>"), None);
+        assert_eq!(ssid_of(&profile("x", "", "")), None);
     }
 
     #[test]
