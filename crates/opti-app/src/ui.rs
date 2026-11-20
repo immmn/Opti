@@ -14,7 +14,7 @@ use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, 
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
-use opti_core::audio::{apo as apo_format, switch, Filter, Preset, FLAT};
+use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav, splash};
 use opti_win::{apo, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -764,7 +764,7 @@ pub(crate) fn set_curve(sound: &Sound, filters: &[Filter]) {
 
 /// Число зі знаком «мінус» замість дефіса: «−5».
 fn signed(value: f64) -> String {
-    apo_format::number(value).replace('-', "−")
+    edit::shown_number(value, i18n::language()).replace('-', "−")
 }
 
 /// Підсилення пресета для великої картки: «Гучність  +6 дБ»; порожньо, коли його немає.

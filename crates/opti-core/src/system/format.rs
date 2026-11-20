@@ -44,11 +44,6 @@ pub fn decimal_in(text: &str, lang: &str) -> String {
     if lang == "uk" { text.replace('.', ",") } else { text.to_string() }
 }
 
-/// Число з поля вводу: і кома, і крапка.
-pub fn parse_decimal(text: &str) -> Option<f64> {
-    text.trim().replace(',', ".").parse().ok()
-}
-
 /// Ціле число з розділювачем розрядів: «46 983». Розділювач — вузький нерозривний пробіл,
 /// щоб число не розривалося між рядками.
 pub fn count(n: u64) -> String {
@@ -186,13 +181,6 @@ mod tests {
         assert_eq!(decimal_in("62.6", "uk"), "62,6");
         assert_eq!(decimal_in("62.6", "en"), "62.6");
         assert_eq!(decimal_in("120", "uk"), "120");
-    }
-
-    #[test]
-    fn parse_decimal_accepts_comma() {
-        assert_eq!(parse_decimal("2,5"), Some(2.5));
-        assert_eq!(parse_decimal(" 2.5 "), Some(2.5));
-        assert_eq!(parse_decimal("abc"), None);
     }
 
     #[test]

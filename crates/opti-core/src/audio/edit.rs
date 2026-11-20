@@ -107,6 +107,11 @@ pub fn new_filter(existing: &[Filter]) -> Filter {
     clamp(Filter::new(FilterKind::Peak, ((a + b) / 2.0).exp(), 0.0, 1.0))
 }
 
+/// Число для показу на сторінці (не для файлу APO): без зайвих нулів, роздільник за мовою.
+pub fn shown_number(value: f64, lang: &str) -> String {
+    crate::system::format::decimal_in(&super::apo::number(value), lang)
+}
+
 /// Частота для підпису: «80 Гц», «2.5 кГц». Одиниці — з перекладу.
 pub fn format_fc(fc: f64, hz: &str, khz: &str, lang: &str) -> String {
     if fc >= 1000.0 {
@@ -195,6 +200,14 @@ mod tests {
         let f = new_filter(&existing);
         assert!(f.fc > 1000.0 && f.fc < 3000.0, "{}", f.fc);
         assert_eq!(new_filter(&[]).fc, 632.0);
+    }
+
+    #[test]
+    fn shown_numbers_follow_language() {
+        assert_eq!(shown_number(1.41, "uk"), "1,41");
+        assert_eq!(shown_number(1.41, "en"), "1.41");
+        assert_eq!(shown_number(-3.5, "uk"), "-3,5");
+        assert_eq!(shown_number(4.0, "uk"), "4");
     }
 
     #[test]

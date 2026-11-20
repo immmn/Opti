@@ -328,7 +328,7 @@ fn kind_label(filter: &Filter) -> String {
 }
 
 fn signed(value: f64) -> String {
-    let text = apo_format::number(value);
+    let text = edit::shown_number(value, i18n::language());
     if value > 0.0 {
         format!("+{text}")
     } else {
@@ -389,7 +389,7 @@ pub fn sync(ui: &MainWindow) {
             sound.set_sel_kind(kind_label(f).into());
             sound.set_sel_fc(edit::format_fc(f.fc, &i18n::t("unit.hz"), &i18n::t("unit.khz"), i18n::language()).into());
             sound.set_sel_gain(format!("{} {}", signed(f.gain), i18n::t("unit.db")).into());
-            sound.set_sel_q(apo_format::number(f.q).into());
+            sound.set_sel_q(edit::shown_number(f.q, i18n::language()).into());
             sound.set_sel_has_gain(f.has_gain());
         }
         None => sound.set_sel_exists(false),
