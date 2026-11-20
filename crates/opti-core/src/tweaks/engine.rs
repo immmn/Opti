@@ -262,6 +262,12 @@ fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut
     Ok(())
 }
 
+/// Власна тека на кожен виклик: паралельні виклики не чіпають файлів один одного.
+fn secedit_dir() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);    std::env::temp_dir().join(format!("opti-secedit-{}-{n}", std::process::id()))
+}
+
 /// Запис значення HKLM через шаблон безпеки (secedit.exe). Драйвер UCPD у Windows 11 24H2+
 /// блокує прямий запис деяких значень (наприклад, віджетів) навіть адміністратору, а
 /// підписаний Microsoft secedit у його списку заборонених процесів немає.
@@ -274,7 +280,7 @@ fn secedit_write(sys: &mut dyn Sys, hive: Hive, key: &str, name: &str, value: &R
         (None, Some(s)) => format!("MACHINE\\{key}\\{name}=1,\"{}\"", s.replace('"', "\\\"")),
         _ => return Err(SysError::Denied),
     };
-    let dir = std::env::temp_dir().join(format!("opti-secedit-{}", std::process::id()));
+    let dir = secedit_dir();
     let _ = std::fs::create_dir_all(&dir);
     let inf = dir.join("opti.inf");
     let text = format!("[Version]\r\nsignature=\"$CHICAGO$\"\r\n\r\n[Registry Values]\r\n{line}\r\n");

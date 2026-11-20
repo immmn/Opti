@@ -60,37 +60,35 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
     use serde_json::json;
     use std::fs;
 
     #[test]
     fn broken_journal_is_refused_and_kept_aside() {
-        let dir = std::env::temp_dir().join(format!("opti-journal-broken-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("тека");
-        let path = dir.join("backup.json");
+        let dir = TempDir::new("opti-journal-broken");
+        let path = dir.path().join("backup.json");
         fs::write(&path, "{ not json").expect("запис");
         assert!(Journal::load_checked(&path).is_err());
-        let aside = fs::read_dir(&dir).expect("тека").flatten();
+        let aside = fs::read_dir(dir.path()).expect("тека").flatten();
         assert!(aside.into_iter().any(|e| e.file_name().to_string_lossy().starts_with("backup.json.broken-")));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn journal_survives_a_save_and_load() {
-        let path = std::env::temp_dir().join(format!("opti-journal-{}", std::process::id())).join("backup.json");
+        let dir = TempDir::new("opti-journal");
+        let path = dir.path().join("backup.json");
         let mut j = Journal::default();
         j.set("menu_delay", json!([{"name": "MenuShowDelay"}]));
         j.save(&path).expect("запис");
         assert_eq!(Journal::load(&path), j);
-        let _ = fs::remove_dir_all(path.parent().expect("тека"));
     }
 
     #[test]
     fn broken_file_is_an_empty_journal() {
-        let path = std::env::temp_dir().join(format!("opti-journal-broken-{}.json", std::process::id()));
+        let dir = TempDir::new("opti-journal-broken-file");
+        let path = dir.path().join("backup.json");
         fs::write(&path, "{ nope").expect("запис");
         assert_eq!(Journal::load(&path), Journal::default());
-        let _ = fs::remove_file(path);
     }
 }

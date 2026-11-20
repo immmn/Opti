@@ -5,6 +5,11 @@ use super::super::fake::FakeSys;
 use super::super::Want;
 use super::*;
 
+#[test]
+fn secedit_dirs_are_unique() {
+    assert_ne!(secedit_dir(), secedit_dir());
+}
+
 fn env() -> Env {
     Env { admin: true, battery: false, build: 26_100, hardware: Some(Hardware::default()), commands: true }
 }

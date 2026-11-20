@@ -326,7 +326,8 @@ mod tests {
 
     #[test]
     fn state_roundtrip_and_empty_state_removes_the_file() {
-        let path = std::env::temp_dir().join(format!("opti-play-{}", std::process::id())).join("play.json");
+        let dir = crate::testutil::TempDir::new("opti-play-test");
+        let path = dir.path().join("play.json");
         let state = PlayState {
             game: Some(GameSession {
                 pid: 10,
@@ -355,6 +356,5 @@ mod tests {
         PlayState::default().save(&path).expect("порожній");
         assert!(!path.exists());
         PlayState::default().save(&path).expect("повторно без файлу");
-        let _ = std::fs::remove_dir_all(path.parent().expect("тека"));
     }
 }

@@ -6,6 +6,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
@@ -76,7 +77,15 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<(
     }
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text)?;
+    // Посилання, підкладене на місце tmp, не має отримати запис: файл видаляємо й створюємо наново.
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, path)
 }
 
@@ -143,6 +152,19 @@ pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_json_does_not_follow_a_planted_tmp_link() {
+        let dir = crate::testutil::TempDir::new("opti-write-json-link");
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "keep").expect("жертва");
+        // Жорстке посилання створюється без прав, і `fs::write` його теж проходить.
+        fs::hard_link(&victim, dir.path().join("state.json.tmp")).expect("посилання");
+        let state = dir.path().join("state.json");
+        write_json(&state, &1).expect("запис");
+        assert_eq!(fs::read_to_string(&victim).expect("жертва"), "keep");
+        assert_eq!(fs::read_to_string(&state).expect("стан"), "1");
+    }
 
     #[test]
     fn broken_json_is_moved_aside() {

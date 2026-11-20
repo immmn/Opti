@@ -16,5 +16,7 @@ pub mod settings;
 pub mod splash;
 pub mod startup;
 pub mod system;
+#[cfg(test)]
+mod testutil;
 pub mod tray;
 pub mod tweaks;

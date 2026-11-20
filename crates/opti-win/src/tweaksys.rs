@@ -335,6 +335,10 @@ mod tests {
         assert!(RealSys.read(Hive::LocalMachine, &key, "x").is_none(), "справжній HKLM не зачеплено");
         assert_eq!(sys.run("powercfg", &["/list"]).0, 1, "команди не виконуються");
         reg::delete_tree(reg::Hive::CurrentUser, &format!(r"{SANDBOX_ROOT}\HKLM\{key}")).expect("прибирання");
+        // Порожніх батьків теж прибираємо (як `Drop` для `Sandbox` у fxreg.rs); непорожні лишаються.
+        for parent in [format!(r"{SANDBOX_ROOT}\HKLM\Software"), format!(r"{SANDBOX_ROOT}\HKLM"), SANDBOX_ROOT.to_string()] {
+            let _ = reg::delete_key(reg::Hive::CurrentUser, &parent);
+        }
     }
 
     #[test]
