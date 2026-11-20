@@ -265,7 +265,8 @@ fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut
 /// Власна тека на кожен виклик: паралельні виклики не чіпають файлів один одного.
 fn secedit_dir() -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);    std::env::temp_dir().join(format!("opti-secedit-{}-{n}", std::process::id()))
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("opti-secedit-{}-{n}", std::process::id()))
 }
 
 /// Запис значення HKLM через шаблон безпеки (secedit.exe). Драйвер UCPD у Windows 11 24H2+

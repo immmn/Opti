@@ -61,6 +61,7 @@ const ICONS: [&[u8]; 2] =
 const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    system::restrict_dll_search();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
 

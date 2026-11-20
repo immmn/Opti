@@ -79,6 +79,17 @@ pub fn has_update_region(hwnd: isize) -> bool {
     unsafe { windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd as _, null_mut(), 0) != 0 }
 }
 
+/// Бібліотеки відтепер шукаються лише в System32 (захист від підміни DLL поруч з exe). Збірка GNU не
+/// має `/DEPENDENTLOADFLAG`, тож це робиться під час запуску. Збій ігнорується: без цього програма працює.
+pub fn restrict_dll_search() {
+    // SAFETY: виклик без вказівників; змінює лише пошук наступних завантажень DLL.
+    unsafe {
+        windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+            windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+    }
+}
+
 /// Віддає системі пам'ять, якою процес зараз не користується. Викликається, коли
 /// вікно вивантажено й програма лишається в треї: сторінки повернуться самі, щойно
 /// знадобляться.

@@ -29,6 +29,8 @@ thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
     /// Коли вікно вперше намалювалося після запуску заставки (`watch_redraws`).
     static FIRST_PAINT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Вікно згорнуте — живі виміри сплять (`set_minimized`).
+    static MINIMIZED: Cell<bool> = const { Cell::new(false) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Відкритий розділ — переживає вивантаження вікна.
@@ -101,14 +103,27 @@ pub fn open_page(page: &str) {
     }
     PAGE.with(|p| *p.borrow_mut() = page.to_string());
     enter(page);
-    home::watch(page == "home" && window().is_some());
-    procpage::watch(page == "procs" && window().is_some());
-    diskpage::watch(page == "disk" && window().is_some());
-    netpage::watch(page == "net" && window().is_some());
+    rewatch();
     if let Some(ui) = window() {
         ui.global::<Shell>().set_page(page.into());
         fill(&ui);
     }
+}
+
+/// Вмикає виміри лише відкритого розділу, і лише поки вікно є й не згорнуте.
+fn rewatch() {
+    let (current, shown) = (page(), window().is_some() && !MINIMIZED.get());
+    home::watch(nav::watched(&current, "home", shown));
+    procpage::watch(nav::watched(&current, "procs", shown));
+    diskpage::watch(nav::watched(&current, "disk", shown));
+    netpage::watch(nav::watched(&current, "net", shown));
+}
+
+/// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
+/// Windows не повідомляє про перекриття надійно.
+pub fn set_minimized(minimized: bool) {
+    MINIMIZED.set(minimized);
+    rewatch();
 }
 
 /// Підготувати дані розділу, який відкривається.
@@ -226,10 +241,7 @@ pub fn show() {
     // Під час першого показу до запуску циклу подій рідне вікно ще не створене — повторюємо вже в циклі.
     let _ = slint::invoke_from_event_loop(apply_icon);
     ui.window().set_minimized(false);
-    home::watch(page() == "home");
-    procpage::watch(page() == "procs");
-    diskpage::watch(page() == "disk");
-    netpage::watch(page() == "net");
+    set_minimized(false);
 }
 
 /// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
@@ -264,6 +276,12 @@ fn watch_redraws(ui: &MainWindow) {
             | WindowEvent::ThemeChanged(_) => true,
             _ => false,
         };
+        if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
+            let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
+            if minimized != MINIMIZED.get() {
+                set_minimized(minimized);
+            }
+        }
         if lost {
             i_slint_renderer_software::request_full_present();
         }

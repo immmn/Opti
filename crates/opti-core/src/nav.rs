@@ -11,9 +11,21 @@ pub fn resolve(requested: &str, sound: bool) -> Option<&'static str> {
     Some(if page == "sound" && !sound { "home" } else { page })
 }
 
+/// Чи має сторінка `page` міряти: відкрита (`current`) і вікно показано (є й не згорнуте).
+pub fn watched(current: &str, page: &str, shown: bool) -> bool {
+    current == page && shown
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_only_when_visible() {
+        assert!(watched("home", "home", true));
+        assert!(!watched("home", "home", false));
+        assert!(!watched("procs", "home", true));
+    }
 
     #[test]
     fn sound_page_needs_the_engine() {
