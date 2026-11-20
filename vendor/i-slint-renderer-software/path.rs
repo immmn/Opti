@@ -224,3 +224,119 @@ pub fn render_stroked_path<T: TargetPixel>(
     let style = Style::Stroke(stroke);
     render_path_with_style(commands, path_geometry, clip_geometry, color, style, buffer);
 }
+
+/// Opti: фігура, намальована цілком, і та сама, намальована частинами зміненої області з «непарними»
+/// межами, мусять дати ті самі пікселі з точністю до ±1 (правка #4: маска лише для вікна й відкидання
+/// підшляхів у `cull_subpaths`). Якщо тут з'явиться більша відмінність — правка зламана.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TargetPixelSlice;
+
+    const W: usize = 200;
+    const H: usize = 120;
+    /// Покриття пікселя в zeno залежить від того, де починається вікно маски, тож на окремих
+    /// пікселях (не лише на межах частин) виходить різниця в одну градацію з 255: її не видно, це не шов.
+    const MAX_BYTE_DIFF: u8 = 1;
+    /// Скільки байтів можуть відрізнятися (найгірше розбиття дало 157; запас удвічі).
+    const MAX_DIFFERING_BYTES: usize = 320;
+
+    fn rect(x: i16, y: i16, w: i16, h: i16) -> PhysicalRect {
+        PhysicalRect::new(euclid::point2(x, y), euclid::size2(w, h))
+    }
+
+    /// Коло з чотирьох кубічних кривих (так само, як дві дуги Slint після перетворення).
+    fn circle(out: &mut Vec<Command>, cx: f32, cy: f32, r: f32) {
+        const K: f32 = 0.552_284_8;
+        let p = |x: f32, y: f32| zeno::Point::new(cx + x * r, cy + y * r);
+        out.push(Command::MoveTo(p(1.0, 0.0)));
+        out.push(Command::CurveTo(p(1.0, K), p(K, 1.0), p(0.0, 1.0)));
+        out.push(Command::CurveTo(p(-K, 1.0), p(-1.0, K), p(-1.0, 0.0)));
+        out.push(Command::CurveTo(p(-1.0, -K), p(-K, -1.0), p(0.0, -1.0)));
+        out.push(Command::CurveTo(p(K, -1.0), p(1.0, -K), p(1.0, 0.0)));
+        out.push(Command::Close);
+    }
+
+    /// Команди (відносно рамки фігури 180 x 100): заливка-«крапля», товста крива й ряд малих кіл.
+    fn shapes() -> (Vec<Command>, Vec<Command>, Vec<Command>) {
+        let p = zeno::Point::new;
+        let blob = vec![
+            Command::MoveTo(p(20.3, 30.7)),
+            Command::CurveTo(p(60.1, -5.0), p(120.9, 10.2), p(160.4, 40.6)),
+            Command::CurveTo(p(190.0, 80.0), p(90.5, 120.0), p(40.2, 85.9)),
+            Command::Close,
+        ];
+        let curve = vec![
+            Command::MoveTo(p(5.0, 10.0)),
+            Command::CurveTo(p(95.0, 10.0), p(95.0, 90.0), p(175.0, 90.0)),
+        ];
+        let mut dots = Vec::new();
+        for i in 0..60 {
+            let t = i as f32 / 59.0;
+            circle(&mut dots, 4.0 + 172.0 * t, 50.0 + 40.0 * (t * 6.3).sin(), 1.0 + (i % 3) as f32 * 0.5);
+        }
+        (blob, curve, dots)
+    }
+
+    /// Малює всі фігури в одну область вікна.
+    fn draw(buf: &mut TargetPixelSlice<PremultipliedRgbaColor>, clip: &PhysicalRect) {
+        let geometry = rect(10, 10, 180, 100);
+        let (blob, curve, dots) = shapes();
+        let translucent = PremultipliedRgbaColor { red: 180, green: 120, blue: 60, alpha: 200 };
+        let solid = PremultipliedRgbaColor { red: 230, green: 230, blue: 230, alpha: 255 };
+        render_filled_path(&blob, &geometry, clip, translucent, buf);
+        for width in [1.0, 3.0, 7.5] {
+            render_stroked_path(
+                &curve,
+                &geometry,
+                clip,
+                translucent,
+                width,
+                i_slint_core::items::LineCap::Round,
+                i_slint_core::items::LineJoin::Round,
+                4.0,
+                buf,
+            );
+        }
+        render_filled_path(&dots, &geometry, clip, solid, buf);
+    }
+
+    fn background() -> Vec<PremultipliedRgbaColor> {
+        vec![PremultipliedRgbaColor { red: 20, green: 24, blue: 28, alpha: 255 }; W * H]
+    }
+
+    #[test]
+    fn pieces_with_odd_edges_match_the_whole_shape() {
+        let mut whole = background();
+        draw(&mut TargetPixelSlice { data: &mut whole, pixel_stride: W }, &rect(0, 0, W as i16, H as i16));
+        let bytes = |v: &[PremultipliedRgbaColor]| bytemuck::cast_slice::<_, u8>(v).to_vec();
+        assert!(bytes(&whole) != bytes(&background()), "фігури нічого не намалювали");
+
+        // Межі частин навмисно не збігаються з нічим: ні з рамкою фігури (10, 10, 180 x 100), ні одна з одною.
+        let splits: [(&[i16], &[i16]); 4] = [
+            (&[91], &[]),
+            (&[], &[37]),
+            (&[37, 101], &[23, 59]),
+            (&[13, 14, 61, 129, 177], &[11, 47, 48, 99]),
+        ];
+        for (xs, ys) in splits {
+            let cuts = |cuts: &[i16], len: i16| -> Vec<i16> {
+                [0].into_iter().chain(cuts.iter().copied()).chain([len]).collect()
+            };
+            let (xs, ys) = (cuts(xs, W as i16), cuts(ys, H as i16));
+            let mut pieces = background();
+            let mut buf = TargetPixelSlice { data: &mut pieces, pixel_stride: W };
+            for y in ys.windows(2) {
+                for x in xs.windows(2) {
+                    draw(&mut buf, &rect(x[0], y[0], x[1] - x[0], y[1] - y[0]));
+                }
+            }
+            let (a, b): (&[u8], &[u8]) = (bytemuck::cast_slice(&whole), bytemuck::cast_slice(&pieces));
+            let diff = a.iter().zip(b).filter(|(a, b)| a != b).count();
+            let largest = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            // Справжній шов дав би різницю в кілька градацій і цілі лінії пікселів.
+            assert!(largest <= MAX_BYTE_DIFF, "частини {xs:?} x {ys:?}: різниця {largest}");
+            assert!(diff <= MAX_DIFFERING_BYTES, "частини {xs:?} x {ys:?}: {diff} байтів відрізняються (найбільша різниця {largest})");
+        }
+    }
+}
