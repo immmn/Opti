@@ -140,7 +140,8 @@ impl Client {
     }
 
     /// GET: читає тіло шматками до 64 КБ і кожен додає до `bytes`. Виходить, щойно `stop` або
-    /// `bytes` досягло `cap` (`bytes` може бути спільним для кількох клієнтів).
+    /// `bytes` досягло `cap` (`bytes` може бути спільним для кількох клієнтів: кожен перебирає не більше
+    /// одного шматка читання, тож межа — `cap` + число клієнтів × 64 КБ).
     /// `Err` — код `GetLastError` або HTTP-статус від 400.
     pub fn get(&self, path: &str, bytes: &AtomicU64, stop: &AtomicBool, cap: Option<u64>) -> Result<(), u32> {
         let request = Request::open(self, "GET", path)?;
@@ -172,7 +173,19 @@ impl Client {
 /// Відкритий запит на з'єднанні клієнта (закривається раніше за нього).
 struct Request<'a> {
     request: Arc<Closable>,
-    _client: &'a Client,
+    client: &'a Client,
+}
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        // Клієнт не тримає закритий запит: інакше його дескриптор закрився б ще раз після клієнта.
+        let mut current = self.client.abort.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.request)) {
+            *current = None;
+        }
+        drop(current);
+        self.request.close();
+    }
 }
 
 impl<'a> Request<'a> {
@@ -191,7 +204,7 @@ impl<'a> Request<'a> {
         }
         *current = Some(Arc::clone(&request));
         drop(current);
-        Ok(Request { request, _client: client })
+        Ok(Request { request, client })
     }
 
     /// Відправляє заголовки; тіло довжини `total` пише потім `write`.
@@ -363,6 +376,21 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         let got = bytes.load(Ordering::Relaxed);
         assert!(got > 0 && got < 50_000_000, "{got}");
+    }
+
+    #[test]
+    fn finished_request_is_not_kept_by_the_client() {
+        let (port, server) = serve(|s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK
+Content-Length: 2
+
+ok");
+        });
+        let client = Client::new("127.0.0.1", port, false).expect("клієнт");
+        let bytes = AtomicU64::new(0);
+        assert_eq!(client.get("/a", &bytes, &AtomicBool::new(false), None), Ok(()));
+        assert!(client.abort.current.lock().expect("замок").is_none(), "закритий запит лишився в клієнті");
+        server.join().expect("сервер");
     }
 
     #[test]

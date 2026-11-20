@@ -51,33 +51,59 @@ struct Slot {
     stop: Option<Arc<AtomicBool>>,
     /// З'єднання гілок цього запуску: `stop` рве їх, не чекаючи тайм-ауту читання.
     aborters: Option<Arc<Aborters>>,
+    /// Запуск уже просили, але потік ще не поставив `Running`/`Confirm` (іде питання про лімітне
+    /// з'єднання): повторний клік у цей проміжок нічого не робить.
+    starting: bool,
 }
 
-static SLOT: Mutex<Slot> = Mutex::new(Slot { generation: 0, state: State::Idle, stop: None, aborters: None });
+static SLOT: Mutex<Slot> =
+    Mutex::new(Slot { generation: 0, state: State::Idle, stop: None, aborters: None, starting: false });
 
 /// Переривачі з'єднань гілок одного запуску.
 #[derive(Default)]
-struct Aborters(Mutex<(bool, Vec<http::Aborter>)>);
+struct Aborters(Mutex<AbortersInner>);
+
+#[derive(Default)]
+struct AbortersInner {
+    stopped: bool,
+    next: u64,
+    live: Vec<(u64, http::Aborter)>,
+}
+
+/// Клієнт у реєстрі; при знищенні вилучається, щоб реєстр не ріс і не тримав мертвих клієнтів.
+struct Registered<'a> {
+    aborters: &'a Aborters,
+    id: u64,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.aborters.0.lock().unwrap_or_else(|e| e.into_inner()).live.retain(|(id, _)| *id != self.id);
+    }
+}
 
 impl Aborters {
     /// Бере клієнта під облік; якщо запуск уже зупинено — одразу рве його.
-    fn add(&self, aborter: http::Aborter) {
+    fn add(&self, aborter: http::Aborter) -> Registered<'_> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.0 {
+        let id = inner.next;
+        inner.next += 1;
+        if inner.stopped {
             aborter.abort();
         } else {
-            inner.1.push(aborter);
+            inner.live.push((id, aborter));
         }
+        Registered { aborters: self, id }
     }
 
     /// Рве всі з'єднання: гілки, що висіли на читанні, одразу повертають помилку.
     fn abort_all(&self) {
         let list = {
             let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            inner.0 = true;
-            std::mem::take(&mut inner.1)
+            inner.stopped = true;
+            std::mem::take(&mut inner.live)
         };
-        for aborter in list {
+        for (_, aborter) in list {
             aborter.abort();
         }
     }
@@ -113,9 +139,10 @@ pub fn state() -> State {
 /// `confirmed` стан стає `Confirm`.
 pub fn start(confirmed: bool) {
     let mut slot = slot();
-    if matches!(slot.state, State::Running { .. }) {
+    if matches!(slot.state, State::Running { .. }) || slot.starting {
         return;
     }
+    slot.starting = true;
     slot.generation += 1;
     let generation = slot.generation;
     let stop = Arc::new(AtomicBool::new(false));
@@ -128,6 +155,7 @@ pub fn start(confirmed: bool) {
         .spawn(move || run(generation, confirmed, &stop, &aborters));
     if spawned.is_err() {
         slot.state = State::Failed(NO_THREAD);
+        slot.starting = false;
     }
     drop(slot);
     refresh();
@@ -143,6 +171,7 @@ pub fn stop() {
         }
         let running = matches!(slot.state, State::Running { .. });
         slot.state = State::Idle;
+        slot.starting = false;
         (running, slot.aborters.take())
     };
     if let Some(aborters) = aborters {
@@ -171,6 +200,7 @@ fn set(generation: u64, state: State) -> bool {
         return false;
     }
     slot.state = state;
+    slot.starting = false;
     true
 }
 
@@ -269,7 +299,8 @@ fn transfer<'a>(
 }
 
 /// Гілка: одне з'єднання на всю фазу (без нових рукостискань між запитами), до `stop` чи `cap`
-/// спільного лічильника. З'єднання віддається `aborters`, щоб `stop` міг його розірвати.
+/// спільного лічильника: кожна з `STREAMS` гілок може перебрати до одного буфера читання (64 КБ),
+/// тож межа — `cap + STREAMS × 64 КБ`. З'єднання віддається `aborters`, щоб `stop` міг його розірвати.
 fn worker(
     phase: Phase,
     body: &[u8],
@@ -283,7 +314,8 @@ fn worker(
         return Ok(());
     }
     let client = http::Client::new(target.host, target.port, target.secure)?;
-    aborters.add(client.aborter());
+    // Клієнт, що завершився, вилучається з реєстру; `registered` оголошено після нього — знищується першим.
+    let _registered = aborters.add(client.aborter());
     while !stop.load(Ordering::Relaxed) && !cap.is_some_and(|c| bytes.load(Ordering::Relaxed) >= c) {
         match phase {
             Phase::Idle => return Ok(()),
@@ -528,6 +560,33 @@ mod tests {
         // Старий потік, що ще завершується, не псує новий стан.
         assert!(!set(generation, State::Failed(2)));
         assert_eq!(state(), State::Idle);
+    }
+
+    #[test]
+    fn finished_worker_leaves_the_registry() {
+        let aborters = Aborters::default();
+        let target = Target { host: "127.0.0.1", port: 9, secure: false };
+        // `stop` уже піднято: гілка відкриває клієнта й одразу виходить.
+        let halt = AtomicBool::new(true);
+        let res = worker(Phase::Down, &[], target, &aborters, None, &AtomicU64::new(0), &halt);
+        assert_eq!(res, Ok(()));
+        assert!(aborters.0.lock().expect("замок").live.is_empty(), "переривач клієнта, якого вже немає, лишився");
+    }
+
+    #[test]
+    fn starting_guard_is_cleared_by_set_and_stop() {
+        let _quiet = netwatch::test_quiet_guard();
+        let generation = {
+            let mut s = slot();
+            s.generation += 1;
+            s.starting = true;
+            s.generation
+        };
+        assert!(set(generation, State::Confirm));
+        assert!(!slot().starting);
+        slot().starting = true;
+        stop();
+        assert!(!slot().starting);
     }
 
     #[test]
