@@ -111,6 +111,8 @@ export global Net {
     in property <string> dns-note;
     in property <string> dns-action;
     in property <bool> dns-action-enabled: true;
+    // Кнопка тесту швидкості вимкнена, поки іде тест DNS.
+    in property <bool> test-action-enabled: true;
 
     callback clear-journal();
     callback toggle-journal();
@@ -725,6 +727,7 @@ export component NetPage inherits Rectangle {
                         rows: Net.test-rows;
                         note: Net.test-note;
                         action: Net.test-action;
+                        action-enabled: Net.test-action-enabled;
                         action-clicked => { Net.test-clicked(); }
                     }
                     fixes := RowsCard {

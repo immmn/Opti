@@ -90,6 +90,28 @@ pub fn mbps(raw: &PhaseRaw) -> f64 {
     raw.bytes.saturating_sub(from_bytes) as f64 * 8.0 / (f64::from(ms) / 1000.0) / 1e6
 }
 
+/// Жива швидкість фази, байт/с, за замірами `(мс, байтів разом)`. До кінця розгону (`warmup_ms`) —
+/// байти за останню секунду: старт, що осів у буферах, не завищує число. Далі, як і в підсумку, —
+/// від мітки розгону (перший замір після нього); поки після мітки менше 500 мс — знову остання секунда.
+pub fn live_rate(samples: &[(u64, u64)], now_ms: u64, warmup_ms: u64) -> f64 {
+    let Some(&(_, last)) = samples.last() else {
+        return 0.0;
+    };
+    let mark = samples.iter().find(|(t, _)| *t >= warmup_ms).filter(|(t, _)| {
+        now_ms.saturating_sub(*t) >= u64::from(MIN_AFTER_WARMUP_MS)
+    });
+    let &(from_ms, from_bytes) = mark.unwrap_or_else(|| {
+        // Остання секунда: найпізніший замір не пізніше `now - 1000`, інакше найперший.
+        let window = now_ms.saturating_sub(1000);
+        samples.iter().rev().find(|(t, _)| *t <= window).unwrap_or(&samples[0])
+    });
+    let ms = now_ms.saturating_sub(from_ms);
+    if ms == 0 {
+        return 0.0;
+    }
+    last.saturating_sub(from_bytes) as f64 / (ms as f64 / 1000.0)
+}
+
 /// Медіана, p95 (найближчий ранг) і втрати. `None` — жодної відповіді.
 /// З `skip_warmup` розгін відкидається, якщо після нього лишається не менше 10 замірів.
 pub fn ping_stats(raw: &PhaseRaw, skip_warmup: bool) -> Option<PingStats> {
@@ -269,5 +291,24 @@ mod tests {
         let up = PhaseRaw { bytes: 5, ..with_median(50) };
         let r = report(&pings(&[None]), &down, &up);
         assert_eq!((r.idle, r.rise, r.grade, r.traffic), (None, None, None, 12));
+    }
+
+    #[test]
+    fn live_rate_uses_last_second_during_warmup() {
+        let samples = [(0, 0), (500, 5_000_000), (1500, 5_100_000)];
+        let rate = live_rate(&samples, 1500, 2000);
+        assert!((rate - 100_000.0).abs() < 1e-6, "{rate}");
+        assert_eq!(live_rate(&[], 0, 2000), 0.0);
+    }
+
+    #[test]
+    fn live_rate_counts_from_the_mark_after_warmup() {
+        let samples = [(0, 0), (1000, 9_000_000), (2000, 20_000_000), (3000, 32_500_000)];
+        let rate = live_rate(&samples, 3000, 2000);
+        assert!((rate - 12_500_000.0).abs() < 1e-6, "{rate}");
+        // Мітка щойно стала: ще немає надійного вікна, беремо останню секунду.
+        let just = [(0, 0), (1000, 9_000_000), (2000, 20_000_000), (2100, 21_000_000)];
+        let rate = live_rate(&just, 2100, 2000);
+        assert!((rate - 12_000_000.0 / 1.1).abs() < 1e-3, "{rate}");
     }
 }

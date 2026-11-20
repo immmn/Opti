@@ -3,7 +3,7 @@
 
 use crate::reg::{self, Hive};
 use std::mem::{size_of, zeroed};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpStream};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -82,6 +82,21 @@ fn dns_manual(guid: &str) -> bool {
     reg::open(Hive::LocalMachine, &path, false)
         .and_then(|k| k.string("NameServer"))
         .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Свої DNS адаптера (GUID) обох родин: спершу IPv4 з `Tcpip`, далі IPv6 з `Tcpip6`.
+/// Порожньо — адреси автоматичні. `adapters()` бачить лише IPv4, тому тут читається реєстр.
+pub fn manual_dns(guid: &str) -> Vec<IpAddr> {
+    let read = |family: &str| {
+        let path = format!(r"SYSTEM\CurrentControlSet\Services\{family}\Parameters\Interfaces\{guid}");
+        reg::open(Hive::LocalMachine, &path, false)
+            .and_then(|k| k.string("NameServer"))
+            .map(|s| crate::dnsset::parse_name_servers(&s))
+            .unwrap_or_default()
+    };
+    let mut list = read("Tcpip");
+    list.extend(read("Tcpip6"));
+    list
 }
 
 pub fn adapters() -> Vec<Adapter> {

@@ -15,7 +15,7 @@ use opti_win::power;
 use opti_win::system::{self, Launch};
 use opti_win::wifipower::{self, SchemeValue};
 use opti_win::wlan;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -251,8 +251,10 @@ fn execute_dns(task: Task) -> TaskResult {
             Err(code) => failed(code, backup),
         };
     };
-    let current: Vec<String> = info.dns.iter().map(|a| a.to_string()).collect();
-    let change = fixes::apply_dns(&mut backup, &adapter, info.dns_manual, &current, new);
+    // Свої адреси читаються з реєстру обох родин: так IPv6 не губиться ні при зміні, ні при відкаті.
+    let own = netinfo::manual_dns(&adapter);
+    let current: Vec<String> = own.iter().map(|a| a.to_string()).collect();
+    let change = fixes::apply_dns(&mut backup, &adapter, info.dns_manual || !own.is_empty(), &current, new);
     // Старі значення лишаються в копії й після збою: запис міг пройти частково.
     match write(&change) {
         Ok(()) => TaskResult { ok: true, code: 0, backup },
@@ -276,7 +278,7 @@ fn write(change: &Change) -> Result<(), u32> {
         }
         Change::ProfileAuto { adapter, name, auto } => wlan::set_profile_auto(adapter, name, *auto),
         Change::Dns { adapter, servers } => {
-            let servers: Vec<Ipv4Addr> =
+            let servers: Vec<IpAddr> =
                 servers.iter().map(|s| s.parse().map_err(|_| ERROR_INVALID_DATA)).collect::<Result<_, _>>()?;
             dnsset::set(adapter, &servers)?;
             dnsset::flush_cache();

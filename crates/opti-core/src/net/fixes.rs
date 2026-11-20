@@ -7,7 +7,7 @@
 use crate::fsutil::Load;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 /// Біти `PnPCapabilities`, що забороняють Windows вимикати пристрій для економії енергії.
@@ -160,13 +160,15 @@ pub fn apply_profile(backup: &mut Backup, adapter: &str, name: &str, current_aut
 }
 
 /// Змінити DNS: як було — в копію (лише перший раз для адаптера); автоматичний DNS зберігається
-/// порожнім списком.
+/// порожнім списком. `current` — свої адреси адаптера обох родин; міняються лише IPv4, власні
+/// IPv6 лишаються після нових адрес.
 pub fn apply_dns(backup: &mut Backup, adapter: &str, manual: bool, current: &[String], new: [Ipv4Addr; 2]) -> Change {
     if !backup.dns.iter().any(|saved| saved.adapter.eq_ignore_ascii_case(adapter)) {
         let servers = if manual { current.to_vec() } else { Vec::new() };
         backup.dns.push(DnsSaved { adapter: adapter.to_string(), manual, servers });
     }
-    Change::Dns { adapter: adapter.to_string(), servers: new.iter().map(|a| a.to_string()).collect() }
+    let kept = current.iter().filter(|s| s.parse::<Ipv6Addr>().is_ok()).cloned();
+    Change::Dns { adapter: adapter.to_string(), servers: new.iter().map(|a| a.to_string()).chain(kept).collect() }
 }
 
 /// Відкат: що записати з копії й копія без цього пункту (її зберігають лише після вдалого запису).
@@ -481,6 +483,18 @@ mod tests {
         let change = apply_dns(&mut backup, WIFI, false, &ips(&["192.168.1.1"]), CLOUDFLARE);
         assert_eq!(change, Change::Dns { adapter: WIFI.into(), servers: ips(&["1.1.1.1", "1.0.0.1"]) });
         assert_eq!(backup.dns, vec![DnsSaved { adapter: WIFI.into(), manual: false, servers: vec![] }]);
+    }
+
+    #[test]
+    fn dns_apply_keeps_ipv6_and_undo_restores_it() {
+        let current = ips(&["9.9.9.9", "2620:fe::fe"]);
+        let mut backup = Backup::default();
+        let change = apply_dns(&mut backup, WIFI, true, &current, CLOUDFLARE);
+        assert_eq!(change, Change::Dns { adapter: WIFI.into(), servers: ips(&["1.1.1.1", "1.0.0.1", "2620:fe::fe"]) });
+        assert_eq!(backup.dns[0].servers, current);
+        let (back, rest) = undo(&Fix::Dns { provider: String::new() }, WIFI, &backup).expect("є що відкотити");
+        assert_eq!(back, Change::Dns { adapter: WIFI.into(), servers: current });
+        assert!(rest.dns.is_empty());
     }
 
     #[test]

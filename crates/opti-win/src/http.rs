@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
@@ -27,6 +28,15 @@ impl Drop for Handle {
     }
 }
 
+impl Handle {
+    /// Віддає дескриптор, не закриваючи його.
+    fn into_raw(self) -> *mut c_void {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
+}
+
 /// Дескриптор або код `GetLastError`, якщо WinHTTP повернула null.
 fn handle(raw: *mut c_void) -> Result<Handle, u32> {
     if raw.is_null() {
@@ -47,6 +57,54 @@ fn check(ok: i32) -> Result<(), u32> {
     }
 }
 
+/// Дескриптор запиту, який можна закрити з іншого потоку: так перериваються виклики, що висять
+/// на мережі. Закривається один раз — чи `abort`, чи при знищенні.
+struct Closable(Mutex<Option<usize>>);
+
+impl Closable {
+    fn close(&self) {
+        if let Some(raw) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // SAFETY: дескриптор відкрито функцією WinHTTP; `take` гарантує одне закриття.
+            unsafe { WinHttpCloseHandle(raw as *mut c_void) };
+        }
+    }
+
+    fn raw(&self) -> *mut c_void {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).map_or(null_mut(), |raw| raw as *mut c_void)
+    }
+}
+
+impl Drop for Closable {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Спільне з [`Aborter`]: прапорець і поточний запит клієнта.
+#[derive(Default)]
+struct AbortState {
+    aborted: AtomicBool,
+    current: Mutex<Option<Arc<Closable>>>,
+}
+
+/// Переривач клієнта (див. [`Client::aborter`]): `abort` закриває поточний запит, і виклик,
+/// що висів на ньому, повертає помилку одразу; нові запити клієнта більше не відкриваються.
+#[derive(Clone)]
+pub struct Aborter(Arc<AbortState>);
+
+impl Aborter {
+    pub fn abort(&self) {
+        self.0.aborted.store(true, Ordering::SeqCst);
+        let current = self.0.current.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(request) = current {
+            request.close();
+        }
+    }
+}
+
+/// `ERROR_OPERATION_ABORTED`: клієнта перервав [`Aborter`].
+const ABORTED: u32 = 995;
+
 /// Сесія й з'єднання WinHTTP, які переживають багато запитів: WinHTTP сама тримає TCP/TLS
 /// відкритими між ними (keep-alive), тож фаза тесту не платить за рукостискання щоразу.
 /// Поля в порядку закриття: з'єднання, сесія.
@@ -54,6 +112,7 @@ pub struct Client {
     connect: Handle,
     _session: Handle,
     secure: bool,
+    abort: Arc<AbortState>,
 }
 
 impl Client {
@@ -72,34 +131,47 @@ impl Client {
         let host = crate::wide(host);
         // SAFETY: живий дескриптор сесії, рядок із нулем.
         let connect = handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) })?;
-        Ok(Client { connect, _session: session, secure })
+        Ok(Client { connect, _session: session, secure, abort: Arc::default() })
     }
 
-    /// GET: читає тіло шматками до 64 КБ і кожен додає до `bytes`. Виходить, щойно `stop`.
+    /// Переривач цього клієнта: можна віддати іншому потоку.
+    pub fn aborter(&self) -> Aborter {
+        Aborter(Arc::clone(&self.abort))
+    }
+
+    /// GET: читає тіло шматками до 64 КБ і кожен додає до `bytes`. Виходить, щойно `stop` або
+    /// `bytes` досягло `cap` (`bytes` може бути спільним для кількох клієнтів).
     /// `Err` — код `GetLastError` або HTTP-статус від 400.
-    pub fn get(&self, path: &str, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
+    pub fn get(&self, path: &str, bytes: &AtomicU64, stop: &AtomicBool, cap: Option<u64>) -> Result<(), u32> {
         let request = Request::open(self, "GET", path)?;
         request.send(0)?;
         request.receive()?;
-        request.read(Some(bytes), stop)
+        request.read(Some(bytes), stop, cap)
     }
 
     /// POST: пише `body` шматками по 64 КБ, кожен додає до `bytes`, потім читає відповідь.
-    /// Виходить, щойно `stop`. `Err` — код `GetLastError` або HTTP-статус від 400.
-    pub fn post(&self, path: &str, body: &[u8], bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
+    /// Виходить, щойно `stop` або `bytes` досягло `cap`. `Err` — код `GetLastError` або HTTP-статус від 400.
+    pub fn post(
+        &self,
+        path: &str,
+        body: &[u8],
+        bytes: &AtomicU64,
+        stop: &AtomicBool,
+        cap: Option<u64>,
+    ) -> Result<(), u32> {
         let request = Request::open(self, "POST", path)?;
         request.send(body.len())?;
-        if !request.write(body, bytes, stop)? {
+        if !request.write(body, bytes, stop, cap)? {
             return Ok(());
         }
         request.receive()?;
-        request.read(None, stop)
+        request.read(None, stop, None)
     }
 }
 
 /// Відкритий запит на з'єднанні клієнта (закривається раніше за нього).
 struct Request<'a> {
-    request: Handle,
+    request: Arc<Closable>,
     _client: &'a Client,
 }
 
@@ -108,9 +180,17 @@ impl<'a> Request<'a> {
         let (verb, path) = (crate::wide(verb), crate::wide(path));
         let flags = if client.secure { WINHTTP_FLAG_SECURE } else { 0 };
         // SAFETY: живий дескриптор з'єднання, рядки з нулем; null — HTTP/1.1, без referrer і Accept.
-        let request = handle(unsafe {
+        let raw = unsafe {
             WinHttpOpenRequest(client.connect.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), flags)
-        })?;
+        };
+        let request = Arc::new(Closable(Mutex::new(Some(handle(raw)?.into_raw() as usize))));
+        // Переривач міг спрацювати до відкриття: тоді запит одразу закривається.
+        let mut current = client.abort.current.lock().unwrap_or_else(|e| e.into_inner());
+        if client.abort.aborted.load(Ordering::SeqCst) {
+            return Err(ABORTED);
+        }
+        *current = Some(Arc::clone(&request));
+        drop(current);
         Ok(Request { request, _client: client })
     }
 
@@ -118,19 +198,19 @@ impl<'a> Request<'a> {
     fn send(&self, total: usize) -> Result<(), u32> {
         let total = u32::try_from(total).unwrap_or(u32::MAX);
         // SAFETY: живий дескриптор запиту; без додаткових заголовків і тіла в цьому виклику.
-        check(unsafe { WinHttpSendRequest(self.request.0, null(), 0, null(), 0, total, 0) })
+        check(unsafe { WinHttpSendRequest(self.request.raw(), null(), 0, null(), 0, total, 0) })
     }
 
-    /// Пише тіло шматками, поки не все або не `stop`. `false` — зупинено.
-    fn write(&self, body: &[u8], bytes: &AtomicU64, stop: &AtomicBool) -> Result<bool, u32> {
+    /// Пише тіло шматками, поки не все, не `stop` і не `cap`. `false` — зупинено.
+    fn write(&self, body: &[u8], bytes: &AtomicU64, stop: &AtomicBool, cap: Option<u64>) -> Result<bool, u32> {
         for chunk in body.chunks(CHUNK) {
-            if stop.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Relaxed) || capped(bytes, cap) {
                 return Ok(false);
             }
             let mut written = 0u32;
             // SAFETY: шматок живий, його довжина не більша за CHUNK, тож вміщується в u32.
             check(unsafe {
-                WinHttpWriteData(self.request.0, chunk.as_ptr().cast(), chunk.len() as u32, &mut written)
+                WinHttpWriteData(self.request.raw(), chunk.as_ptr().cast(), chunk.len() as u32, &mut written)
             })?;
             bytes.fetch_add(u64::from(written), Ordering::Relaxed);
         }
@@ -140,13 +220,13 @@ impl<'a> Request<'a> {
     /// Чекає відповідь; HTTP-статус від 400 — помилка.
     fn receive(&self) -> Result<(), u32> {
         // SAFETY: живий дескриптор запиту, заголовки відправлено.
-        check(unsafe { WinHttpReceiveResponse(self.request.0, null_mut()) })?;
+        check(unsafe { WinHttpReceiveResponse(self.request.raw(), null_mut()) })?;
         let mut status = 0u32;
         let mut size = size_of::<u32>() as u32;
         // SAFETY: буфер — `status` розміром u32; null — запит за номером, без індексу.
         check(unsafe {
             WinHttpQueryHeaders(
-                self.request.0,
+                self.request.raw(),
                 WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                 null(),
                 (&raw mut status).cast(),
@@ -160,13 +240,13 @@ impl<'a> Request<'a> {
         Ok(())
     }
 
-    /// Читає тіло до кінця або до `stop`; прочитане додає до `bytes`, якщо він є.
-    fn read(&self, bytes: Option<&AtomicU64>, stop: &AtomicBool) -> Result<(), u32> {
+    /// Читає тіло до кінця, до `stop` чи `cap`; прочитане додає до `bytes`, якщо він є.
+    fn read(&self, bytes: Option<&AtomicU64>, stop: &AtomicBool, cap: Option<u64>) -> Result<(), u32> {
         let mut buf = vec![0u8; CHUNK];
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) && !bytes.is_some_and(|b| capped(b, cap)) {
             let mut read = 0u32;
             // SAFETY: буфер живий і має CHUNK байтів.
-            check(unsafe { WinHttpReadData(self.request.0, buf.as_mut_ptr().cast(), CHUNK as u32, &mut read) })?;
+            check(unsafe { WinHttpReadData(self.request.raw(), buf.as_mut_ptr().cast(), CHUNK as u32, &mut read) })?;
             if read == 0 {
                 break;
             }
@@ -178,10 +258,15 @@ impl<'a> Request<'a> {
     }
 }
 
+/// Чи набрано ліміт байтів.
+fn capped(bytes: &AtomicU64, cap: Option<u64>) -> bool {
+    cap.is_some_and(|cap| bytes.load(Ordering::Relaxed) >= cap)
+}
+
 /// Одноразовий GET (новий клієнт на кожен виклик).
 #[cfg(test)]
 fn get(host: &str, port: u16, secure: bool, path: &str, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
-    Client::new(host, port, secure)?.get(path, bytes, stop)
+    Client::new(host, port, secure)?.get(path, bytes, stop, None)
 }
 
 /// Одноразовий POST (новий клієнт на кожен виклик).
@@ -195,7 +280,7 @@ fn post(
     bytes: &AtomicU64,
     stop: &AtomicBool,
 ) -> Result<(), u32> {
-    Client::new(host, port, secure)?.post(path, body, bytes, stop)
+    Client::new(host, port, secure)?.post(path, body, bytes, stop, None)
 }
 
 #[cfg(test)]
@@ -281,6 +366,50 @@ mod tests {
     }
 
     #[test]
+    fn cap_is_not_exceeded_by_a_second() {
+        let (port, _server) = serve(|s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n");
+            let chunk = vec![7u8; 16 * 1024];
+            // Безкінечний потік; клієнт закриє з'єднання — запис впаде.
+            while s.write_all(&chunk).is_ok() {}
+        });
+        let bytes = AtomicU64::new(0);
+        let stop = AtomicBool::new(false);
+        let cap = 1_000_000;
+        let client = Client::new("127.0.0.1", port, false).expect("клієнт");
+        assert_eq!(client.get("/down", &bytes, &stop, Some(cap)), Ok(()));
+        let got = bytes.load(Ordering::Relaxed);
+        assert!(got >= cap && got <= cap + CHUNK as u64, "{got}");
+    }
+
+    #[test]
+    fn abort_unblocks_a_hanging_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("порт");
+        let port = listener.local_addr().expect("адреса").port();
+        // Приймає й мовчить.
+        let _server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("з'єднання");
+            thread::sleep(Duration::from_secs(5));
+        });
+        let client = Client::new("127.0.0.1", port, false).expect("клієнт");
+        let aborter = client.aborter();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                aborter.abort();
+            });
+            let bytes = AtomicU64::new(0);
+            let stop = AtomicBool::new(false);
+            assert!(client.get("/down", &bytes, &stop, None).is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        // Після переривання нові запити не відкриваються.
+        let bytes = AtomicU64::new(0);
+        assert_eq!(client.get("/x", &bytes, &AtomicBool::new(false), None), Err(ABORTED));
+    }
+
+    #[test]
     fn post_counts_sent_bytes() {
         let (port, server) = serve(|s| {
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
@@ -333,8 +462,8 @@ mod tests {
         let client = Client::new("127.0.0.1", port, false).expect("клієнт");
         let bytes = AtomicU64::new(0);
         let stop = AtomicBool::new(false);
-        assert_eq!(client.get("/a", &bytes, &stop), Ok(()));
-        assert_eq!(client.get("/b", &bytes, &stop), Ok(()));
+        assert_eq!(client.get("/a", &bytes, &stop, None), Ok(()));
+        assert_eq!(client.get("/b", &bytes, &stop, None), Ok(()));
         assert_eq!(server.join().expect("сервер"), 1, "обидва запити мали піти одним з'єднанням");
         assert_eq!(bytes.load(Ordering::Relaxed), 4);
     }

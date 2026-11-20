@@ -2,7 +2,7 @@
 //!
 //! Усі звернення до мережі — лише в `query_ms`; решта — чиста логіка.
 
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -125,13 +125,15 @@ pub fn servers_of(name: &str) -> Option<[Ipv4Addr; 2]> {
     PROVIDERS.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
 }
 
-/// Чи можна відкотити DNS до цього списку: до 8 адрес, кожна — звичайна IPv4;
+/// Чи можна відкотити DNS до цього списку: до 8 адрес, кожна — звичайна IPv4 чи IPv6;
 /// порожній список означає «автоматично».
 pub fn restore_ok(servers: &[String]) -> bool {
     servers.len() <= MAX_RESTORE
-        && servers
-            .iter()
-            .all(|s| s.parse::<Ipv4Addr>().is_ok_and(|a| !a.is_unspecified() && !a.is_broadcast() && !a.is_multicast()))
+        && servers.iter().all(|s| match s.parse::<IpAddr>() {
+            Ok(IpAddr::V4(a)) => !a.is_unspecified() && !a.is_broadcast() && !a.is_multicast(),
+            Ok(IpAddr::V6(a)) => !a.is_unspecified() && !a.is_multicast(),
+            Err(_) => false,
+        })
 }
 
 /// Рядок результату: провайдер або окрема адреса.
@@ -361,6 +363,9 @@ mod tests {
         assert!(!restore_ok(&s(&["0.0.0.0"])));
         assert!(!restore_ok(&s(&["255.255.255.255"])));
         assert!(!restore_ok(&s(&["224.0.0.1"])));
+        assert!(restore_ok(&s(&["9.9.9.9", "2620:fe::fe"])));
+        assert!(!restore_ok(&s(&["::"])));
+        assert!(!restore_ok(&s(&["ff02::1"])));
         assert!(!restore_ok(&s(&["x"])));
         assert!(!restore_ok(&s(&["1.1.1.1"; 9])));
     }

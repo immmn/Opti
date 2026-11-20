@@ -2,7 +2,7 @@
 //! беруться через `GetProcAddress`: статичний імпорт не дав би exe запуститися на старій Windows.
 
 use crate::wide;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::sync::OnceLock;
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::IpHelper::{DNS_INTERFACE_SETTINGS, DNS_SETTING_NAMESERVER};
@@ -71,13 +71,18 @@ fn parse_guid(text: &str) -> Option<GUID> {
     })
 }
 
-/// Сервери для `NameServer`: адреси через кому; порожній список — «автоматично».
-fn name_servers(servers: &[Ipv4Addr]) -> String {
-    servers.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(",")
+/// Сервери для `NameServer`: адреси IPv4 та IPv6 через кому; порожній список — «автоматично».
+pub fn name_servers(list: &[IpAddr]) -> String {
+    list.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Список із `NameServer` (кома, пробіл чи крапка з комою між адресами); нерозпізнане пропускається.
+pub fn parse_name_servers(text: &str) -> Vec<IpAddr> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter_map(|p| p.parse().ok()).collect()
 }
 
 /// Записати DNS адаптера (GUID `{…}`). Порожній список — автоматично від DHCP. Потрібні права.
-pub fn set(guid: &str, servers: &[Ipv4Addr]) -> Result<(), u32> {
+pub fn set(guid: &str, servers: &[IpAddr]) -> Result<(), u32> {
     let guid = parse_guid(guid).ok_or(ERROR_INVALID_DATA)?;
     let f = set_proc().ok_or(ERROR_NOT_SUPPORTED)?;
     let mut list = wide(&name_servers(servers));
@@ -137,8 +142,18 @@ mod tests {
 
     #[test]
     fn name_servers_join_with_commas() {
-        let list = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)];
+        let list = [IpAddr::from([1, 1, 1, 1]), IpAddr::from([1, 0, 0, 1])];
         assert_eq!(name_servers(&list), "1.1.1.1,1.0.0.1");
         assert_eq!(name_servers(&[]), "");
+    }
+
+    #[test]
+    fn name_servers_round_trip_both_families() {
+        let list = parse_name_servers("1.1.1.1,2606:4700:4700::1111");
+        assert_eq!(list.len(), 2);
+        assert!(list[1].is_ipv6());
+        assert_eq!(name_servers(&list), "1.1.1.1,2606:4700:4700::1111");
+        assert_eq!(parse_name_servers(" 8.8.8.8 ; x, "), vec![IpAddr::from([8, 8, 8, 8])]);
+        assert!(parse_name_servers("").is_empty());
     }
 }

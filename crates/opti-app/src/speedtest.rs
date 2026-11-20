@@ -49,9 +49,49 @@ struct Slot {
     generation: u64,
     state: State,
     stop: Option<Arc<AtomicBool>>,
+    /// З'єднання гілок цього запуску: `stop` рве їх, не чекаючи тайм-ауту читання.
+    aborters: Option<Arc<Aborters>>,
 }
 
-static SLOT: Mutex<Slot> = Mutex::new(Slot { generation: 0, state: State::Idle, stop: None });
+static SLOT: Mutex<Slot> = Mutex::new(Slot { generation: 0, state: State::Idle, stop: None, aborters: None });
+
+/// Переривачі з'єднань гілок одного запуску.
+#[derive(Default)]
+struct Aborters(Mutex<(bool, Vec<http::Aborter>)>);
+
+impl Aborters {
+    /// Бере клієнта під облік; якщо запуск уже зупинено — одразу рве його.
+    fn add(&self, aborter: http::Aborter) {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.0 {
+            aborter.abort();
+        } else {
+            inner.1.push(aborter);
+        }
+    }
+
+    /// Рве всі з'єднання: гілки, що висіли на читанні, одразу повертають помилку.
+    fn abort_all(&self) {
+        let list = {
+            let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            inner.0 = true;
+            std::mem::take(&mut inner.1)
+        };
+        for aborter in list {
+            aborter.abort();
+        }
+    }
+}
+
+/// Куди ходить тест: справжній сервер (у тестах — локальний).
+#[derive(Clone, Copy)]
+struct Target {
+    host: &'static str,
+    port: u16,
+    secure: bool,
+}
+
+const SERVER: Target = Target { host: HOST, port: 443, secure: true };
 
 fn slot() -> MutexGuard<'static, Slot> {
     SLOT.lock().unwrap_or_else(|e| e.into_inner())
@@ -79,10 +119,13 @@ pub fn start(confirmed: bool) {
     slot.generation += 1;
     let generation = slot.generation;
     let stop = Arc::new(AtomicBool::new(false));
+    let aborters = Arc::new(Aborters::default());
     slot.stop = Some(Arc::clone(&stop));
-    slot.state = State::Running { phase: Phase::Idle, elapsed_ms: 0, mbps: 0.0, ping: None };
-    let spawned =
-        std::thread::Builder::new().name("opti-net-speed".into()).spawn(move || run(generation, confirmed, &stop));
+    slot.aborters = Some(Arc::clone(&aborters));
+    // «Іде тест» стає станом лише після питання про лімітне з'єднання (див. `run`).
+    let spawned = std::thread::Builder::new()
+        .name("opti-net-speed".into())
+        .spawn(move || run(generation, confirmed, &stop, &aborters));
     if spawned.is_err() {
         slot.state = State::Failed(NO_THREAD);
     }
@@ -92,7 +135,7 @@ pub fn start(confirmed: bool) {
 
 /// Зупиняє тест: стан одразу `Idle`, частковий результат не показується. Потоки не чекаємо.
 pub fn stop() {
-    let was_running = {
+    let (was_running, aborters) = {
         let mut slot = slot();
         slot.generation += 1;
         if let Some(stop) = slot.stop.take() {
@@ -100,8 +143,11 @@ pub fn stop() {
         }
         let running = matches!(slot.state, State::Running { .. });
         slot.state = State::Idle;
-        running
+        (running, slot.aborters.take())
     };
+    if let Some(aborters) = aborters {
+        aborters.abort_all();
+    }
     if was_running {
         netwatch::quiet(QUIET_END);
     }
@@ -143,7 +189,7 @@ fn quiet_for(generation: u64, for_: Duration) -> bool {
 }
 
 /// Потік тесту.
-fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
+fn run(generation: u64, confirmed: bool, stop: &AtomicBool, aborters: &Aborters) {
     let metered = netcost::metered();
     METERED.store(metered, Ordering::Relaxed);
     if metered && !confirmed {
@@ -151,12 +197,16 @@ fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
         refresh();
         return;
     }
+    if !set(generation, State::Running { phase: Phase::Idle, elapsed_ms: 0, mbps: 0.0, ping: None }) {
+        return;
+    }
+    refresh();
     if !quiet_for(generation, QUIET_START) {
         return;
     }
     let cap = metered.then_some(METERED_CAP);
     let body = vec![0u8; UP_CHUNK];
-    let state = match phases(generation, stop, cap, &body) {
+    let state = match phases(generation, stop, cap, &body, aborters) {
         Ok(report) => State::Done(report),
         Err(code) => State::Failed(code),
     };
@@ -167,7 +217,13 @@ fn run(generation: u64, confirmed: bool, stop: &AtomicBool) {
     refresh();
 }
 
-fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> Result<Report, u32> {
+fn phases(
+    generation: u64,
+    stop: &AtomicBool,
+    cap: Option<u64>,
+    body: &[u8],
+    aborters: &Aborters,
+) -> Result<Report, u32> {
     let mut raws = Vec::with_capacity(3);
     let mut refreshed = Instant::now();
     for phase in [Phase::Idle, Phase::Down, Phase::Up] {
@@ -188,7 +244,7 @@ fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> 
             phase,
             cap,
             stop,
-            transfer(phase, body),
+            transfer(phase, body, SERVER, aborters, cap),
             || netinfo::ping(PING_TARGET, PING_TIMEOUT_MS),
             clock,
             on_tick,
@@ -202,22 +258,40 @@ fn phases(generation: u64, stop: &AtomicBool, cap: Option<u64>, body: &[u8]) -> 
 }
 
 /// Справжній обмін однієї гілки: запити по колу до кінця фази.
-fn transfer(phase: Phase, body: &[u8]) -> impl Fn(&AtomicU64, &AtomicBool) -> Result<(), u32> + Sync + '_ {
-    move |bytes, stop| {
-        if phase == Phase::Idle {
-            return Ok(());
-        }
-        // Одне з'єднання на гілку на всю фазу: без нових рукостискань між запитами.
-        let client = http::Client::new(HOST, 443, true)?;
-        while !stop.load(Ordering::Relaxed) {
-            match phase {
-                Phase::Idle => return Ok(()),
-                Phase::Down => client.get(DOWN_PATH, bytes, stop)?,
-                Phase::Up => client.post(UP_PATH, body, bytes, stop)?,
-            }
-        }
-        Ok(())
+fn transfer<'a>(
+    phase: Phase,
+    body: &'a [u8],
+    target: Target,
+    aborters: &'a Aborters,
+    cap: Option<u64>,
+) -> impl Fn(&AtomicU64, &AtomicBool) -> Result<(), u32> + Sync + 'a {
+    move |bytes, stop| worker(phase, body, target, aborters, cap, bytes, stop)
+}
+
+/// Гілка: одне з'єднання на всю фазу (без нових рукостискань між запитами), до `stop` чи `cap`
+/// спільного лічильника. З'єднання віддається `aborters`, щоб `stop` міг його розірвати.
+fn worker(
+    phase: Phase,
+    body: &[u8],
+    target: Target,
+    aborters: &Aborters,
+    cap: Option<u64>,
+    bytes: &AtomicU64,
+    stop: &AtomicBool,
+) -> Result<(), u32> {
+    if phase == Phase::Idle {
+        return Ok(());
     }
+    let client = http::Client::new(target.host, target.port, target.secure)?;
+    aborters.add(client.aborter());
+    while !stop.load(Ordering::Relaxed) && !cap.is_some_and(|c| bytes.load(Ordering::Relaxed) >= c) {
+        match phase {
+            Phase::Idle => return Ok(()),
+            Phase::Down => client.get(DOWN_PATH, bytes, stop, cap)?,
+            Phase::Up => client.post(UP_PATH, body, bytes, stop, cap)?,
+        }
+    }
+    Ok(())
 }
 
 /// Одна фаза. Пінг-цикл веде фазу: раз на `PING_EVERY_MS` за `clock` (мс від початку фази)
@@ -234,12 +308,6 @@ fn run_phase(
     clock: impl Fn() -> u32,
 ) -> Result<PhaseRaw, u32> {
     run_phase_with(phase, cap, stop, transfer, ping, clock, |_, _, _| {})
-}
-
-/// Жива швидкість за тим самим правилом, що й підсумок: після розгону — лише байти після мітки
-/// (на віддачі старт осідає в буферах сокетів і завищив би число).
-fn live_mbps(elapsed_ms: u32, bytes: u64, mark: Option<(u32, u64)>) -> f64 {
-    stats::mbps(&PhaseRaw { elapsed_ms, bytes, mark, ..PhaseRaw::default() })
 }
 
 /// [`run_phase`] із зворотним викликом `on_tick(мс, жива швидкість, остання відповідь)` після кожного пінгу.
@@ -259,6 +327,7 @@ fn run_phase_with(
     let finished = || outcomes.lock().unwrap_or_else(|e| e.into_inner()).len();
     let mut raw = PhaseRaw::default();
     let (mut next_ping, mut last) = (0, None);
+    let mut samples: Vec<(u64, u64)> = Vec::new();
     std::thread::scope(|scope| {
         for _ in 0..streams {
             scope.spawn(|| {
@@ -284,7 +353,9 @@ fn run_phase_with(
                 raw.pings.push((t, reply));
                 last = reply.or(last);
                 next_ping = (t / PING_EVERY_MS + 1) * PING_EVERY_MS;
-                on_tick(t, live_mbps(t, bytes.load(Ordering::Relaxed), raw.mark), last);
+                samples.push((u64::from(t), bytes.load(Ordering::Relaxed)));
+                let rate = stats::live_rate(&samples, u64::from(t), u64::from(WARMUP_MS));
+                on_tick(t, rate * 8.0 / 1e6, last);
             } else {
                 std::thread::sleep(POLL);
             }
@@ -413,17 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn live_rate_skips_warmup_like_the_report() {
-        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
-        // До розгону й одразу після — від початку фази.
-        near(live_mbps(1000, 12_500_000, None), 100.0);
-        near(live_mbps(2100, 21_000_000, Some((2000, 20_000_000))), 80.0);
-        // Після розгону — лише байти після мітки: старт, що осів у буферах, не завищує швидкість.
-        near(live_mbps(3000, 32_500_000, Some((2000, 20_000_000))), 100.0);
-        near(live_mbps(0, 0, None), 0.0);
-    }
-
-    #[test]
     fn mark_is_set_at_warmup() {
         let stop = AtomicBool::new(false);
         let raw = run_phase(Phase::Down, None, &stop, feeder(1000, 5), || Some(5), fast_clock()).expect("фаза");
@@ -468,5 +528,31 @@ mod tests {
         // Старий потік, що ще завершується, не псує новий стан.
         assert!(!set(generation, State::Failed(2)));
         assert_eq!(state(), State::Idle);
+    }
+
+    #[test]
+    fn stop_unblocks_a_hanging_read() {
+        // Приймає з'єднання й мовчить: гілка висить на читанні відповіді.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт");
+        let port = listener.local_addr().expect("адреса").port();
+        let _server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("з'єднання");
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let target = Target { host: "127.0.0.1", port, secure: false };
+        let aborters = Aborters::default();
+        let bytes = AtomicU64::new(0);
+        let halt = AtomicBool::new(false);
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            let hanging = scope.spawn(|| worker(Phase::Down, &[], target, &aborters, None, &bytes, &halt));
+            std::thread::sleep(Duration::from_millis(200));
+            aborters.abort_all();
+            while !hanging.is_finished() && started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(hanging.is_finished(), "гілка досі висить");
+        });
+        assert!(started.elapsed() < Duration::from_millis(1200), "{:?}", started.elapsed());
     }
 }

@@ -10,6 +10,7 @@
 
 use crate::models::bind;
 use crate::netfix::{self, Outcome};
+use crate::netsample::SampleTest;
 use crate::netwatch::{self, Live, HISTORY};
 use crate::{chart, netgraph, nettest, speedtest, state, GraphGeo, MainWindow, Net, NetChip, NetRow};
 use opti_core::i18n;
@@ -17,7 +18,6 @@ use opti_core::net::advice::{self, AdviceInput};
 use opti_core::net::dns::{self, Measured};
 use opti_core::net::fixes::{Backup, Fix, FixState};
 use opti_core::net::journal::Journal;
-use opti_core::net::speedtest as stats;
 use opti_core::net::watch::{By, Kind, Outage, Probe};
 use opti_core::settings::GraphLines;
 use opti_core::system::format::speed;
@@ -567,58 +567,6 @@ struct Sample {
 }
 
 #[derive(Deserialize)]
-struct SampleTest {
-    /// "idle", "confirm", "running" або "done".
-    state: String,
-    #[serde(default)]
-    metered: bool,
-    #[serde(default)]
-    down_mbps: f64,
-    #[serde(default)]
-    up_mbps: f64,
-    /// Пінг (медіана, p95, втрати %) у спокої, під завантаженням і під віддачею.
-    #[serde(default)]
-    idle: Option<(u32, u32, u32)>,
-    #[serde(default)]
-    down: Option<(u32, u32, u32)>,
-    #[serde(default)]
-    up: Option<(u32, u32, u32)>,
-    #[serde(default)]
-    traffic: u64,
-}
-
-impl SampleTest {
-    fn state(&self) -> speedtest::State {
-        let ping = |v: Option<(u32, u32, u32)>| v.map(|(median, p95, loss)| stats::PingStats { median, p95, loss });
-        match self.state.as_str() {
-            "confirm" => speedtest::State::Confirm,
-            "running" => speedtest::State::Running {
-                phase: stats::Phase::Down,
-                elapsed_ms: 4000,
-                mbps: self.down_mbps,
-                ping: self.down.map(|d| d.0),
-            },
-            "done" => {
-                let (idle, down, up) = (ping(self.idle), ping(self.down), ping(self.up));
-                let loaded = [down, up].into_iter().flatten().map(|s| s.median).max();
-                let rise = idle.zip(loaded).map(|(i, l)| l.saturating_sub(i.median));
-                speedtest::State::Done(stats::Report {
-                    down_mbps: self.down_mbps,
-                    up_mbps: self.up_mbps,
-                    idle,
-                    down,
-                    up,
-                    rise,
-                    grade: rise.map(stats::grade),
-                    traffic: self.traffic,
-                })
-            }
-            _ => speedtest::State::Idle,
-        }
-    }
-}
-
-#[derive(Deserialize)]
 struct SampleWifi {
     ssid: String,
     signal: u32,
@@ -950,6 +898,7 @@ fn fill_tests(g: &Net) {
     let changing = dns_input.busy.as_deref().is_some_and(|id| id.starts_with("dns:"));
     let speed = matches!(test, speedtest::State::Running { .. });
     g.set_dns_action_enabled(nettest::dns_test_allowed(has_route, dns_input.running, changing, speed));
+    g.set_test_action_enabled(nettest::speed_click(speed, dns_input.running) != nettest::SpeedClick::Ignore);
 }
 
 /// Пінги з історії: шлюз (пропущені кроки — не втрати й не беруться) та інтернет.
