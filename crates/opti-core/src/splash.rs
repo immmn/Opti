@@ -75,6 +75,12 @@ pub fn wanted(tray: bool, screenshot: bool, setting: bool) -> bool {
     !tray && !screenshot && setting
 }
 
+/// Чи показувати заставку, коли вікно відкривають з трею (чи повторним запуском): лише якщо вікна
+/// не видно — видиме чи згорнуте просто виходить наперед.
+pub fn wanted_on_open(visible: bool, setting: bool) -> bool {
+    !visible && setting
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +129,12 @@ mod tests {
     fn splash_only_on_a_real_window_start() {
         assert!(wanted(false, false, true));
         assert!(!wanted(true, false, true) && !wanted(false, true, true) && !wanted(false, false, false));
+    }
+
+    #[test]
+    fn opening_from_tray_plays_splash_only_for_a_hidden_window() {
+        assert!(wanted_on_open(false, true));
+        assert!(!wanted_on_open(true, true), "видиме (чи згорнуте) вікно просто виходить наперед");
+        assert!(!wanted_on_open(false, false), "заставку вимкнено");
     }
 }

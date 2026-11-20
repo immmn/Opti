@@ -54,7 +54,12 @@ const LEVELS: [Level; 4] = [Level::Off, Level::Light, Level::Medium, Level::Stro
 
 /// Показати вікно — з будь-якого потоку.
 pub fn request_show() {
-    let _ = slint::invoke_from_event_loop(show);
+    let _ = slint::invoke_from_event_loop(|| {
+        let visible = window().is_some_and(|ui| ui.window().is_visible());
+        // Окремий `let`: захисник `settings()` не має дожити до `launch` (див. `main`).
+        let setting = state::app().settings().splash;
+        launch(splash::wanted_on_open(visible, setting));
+    });
 }
 
 /// Оновити вікно, якщо воно відкрите, — з будь-якого потоку.

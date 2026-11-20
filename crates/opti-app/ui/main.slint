@@ -80,11 +80,12 @@ component Rail inherits Card {
         Rectangle {
             height: Theme.rail-tile-size;
             border-radius: 12px;
-            background: Shell.splash ? transparent : Theme.invert;
+            // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
+            background: Shell.splash ? transparent : Theme.hover;
             if !Shell.splash : Eye {
                 size: Theme.rail-eye-size;
-                ink: Theme.invert-text;
-                paper: Theme.invert;
+                ink: Theme.text;
+                paper: Theme.hover;
             }
         }
         Rectangle {
