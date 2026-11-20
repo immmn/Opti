@@ -117,6 +117,9 @@ pub struct Gpu {
     pub version: String,
     /// Рік, місяць, день.
     pub date: Option<(u16, u8, u8)>,
+    /// У пристрою є проблема (`DN_HAS_PROBLEM`).
+    #[serde(default)]
+    pub problem: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

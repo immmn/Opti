@@ -683,6 +683,7 @@
   "health.no_points": "Точок відновлення немає",
   "health.no_boots": "Записів про завантаження немає",
   "health.gpu_t": "Відеокарта: {name}",
+  "health.device_problem": "Є проблема",
   "health.gpu_x": "Драйвер {version} від {date}",
   "health.gpu_v": "Драйвер {version}",
   "health.boot_x": "{when}: {secs} с",

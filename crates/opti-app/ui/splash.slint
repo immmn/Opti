@@ -63,7 +63,7 @@ export component Splash inherits Rectangle {
         y: start-y + (Theme.rail-tile-y - start-y) * fly;
         width: tile;
         height: tile;
-        border-radius: 0.22 * big + (12px - 0.22 * big) * fly;
+        border-radius: tile * (0.22 + (12px / Theme.rail-tile-size - 0.22) * fly);
         // Кольори — як у плитки бічної панелі (Rail), куди вона прилітає.
         background: Theme.hover;
         Eye {

@@ -11,6 +11,7 @@
 //! в інших програмах.
 
 use opti_core::hotkey::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
@@ -26,6 +27,14 @@ pub enum Captured {
 }
 
 const POLL: Duration = Duration::from_millis(20);
+
+/// Просять припинити поточне [`capture`] (користувач пішов зі сторінки).
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Припиняє поточне [`capture`]: воно повертає `Cancelled` за один крок опитування.
+pub fn cancel_capture() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
 
 /// Клавіші, які самі не утворюють комбінацію: модифікатори й кнопки миші.
 fn ignored(vk: u16) -> bool {
@@ -99,6 +108,7 @@ fn scan() -> (Vec<u16>, Vec<u16>) {
 /// Чекає, поки користувач натисне комбінацію, але не довше `timeout_ms`.
 /// Блокує потік, тож викликати — з окремого.
 pub fn capture(timeout_ms: u32) -> Captured {
+    CANCEL.store(false, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     // Клавіша, затиснута ще до початку (наприклад, Enter, яким натиснули кнопку), не рахується,
     // доки її не відпустять і не натиснуть знову.
@@ -107,6 +117,9 @@ pub fn capture(timeout_ms: u32) -> Captured {
     modifiers_now();
     while Instant::now() < deadline {
         std::thread::sleep(POLL);
+        if CANCEL.load(Ordering::SeqCst) {
+            return Captured::Cancelled;
+        }
         // Модифікатори читаємо щоразу (це ще й скидає позначки «натискалася»): у комбінацію йдуть
         // лише ті, що затиснуті чи торкнуті впритул до основної клавіші, а не за кілька секунд до неї.
         let modifiers = modifiers_now();
@@ -120,4 +133,23 @@ pub fn capture(timeout_ms: u32) -> Captured {
         already = now;
     }
     Captured::Cancelled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_ends_a_capture_early() {
+        let cancel = std::thread::spawn(|| {
+            // `capture` скидає прапорець на початку, тож чекаємо, поки вона стартує.
+            std::thread::sleep(Duration::from_millis(200));
+            cancel_capture();
+        });
+        let started = Instant::now();
+        let result = capture(5_000);
+        cancel.join().expect("потік");
+        assert_eq!(result, Captured::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
 }

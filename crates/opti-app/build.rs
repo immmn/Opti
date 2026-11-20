@@ -18,15 +18,26 @@ fn embed_exe_icon() {
         println!("cargo:rerun-if-changed=assets/{name}");
         std::fs::copy(format!("assets/{name}"), out.join(name)).expect("файл ресурсу має копіюватися в OUT_DIR");
     }
-    let ran = ["windres", "x86_64-w64-mingw32-windres"].into_iter().any(|tool| {
-        Command::new(tool)
+    let (mut found, mut failure) = (false, None);
+    for tool in ["windres", "x86_64-w64-mingw32-windres"] {
+        let run = Command::new(tool)
             .current_dir(&out)
             .args(["--input", "opti.rc", "--output", "opti-res.o", "--output-format=coff"])
-            .status()
-            .is_ok_and(|status| status.success())
-    });
-    if !ran {
-        panic!("потрібен windres з MSYS2 (C:\\msys64\\ucrt64\\bin) у PATH");
+            .status();
+        match run {
+            Ok(status) if status.success() => {
+                (found, failure) = (true, None);
+                break;
+            }
+            Ok(status) => (found, failure) = (true, Some(format!("{tool}: {status}"))),
+            Err(_) => {}
+        }
+    }
+    if !found {
+        panic!("windres не знайдено: потрібен windres з MSYS2 (C:\\msys64\\ucrt64\\bin) у PATH");
+    }
+    if let Some(reason) = failure {
+        panic!("windres завершився з помилкою: {reason}");
     }
     println!("cargo:rustc-link-arg-bins={}", out.join("opti-res.o").display());
 }

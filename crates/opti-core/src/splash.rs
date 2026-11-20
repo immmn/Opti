@@ -51,7 +51,7 @@ fn ease_in_out_cubic(t: f32) -> f32 {
 /// Кадр на `elapsed_ms` від показу заставки. `ready_at_ms` — коли вікно стало готовим;
 /// `None` — ще ні: смужка стоїть на 0,9, а око не летить.
 pub fn frame(elapsed_ms: u32, ready_at_ms: Option<u32>) -> Frame {
-    let open = ease_out_cubic(progress(elapsed_ms, LID_FROM, LID_MS));
+    let open = ease_out_cubic(progress(elapsed_ms, LID_FROM, LID_MS)).clamp(0.0, 1.0);
     let mut bar = progress(elapsed_ms, 0, BAR_MS);
     if ready_at_ms.is_none_or(|ready| elapsed_ms < ready) {
         bar = bar.min(0.9);
@@ -129,6 +129,14 @@ mod tests {
     fn splash_only_on_a_real_window_start() {
         assert!(wanted(false, false, true));
         assert!(!wanted(true, false, true) && !wanted(false, true, true) && !wanted(false, false, false));
+    }
+
+    #[test]
+    fn open_is_clamped() {
+        for t in [0, 1, 100, LID_FROM, 650, 10_000, u32::MAX] {
+            let open = frame(t, Some(60)).open;
+            assert!((0.0..=1.0).contains(&open), "open {open} at {t}");
+        }
     }
 
     #[test]

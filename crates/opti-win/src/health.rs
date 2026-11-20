@@ -12,7 +12,7 @@ use opti_core::system::health::{
 };
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
+    CM_Get_DevNode_Status, DN_HAS_PROBLEM, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
     SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW, SetupDiGetDevicePropertyW,
     SetupDiGetDeviceRegistryPropertyW, CR_SUCCESS, DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
     GUID_DEVCLASS_DISPLAY, HDEVINFO, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVICE_INTERFACE_DATA,
@@ -301,7 +301,13 @@ impl DeviceSet {
     }
 
     fn registry_text(&self, info: &SP_DEVINFO_DATA, property: u32) -> Option<String> {
-        let mut buffer = [0u8; 1024];
+        let mut needed = 0u32;
+        // SAFETY: порожній буфер із нульовим розміром — це запит розміру; повертає потрібне в `needed`.
+        unsafe { SetupDiGetDeviceRegistryPropertyW(self.0, info, property, null_mut(), null_mut(), 0, &mut needed) };
+        if needed == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; needed as usize];
         // SAFETY: буфер і його розмір збігаються.
         let ok = unsafe {
             SetupDiGetDeviceRegistryPropertyW(
@@ -326,8 +332,13 @@ impl DeviceSet {
     }
 
     fn property(&self, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<Vec<u8>> {
-        let mut buffer = vec![0u8; 512];
         let (mut kind, mut needed) = (0u32, 0u32);
+        // SAFETY: порожній буфер із нульовим розміром — це запит розміру.
+        unsafe { SetupDiGetDevicePropertyW(self.0, info, key, &mut kind, null_mut(), 0, &mut needed, 0) };
+        if needed == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; needed as usize];
         // SAFETY: буфер і його розмір збігаються.
         let ok = unsafe {
             SetupDiGetDevicePropertyW(
@@ -345,6 +356,14 @@ impl DeviceSet {
             buffer.truncate((needed as usize).min(buffer.len()));
             buffer
         })
+    }
+
+    /// Чи в пристрою є справжня проблема: прапор `DN_HAS_PROBLEM` і код, що не є «вимкнено»/«немає».
+    fn has_problem(info: &SP_DEVINFO_DATA) -> bool {
+        let (mut status, mut problem) = (0u32, 0u32);
+        // SAFETY: вказівники на локальні змінні.
+        let result = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) };
+        result == CR_SUCCESS && status & DN_HAS_PROBLEM != 0 && is_problem(problem)
     }
 }
 
@@ -386,6 +405,7 @@ fn gpus() -> Vec<Gpu> {
                 .map(|b| reg::utf16_string(&b))
                 .unwrap_or_default(),
             date: set.property(&info, &DEVPKEY_Device_DriverDate).and_then(|b| filetime_date(&b)),
+            problem: DeviceSet::has_problem(&info),
         })
         .collect()
 }

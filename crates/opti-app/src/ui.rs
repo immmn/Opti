@@ -101,6 +101,9 @@ pub fn open_page(page: &str) {
     if page != "disk" {
         diskpage::left();
     }
+    if page != "sound" {
+        editor::cancel_capture();
+    }
     PAGE.with(|p| *p.borrow_mut() = page.to_string());
     enter(page);
     rewatch();

@@ -479,6 +479,14 @@ pub fn keys_status() -> String {
     KEYS_STATUS.with(|s| s.borrow().clone())
 }
 
+/// Припиняє введення комбінації, якщо воно триває (користувач пішов зі сторінки «Звук»): `finish_capture`
+/// отримає `Cancelled`, а не збережену комбінацію.
+pub fn cancel_capture() {
+    if capturing() >= 0 {
+        opti_win::keys::cancel_capture();
+    }
+}
+
 /// Чекає нову комбінацію для дії `slot` (як — див. `keycapture`).
 pub fn capture_hotkey(slot: i32) {
     if keycapture::active() {

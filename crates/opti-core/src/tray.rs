@@ -214,6 +214,8 @@ mod tests {
         assert!(entries.iter().any(|e| e.command == Some(Command::Splash) && e.checked));
         assert_eq!(Command::from_id(7), Some(Command::Splash));
         let off = menu(&[], None, &[], None, false, false, false);
+        let splash = off.iter().find(|e| e.command == Some(Command::Splash)).expect("пункт заставки є завжди");
+        assert!(!splash.checked, "заставку вимкнено — пункт не позначений");
         assert!(off.iter().all(|e| !e.checked));
     }
 

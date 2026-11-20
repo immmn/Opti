@@ -102,26 +102,55 @@ fn refresh() {
     }
 }
 
-/// Збір основного у фоновому потоці; з правами адміністратора — ще й детального (без UAC).
+/// Попередній потік збору ще живе (наприклад, чекає завислий WMI): новий не запускається.
+static COLLECTOR_ALIVE: AtomicBool = AtomicBool::new(false);
+
+/// Чи можна запускати новий збір.
+fn may_start() -> bool {
+    !COLLECTOR_ALIVE.load(Ordering::SeqCst)
+}
+
+/// Скидає [`COLLECTOR_ALIVE`], коли потік збору завершується, навіть паніці.
+struct AliveGuard;
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Збір основного у фоновому потоці, а з правами адміністратора — ще й детального (без UAC), окремим
+/// оновленням: основне видно одразу. Детальне вже є — «Оновити» його не збирає знову.
 fn collect() {
-    let admin = system::is_admin();
+    if !may_start() {
+        return;
+    }
+    let want_details = system::is_admin() && with_page(|p| p.details.is_none());
     with_page(|p| p.collecting = true);
+    COLLECTOR_ALIVE.store(true, Ordering::SeqCst);
     let spawned = std::thread::Builder::new().name("opti-health".into()).spawn(move || {
+        let _alive = AliveGuard;
         let snapshot = health::collect();
-        let details = admin.then(health::details);
         let _ = slint::invoke_from_event_loop(move || {
             with_page(|p| {
                 p.snapshot = Some(snapshot);
                 p.collected = Some(Instant::now());
                 p.collecting = false;
-                if details.is_some() {
-                    p.details = details;
-                }
             });
             crate::ui::refresh_health();
         });
+        if want_details {
+            let details = health::details();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_page(|p| {
+                    p.details.get_or_insert(details);
+                });
+                crate::ui::refresh_health();
+            });
+        }
     });
     if spawned.is_err() {
+        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
         with_page(|p| p.collecting = false);
     }
     crate::ui::refresh_health();
@@ -586,7 +615,14 @@ fn gpu_line(gpu: &model::Gpu) -> Line {
         }
         (false, None) => i18n::tv("health.gpu_v", &[("version", &gpu.version)]),
     };
-    info(i18n::tv("health.gpu_t", &[("name", &gpu.name)]), text)
+    let title = i18n::tv("health.gpu_t", &[("name", &gpu.name)]);
+    if !gpu.problem {
+        return info(title, text);
+    }
+    let problem = i18n::t("health.device_problem");
+    let text = if text.is_empty() { problem } else { format!("{problem}
+{text}") };
+    Line { level: "warn".into(), text: text.into(), ..info(title, String::new()) }
 }
 
 /// Секунди з однією цифрою після коми: 14 230 мс → «14.2».
@@ -601,6 +637,26 @@ fn seconds_in(ms: u32, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collect_refuses_while_previous_alive() {
+        COLLECTOR_ALIVE.store(true, Ordering::SeqCst);
+        let refused = !may_start();
+        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
+        assert!(refused);
+        assert!(may_start());
+    }
+
+    #[test]
+    fn a_device_with_a_problem_is_a_warning_row() {
+        let gpu = |problem| model::Gpu { name: "GPU".into(), version: "1.0".into(), date: None, problem };
+        let bad = gpu_line(&gpu(true));
+        assert_eq!(bad.level.as_str(), "warn");
+        assert!(bad.text.contains(&i18n::t("health.device_problem")));
+        let fine = gpu_line(&gpu(false));
+        assert_eq!(fine.level.as_str(), "info");
+        assert!(!fine.text.contains(&i18n::t("health.device_problem")));
+    }
 
     #[test]
     fn only_a_declined_prompt_is_cancelled() {
