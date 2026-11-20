@@ -291,7 +291,7 @@ fn write(change: &Change) -> Result<(), u32> {
             let servers: Vec<Ipv4Addr> =
                 servers.iter().map(|s| s.parse().map_err(|_| ERROR_INVALID_DATA)).collect::<Result<_, _>>()?;
             // Власні IPv6 не чіпаємо: виклик для IPv4 їх не зачіпає.
-            dnsset::set(adapter, &servers, None)?;
+            dnsset::set(adapter, &servers)?;
             dnsset::flush_cache();
             Ok(())
         }

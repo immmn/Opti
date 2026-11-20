@@ -2,16 +2,14 @@
 //! беруться через `GetProcAddress`: статичний імпорт не дав би exe запуститися на старій Windows.
 
 use crate::wide;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::OnceLock;
 use windows_sys::core::GUID;
-use windows_sys::Win32::NetworkManagement::IpHelper::{DNS_INTERFACE_SETTINGS, DNS_SETTING_IPV6, DNS_SETTING_NAMESERVER};
+use windows_sys::Win32::NetworkManagement::IpHelper::{DNS_INTERFACE_SETTINGS, DNS_SETTING_NAMESERVER};
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 
-const ERROR_FILE_NOT_FOUND: u32 = 2;
-const ERROR_PATH_NOT_FOUND: u32 = 3;
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NOT_SUPPORTED: u32 = 50;
 
@@ -78,48 +76,29 @@ pub fn name_servers(list: &[IpAddr]) -> String {
     list.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(",")
 }
 
-/// Список із `NameServer` (кома, пробіл чи крапка з комою між адресами); нерозпізнане пропускається.
-pub fn parse_name_servers(text: &str) -> Vec<IpAddr> {
-    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter_map(|p| p.parse().ok()).collect()
-}
-
-/// Виклики `SetInterfaceDnsSettings`: один виклик — одна родина (без `DNS_SETTING_IPV6` Windows
-/// міняє IPv4, зі змішаним списком виклик падає чи губить IPv6). IPv4 — завжди; IPv6 — лише
-/// якщо `v6` є (`None` — власні IPv6 не чіпаємо). Порожній список — «автоматично». Пари: прапорці й список.
-fn dns_calls(v4: &[Ipv4Addr], v6: Option<&[Ipv6Addr]>) -> Vec<(u64, String)> {
-    let nameserver = u64::from(DNS_SETTING_NAMESERVER);
+/// Виклик `SetInterfaceDnsSettings`: лише IPv4 (без `DNS_SETTING_IPV6`) — власні IPv6 адаптера не
+/// чіпаємо. Порожній список — «автоматично». Пара: прапорці й список.
+fn dns_call(v4: &[Ipv4Addr]) -> (u64, String) {
     let v4: Vec<IpAddr> = v4.iter().copied().map(IpAddr::V4).collect();
-    let mut calls = vec![(nameserver, name_servers(&v4))];
-    if let Some(v6) = v6 {
-        let v6: Vec<IpAddr> = v6.iter().copied().map(IpAddr::V6).collect();
-        calls.push((nameserver | u64::from(DNS_SETTING_IPV6), name_servers(&v6)));
-    }
-    calls
+    (u64::from(DNS_SETTING_NAMESERVER), name_servers(&v4))
 }
 
-/// Записати DNS адаптера (GUID `{…}`): IPv4 завжди, власні IPv6 — лише з `v6`. Порожній список —
-/// автоматично від DHCP. Немає стека IPv6 (немає ключа `Tcpip6`) — не помилка. Потрібні права.
-pub fn set(guid: &str, v4: &[Ipv4Addr], v6: Option<&[Ipv6Addr]>) -> Result<(), u32> {
+/// Записати IPv4-DNS адаптера (GUID `{…}`); IPv6 не чіпає. Порожній список — автоматично від DHCP.
+/// Потрібні права.
+pub fn set(guid: &str, v4: &[Ipv4Addr]) -> Result<(), u32> {
     let guid = parse_guid(guid).ok_or(ERROR_INVALID_DATA)?;
     let f = set_proc().ok_or(ERROR_NOT_SUPPORTED)?;
-    for (flags, servers) in dns_calls(v4, v6) {
-        let mut list = wide(&servers);
-        let settings = DNS_INTERFACE_SETTINGS {
-            Version: 1,
-            Flags: flags,
-            NameServer: list.as_mut_ptr(),
-            ..Default::default()
-        };
-        // SAFETY: адреса взята за назвою з системної бібліотеки, підпис збігається з документацією;
-        // `settings` і `list` живуть до кінця виклику.
-        let code = unsafe {
-            let f: SetFn = std::mem::transmute(f);
-            f(guid, &settings)
-        };
-        let v6_call = flags & u64::from(DNS_SETTING_IPV6) != 0;
-        if code != 0 && !(v6_call && matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) {
-            return Err(code);
-        }
+    let (flags, servers) = dns_call(v4);
+    let mut list = wide(&servers);
+    let settings = DNS_INTERFACE_SETTINGS { Version: 1, Flags: flags, NameServer: list.as_mut_ptr(), ..Default::default() };
+    // SAFETY: адреса взята за назвою з системної бібліотеки, підпис збігається з документацією;
+    // `settings` і `list` живуть до кінця виклику.
+    let code = unsafe {
+        let f: SetFn = std::mem::transmute(f);
+        f(guid, &settings)
+    };
+    if code != 0 {
+        return Err(code);
     }
     Ok(())
 }
@@ -138,6 +117,7 @@ pub fn flush_cache() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::NetworkManagement::IpHelper::DNS_SETTING_IPV6;
     use crate::reg::{self, Hive};
 
     #[test]
@@ -167,29 +147,13 @@ mod tests {
     }
 
     #[test]
-    fn dns_calls_split_families_and_skip_unchanged_v6() {
+    fn dns_call_is_ipv4_only() {
         let v4 = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)];
-        let v6: [Ipv6Addr; 1] = ["2606:4700:4700::1111".parse().expect("адреса")];
-        let v4_only = u64::from(DNS_SETTING_NAMESERVER);
-        let v6_flags = v4_only | u64::from(DNS_SETTING_IPV6);
-        // IPv6 не змінюється — один виклик, лише IPv4 (прапорця IPv6 немає).
-        assert_eq!(dns_calls(&v4, None), vec![(v4_only, "1.1.1.1,1.0.0.1".to_string())]);
-        // Змінюється — другий виклик із прапорцем IPv6, без змішаного списку.
-        assert_eq!(
-            dns_calls(&v4, Some(&v6)),
-            vec![(v4_only, "1.1.1.1,1.0.0.1".to_string()), (v6_flags, "2606:4700:4700::1111".to_string())]
-        );
-        // Порожні списки — «автоматично» для своєї родини.
-        assert_eq!(dns_calls(&[], Some(&[])), vec![(v4_only, String::new()), (v6_flags, String::new())]);
-    }
-
-    #[test]
-    fn name_servers_round_trip_both_families() {
-        let list = parse_name_servers("1.1.1.1,2606:4700:4700::1111");
-        assert_eq!(list.len(), 2);
-        assert!(list[1].is_ipv6());
-        assert_eq!(name_servers(&list), "1.1.1.1,2606:4700:4700::1111");
-        assert_eq!(parse_name_servers(" 8.8.8.8 ; x, "), vec![IpAddr::from([8, 8, 8, 8])]);
-        assert!(parse_name_servers("").is_empty());
+        let (flags, servers) = dns_call(&v4);
+        assert_eq!(flags, u64::from(DNS_SETTING_NAMESERVER));
+        assert_eq!(flags & u64::from(DNS_SETTING_IPV6), 0);
+        assert_eq!(servers, "1.1.1.1,1.0.0.1");
+        // Порожній список — «автоматично», так само без прапорця IPv6.
+        assert_eq!(dns_call(&[]), (u64::from(DNS_SETTING_NAMESERVER), String::new()));
     }
 }
