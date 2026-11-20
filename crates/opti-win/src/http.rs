@@ -69,6 +69,8 @@ impl Closable {
         }
     }
 
+    /// Блокувальний виклик іде без замка: одночасне `close` лише змусить WinHTTP повернути помилку
+    /// (дескриптори перевіряються).
     fn raw(&self) -> *mut c_void {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).map_or(null_mut(), |raw| raw as *mut c_void)
     }

@@ -102,20 +102,22 @@ fn refresh() {
     }
 }
 
-/// Попередній потік збору ще живе (наприклад, чекає завислий WMI): новий не запускається.
-static COLLECTOR_ALIVE: AtomicBool = AtomicBool::new(false);
+/// Основний збір ще триває (наприклад, чекає завислий WMI): новий не запускається.
+static BASIC_ALIVE: AtomicBool = AtomicBool::new(false);
+/// Детальний збір (з правами) ще триває: другий не запускається, а основний оновлюється вільно.
+static DETAILS_ALIVE: AtomicBool = AtomicBool::new(false);
 
 /// Чи можна запускати новий збір.
 fn may_start() -> bool {
-    !COLLECTOR_ALIVE.load(Ordering::SeqCst)
+    !BASIC_ALIVE.load(Ordering::SeqCst)
 }
 
-/// Скидає [`COLLECTOR_ALIVE`], коли потік збору завершується, навіть паніці.
-struct AliveGuard;
+/// Скидає свій прапорець, коли етап збору завершується, навіть паніці.
+struct AliveGuard(&'static AtomicBool);
 
 impl Drop for AliveGuard {
     fn drop(&mut self) {
-        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -125,12 +127,15 @@ fn collect() {
     if !may_start() {
         return;
     }
-    let want_details = system::is_admin() && with_page(|p| p.details.is_none());
+    let want_details =
+        system::is_admin() && with_page(|p| p.details.is_none()) && !DETAILS_ALIVE.swap(true, Ordering::SeqCst);
     with_page(|p| p.collecting = true);
-    COLLECTOR_ALIVE.store(true, Ordering::SeqCst);
+    BASIC_ALIVE.store(true, Ordering::SeqCst);
     let spawned = std::thread::Builder::new().name("opti-health".into()).spawn(move || {
-        let _alive = AliveGuard;
+        let basic = AliveGuard(&BASIC_ALIVE);
+        let _details = want_details.then(|| AliveGuard(&DETAILS_ALIVE));
         let snapshot = health::collect();
+        drop(basic);
         let _ = slint::invoke_from_event_loop(move || {
             with_page(|p| {
                 p.snapshot = Some(snapshot);
@@ -150,7 +155,10 @@ fn collect() {
         }
     });
     if spawned.is_err() {
-        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
+        BASIC_ALIVE.store(false, Ordering::SeqCst);
+        if want_details {
+            DETAILS_ALIVE.store(false, Ordering::SeqCst);
+        }
         with_page(|p| p.collecting = false);
     }
     crate::ui::refresh_health();
@@ -640,9 +648,9 @@ mod tests {
 
     #[test]
     fn collect_refuses_while_previous_alive() {
-        COLLECTOR_ALIVE.store(true, Ordering::SeqCst);
+        BASIC_ALIVE.store(true, Ordering::SeqCst);
         let refused = !may_start();
-        COLLECTOR_ALIVE.store(false, Ordering::SeqCst);
+        BASIC_ALIVE.store(false, Ordering::SeqCst);
         assert!(refused);
         assert!(may_start());
     }

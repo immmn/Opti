@@ -218,8 +218,21 @@ fn quiet_for(generation: u64, for_: Duration) -> bool {
     current
 }
 
+/// Знімає `starting` свого запуску, якщо потік завершився, так і не записавши стан (паніка).
+struct StartingGuard(u64);
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        let mut slot = slot();
+        if slot.generation == self.0 {
+            slot.starting = false;
+        }
+    }
+}
+
 /// Потік тесту.
 fn run(generation: u64, confirmed: bool, stop: &AtomicBool, aborters: &Aborters) {
+    let _starting = StartingGuard(generation);
     let metered = netcost::metered();
     METERED.store(metered, Ordering::Relaxed);
     if metered && !confirmed {

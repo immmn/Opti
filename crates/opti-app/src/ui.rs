@@ -125,6 +125,10 @@ fn rewatch() {
 /// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
 /// Windows не повідомляє про перекриття надійно.
 pub fn set_minimized(minimized: bool) {
+    if minimized {
+        // Комбінацію, натиснуту в іншій програмі, не зберігаємо.
+        editor::cancel_capture();
+    }
     MINIMIZED.set(minimized);
     rewatch();
 }
@@ -717,6 +721,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     ui.window().on_close_requested(|| {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
         editor::cancel();
+        editor::cancel_capture();
         // Вікно «Пристрої» — теж, якщо зміни не виконуються: нове вікно програми почне з «Виводу».
         fxdialog::forget();
         home::watch(false);
@@ -790,8 +795,7 @@ fn fill(ui: &MainWindow) {
     if !sound_on && page() == "sound" {
         PAGE.with(|p| *p.borrow_mut() = "home".into());
         ui.global::<Shell>().set_page("home".into());
-        home::watch(true);
-        procpage::watch(false);
+        rewatch();
         ORDER_OPEN.with(|o| *o.borrow_mut() = false);
         fxdialog::forget();
         editor::cancel();

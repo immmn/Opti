@@ -272,6 +272,7 @@ fn secedit_dir() -> std::path::PathBuf {
 /// Запис значення HKLM через шаблон безпеки (secedit.exe). Драйвер UCPD у Windows 11 24H2+
 /// блокує прямий запис деяких значень (наприклад, віджетів) навіть адміністратору, а
 /// підписаний Microsoft secedit у його списку заборонених процесів немає.
+/// Шаблон `.inf` пишеться в %TEMP% з підвищеного процесу — той самий прийнятий ризик, що й файл завдання DNS.
 fn secedit_write(sys: &mut dyn Sys, hive: Hive, key: &str, name: &str, value: &RegValue) -> std::result::Result<(), SysError> {
     if hive != Hive::LocalMachine {
         return Err(SysError::Denied);
