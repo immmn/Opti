@@ -17,6 +17,8 @@ pub struct AdviceInput {
     pub band_5_available: bool,
     /// Гігабітна карта працює на 100 Мбіт/с.
     pub link_warning: bool,
+    /// Поточне підключення — кабель: енергозбереження Wi-Fi зараз нічого не вирішує.
+    pub wired: bool,
 }
 
 /// Пункт зведення: ключ тексту й картка, до якої прокрутити.
@@ -42,10 +44,10 @@ pub fn chips(input: &AdviceInput) -> Vec<Chip> {
     let chip = |key, card| Chip { key, card, name: String::new() };
     let mut out = Vec::new();
     if input.wifi {
-        if !input.fixes.power_ok {
+        if !input.fixes.power_ok && !input.wired {
             out.push(chip("net.chip.power", "fixes"));
         }
-        if !input.fixes.sleep_ok {
+        if !input.fixes.sleep_ok && !input.wired {
             out.push(chip("net.chip.sleep", "fixes"));
         }
         if !input.switched_to.is_empty() {
@@ -126,6 +128,15 @@ mod tests {
             ..broken
         };
         assert!(chips(&no_wifi).is_empty());
+    }
+
+    #[test]
+    fn power_chips_hidden_while_on_cable() {
+        let broken = AdviceInput { fixes: FixState { power_ok: false, sleep_ok: false }, ..fine() };
+        let wired = AdviceInput { wired: true, ..broken };
+        assert!(chips(&wired).is_empty());
+        // Кабельне попередження живе окремо й лишається.
+        assert_eq!(keys(&AdviceInput { link_warning: true, ..wired }), vec!["net.chip.cable"]);
     }
 
     #[test]

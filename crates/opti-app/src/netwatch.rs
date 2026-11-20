@@ -9,7 +9,7 @@
 
 use crate::state;
 use opti_core::net::journal::Journal;
-use opti_core::net::watch::{Action, Kind, Outage, Probe, Tick, Watch, WifiEvent, STEP_MS};
+use opti_core::net::watch::{Action, Kind, Outage, Probe, Retry, Tick, Watch, WifiEvent, STEP_MS};
 use opti_core::settings::NetSettings;
 use opti_win::netinfo::{self, Adapter, AdapterKind};
 use opti_win::wlan;
@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -87,6 +87,8 @@ static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
 /// До якого моменту сторож не рахує втрат (іде тест швидкості, що забиває канал).
 static QUIET_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// Спроби перепідключення в поточному обриві.
+static RETRY: Mutex<Option<Retry>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -387,7 +389,6 @@ fn run(_done: Sender<()>, events: Sender<Msg>, rx: Receiver<Msg>, stop: &AtomicB
                 if !step(&mut net, stop) {
                     return;
                 }
-                let _ = slint::invoke_from_event_loop(crate::ui::refresh_net);
                 // Розклад рівний; крок, що затягнувся, не наздоганяємо.
                 next = (next + step_every).max(Instant::now());
             }
@@ -464,6 +465,10 @@ fn step(net: &mut Net, stop: &AtomicBool) -> bool {
             provisional,
         };
         let gateway_probe = tick.gateway;
+        // З'єднання повернулося — наступний обрив рахує спроби з нуля.
+        if tick.wifi_connected == Some(true) {
+            lock(&RETRY).get_or_insert_with(Retry::default).reset();
+        }
         let actions = watch.step(tick);
         s.live = Live {
             connection,
@@ -517,15 +522,20 @@ fn perform(actions: Vec<Action>) {
     }
 }
 
-/// Перепідключає Wi-Fi до профілю, лише якщо це ввімкнено й радіо ввімкнене. Чи видна мережа, тут
-/// не перевіряємо: список точок потребує дозволу на розташування. Мережі поза зоною `WlanConnect`
-/// просто не підключить.
+/// Перепідключає Wi-Fi до профілю, лише якщо це ввімкнено й радіо ввімкнене. Мережу поза зоною
+/// пропускаємо й спроб за обрив не більше шести (`Retry`). Порожній список видимих мереж —
+/// «невідомо» (без дозволу на розташування його немає): тоді пробуємо.
 fn reconnect(profile: &str) {
     if !state::app().settings().net.reconnect {
         return;
     }
     let Some(wifi) = wlan::interface().filter(|w| w.radio_on && !w.connected) else { return };
-    wlan::connect(&wifi.guid, profile);
+    let visible: Vec<String> = wlan::visible(&wifi.guid).into_iter().map(|b| b.ssid).collect();
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let at = ms(EPOCH.get_or_init(Instant::now).elapsed());
+    if lock(&RETRY).get_or_insert_with(Retry::default).allow(at, &visible, profile) {
+        wlan::connect(&wifi.guid, profile);
+    }
 }
 
 #[cfg(test)]

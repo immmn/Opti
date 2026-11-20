@@ -29,7 +29,7 @@ use opti_win::system;
 use opti_win::wlan::{self, Bss, Profile, Wifi};
 use serde::Deserialize;
 use slint::{ComponentHandle, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -39,6 +39,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const FRESH_FOR: Duration = Duration::from_secs(30);
 /// Як часто оновлювати швидкість, поки вкладку видно.
 const TICK: Duration = Duration::from_secs(2);
+/// Скільки чекати, щоб зібрати в одне заповнення фонові збори, що скінчилися майже разом.
+const FILL_DELAY: Duration = Duration::from_millis(150);
 /// Скільки записів журналу показувати, поки його не розгорнули.
 const JOURNAL_SHOWN: usize = 8;
 /// Скільки сторож вважає обрив власним після початку перезапуску адаптера (рішення 5 плану).
@@ -135,6 +137,7 @@ struct Page {
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
     static TIMER: slint::Timer = slint::Timer::default();
+    static FILL_PENDING: Cell<bool> = const { Cell::new(false) };
     static CHIPS: Rc<VecModel<NetChip>> = Rc::new(VecModel::default());
     static JOURNAL: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
     static ADAPTERS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
@@ -143,6 +146,22 @@ thread_local! {
     static TIPS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
     static TEST_ROWS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
     static DNS_ROWS: Rc<VecModel<NetRow>> = Rc::new(VecModel::default());
+}
+
+/// Запит на заповнення вже чекає таймера: фонові збори (тик, Wi-Fi, граф, повільне) закінчуються
+/// майже разом і не мають заповнювати сторінку по кілька разів за крок.
+fn request_fill(pending: &Cell<bool>) -> bool {
+    !pending.replace(true)
+}
+
+/// Заповнити сторінку трохи згодом, одним разом на всі запити за цей час.
+pub fn refresh_soon() {
+    if FILL_PENDING.with(request_fill) {
+        slint::Timer::single_shot(FILL_DELAY, || {
+            FILL_PENDING.with(|p| p.set(false));
+            crate::ui::refresh_net();
+        });
+    }
 }
 
 fn with_page<R>(f: impl FnOnce(&mut Page) -> R) -> R {
@@ -181,7 +200,7 @@ fn collect() {
             if again {
                 collect();
             }
-            crate::ui::refresh_net();
+            refresh_soon();
         });
     });
     if spawned.is_err() {
@@ -218,7 +237,7 @@ fn tick() {
         refresh_wifi();
     }
     netgraph::poll();
-    crate::ui::refresh_net();
+    refresh_soon();
 }
 
 /// Перечитати Wi-Fi для карток у фоні (сигнал змінюється частіше, ніж раз на 30 с).
@@ -236,7 +255,7 @@ fn refresh_wifi() {
                     slow.wifi = wifi;
                 }
             });
-            crate::ui::refresh_net();
+            refresh_soon();
         });
     });
     if spawned.is_err() {
@@ -298,7 +317,7 @@ fn restart_window(outcome: Option<Outcome>) -> Duration {
     match outcome {
         None => Duration::from_millis(u64::from(netfix::ELEVATED_TIMEOUT_MS)) + RESTART_WINDOW,
         Some(Outcome::Done) => RESTART_WINDOW,
-        Some(Outcome::Cancelled | Outcome::Failed(_) | Outcome::BackupBroken) => Duration::ZERO,
+        Some(Outcome::Cancelled | Outcome::Failed(_) | Outcome::BackupBroken | Outcome::BackupLocked) => Duration::ZERO,
     }
 }
 
@@ -391,6 +410,7 @@ fn outcome_status(outcome: Outcome) -> (String, Tone) {
         Outcome::Cancelled => (i18n::t("net.cancelled"), Tone::Neutral),
         Outcome::Failed(code) => (i18n::tv("net.failed", &[("code", &code.to_string())]), Tone::Bad),
         Outcome::BackupBroken => (i18n::t("net.fix.backup_broken"), Tone::Bad),
+        Outcome::BackupLocked => (i18n::t("net.fix.backup_locked"), Tone::Bad),
     }
 }
 
@@ -455,6 +475,9 @@ fn dns_test() {
 }
 
 pub fn connect(ui: &MainWindow) {
+    // Повільне збираємо вже зараз, а не з відкриттям вкладки: інакше картки Wi-Fi при першому
+    // відкритті з'являються пізніше за решту.
+    open();
     crate::netgraph::install_geometry(&ui.global::<GraphGeo>());
     let g = ui.global::<Net>();
     g.on_set_graph_lines(|dots| {
@@ -1034,6 +1057,7 @@ fn view(f: &Facts) -> View {
         phone_drops,
         band_5_available: !denied && f.slow.is_some_and(|s| wifi.as_ref().is_some_and(|w| band_5(w, &s.visible))),
         link_warning: f.slow.is_some_and(|s| s.adapters.iter().any(|a| a.up && netinfo::link_warning(a))),
+        wired: f.slow.and_then(Slow::route_adapter).is_some_and(|a| a.kind != AdapterKind::Wifi),
     };
     v.chips = advice::chips(&input)
         .into_iter()
@@ -1447,6 +1471,18 @@ fn fix_row(r: FixRow) -> NetRow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn requests_close_together_share_one_fill() {
+        let pending = Cell::new(false);
+        // Перший запит запускає таймер, решта до його спрацювання — ні.
+        assert!(request_fill(&pending));
+        assert!(!request_fill(&pending));
+        assert!(!request_fill(&pending));
+        // Після заповнення знову можна просити.
+        pending.set(false);
+        assert!(request_fill(&pending));
+    }
+
     fn adapter(index: u32, kind: AdapterKind, gateway: Option<Ipv4Addr>) -> Adapter {
         Adapter {
             index,
@@ -1617,6 +1653,12 @@ mod tests {
         assert_ne!(text, "net.fix.backup_broken", "ключ є в словнику");
         // Нічого не запускалося — і адаптер ніхто не перезапускав.
         assert_eq!(restart_window(Some(Outcome::BackupBroken)), Duration::ZERO);
+        // Зайнятий файл — окремий текст: він нікуди не «відкладений».
+        let (locked, tone) = outcome_status(Outcome::BackupLocked);
+        assert_eq!(tone, Tone::Bad);
+        assert_ne!(locked, "net.fix.backup_locked", "ключ є в словнику");
+        assert_ne!(locked, text);
+        assert_eq!(restart_window(Some(Outcome::BackupLocked)), Duration::ZERO);
     }
 
     #[test]

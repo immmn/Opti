@@ -8,7 +8,7 @@
 use crate::{helperfile, state, tweakstate};
 use opti_core::fsutil;
 use opti_core::net::dns;
-use opti_core::net::fixes::{self, Backup, Change, DnsSaved, Fix, FixState, Task, TaskResult};
+use opti_core::net::fixes::{self, Backup, BackupError, Change, DnsSaved, Fix, FixState, Task, TaskResult};
 use opti_win::dnsset;
 use opti_win::netinfo;
 use opti_win::power;
@@ -41,8 +41,10 @@ pub enum Outcome {
     Cancelled,
     /// Код помилки Windows.
     Failed(u32),
-    /// `net-backup.json` є, але не прочитався: нічого не змінювали, щоб не стерти старі значення.
+    /// `net-backup.json` зіпсований (відкладено поруч): нічого не змінювали, щоб не стерти старі значення.
     BackupBroken,
+    /// `net-backup.json` зайнятий іншою програмою: нічого не змінювали, файл на місці.
+    BackupLocked,
 }
 
 /// Що з виправлень уже діє. Лише читання, без прав.
@@ -67,9 +69,15 @@ pub fn apply(fix: Fix, undo: bool, adapter: &str) -> Outcome {
     helperfile::remove_stale(PREFIX);
     let backup_path = state::data_dir().join(BACKUP_FILE);
     // Копія не прочиталась — нічого не змінюємо: нова копія замість неї стерла б старі значення.
-    let Some(backup) = Backup::load_checked(&backup_path) else {
-        state::log("net: net-backup.json unreadable, fix refused");
-        return Outcome::BackupBroken;
+    let backup = match Backup::load_checked(&backup_path) {
+        Ok(backup) => backup,
+        Err(why) => {
+            state::log(&format!("net: net-backup.json unreadable ({why:?}), fix refused"));
+            return match why {
+                BackupError::Locked => Outcome::BackupLocked,
+                BackupError::Broken => Outcome::BackupBroken,
+            };
+        }
     };
     let task = Task { fix, undo, adapter: adapter.to_string(), backup };
     let file = helperfile::temp_file(
@@ -169,7 +177,11 @@ fn execute(task: Task) -> TaskResult {
             // Схеми, яких уже немає, пропускаються: решта відновлюється, і копія звільняється.
             Change::Power(values) => {
                 let present: Vec<String> = power::schemes().into_iter().map(|(scheme, _)| scheme).collect();
-                Change::Power(fixes::restore_power(&values, &present))
+                // Порожній список схем — збій `PowerEnumerate`: копію не звільняємо.
+                match fixes::restore_power(&values, &present) {
+                    Some(values) => Change::Power(values),
+                    None => return failed(ERROR_GEN_FAILURE, backup),
+                }
             }
             // Від поточного значення змінюються лише біти 0x18.
             Change::Pnp { adapter, value } => match wifipower::pnp(&adapter) {

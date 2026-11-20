@@ -30,6 +30,46 @@ pub const NO_RECONNECT: [u32; 4] = [3, 5, 11, 13];
 /// Коди, що не пишуться в журнал: дія користувача, сон, тимчасове відключення.
 const NOT_RECORDED: [u32; 3] = [5, 11, 13];
 
+/// Скільки спроб перепідключення за один обрив.
+pub const RECONNECT_ATTEMPTS: u32 = 6;
+
+/// Скільки чекати після попередньої спроби перед спробою номер `attempt` (з нуля): 2 с · 2^n, не
+/// більше хвилини. `None` — спробу пропустити: вичерпано [`RECONNECT_ATTEMPTS`] або мережі профілю
+/// немає серед видимих. Порожній `visible` — «невідомо» (немає дозволу на розташування), а не
+/// «мережі не видно»: він не заважає.
+pub fn reconnect_delay(attempt: u32, visible: &[String], profile_ssid: &str) -> Option<std::time::Duration> {
+    if attempt >= RECONNECT_ATTEMPTS || (!visible.is_empty() && !visible.iter().any(|s| s == profile_ssid)) {
+        return None;
+    }
+    Some(std::time::Duration::from_secs((2u64 << attempt).min(60)))
+}
+
+/// Спроби перепідключення в межах одного обриву.
+#[derive(Debug, Default)]
+pub struct Retry {
+    attempts: u32,
+    /// Мілісекунди (монотонні) останньої спроби.
+    last: Option<u64>,
+}
+
+impl Retry {
+    /// Чи пробувати зараз (`at` — мілісекунди монотонного годинника); якщо так, спробу враховано.
+    pub fn allow(&mut self, at: u64, visible: &[String], profile_ssid: &str) -> bool {
+        let Some(delay) = reconnect_delay(self.attempts, visible, profile_ssid) else { return false };
+        let due = self.last.is_none_or(|last| at.saturating_sub(last) >= delay.as_millis() as u64);
+        if due {
+            self.attempts += 1;
+            self.last = Some(at);
+        }
+        due
+    }
+
+    /// З'єднання повернулося: наступний обрив починає з нуля.
+    pub fn reset(&mut self) {
+        *self = Retry::default();
+    }
+}
+
 /// Результат однієї перевірки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probe {
@@ -544,6 +584,53 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn invisible_profile_skips_attempt() {
+        assert_eq!(reconnect_delay(0, &names(&["Other"]), "Home"), None);
+        assert!(reconnect_delay(0, &names(&["Other", "Home"]), "Home").is_some());
+    }
+
+    #[test]
+    fn empty_visible_list_does_not_block() {
+        // Порожній список — «невідомо» (немає дозволу на розташування), а не «мережі не видно».
+        assert_eq!(reconnect_delay(0, &[], "Home"), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let secs: Vec<_> = (0..6).map(|a| reconnect_delay(a, &[], "Home").map(|d| d.as_secs())).collect();
+        assert_eq!(secs, [Some(2), Some(4), Some(8), Some(16), Some(32), Some(60)]);
+        assert_eq!(reconnect_delay(6, &[], "Home"), None);
+        assert_eq!(reconnect_delay(u32::MAX, &[], "Home"), None);
+    }
+
+    #[test]
+    fn retry_counts_only_real_attempts_and_resets() {
+        let mut retry = Retry::default();
+        let seen = names(&["Home"]);
+        // Мережі не видно: спроба пропущена й не рахується.
+        assert!(!retry.allow(0, &names(&["Other"]), "Home"));
+        assert!(retry.allow(0, &seen, "Home"));
+        // Друга спроба — не раніше за 4 с після першої.
+        assert!(!retry.allow(3_999, &seen, "Home"));
+        assert!(retry.allow(4_000, &seen, "Home"));
+        // Шість спроб — і досить, поки з'єднання не повернулося.
+        let mut at = 4_000;
+        for _ in 0..4 {
+            at += 60_000;
+            assert!(retry.allow(at, &seen, "Home"));
+        }
+        assert!(!retry.allow(at + 600_000, &seen, "Home"));
+        retry.reset();
+        assert!(retry.allow(at + 600_001, &seen, "Home"));
+    }
+
 
     const WALL0: i64 = 1_700_000_000;
     const OK: Probe = Probe::Reply(20);

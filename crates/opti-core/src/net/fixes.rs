@@ -66,6 +66,15 @@ pub struct Backup {
     pub dns: Vec<DnsSaved>,
 }
 
+/// Чому копію не прочитано.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupError {
+    /// Файл зайнятий (антивірус, резервне копіювання): лежить на місці, спробуйте пізніше.
+    Locked,
+    /// Файл зіпсований: його відкладено поруч як `net-backup.json.broken-<секунди>`.
+    Broken,
+}
+
 /// DNS адаптера до зміни: автоматично від DHCP чи вручну (зі списком).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsSaved {
@@ -82,14 +91,15 @@ impl Backup {
         crate::fsutil::read_json(path).unwrap_or_default()
     }
 
-    /// Копія для застосування й відкату: `None` — файл є, але не прочитався (зайнятий) чи
-    /// зіпсований (його відкладено поруч як `net-backup.json.broken-<секунди>`). Тоді нічого не
-    /// змінюємо: збереження нової копії стерло б старі значення назавжди.
-    pub fn load_checked(path: &Path) -> Option<Backup> {
+    /// Копія для застосування й відкату. `Err` — файл є, але не прочитався: нічого не змінюємо,
+    /// бо збереження нової копії стерло б старі значення назавжди.
+    pub fn load_checked(path: &Path) -> Result<Backup, BackupError> {
         match crate::fsutil::load_json(path) {
-            Load::Ok(backup) => Some(backup),
-            Load::Missing => Some(Backup::default()),
-            Load::Broken => None,
+            Load::Ok(backup) => Ok(backup),
+            Load::Missing => Ok(Backup::default()),
+            // Зіпсований файл відкладено поруч, і його на місці немає; зайнятий лежить, де лежав.
+            Load::Broken if path.exists() => Err(BackupError::Locked),
+            Load::Broken => Err(BackupError::Broken),
         }
     }
 
@@ -202,9 +212,13 @@ pub fn undo(fix: &Fix, adapter: &str, backup: &Backup) -> Option<(Change, Backup
 
 /// Що відновлювати з копії енергозбереження: лише схеми, що ще є в системі (`present` — їхні
 /// GUID-и). Видалену схему повертати нікуди — вона зараховується як відновлена, інакше відкат
-/// падав би на ній щоразу й копія не звільнялася б ніколи.
-pub fn restore_power(saved: &[(String, u32, u32)], present: &[String]) -> Vec<(String, u32, u32)> {
-    saved.iter().filter(|(scheme, _, _)| present.iter().any(|p| p.eq_ignore_ascii_case(scheme))).cloned().collect()
+/// падав би на ній щоразу й копія не звільнялася б ніколи. `None` — список схем порожній: у Windows
+/// є завжди хоч одна, тож це збій `PowerEnumerate`; копію тоді лишаємо, а не «відновлюємо» нічого.
+pub fn restore_power(saved: &[(String, u32, u32)], present: &[String]) -> Option<Vec<(String, u32, u32)>> {
+    if present.is_empty() {
+        return None;
+    }
+    Some(saved.iter().filter(|(scheme, _, _)| present.iter().any(|p| p.eq_ignore_ascii_case(scheme))).cloned().collect())
 }
 
 /// Значення енергозбереження для відкату — лише допустимі індекси.
@@ -287,17 +301,35 @@ mod tests {
         fs::create_dir_all(&dir).expect("тека");
         fs::write(&file, "{ зіпсовано").expect("запис");
         // Зіпсовану копію не можна підмінити порожньою: застосування й відкат відмовляють.
-        assert_eq!(Backup::load_checked(&file), None);
+        assert_eq!(Backup::load_checked(&file), Err(BackupError::Broken));
         assert!(!file.exists());
         let aside: Vec<_> = fs::read_dir(&dir).expect("тека").flatten().map(|e| e.path()).collect();
         assert_eq!(aside.len(), 1, "{aside:?}");
         assert!(aside[0].to_string_lossy().contains("net-backup.json.broken-"));
         assert_eq!(fs::read_to_string(&aside[0]).expect("копія"), "{ зіпсовано");
         // Файла немає — звичайна порожня копія; цілий — як є.
-        assert_eq!(Backup::load_checked(&file), Some(Backup::default()));
+        assert_eq!(Backup::load_checked(&file), Ok(Backup::default()));
         let backup = Backup { profiles: vec![("Дім".into(), true)], ..Backup::default() };
         backup.save(&file).expect("збереження");
-        assert_eq!(Backup::load_checked(&file), Some(backup));
+        assert_eq!(Backup::load_checked(&file), Ok(backup));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_backup_is_refused_as_locked_and_stays_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = temp_file("locked");
+        let dir = file.parent().expect("тека").to_path_buf();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        Backup::default().save(&file).expect("збереження");
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&file).expect("замок");
+        // Файл лише зайнятий: його ніхто не відкладав, і казати «відкладено» не можна.
+        assert_eq!(Backup::load_checked(&file), Err(BackupError::Locked));
+        assert!(file.exists());
+        drop(lock);
+        assert_eq!(Backup::load_checked(&file), Ok(Backup::default()));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -418,9 +450,17 @@ mod tests {
         let saved = schemes(&[("a", 1, 3), ("b", 2, 2), ("c", 0, 1)]);
         // Схему «b» видалили (наприклад, відкат оптимізації «Висока продуктивність»).
         let present = vec!["A".to_string(), "c".to_string(), "d".to_string()];
-        assert_eq!(restore_power(&saved, &present), schemes(&[("a", 1, 3), ("c", 0, 1)]));
-        // Не лишилося жодної — відновлювати нічого: це «відновлено», копія звільняється.
-        assert_eq!(restore_power(&saved, &[]), Vec::new());
+        assert_eq!(restore_power(&saved, &present), Some(schemes(&[("a", 1, 3), ("c", 0, 1)])));
+        // Жодна зі збережених схем не збереглася, але інші є: відновлювати нічого, копія звільняється.
+        assert_eq!(restore_power(&saved, &["x".to_string()]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn failed_scheme_listing_keeps_the_copy() {
+        let saved = schemes(&[("a", 1, 3)]);
+        // Схем немає взагалі — у Windows так не буває, це збій `PowerEnumerate`: нічого не відновлено,
+        // а копію звільняти не можна.
+        assert_eq!(restore_power(&saved, &[]), None);
     }
 
     #[test]

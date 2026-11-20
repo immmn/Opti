@@ -111,7 +111,7 @@ pub fn poll() {
                 s.ready = true;
             });
             rebuild();
-            crate::ui::refresh_net();
+            crate::netpage::refresh_soon();
         });
     });
     if spawned.is_err() {
@@ -263,7 +263,7 @@ fn flush(done: Names) {
             }
         });
         rebuild();
-        crate::ui::refresh_net();
+        crate::netpage::refresh_soon();
     });
 }
 
