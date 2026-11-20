@@ -33,35 +33,29 @@ const NOT_RECORDED: [u32; 3] = [5, 11, 13];
 /// Скільки спроб перепідключення за один обрив.
 pub const RECONNECT_ATTEMPTS: u32 = 6;
 
-/// Скільки чекати після попередньої спроби перед спробою номер `attempt` (з нуля): 2 с · 2^n, не
-/// більше хвилини. `None` — спробу пропустити: вичерпано [`RECONNECT_ATTEMPTS`] або справжнього SSID
-/// профілю немає серед видимих. Порожній `visible` — «невідомо» (немає дозволу на розташування), а
-/// не «мережі не видно»; `ssid == None` (не вдалося з'ясувати чи мережа прихована) — теж не заважає.
-pub fn reconnect_delay(attempt: u32, visible: &[String], ssid: Option<&str>) -> Option<std::time::Duration> {
-    if attempt >= RECONNECT_ATTEMPTS || ssid.is_some_and(|ssid| !visible.is_empty() && !visible.iter().any(|s| s == ssid)) {
-        return None;
-    }
-    Some(std::time::Duration::from_secs((2u64 << attempt).min(60)))
-}
-
-/// Спроби перепідключення в межах одного обриву.
+/// Спроби перепідключення в межах одного обриву. Розклад пауз один — у [`Watch`]; тут лише рішення,
+/// чи пробувати, і ліміт [`RECONNECT_ATTEMPTS`] для випадку «мережу видно, а підключитися не
+/// виходить».
 #[derive(Debug, Default)]
 pub struct Retry {
     attempts: u32,
-    /// Мілісекунди (монотонні) останньої спроби.
-    last: Option<u64>,
 }
 
 impl Retry {
-    /// Чи пробувати зараз (`at` — мілісекунди монотонного годинника); якщо так, спробу враховано.
-    pub fn allow(&mut self, at: u64, visible: &[String], ssid: Option<&str>) -> bool {
-        let Some(delay) = reconnect_delay(self.attempts, visible, ssid) else { return false };
-        let due = self.last.is_none_or(|last| at.saturating_sub(last) >= delay.as_millis() as u64);
-        if due {
-            self.attempts += 1;
-            self.last = Some(at);
+    /// Чи пробувати зараз. Справжнього SSID профілю немає серед видимих (список непорожній) —
+    /// пропустити. SSID видно — спроба рахується й обмежена [`RECONNECT_ATTEMPTS`]. Видимість
+    /// невідома (порожній список — немає дозволу на розташування чи збій скану; SSID невідомий або
+    /// мережа прихована) — пробувати без ліміту, у межах вікна сторожа.
+    pub fn allow(&mut self, visible: &[String], ssid: Option<&str>) -> bool {
+        let (Some(ssid), false) = (ssid, visible.is_empty()) else { return true };
+        if !visible.iter().any(|s| s == ssid) {
+            return false;
         }
-        due
+        if self.attempts >= RECONNECT_ATTEMPTS {
+            return false;
+        }
+        self.attempts += 1;
+        true
     }
 
     /// З'єднання повернулося: наступний обрив починає з нуля.
@@ -584,7 +578,6 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -592,59 +585,45 @@ mod tests {
 
     #[test]
     fn invisible_profile_skips_attempt() {
-        assert_eq!(reconnect_delay(0, &names(&["Other"]), Some("Home")), None);
-        assert!(reconnect_delay(0, &names(&["Other", "Home"]), Some("Home")).is_some());
+        let mut retry = Retry::default();
+        assert!(!retry.allow(&names(&["Other"]), Some("Home")));
+        assert!(retry.allow(&names(&["Other", "Home"]), Some("Home")));
     }
 
     #[test]
     fn renamed_profile_is_checked_by_its_real_ssid() {
         // Профіль «Home 2» веде до мережі «Home»: вона видна, спробу не пропускаємо.
-        assert!(reconnect_delay(0, &names(&["Home", "Other"]), Some("Home")).is_some());
+        assert!(Retry::default().allow(&names(&["Home", "Other"]), Some("Home")));
     }
 
     #[test]
-    fn unresolved_or_hidden_ssid_always_tries() {
-        // `None` — SSID невідомий чи мережа прихована (її в списку не буває).
-        assert_eq!(reconnect_delay(0, &names(&["Other"]), None), Some(Duration::from_secs(2)));
+    fn unknown_visibility_never_stops() {
+        // Порожній список (немає дозволу на розташування), SSID невідомий чи прихований — спроб
+        // можна скільки завгодно, обмежує лише вікно сторожа.
         let mut retry = Retry::default();
-        assert!(retry.allow(0, &names(&["Other"]), None));
+        for _ in 0..(RECONNECT_ATTEMPTS * 3) {
+            assert!(retry.allow(&[], Some("Home")));
+            assert!(retry.allow(&names(&["Other"]), None));
+        }
     }
 
     #[test]
-    fn empty_visible_list_does_not_block() {
-        // Порожній список — «невідомо» (немає дозволу на розташування), а не «мережі не видно».
-        assert_eq!(reconnect_delay(0, &[], Some("Home")), Some(Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn backoff_doubles_and_caps() {
-        let secs: Vec<_> = (0..6).map(|a| reconnect_delay(a, &[], Some("Home")).map(|d| d.as_secs())).collect();
-        assert_eq!(secs, [Some(2), Some(4), Some(8), Some(16), Some(32), Some(60)]);
-        assert_eq!(reconnect_delay(6, &[], Some("Home")), None);
-        assert_eq!(reconnect_delay(u32::MAX, &[], Some("Home")), None);
-    }
-
-    #[test]
-    fn retry_counts_only_real_attempts_and_resets() {
+    fn visible_ssid_stops_after_cap_and_reset_restarts() {
         let mut retry = Retry::default();
         let seen = names(&["Home"]);
         // Мережі не видно: спроба пропущена й не рахується.
-        assert!(!retry.allow(0, &names(&["Other"]), Some("Home")));
-        assert!(retry.allow(0, &seen, Some("Home")));
-        // Друга спроба — не раніше за 4 с після першої.
-        assert!(!retry.allow(3_999, &seen, Some("Home")));
-        assert!(retry.allow(4_000, &seen, Some("Home")));
-        // Шість спроб — і досить, поки з'єднання не повернулося.
-        let mut at = 4_000;
-        for _ in 0..4 {
-            at += 60_000;
-            assert!(retry.allow(at, &seen, Some("Home")));
+        for _ in 0..10 {
+            assert!(!retry.allow(&names(&["Other"]), Some("Home")));
         }
-        assert!(!retry.allow(at + 600_000, &seen, Some("Home")));
+        for _ in 0..RECONNECT_ATTEMPTS {
+            assert!(retry.allow(&seen, Some("Home")));
+        }
+        assert!(!retry.allow(&seen, Some("Home")));
+        // Невідома видимість після ліміту все одно пробує.
+        assert!(retry.allow(&[], Some("Home")));
         retry.reset();
-        assert!(retry.allow(at + 600_001, &seen, Some("Home")));
+        assert!(retry.allow(&seen, Some("Home")));
     }
-
 
     const WALL0: i64 = 1_700_000_000;
     const OK: Probe = Probe::Reply(20);

@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -523,8 +523,9 @@ fn perform(actions: Vec<Action>) {
 }
 
 /// Перепідключає Wi-Fi до профілю, лише якщо це ввімкнено й радіо ввімкнене. Мережу поза зоною
-/// пропускаємо й спроб за обрив не більше шести (`Retry`). Порожній список видимих мереж —
-/// «невідомо» (без дозволу на розташування його немає): тоді пробуємо.
+/// пропускаємо; якщо мережу видно, а підключитися не виходить, — не більше шести спроб за обрив
+/// (`Retry`). Порожній список видимих мереж — «невідомо» (без дозволу на розташування його немає):
+/// тоді пробуємо за розкладом сторожа без ліміту.
 fn reconnect(profile: &str) {
     if !state::app().settings().net.reconnect {
         return;
@@ -534,9 +535,7 @@ fn reconnect(profile: &str) {
     // без справжнього SSID видимість вважаємо невідомою й пробуємо.
     let ssid = wlan::profile_ssid(&wifi.guid, profile);
     let visible: Vec<String> = wlan::visible(&wifi.guid).into_iter().map(|b| b.ssid).collect();
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let at = ms(EPOCH.get_or_init(Instant::now).elapsed());
-    if lock(&RETRY).get_or_insert_with(Retry::default).allow(at, &visible, ssid.as_deref()) {
+    if lock(&RETRY).get_or_insert_with(Retry::default).allow(&visible, ssid.as_deref()) {
         wlan::connect(&wifi.guid, profile);
     }
 }
