@@ -62,6 +62,8 @@ struct State {
     /// З'єднання останнього опитування (щоб перебудувати граф, коли прийшли імена).
     conns: Vec<Conn>,
     graph: Graph,
+    /// Ключі рядків моделей Slint (за номером рядка): за ними вузли й лінії впізнаються між оновленнями.
+    rows: Rows,
     /// Перше опитування вже було.
     ready: bool,
     /// Знімок: справжнього опитування немає.
@@ -277,6 +279,108 @@ struct View {
     links: Vec<GraphLink>,
 }
 
+/// Ключі рядків трьох моделей, у порядку рядків: програми, сервери, лінії (пара «програма → сервер»).
+#[derive(Default, Debug, PartialEq)]
+struct Rows {
+    apps: Vec<String>,
+    servers: Vec<ServerKey>,
+    links: Vec<(String, ServerKey)>,
+}
+
+/// Рядок моделі для кожного вузла й лінії графа (за номером у графі).
+#[derive(Debug, PartialEq)]
+struct Placement {
+    apps: Vec<usize>,
+    servers: Vec<usize>,
+    links: Vec<usize>,
+}
+
+impl Placement {
+    /// Кожен у рядку з власним номером (без пам'яті попереднього показу).
+    #[cfg(test)]
+    fn identity(g: &Graph) -> Placement {
+        Placement {
+            apps: (0..g.apps.len()).collect(),
+            servers: (0..g.servers.len()).collect(),
+            links: (0..g.links.len()).collect(),
+        }
+    }
+}
+
+/// Позиції рядків моделей, що зникли (за спаданням, щоб знімати з кінця).
+#[derive(Default, Debug, PartialEq)]
+struct Gone {
+    apps: Vec<usize>,
+    servers: Vec<usize>,
+    links: Vec<usize>,
+}
+
+/// Зіставляє ключі нового показу з рядками попереднього. `gone` — позиції в `prev`, яких у `now` немає
+/// (за спаданням); `row_of[i]` — рядок для `now[i]`: ті, що були, лишаються у своєму відносному порядку
+/// (рядки `0..вижилі`), нові йдуть за ними в порядку `now`. Так рядок моделі не стрибає між парами,
+/// коли змінюється порядок вузлів, і Slint не знищує вузли, що нікуди не зникли.
+fn arrange<K: PartialEq>(prev: &[K], now: &[K]) -> (Vec<usize>, Vec<usize>) {
+    let mut at_prev: Vec<Option<usize>> = vec![None; now.len()];
+    let mut taken = vec![false; prev.len()];
+    for (i, key) in now.iter().enumerate() {
+        if let Some(p) = (0..prev.len()).find(|&p| !taken[p] && prev[p] == *key) {
+            taken[p] = true;
+            at_prev[i] = Some(p);
+        }
+    }
+    let gone: Vec<usize> = (0..prev.len()).rev().filter(|&p| !taken[p]).collect();
+    // Рядок вижилого = кількість вижилих перед ним у `prev`.
+    let mut row_in_prev = vec![0; prev.len()];
+    let mut next = 0;
+    for (p, &alive) in taken.iter().enumerate() {
+        if alive {
+            row_in_prev[p] = next;
+            next += 1;
+        }
+    }
+    let mut fresh = next;
+    let row_of = at_prev
+        .iter()
+        .map(|p| match p {
+            Some(p) => row_in_prev[*p],
+            None => {
+                fresh += 1;
+                fresh - 1
+            }
+        })
+        .collect();
+    (gone, row_of)
+}
+
+/// Ставить елементи на свої рядки: `row_of[i]` — рядок для `items[i]`.
+fn by_row<T>(items: Vec<T>, row_of: &[usize]) -> Vec<T> {
+    let mut out: Vec<Option<T>> = items.iter().map(|_| None).collect();
+    for (item, &row) in items.into_iter().zip(row_of) {
+        out[row] = Some(item);
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// Розкладає граф по рядках моделей відносно `rows` (попередній показ) і запам'ятовує нові ключі.
+fn place(rows: &mut Rows, g: &Graph) -> (Placement, Gone) {
+    let apps: Vec<String> = g.apps.iter().map(|a| a.key.clone()).collect();
+    let servers: Vec<ServerKey> = g.servers.iter().map(|s| s.key.clone()).collect();
+    let links: Vec<(String, ServerKey)> =
+        g.links.iter().map(|l| (g.apps[l.app].key.clone(), g.servers[l.server].key.clone())).collect();
+    let (gone_apps, apps_at) = arrange(&rows.apps, &apps);
+    let (gone_servers, servers_at) = arrange(&rows.servers, &servers);
+    let (gone_links, links_at) = arrange(&rows.links, &links);
+    *rows = Rows {
+        apps: by_row(apps, &apps_at),
+        servers: by_row(servers, &servers_at),
+        links: by_row(links, &links_at),
+    };
+    (
+        Placement { apps: apps_at, servers: servers_at, links: links_at },
+        Gone { apps: gone_apps, servers: gone_servers, links: gone_links },
+    )
+}
+
 /// Центри вузлів колонки як частка висоти схеми: рівні проміжки, один вузол — посередині.
 fn centers(n: usize) -> Vec<f32> {
     (0..n).map(|i| (i as f32 + 0.5) / n as f32).collect()
@@ -314,7 +418,7 @@ fn servers_text(n: usize) -> String {
     i18n::tv(servers_key(n), &[("n", &n.to_string())])
 }
 
-fn view(g: &Graph) -> View {
+fn view(g: &Graph, at: &Placement) -> View {
     let ay = centers(g.apps.len());
     let sy = centers(g.servers.len());
     let apps = g
@@ -328,7 +432,7 @@ fn view(g: &Graph) -> View {
             count: a.conns as i32,
             y,
             kind: "app".into(),
-            peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| l.server)),
+            peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| at.servers[l.server])),
             tip: if a.key.is_empty() { i18n::t("net.graph.system") } else { a.name.clone() }.into(),
             tip_detail: format!(
                 "{}\n{}",
@@ -352,7 +456,7 @@ fn view(g: &Graph) -> View {
                     (i18n::tv("net.graph.others", &[("n", &n.to_string())]), "others", n)
                 }
             };
-            let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| l.app));
+            let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| at.apps[l.app]));
             // Підказка: ім'я (або адреса), адреси, якщо є ім'я, і кількість з'єднань.
             let detail = match s.key {
                 ServerKey::Name(_) => format!("{}\n{}", ips_text(&s.ips), conns_text(s.conns)),
@@ -373,14 +477,18 @@ fn view(g: &Graph) -> View {
         .links
         .iter()
         .map(|l| GraphLink {
-            app: l.app as i32,
-            server: l.server as i32,
+            app: at.apps[l.app] as i32,
+            server: at.servers[l.server] as i32,
             conns: l.conns as i32,
             y1: ay[l.app],
             y2: sy[l.server],
         })
         .collect();
-    View { apps, servers, links }
+    View {
+        apps: by_row(apps, &at.apps),
+        servers: by_row(servers, &at.servers),
+        links: by_row(links, &at.links),
+    }
 }
 
 /// Переносить рядки в модель, не перестворюючи її: спільний початок оновлюється на місці (лише
@@ -402,14 +510,25 @@ fn sync_rows<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, rows: Vec<
     }
 }
 
-/// Як `models::bind`, але з `sync_rows`.
+/// `sync_rows` після зняття рядків, що зникли (`gone` — за спаданням): решта рядків лишається на місці.
+fn sync_keyed<T: Clone + PartialEq + 'static>(model: &Rc<VecModel<T>>, gone: &[usize], rows: Vec<T>) {
+    for &row in gone {
+        if row < model.row_count() {
+            model.remove(row);
+        }
+    }
+    sync_rows(model, rows);
+}
+
+/// Як `models::bind`, але з `sync_keyed`.
 fn bind<T: Clone + PartialEq + 'static>(
     model: &Rc<VecModel<T>>,
+    gone: &[usize],
     rows: Vec<T>,
     get: impl Fn() -> ModelRc<T>,
     set: impl Fn(ModelRc<T>),
 ) {
-    sync_rows(model, rows);
+    sync_keyed(model, gone, rows);
     let wanted = ModelRc::from(model.clone());
     if get() != wanted {
         set(wanted);
@@ -418,16 +537,19 @@ fn bind<T: Clone + PartialEq + 'static>(
 
 /// Показує граф у вікні (кличе `netpage::fill`).
 pub fn fill(g: &Net, down: f64) {
-    let (view, ready) = with_state(|s| (view(&s.graph), s.ready));
+    let (view, gone, ready) = with_state(|s| {
+        let (at, gone) = place(&mut s.rows, &s.graph);
+        (view(&s.graph, &at), gone, s.ready)
+    });
     let motion = state_motion();
     g.set_graph_ready(ready);
     g.set_graph_motion(motion);
     g.set_graph_pulse(pulse(down));
     let lines = crate::state::app().settings().graph_lines;
     g.set_graph_dots(lines == GraphLines::Dots);
-    APPS.with(|m| bind(m, view.apps, || g.get_graph_apps(), |v| g.set_graph_apps(v)));
-    SERVERS.with(|m| bind(m, view.servers, || g.get_graph_servers(), |v| g.set_graph_servers(v)));
-    LINKS.with(|m| bind(m, view.links, || g.get_graph_links(), |v| g.set_graph_links(v)));
+    APPS.with(|m| bind(m, &gone.apps, view.apps, || g.get_graph_apps(), |v| g.set_graph_apps(v)));
+    SERVERS.with(|m| bind(m, &gone.servers, view.servers, || g.get_graph_servers(), |v| g.set_graph_servers(v)));
+    LINKS.with(|m| bind(m, &gone.links, view.links, || g.get_graph_links(), |v| g.set_graph_links(v)));
 }
 
 /// Рівень анімацій для Slint: 0 — вимкнено, 1 — переходи, 2 — жива.
@@ -818,6 +940,71 @@ mod tests {
         assert!(c.starts_with("M1.50 2.00a1.5 1.5 0 1 0 3.0 0a1.5 1.5 0 1 0 -3.0 0z"), "{c}");
     }
 
+    /// Показ без перестановки рядків: кожен вузол у своєму місці за порядком у графі.
+    fn view(g: &Graph) -> View {
+        super::view(g, &Placement::identity(g))
+    }
+
+    #[test]
+    fn arrange_keeps_survivors_and_appends_new() {
+        let (gone, row_of) = arrange(&["a", "b", "c"], &["c", "d", "a"]);
+        assert_eq!(gone, vec![1]);
+        assert_eq!(row_of, vec![1, 2, 0]); // c → рядок 1, d → новий рядок 2, a → рядок 0
+    }
+
+    #[test]
+    fn arrange_drops_gone_rows_in_place() {
+        let (gone, row_of) = arrange(&["a", "b", "c", "d"], &["a", "c", "d"]);
+        assert_eq!(gone, vec![1]);
+        assert_eq!(row_of, vec![0, 1, 2]);
+    }
+
+    fn app(key: &str) -> graph::AppNode {
+        graph::AppNode { key: key.into(), name: key.into(), conns: 1 }
+    }
+
+    fn server(name: &str) -> graph::ServerNode {
+        graph::ServerNode { key: ServerKey::Name(name.into()), label: name.into(), conns: 1, ips: vec![] }
+    }
+
+    fn link(app: usize, server: usize) -> graph::Link {
+        graph::Link { app, server, conns: 1 }
+    }
+
+    #[test]
+    fn links_follow_their_pair_after_resort() {
+        // A: програми [x, y], сервери [s, t], лінії x→s, y→t. B: ті самі, але програми впали в порядок [y, x].
+        let a = Graph {
+            apps: vec![app("x"), app("y")],
+            servers: vec![server("s"), server("t")],
+            links: vec![link(0, 0), link(1, 1)],
+            hidden: 0,
+        };
+        let b = Graph {
+            apps: vec![app("y"), app("x")],
+            servers: vec![server("s"), server("t")],
+            links: vec![link(0, 1), link(1, 0)],
+            hidden: 0,
+        };
+        let mut rows = Rows::default();
+        let (at, gone) = place(&mut rows, &a);
+        assert!(gone.apps.is_empty() && gone.servers.is_empty() && gone.links.is_empty());
+        assert_eq!(view(&a).apps[0].label.as_str(), "x");
+        let _ = at;
+
+        let (at, gone) = place(&mut rows, &b);
+        assert!(gone.apps.is_empty() && gone.links.is_empty());
+        let v = super::view(&b, &at);
+        let c = centers(2);
+        assert_eq!(v.apps[0].label.as_str(), "x", "x лишається в рядку 0");
+        assert_eq!(v.links[0].app, 0, "рядок лінії 0 досі з'єднує x…");
+        assert_eq!(v.links[0].server, 0, "…із s");
+        assert_eq!(v.links[0].y1, c[1], "x тепер другий за порядком — лінія йде туди");
+        assert_eq!(v.links[0].y2, c[0]);
+        assert_eq!(v.apps[0].peers, 0b01, "x пов'язаний із рядком s");
+        assert_eq!(v.apps[0].y, c[1], "вузол їде на нове місце");
+    }
+
     #[test]
     fn single_node_is_centered() {
         assert_eq!(centers(1), [0.5]);
@@ -833,6 +1020,15 @@ mod tests {
         assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5]);
         sync_rows(&model, vec![]);
         assert_eq!(model.row_count(), 0);
+    }
+
+    #[test]
+    fn sync_keyed_removes_gone_rows_before_updating() {
+        // Рядки [a, b, c, d]: b зник, e з'явився. c і d лишаються у своїх рядках (їдуть на місце b і c).
+        let model = Rc::new(VecModel::from(vec!["a", "b", "c", "d"]));
+        let (gone, row_of) = arrange(&["a", "b", "c", "d"], &["a", "c", "d", "e"]);
+        sync_keyed(&model, &gone, by_row(vec!["a", "c", "d", "e"], &row_of));
+        assert_eq!(model.iter().collect::<Vec<_>>(), ["a", "c", "d", "e"]);
     }
 
     #[test]
