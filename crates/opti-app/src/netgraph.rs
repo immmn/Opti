@@ -431,8 +431,9 @@ fn view(g: &Graph, at: &Placement) -> View {
             label: if a.key.is_empty() { i18n::t("net.graph.system") } else { a.name.clone() }.into(),
             count: a.conns as i32,
             y,
+            rank: i as i32,
             kind: "app".into(),
-            peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| at.servers[l.server])),
+            peers: peers(g.links.iter().filter(|l| l.app == i).map(|l| l.server)),
             tip: if a.key.is_empty() { i18n::t("net.graph.system") } else { a.name.clone() }.into(),
             tip_detail: format!(
                 "{}\n{}",
@@ -456,7 +457,7 @@ fn view(g: &Graph, at: &Placement) -> View {
                     (i18n::tv("net.graph.others", &[("n", &n.to_string())]), "others", n)
                 }
             };
-            let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| at.apps[l.app]));
+            let peers = peers(g.links.iter().filter(|l| l.server == i).map(|l| l.app));
             // Підказка: ім'я (або адреса), адреси, якщо є ім'я, і кількість з'єднань.
             let detail = match s.key {
                 ServerKey::Name(_) => format!("{}\n{}", ips_text(&s.ips), conns_text(s.conns)),
@@ -468,6 +469,7 @@ fn view(g: &Graph, at: &Placement) -> View {
                 label: label.into(),
                 count: count as i32,
                 y,
+                rank: i as i32,
                 kind: kind.into(),
                 peers,
             }
@@ -477,8 +479,8 @@ fn view(g: &Graph, at: &Placement) -> View {
         .links
         .iter()
         .map(|l| GraphLink {
-            app: at.apps[l.app] as i32,
-            server: at.servers[l.server] as i32,
+            app: l.app as i32,
+            server: l.server as i32,
             conns: l.conns as i32,
             y1: ay[l.app],
             y2: sy[l.server],
@@ -997,12 +999,16 @@ mod tests {
         let v = super::view(&b, &at);
         let c = centers(2);
         assert_eq!(v.apps[0].label.as_str(), "x", "x лишається в рядку 0");
-        assert_eq!(v.links[0].app, 0, "рядок лінії 0 досі з'єднує x…");
+        // Номери в лініях, `peers` і `rank` — за порядком у графі (за ними рахується наведення), рядок — лише для впізнавання.
+        assert_eq!(v.apps[0].rank, 1, "x тепер другий за порядком");
+        assert_eq!(v.links[0].app, 1, "рядок лінії 0 досі з'єднує x (його номер 1)…");
         assert_eq!(v.links[0].server, 0, "…із s");
-        assert_eq!(v.links[0].y1, c[1], "x тепер другий за порядком — лінія йде туди");
+        assert_eq!(v.links[0].y1, c[1], "лінія йде туди, куди переїхав x");
         assert_eq!(v.links[0].y2, c[0]);
-        assert_eq!(v.apps[0].peers, 0b01, "x пов'язаний із рядком s");
+        assert_eq!(v.apps[0].peers, 0b01, "x пов'язаний із s (номер 0)");
         assert_eq!(v.apps[0].y, c[1], "вузол їде на нове місце");
+        assert_eq!(v.apps[1].label.as_str(), "y");
+        assert_eq!(v.apps[1].rank, 0);
     }
 
     #[test]

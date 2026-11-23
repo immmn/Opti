@@ -10,6 +10,9 @@ export struct GraphNode {
     count: int,
     // центр вузла як частка висоти схеми, 0..1
     y: float,
+    // місце вузла в колонці за порядком (0 — верхній); рядок моделі від нього не залежить: вузол,
+    // що нікуди не зник, лишається у своєму рядку, коли змінюється порядок
+    rank: int,
     // "app", "server", "local" або "others"
     kind: string,
     // зв'язки з вузлами іншої колонки: біт j — є лінія до вузла j (для підсвітки при наведенні)
@@ -47,6 +50,13 @@ component Pill inherits Rectangle {
     // Що наведено у своїй колонці й в іншій (-1 — нічого).
     in property <int> hover-self;
     in property <int> hover-other;
+    // Підказка вузла живе в самому вузлі: наведений вузол впізнається за `idx` (місцем у колонці),
+    // а не за рядком моделі, що від порядку вузлів не залежить.
+    in property <bool> tip-open;
+    in property <length> area-w;
+    in property <length> area-h;
+    // Колонка серверів: підказка ліворуч від вузла.
+    in property <bool> right;
     // Поява: спершу вузол закритий кольором картки, далі колір плавно знімається.
     property <bool> shown: false;
     property <bool> dim: (self.hover-self >= 0 || self.hover-other >= 0) && self.hover-self != self.idx
@@ -106,13 +116,28 @@ component Pill inherits Rectangle {
             easing: ease-in-out;
         }
     }
+    // Підказка збоку від вузла, у проміжку між колонками (вузли не перекриває, лінії — може),
+    // по центру вузла за висотою й не виходить за схему.
+    if root.tip-open && root.hover-self == root.idx : Tip {
+        title: root.node.tip;
+        detail: root.node.tip-detail;
+        max-w: root.area-w - 2 * root.pill-w - 16px;
+        x: root.right ? -8px - self.width : root.pill-w + 8px;
+        y: max(0px, min(root.node.y * root.area-h - self.height / 2, root.area-h - self.height))
+            - (root.node.y * root.area-h - root.pill-h / 2);
+    }
 }
 
 // Крапка, що біжить від сервера до програми по кубічній кривій лінії. Існує лише в «Живе» з трафіком
-// (див. `if` у Link): лише тоді `animation-tick()` викликається.
+// (див. `if` у Link). Час — годинник картки `clock` (таймер ~60 разів на секунду), а не
+// `animation-tick()` у прив'язці: та змушує вікно малювати без упину, значно частіше за кадри монітора.
 component Dot inherits Rectangle {
     in property <int> index;
-    in property <float> pulse;
+    // Спільна фаза картки: опорна фаза, мить і період (див. `GraphCard`).
+    in property <float> base-phase;
+    in property <float> anchor-tick;
+    in property <float> cur-period;
+    in property <float> clock;
     // x0, xm, x3 і y1, y2 лінії в пікселях
     in property <float> x0;
     in property <float> xm;
@@ -120,14 +145,9 @@ component Dot inherits Rectangle {
     in property <float> y1;
     in property <float> y2;
 
-    // період 2 с − 1,4 с · пульс; початкова фаза зсунута за номером лінії
-    property <float> period: 2000 - 1400 * root.pulse;
-    // Фаза рахується від опорної точки (фаза й мить), а період береться з `cur-period`, що змінюється
-    // лише разом із перенесенням опорної точки: при зміні пульсу крапка не стрибає.
-    property <float> cur-period: 2000;
-    property <float> anchor-phase: root.index * 0.37;
-    property <float> anchor-tick: 0;
-    property <float> phase: Math.mod(self.anchor-phase + (animation-tick() / 1ms - self.anchor-tick) / self.cur-period, 1);
+    // Початкова фаза зсунута за номером лінії.
+    property <float> phase: Math.mod(root.base-phase + root.index * 0.37
+        + (root.clock - root.anchor-tick) / root.cur-period, 1);
     // b — частка шляху від сервера (1 − phase): на початку фази крапка біля сервера (x3, y2),
     // далі біжить до програми (x0, y1); a = 1 − b
     property <float> b: 1 - self.phase;
@@ -137,16 +157,6 @@ component Dot inherits Rectangle {
     height: 4px;
     border-radius: 2px;
     background: Theme.text;
-    init => {
-        root.cur-period = root.period;
-        root.anchor-tick = animation-tick() / 1ms;
-    }
-    changed period => {
-        // Спершу фіксуємо нинішню фазу за старим періодом, потім міняємо період.
-        root.anchor-phase = root.phase;
-        root.anchor-tick = animation-tick() / 1ms;
-        root.cur-period = root.period;
-    }
     x: (root.a * root.a * root.a * root.x0 + 3 * root.a * root.a * root.b * root.xm
         + 3 * root.a * root.b * root.b * root.xm + root.b * root.b * root.b * root.x3) * 1px - 2px;
     y: ((root.a * root.a * root.a + 3 * root.a * root.a * root.b) * root.y1
@@ -166,6 +176,10 @@ component Link inherits Rectangle {
     in property <length> col-w;
     // Лінія з точок (true) чи суцільна.
     in property <bool> dots;
+    in property <float> base-phase;
+    in property <float> anchor-tick;
+    in property <float> cur-period;
+    in property <float> clock;
 
     property <bool> shown: false;
     property <float> y1: root.link.y1;
@@ -235,7 +249,10 @@ component Link inherits Rectangle {
     }
     if root.motion == 2 && root.pulse > 0 : Dot {
         index: root.index;
-        pulse: root.pulse;
+        base-phase: root.base-phase;
+        anchor-tick: root.anchor-tick;
+        cur-period: root.cur-period;
+        clock: root.clock;
         x0: root.col-w / 1px;
         xm: root.xm;
         x3: (root.width - root.col-w) / 1px;
@@ -305,6 +322,40 @@ export component GraphCard inherits Card {
     in property <bool> dots: true;
     callback lines-changed(bool);
 
+    // Спільна фаза крапок усіх ліній (див. `Dot`): період 2 с − 1,4 с · пульс. Фаза рахується від
+    // опорної точки (фаза й мить), а період береться з `cur-period`, що змінюється лише разом із
+    // перенесенням опорної точки: при зміні пульсу крапки не стрибають.
+    // Годинник `clock` (мс) тікає таймером лише в «Живе» з трафіком, з частотою кадрів монітора:
+    // `animation-tick()` у прив'язці малював би вікно без упину, у рази частіше.
+    property <float> period: 2000 - 1400 * root.pulse;
+    property <float> cur-period: 2000;
+    property <float> base-phase: 0;
+    property <float> anchor-tick: 0;
+    property <float> clock: 0;
+    property <bool> ticking: root.motion == 2 && root.pulse > 0;
+    init => {
+        root.cur-period = root.period;
+    }
+    changed ticking => {
+        if (root.ticking) {
+            root.clock = animation-tick() / 1ms;
+            root.anchor-tick = root.clock;
+        }
+    }
+    changed period => {
+        // Спершу фіксуємо нинішню фазу за старим періодом, потім міняємо період.
+        root.base-phase = Math.mod(root.base-phase + (root.clock - root.anchor-tick) / root.cur-period, 1);
+        root.anchor-tick = root.clock;
+        root.cur-period = root.period;
+    }
+    Timer {
+        running: root.ticking;
+        interval: 16ms;
+        triggered => {
+            root.clock = animation-tick() / 1ms;
+        }
+    }
+
     property <length> pad: 18px;
     property <length> head: 48px;
     property <length> diagram-h: 260px;
@@ -357,6 +408,10 @@ export component GraphCard inherits Card {
             hover-server: root.hs;
             col-w: root.col-w;
             dots: root.dots;
+            base-phase: root.base-phase;
+            anchor-tick: root.anchor-tick;
+            cur-period: root.cur-period;
+            clock: root.clock;
         }
 
         for a[i] in root.apps : Pill {
@@ -365,10 +420,13 @@ export component GraphCard inherits Card {
             pill-w: root.col-w;
             pill-h: root.pill-h;
             node: a;
-            idx: i;
+            idx: a.rank;
             motion: root.motion;
             hover-self: root.ha;
             hover-other: root.hs;
+            tip-open: delay.open;
+            area-w: area.width;
+            area-h: area.height;
         }
         for s[i] in root.servers : Pill {
             x: area.width - root.col-w;
@@ -376,33 +434,20 @@ export component GraphCard inherits Card {
             pill-w: root.col-w;
             pill-h: root.pill-h;
             node: s;
-            idx: i;
+            idx: s.rank;
             motion: root.motion;
             hover-self: root.hs;
             hover-other: root.ha;
+            tip-open: delay.open;
+            area-w: area.width;
+            area-h: area.height;
+            right: true;
         }
 
         hit := TouchArea { }
         delay := TipDelay {
             inside: root.ha >= 0 || root.hs >= 0;
         }
-        // Підказка збоку від вузла, у проміжку між колонками (вузли не перекриває, лінії — може),
-        // по центру вузла за висотою й не виходить за схему.
-        if delay.open && root.ha >= 0 : Tip {
-            title: root.apps[root.ha].tip;
-            detail: root.apps[root.ha].tip-detail;
-            max-w: area.width - 2 * root.col-w - 16px;
-            x: root.col-w + 8px;
-            y: max(0px, min(root.apps[root.ha].y * area.height - self.height / 2, area.height - self.height));
-        }
-        if delay.open && root.hs >= 0 : Tip {
-            title: root.servers[root.hs].tip;
-            detail: root.servers[root.hs].tip-detail;
-            max-w: area.width - 2 * root.col-w - 16px;
-            x: area.width - root.col-w - 8px - self.width;
-            y: max(0px, min(root.servers[root.hs].y * area.height - self.height / 2, area.height - self.height));
-        }
-
         if root.ready && root.apps.length == 0 : Text {
             width: parent.width;
             height: parent.height;
