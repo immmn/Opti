@@ -49,17 +49,19 @@ impl Drop for Com {
 }
 
 /// Теки з ярликами користувача: робочий стіл, меню «Пуск», закріплені на панелі завдань. Відсутні пропускаються.
-pub fn user_dirs() -> Vec<PathBuf> {
+pub fn user_dirs() -> Vec<(PathBuf, usize)> {
     let mut dirs = Vec::new();
+    // Робочий стіл і панель задач показують лише свої ярлики, без підтек (там бувають великі
+    // дерева тек — їх не перебираємо); «Пуск» — з підтеками.
     if let Some(desktop) = desktop_dir() {
-        dirs.push(desktop);
+        dirs.push((desktop, 0));
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let appdata = PathBuf::from(appdata);
-        dirs.push(appdata.join(r"Microsoft\Windows\Start Menu"));
-        dirs.push(appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
+        dirs.push((appdata.join(r"Microsoft\Windows\Start Menu"), MAX_DEPTH));
+        dirs.push((appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), 0));
     }
-    dirs.retain(|d| d.is_dir());
+    dirs.retain(|(d, _)| d.is_dir());
     dirs
 }
 
@@ -90,16 +92,16 @@ fn text_of(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-/// Міняє значок ярликів, що ведуть на `exe`, у `dirs` (з підтеками): `light` — світла плитка, інакше темна.
+/// Міняє значок ярликів, що ведуть на `exe`, у `dirs` (тека й глибина підтек): `light` — світла плитка, інакше темна.
 /// Ярлик, де значок уже правильний, не переписується. Повертає, скільки ярликів змінено. Чужі й
 /// пошкоджені ярлики пропускаються без помилки.
-pub fn retheme(dirs: &[PathBuf], exe: &Path, light: bool) -> usize {
+pub fn retheme(dirs: &[(PathBuf, usize)], exe: &Path, light: bool) -> usize {
     let Some(_com) = Com::new() else { return 0 };
     let exe_text = exe.to_string_lossy().into_owned();
     let want = if light { ICON_LIGHT } else { ICON_DARK };
     let mut changed = 0;
-    for dir in dirs {
-        walk(dir, 0, &mut |link| {
+    for (dir, depth) in dirs {
+        walk(dir, *depth, &mut |link| {
             if retheme_one(link, &exe_text, want) {
                 changed += 1;
             }
@@ -108,14 +110,15 @@ pub fn retheme(dirs: &[PathBuf], exe: &Path, light: bool) -> usize {
     changed
 }
 
+/// `depth` — скільки рівнів підтек ще можна обійти.
 fn walk(dir: &Path, depth: usize, on_link: &mut dyn FnMut(&Path)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            if depth < MAX_DEPTH {
-                walk(&path, depth + 1, on_link);
+            if depth > 0 {
+                walk(&path, depth - 1, on_link);
             }
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
             on_link(&path);
@@ -199,6 +202,15 @@ pub fn retheme_in_background(light: bool) {
     }
 }
 
+/// Перед виходом: дати фоновій заміні значків дописати ярлик (не довше `limit`). Інакше процес
+/// міг би закінчитись посеред запису `.lnk` і лишити його пошкодженим.
+pub fn wait_idle(limit: std::time::Duration) {
+    let until = std::time::Instant::now() + limit;
+    while RUNNING.load(Ordering::Acquire) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,15 +278,29 @@ mod tests {
         std::fs::create_dir_all(dir.0.join("sub")).expect("тека");
         make_link(&dir.0.join("a.lnk"), &exe_text);
         make_link(&dir.0.join("sub").join("b.LNK"), &exe_text.to_uppercase());
-        assert_eq!(retheme(std::slice::from_ref(&dir.0), &exe, true), 2);
+        assert_eq!(retheme(&[(dir.0.clone(), MAX_DEPTH)], &exe, true), 2);
         for name in ["a.lnk", r"sub\b.LNK"] {
             assert_eq!(icon_of(&dir.0.join(name)).1, ICON_LIGHT, "{name}");
         }
-        assert_eq!(retheme(std::slice::from_ref(&dir.0), &exe, false), 2);
+        assert_eq!(retheme(&[(dir.0.clone(), MAX_DEPTH)], &exe, false), 2);
         for name in ["a.lnk", r"sub\b.LNK"] {
             let (path, index) = icon_of(&dir.0.join(name));
             assert_eq!((norm(&path), index), (norm(&exe_text), ICON_DARK), "{name}");
         }
+    }
+
+    #[test]
+    fn retheme_goes_no_deeper_than_asked() {
+        let dir = TempDir::new();
+        let exe = exe();
+        let exe_text = exe.to_string_lossy().into_owned();
+        std::fs::create_dir_all(dir.0.join("sub")).expect("тека");
+        make_link(&dir.0.join("a.lnk"), &exe_text);
+        make_link(&dir.0.join("sub").join("b.lnk"), &exe_text);
+        // Як Робочий стіл: лише ярлики самої теки.
+        assert_eq!(retheme(&[(dir.0.clone(), 0)], &exe, true), 1);
+        assert_ne!(icon_of(&dir.0.join(r"sub\b.lnk")).1, ICON_LIGHT);
+        assert_eq!(retheme(&[(dir.0.clone(), 1)], &exe, true), 1);
     }
 
     #[test]
@@ -283,10 +309,10 @@ mod tests {
         let exe = exe();
         let link = dir.0.join("a.lnk");
         make_link(&link, &exe.to_string_lossy());
-        assert_eq!(retheme(std::slice::from_ref(&dir.0), &exe, true), 1);
+        assert_eq!(retheme(&[(dir.0.clone(), MAX_DEPTH)], &exe, true), 1);
         let before = std::fs::metadata(&link).and_then(|m| m.modified()).expect("час");
         std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(retheme(std::slice::from_ref(&dir.0), &exe, true), 0);
+        assert_eq!(retheme(&[(dir.0.clone(), MAX_DEPTH)], &exe, true), 0);
         let after = std::fs::metadata(&link).and_then(|m| m.modified()).expect("час");
         assert_eq!(before, after, "правильний ярлик не має переписуватись");
     }
@@ -299,7 +325,7 @@ mod tests {
         std::fs::write(dir.0.join("broken.lnk"), b"not a link").expect("файл");
         std::fs::write(dir.0.join("note.txt"), b"text").expect("файл");
         let before = icon_of(&dir.0.join("other.lnk"));
-        assert_eq!(retheme(std::slice::from_ref(&dir.0), &exe, true), 0);
+        assert_eq!(retheme(&[(dir.0.clone(), MAX_DEPTH)], &exe, true), 0);
         assert_eq!(icon_of(&dir.0.join("other.lnk")), before);
         assert_eq!(std::fs::read(dir.0.join("broken.lnk")).expect("файл"), b"not a link");
     }

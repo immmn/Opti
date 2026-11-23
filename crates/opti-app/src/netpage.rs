@@ -213,6 +213,11 @@ pub fn watch(on: bool) {
     TIMER.with(|timer| {
         if !on {
             timer.stop();
+            // Без пульсу таймер крапок «Живе» стоїть: у згорнутому вікні нічого не тікає.
+            // Після показу пульс повертає перше ж опитування.
+            if let Some(ui) = crate::ui::window() {
+                ui.global::<Net>().set_graph_pulse(0.0);
+            }
         } else if !timer.running() {
             // Перший вимір лише запам'ятовує лічильники: швидкість — від наступного.
             with_page(|p| {

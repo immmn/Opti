@@ -297,11 +297,13 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Підказка бічної панелі: праворуч від панелі, по центру кнопки, у межах вікна.
+    // Підказка бічної панелі: праворуч від панелі, по центру кнопки, у межах вікна. Кнопка «Звук»
+    // може зникнути під курсором (рушій прибрали) — тоді й підказки до неї немає.
+    property <bool> nav-tip: Shell.nav-hover != "" && (Shell.nav-hover != "sound" || Shell.sound-available);
     nav-delay := TipDelay {
-        inside: Shell.nav-hover != "";
+        inside: root.nav-tip;
     }
-    if nav-delay.open && Shell.nav-hover != "" : Tip {
+    if nav-delay.open && root.nav-tip : Tip {
         title: Tr.t("nav." + Shell.nav-hover);
         detail: Shell.nav-hover-key;
         x: Theme.window-pad + 60px + 8px;

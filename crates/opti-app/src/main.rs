@@ -185,6 +185,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(handle) = service {
         handle.shutdown();
     }
+    // Тема могла змінитись перед самим виходом — ярлик, що саме пишеться, дописуємо.
+    opti_win::shortcut::wait_idle(std::time::Duration::from_secs(1));
     Ok(())
 }
 
