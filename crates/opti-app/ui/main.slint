@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, IconButton } from "widgets.slint";
+import { Card, IconButton, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -26,6 +26,11 @@ export global Shell {
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
     callback open-page(string);
+    // Кнопка розділу під курсором (`""` — жодної), її клавіші й середина за висотою у вікні — для підказки.
+    // Ключі й висоту ставить сама кнопка, щойно `nav-hover` вказує на неї.
+    in-out property <string> nav-hover;
+    in-out property <string> nav-hover-key;
+    in-out property <length> nav-hover-y;
     callback toggle-theme();
     callback toggle-language();
     // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
@@ -37,20 +42,41 @@ export global Shell {
     in property <float> splash-intro: 1;
 }
 
-// Кнопка розділу: активна — світла плашка, решта — лише іконка.
+// Кнопка розділу: активна — світла плашка, решта — лише іконка. Під курсором — підказка з назвою
+// розділу й клавішами (малює вікно, щоб підказка лягала поверх сторінки).
 component NavButton inherits Rectangle {
     in property <image> icon;
     in property <string> page;
-    in property <string> tip;
+    // "Ctrl+1" … "Ctrl+0" — як у `key-pressed` вікна.
+    in property <string> key;
     property <bool> active: Shell.page == root.page;
+    property <bool> tip-here: Shell.nav-hover == root.page;
 
     height: 40px;
+    changed tip-here => {
+        if (self.tip-here) {
+            Shell.nav-hover-key = root.key;
+            Shell.nav-hover-y = root.absolute-position.y + root.height / 2;
+        }
+    }
     border-radius: 12px;
     background: root.active ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(0.5) : transparent;
     animate background { duration: 120ms; }
+    // Зона наведення закриває й проміжки між кнопками (по 4 px згори й знизу при кроці 48 px):
+    // з кнопки на кнопку курсор не виходить «нікуди», і підказка перемикається одразу, без нової затримки.
     touch := TouchArea {
+        y: -4px;
+        height: parent.height + 8px;
         mouse-cursor: pointer;
         clicked => { Shell.open-page(root.page); }
+        changed has-hover => {
+            if (self.has-hover) {
+                Shell.nav-hover = root.page;
+            } else if (Shell.nav-hover == root.page) {
+                // Сусідня кнопка могла вже взяти наведення собі — тоді не скидаємо.
+                Shell.nav-hover = "";
+            }
+        }
     }
     Image {
         source: root.icon;
@@ -95,42 +121,52 @@ component Rail inherits Card {
         NavButton {
             icon: @image-url("icons/home.svg");
             page: "home";
+            key: "Ctrl+1";
         }
         if Shell.sound-available : NavButton {
             icon: @image-url("icons/sliders.svg");
             page: "sound";
+            key: "Ctrl+2";
         }
         NavButton {
             icon: @image-url("icons/gamepad.svg");
             page: "play";
+            key: "Ctrl+3";
         }
         NavButton {
             icon: @image-url("icons/trash.svg");
             page: "clean";
+            key: "Ctrl+4";
         }
         NavButton {
             icon: @image-url("icons/cpu.svg");
             page: "tweaks";
+            key: "Ctrl+5";
         }
         NavButton {
             icon: @image-url("icons/power.svg");
             page: "startup";
+            key: "Ctrl+6";
         }
         NavButton {
             icon: @image-url("icons/activity.svg");
             page: "procs";
+            key: "Ctrl+7";
         }
         NavButton {
             icon: @image-url("icons/hard-drive.svg");
             page: "disk";
+            key: "Ctrl+8";
         }
         NavButton {
             icon: @image-url("icons/wifi.svg");
             page: "net";
+            key: "Ctrl+9";
         }
         NavButton {
             icon: @image-url("icons/heart.svg");
             page: "health";
+            key: "Ctrl+0";
         }
 
         Rectangle { vertical-stretch: 1; }
@@ -259,6 +295,17 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    // Підказка бічної панелі: праворуч від панелі, по центру кнопки, у межах вікна.
+    nav-delay := TipDelay {
+        inside: Shell.nav-hover != "";
+    }
+    if nav-delay.open && Shell.nav-hover != "" : Tip {
+        title: Tr.t("nav." + Shell.nav-hover);
+        detail: Shell.nav-hover-key;
+        x: Theme.window-pad + 60px + 8px;
+        y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
     }
 
     if Shell.splash : Splash {

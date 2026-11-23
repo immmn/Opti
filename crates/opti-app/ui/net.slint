@@ -262,6 +262,8 @@ component SummaryCard inherits Card {
 component RowView inherits Rectangle {
     in property <NetRow> item;
     property <bool> info: root.item.level == "info";
+    // «Використати» в тесті DNS — звичайна кнопка під стать «Повернути як було»: білою лишається лише «Почати тест».
+    property <bool> dns-use: root.item.button == Tr.t("net.dns.use");
 
     VerticalLayout {
         padding-left: 18px;
@@ -292,9 +294,9 @@ component RowView inherits Rectangle {
             spacing: 8px;
             alignment: start;
             if root.item.button != "" : PillButton {
-                width: 240px;
+                width: root.dns-use ? 150px : 240px;
                 height: 30px;
-                primary: !Net.busy;
+                primary: !root.dns-use && !Net.busy;
                 text: root.item.button;
                 enabled: !Net.busy;
                 clicked => { Net.apply(root.item.id); }

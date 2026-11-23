@@ -1093,6 +1093,12 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    // OPTI_SCREENSHOT_NAV=<розділ> — підказка бічної панелі, ніби курсор на кнопці цього розділу.
+    if let Ok(page) = std::env::var("OPTI_SCREENSHOT_NAV") {
+        if let Some(ui) = window() {
+            ui.global::<Shell>().set_nav_hover(page.into());
+        }
+    }
     // OPTI_SCREENSHOT_DISK=<тека> — «Диск» із кільцями цієї теки (синхронне сканування, не диска).
     if let Some(folder) = std::env::var_os("OPTI_SCREENSHOT_DISK") {
         diskpage::screenshot_scan(std::path::Path::new(&folder));
