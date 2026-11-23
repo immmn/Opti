@@ -66,6 +66,8 @@ struct State {
     rows: Rows,
     /// Перше опитування вже було.
     ready: bool,
+    /// Останній ненульовий пульс і його мить (див. `held_pulse`).
+    traffic: Option<(f32, Instant)>,
     /// Знімок: справжнього опитування немає.
     sample: bool,
     names: NameCache,
@@ -539,14 +541,15 @@ fn bind<T: Clone + PartialEq + 'static>(
 
 /// Показує граф у вікні (кличе `netpage::fill`).
 pub fn fill(g: &Net, down: f64) {
-    let (view, gone, ready) = with_state(|s| {
+    let (view, gone, ready, held) = with_state(|s| {
         let (at, gone) = place(&mut s.rows, &s.graph);
-        (view(&s.graph, &at), gone, s.ready)
+        let held = held_pulse(&mut s.traffic, pulse(down), Instant::now());
+        (view(&s.graph, &at), gone, s.ready, held)
     });
     let motion = state_motion();
     g.set_graph_ready(ready);
     g.set_graph_motion(motion);
-    g.set_graph_pulse(pulse(down));
+    g.set_graph_pulse(held);
     let lines = crate::state::app().settings().graph_lines;
     g.set_graph_dots(lines == GraphLines::Dots);
     APPS.with(|m| bind(m, &gone.apps, view.apps, || g.get_graph_apps(), |v| g.set_graph_apps(v)));
@@ -577,6 +580,26 @@ pub fn pulse(down_bytes_per_sec: f64) -> f32 {
         return 0.0;
     }
     ((down_bytes_per_sec / LOW).ln() / (HIGH / LOW).ln()).clamp(0.0, 1.0) as f32
+}
+
+/// Скільки крапки ще біжать після останнього трафіку: трафік іде сплесками з паузами в кілька
+/// секунд, і без утримання крапки щоразу зникали б і з'являлись знову.
+const HOLD: Duration = Duration::from_secs(8);
+
+/// Пульс для вікна: поки від останнього трафіку (`last` — його пульс і мить) минуло не більше
+/// `HOLD`, тримає той пульс.
+fn held_pulse(last: &mut Option<(f32, Instant)>, pulse: f32, now: Instant) -> f32 {
+    if pulse > 0.0 {
+        *last = Some((pulse, now));
+        return pulse;
+    }
+    match *last {
+        Some((held, at)) if now.duration_since(at) <= HOLD => held,
+        _ => {
+            *last = None;
+            0.0
+        }
+    }
 }
 
 // ---------------------------------------------------------------- точки
@@ -774,6 +797,23 @@ mod tests {
         assert_eq!(pulse(f64::NEG_INFINITY), 0.0);
         let low = pulse(2_001.0);
         assert!(low > 0.0 && low < 0.01, "{low}");
+    }
+
+    #[test]
+    fn pulse_holds_through_short_pauses() {
+        let t0 = Instant::now();
+        let mut last = None;
+        assert_eq!(held_pulse(&mut last, 0.0, t0), 0.0);
+        assert_eq!(held_pulse(&mut last, 0.4, t0), 0.4);
+        // Пауза коротша за HOLD — крапки біжать далі з останнім пульсом.
+        assert_eq!(held_pulse(&mut last, 0.0, t0 + Duration::from_secs(2)), 0.4);
+        assert_eq!(held_pulse(&mut last, 0.0, t0 + HOLD), 0.4);
+        // Новий сплеск подовжує утримання від себе.
+        assert_eq!(held_pulse(&mut last, 0.2, t0 + Duration::from_secs(6)), 0.2);
+        assert_eq!(held_pulse(&mut last, 0.0, t0 + Duration::from_secs(6) + HOLD), 0.2);
+        // Довша пауза — крапки гаснуть.
+        assert_eq!(held_pulse(&mut last, 0.0, t0 + Duration::from_secs(7) + HOLD), 0.0);
+        assert_eq!(last, None);
     }
 
     #[test]

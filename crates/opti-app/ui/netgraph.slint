@@ -129,10 +129,12 @@ component Pill inherits Rectangle {
 }
 
 // Крапка, що біжить від сервера до програми по кубічній кривій лінії. Існує лише в «Живе» з трафіком
-// (див. `if` у Link). Час — годинник картки `clock` (таймер ~60 разів на секунду), а не
+// і поки гасне після нього (див. `if` у Link). Час — годинник картки `clock` (таймер ~60 разів на секунду), а не
 // `animation-tick()` у прив'язці: та змушує вікно малювати без упину, значно частіше за кадри монітора.
 component Dot inherits Rectangle {
     in property <int> index;
+    // 0..1: проявлення й згасання (див. `glow` у GraphCard)
+    in property <float> glow;
     // Спільна фаза картки: опорна фаза, мить і період (див. `GraphCard`).
     in property <float> base-phase;
     in property <float> cur-period;
@@ -154,7 +156,8 @@ component Dot inherits Rectangle {
     width: 4px;
     height: 4px;
     border-radius: 2px;
-    background: Theme.text;
+    // Прозорість кольором, а не `opacity`: та малювала б кожну крапку через окремий шар.
+    background: Theme.text.with-alpha(root.glow);
     x: (root.a * root.a * root.a * root.x0 + 3 * root.a * root.a * root.b * root.xm
         + 3 * root.a * root.b * root.b * root.xm + root.b * root.b * root.b * root.x3) * 1px - 2px;
     y: ((root.a * root.a * root.a + 3 * root.a * root.a * root.b) * root.y1
@@ -168,7 +171,7 @@ component Link inherits Rectangle {
     in property <GraphLink> link;
     in property <int> index;
     in property <int> motion;
-    in property <float> pulse;
+    in property <float> glow;
     in property <int> hover-app;
     in property <int> hover-server;
     in property <length> col-w;
@@ -244,8 +247,9 @@ component Link inherits Rectangle {
             y: root.y2 * root.height / 1px;
         }
     }
-    if root.motion == 2 && root.pulse > 0 : Dot {
+    if root.glow > 0 : Dot {
         index: root.index;
+        glow: root.glow;
         base-phase: root.base-phase;
         cur-period: root.cur-period;
         clock: root.clock;
@@ -330,7 +334,14 @@ export component GraphCard inherits Card {
     property <float> base-phase: 0;
     property <duration> start: 0ms;
     property <float> clock: 0;
-    property <bool> ticking: root.motion == 2 && root.pulse > 0;
+    // Крапки проявляються й гаснуть плавно (пульс уже тримається кілька секунд після трафіку, див.
+    // `held_pulse` у netgraph.rs); годинник тікає, доки їх видно.
+    property <float> glow: root.motion == 2 && root.pulse > 0 ? 1 : 0;
+    animate glow {
+        duration: 600ms;
+        easing: ease-in-out;
+    }
+    property <bool> ticking: root.glow > 0;
     // Нинішня фаза — в опорну, годинник — знову з нуля від «зараз».
     function rebase() {
         root.base-phase = Math.mod(root.base-phase + root.clock / root.cur-period, 1);
@@ -408,7 +419,7 @@ export component GraphCard inherits Card {
             link: l;
             index: i;
             motion: root.motion;
-            pulse: root.pulse;
+            glow: root.glow;
             hover-app: root.ha;
             hover-server: root.hs;
             col-w: root.col-w;
