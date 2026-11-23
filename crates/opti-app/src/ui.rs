@@ -16,7 +16,7 @@ use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav, splash};
-use opti_win::{apo, system, winicon};
+use opti_win::{apo, shortcut, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -716,6 +716,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         let light = light_theme();
         apply_icon();
         app.set_tray_light(light);
+        shortcut::retheme_in_background(light);
         refresh();
     });
     shell.on_toggle_language(move || {

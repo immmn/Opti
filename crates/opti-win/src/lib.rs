@@ -19,6 +19,7 @@ pub mod power;
 pub mod procs;
 pub mod reg;
 pub mod services;
+pub mod shortcut;
 pub mod startup;
 pub mod system;
 pub mod tcptable;

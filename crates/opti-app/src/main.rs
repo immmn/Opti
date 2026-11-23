@@ -146,6 +146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Окремий `let`: захисник `settings()` не має дожити до `spawn`.
     let light = ui::light_theme();
+    // Ярлики користувача на цей exe — до поточної теми (у фоні, запуск не гальмує).
+    opti_win::shortcut::retheme_in_background(light);
     let service = bg::spawn(ICONS, light, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
