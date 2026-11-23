@@ -1,7 +1,6 @@
-//! Значок програми за темою панелі завдань і його нанесення на вікна інтерфейсу.
+//! Значок програми за темою Opti і його нанесення на вікна інтерфейсу.
 
 use crate::bg::icon_from_ico;
-use crate::reg::{self, Hive};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -13,16 +12,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Значки, які ми самі поставили на вікна (`HICON` як число) — їх треба звільнити при заміні.
 static OWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
-/// Чи світла панель завдань (`SystemUsesLightTheme == 1`). Немає значення — темна.
-pub fn taskbar_light() -> bool {
-    let path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-    reg::read_raw(Hive::CurrentUser, path, "SystemUsesLightTheme")
-        .is_some_and(|(_, data)| data.get(..4).is_some_and(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 1))
-}
-
-/// Обирає значок: `icons[0]` — світла плитка (для темної панелі), `icons[1]` — темна (для світлої).
-pub fn pick(light: bool, icons: [&'static [u8]; 2]) -> &'static [u8] {
-    icons[usize::from(light)]
+/// Обирає значок за темою Opti: `icons[0]` — світла плитка (світла тема), `icons[1]` — темна.
+pub fn for_theme(light: bool, icons: [&'static [u8]; 2]) -> &'static [u8] {
+    icons[usize::from(!light)]
 }
 
 unsafe extern "system" fn set_on_window(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -60,16 +52,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pick_takes_light_tile_for_dark_taskbar() {
+    fn light_theme_takes_light_tile() {
         let icons: [&'static [u8]; 2] = [b"light", b"dark"];
-        assert_eq!(pick(false, icons), b"light");
-        assert_eq!(pick(true, icons), b"dark");
-    }
-
-    #[test]
-    fn taskbar_light_answers_quickly() {
-        let t = std::time::Instant::now();
-        let _ = taskbar_light();
-        assert!(t.elapsed() < std::time::Duration::from_millis(200));
+        assert_eq!(for_theme(true, icons), b"light");
+        assert_eq!(for_theme(false, icons), b"dark");
     }
 }

@@ -31,6 +31,7 @@ const WM_OSD: u32 = WM_APP + 2;
 const WM_REG_HOTKEY: u32 = WM_APP + 3;
 const WM_UNREG_HOTKEY: u32 = WM_APP + 4;
 const WM_SET_TIP: u32 = WM_APP + 5;
+const WM_SET_ICON: u32 = WM_APP + 6;
 const WM_EXTERNAL: u32 = WM_APP + 20;
 
 /// Друга копія програми просить першу показати вікно.
@@ -63,8 +64,6 @@ pub enum Event {
     Hotkey(i32),
     /// Повідомлення від іншої копії програми (`EXTERNAL_*`).
     External(usize),
-    /// Змінилася тема Windows: значок у треї вже замінено службою; вікну теж варто оновити значок.
-    ThemeChanged,
 }
 
 /// Пункт меню трея. `id == 0` — роздільник.
@@ -95,6 +94,8 @@ impl MenuItem {
 
 #[derive(Default)]
 struct Shared {
+    /// Світла тема Opti: від неї залежить значок у треї.
+    light: bool,
     tip: String,
     osd_title: String,
     osd_text: String,
@@ -148,6 +149,15 @@ impl Handle {
         }
     }
 
+    /// Міняє значок у треї за темою Opti (з будь-якого потоку).
+    pub fn set_light(&self, light: bool) {
+        self.shared().light = light;
+        // SAFETY: як вище.
+        unsafe {
+            PostMessageW(self.hwnd(), WM_SET_ICON, 0, 0);
+        }
+    }
+
     /// Змінює підказку значка в треї.
     pub fn set_tooltip(&self, tip: &str) {
         self.shared().tip = tip.to_string();
@@ -191,15 +201,15 @@ pub fn post_to_running(code: usize) -> bool {
 }
 
 /// Запускає фонову службу. `icons` — вміст двох `.ico`-файлів: світла й темна плитка;
-/// значок у треї обирається за темою панелі завдань.
+/// значок у треї обирається за темою Opti (`light`), далі його міняє `Handle::set_light`.
 ///
 /// `on_event` і `menu` викликаються в потоці служби; довгу роботу в них робити не можна.
-pub fn spawn<E, M>(icons: [&'static [u8]; 2], tooltip: &str, on_event: E, menu: M) -> Option<Handle>
+pub fn spawn<E, M>(icons: [&'static [u8]; 2], light: bool, tooltip: &str, on_event: E, menu: M) -> Option<Handle>
 where
     E: Fn(Event) + Send + 'static,
     M: Fn() -> Vec<MenuItem> + Send + 'static,
 {
-    let shared = Arc::new(Mutex::new(Shared { tip: tooltip.to_string(), ..Default::default() }));
+    let shared = Arc::new(Mutex::new(Shared { light, tip: tooltip.to_string(), ..Default::default() }));
     let (tx, rx) = mpsc::channel::<isize>();
     let thread_shared = shared.clone();
     std::thread::Builder::new()
@@ -273,12 +283,13 @@ fn run(
         let font = |size: f64, weight: i32| {
             CreateFontW(-((size * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
         };
+        let initial_light = shared.lock().unwrap_or_else(|e| e.into_inner()).light;
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let ctx = Box::into_raw(Box::new(Ctx {
             on_event,
             menu,
             shared,
-            icon: Cell::new(tray_icon_for_theme(icons)),
+            icon: Cell::new(tray_icon_for_theme(initial_light, icons)),
             icons,
             osd,
             font_small: font(12.0, 400),
@@ -368,23 +379,11 @@ pub fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
     }
 }
 
-/// Чи `lparam` повідомлення `WM_SETTINGCHANGE` указує на рядок «ImmersiveColorSet» (зміна теми).
-unsafe fn is_immersive_color_set(text: *const u16) -> bool {
-    let want = wide("ImmersiveColorSet");
-    // SAFETY: для WM_SETTINGCHANGE lParam — рядок із нулем; читаємо не далі за його кінець.
-    unsafe {
-        want.iter().enumerate().all(|(i, &unit)| {
-            // Усі попередні одиниці збіглися, тож ми ще не пройшли нуль рядка.
-            *text.add(i) == unit
-        })
-    }
-}
-
-/// Малий значок трею з `.ico`, що відповідає теме панелі завдань.
-fn tray_icon_for_theme(icons: [&'static [u8]; 2]) -> HICON {
+/// Малий значок трею з `.ico`, що відповідає темі Opti.
+fn tray_icon_for_theme(light: bool, icons: [&'static [u8]; 2]) -> HICON {
     // SAFETY: GetSystemMetrics не має передумов.
     let want = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    icon_from_ico(crate::winicon::pick(crate::winicon::taskbar_light(), icons), want)
+    icon_from_ico(crate::winicon::for_theme(light, icons), want)
 }
 
 fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
@@ -539,13 +538,11 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 UnregisterHotKey(hwnd, wparam as i32);
                 0
             }
-            WM_SETTINGCHANGE => {
-                if lparam != 0 && is_immersive_color_set(lparam as *const u16) {
-                    let old = ctx.icon.replace(tray_icon_for_theme(ctx.icons));
-                    tray_icon(hwnd, ctx, NIM_MODIFY);
-                    DestroyIcon(old);
-                    (ctx.on_event)(Event::ThemeChanged);
-                }
+            WM_SET_ICON => {
+                let light = ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).light;
+                let old = ctx.icon.replace(tray_icon_for_theme(light, ctx.icons));
+                tray_icon(hwnd, ctx, NIM_MODIFY);
+                DestroyIcon(old);
                 0
             }
             WM_EXTERNAL => {

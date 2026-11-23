@@ -690,6 +690,13 @@ impl App {
         let _ = self.bg.set(handle);
     }
 
+    /// Міняє значок у треї за темою Opti. Без фонової служби — нічого.
+    pub fn set_tray_light(&self, light: bool) {
+        if let Some(bg) = self.bg.get() {
+            bg.set_light(light);
+        }
+    }
+
     /// Оновлює підказку значка в треї; `osd` — ще й показати результат на екрані.
     pub fn announce(&self, outcome: &Outcome, osd: bool) {
         let Some(bg) = self.bg.get() else { return };

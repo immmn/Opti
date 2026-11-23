@@ -346,9 +346,15 @@ fn elapsed_ms(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
-/// Ставить на вікно значок, що відповідає темі панелі завдань (у потоці інтерфейсу).
+/// Світла тема Opti (окремий `let`: захисник `settings()` не має дожити до виклику далі).
+pub fn light_theme() -> bool {
+    let theme = crate::state::app().settings().theme.clone();
+    theme == "light"
+}
+
+/// Ставить на вікно значок, що відповідає темі Opti (у потоці інтерфейсу).
 pub fn apply_icon() {
-    winicon::apply_to_ui_windows(winicon::pick(winicon::taskbar_light(), crate::ICONS));
+    winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
 }
 
 pub fn refresh() {
@@ -707,6 +713,9 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     shell.on_open_page(|page| open_page(&page));
     shell.on_toggle_theme(move || {
         app.update_settings(|s| s.theme = if s.theme == "light" { "dark".into() } else { "light".into() });
+        let light = light_theme();
+        apply_icon();
+        app.set_tray_light(light);
         refresh();
     });
     shell.on_toggle_language(move || {
