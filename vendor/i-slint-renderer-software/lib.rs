@@ -1621,7 +1621,7 @@ trait ProcessScene {
         &mut self,
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
-        commands: alloc::vec::Vec<path::Command>,
+        commands: &[path::Command],
         color: PremultipliedRgbaColor,
     );
     #[cfg(feature = "path")]
@@ -1629,7 +1629,7 @@ trait ProcessScene {
         &mut self,
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
-        commands: alloc::vec::Vec<path::Command>,
+        commands: &[path::Command],
         color: PremultipliedRgbaColor,
         stroke_width: f32,
         stroke_line_cap: i_slint_core::items::LineCap,
@@ -2020,13 +2020,20 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         &mut self,
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
-        commands: alloc::vec::Vec<path::Command>,
+        commands: &[path::Command],
         color: PremultipliedRgbaColor,
     ) {
         // Opti: малюємо лише в зміненій області, як і решту елементів. Інакше при частковому
         // оновленні фігура лягала на весь свій розмір поверх незміненого кадру, а напівпрозора
         // заливка накопичувалась кадр за кадром (крива ставала білою й «проступала» крізь вікна).
-        for clip in dirty_pieces(&self.dirty_region, &clip_geometry) {
+        let (pieces, commands) = visible_pieces(
+            &self.dirty_region,
+            &clip_geometry,
+            &path_geometry,
+            commands,
+            path::FILL_REACH,
+        );
+        for clip in pieces {
             path::render_filled_path(&commands, &path_geometry, &clip, color, self.buffer);
         }
     }
@@ -2036,7 +2043,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         &mut self,
         path_geometry: PhysicalRect,
         clip_geometry: PhysicalRect,
-        commands: alloc::vec::Vec<path::Command>,
+        commands: &[path::Command],
         color: PremultipliedRgbaColor,
         stroke_width: f32,
         stroke_line_cap: i_slint_core::items::LineCap,
@@ -2044,7 +2051,10 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         stroke_miter_limit: f32,
     ) {
         // Opti: лише в зміненій області (див. process_filled_path).
-        for clip in dirty_pieces(&self.dirty_region, &clip_geometry) {
+        let reach = path::stroke_reach(stroke_width, stroke_miter_limit);
+        let (pieces, commands) =
+            visible_pieces(&self.dirty_region, &clip_geometry, &path_geometry, commands, reach);
+        for clip in pieces {
             path::render_stroked_path(
                 &commands,
                 &path_geometry,
@@ -2074,6 +2084,28 @@ fn dirty_pieces(dirty: &PhysicalRegion, clip: &PhysicalRect) -> Vec<PhysicalRect
             )
         })
         .collect()
+}
+
+/// Opti: частини зміненої області (`dirty_pieces`) і лише ті підшляхи, що можуть у них потрапити.
+/// Відбір іде раз на всі частини: окремо для кожної частини кожен перебирав би всі контури фігури
+/// (точкова лінія схеми — сотні кіл), а `render_path_with_style` далі відбирає вже з короткого списку.
+#[cfg(feature = "path")]
+fn visible_pieces(
+    dirty: &PhysicalRegion,
+    clip: &PhysicalRect,
+    path_geometry: &PhysicalRect,
+    commands: &[path::Command],
+    reach: f32,
+) -> (Vec<PhysicalRect>, Vec<path::Command>) {
+    let pieces = dirty_pieces(dirty, clip);
+    let Some(bounds) = pieces.iter().copied().reduce(|a, b| a.union(&b)) else {
+        return (pieces, Vec::new());
+    };
+    let commands = path::cull_to(commands, path_geometry, &bounds, reach);
+    if commands.is_empty() {
+        return (Vec::new(), commands);
+    }
+    (pieces, commands)
 }
 
 #[derive(Default)]
@@ -2215,7 +2247,7 @@ impl ProcessScene for PrepareScene {
         &mut self,
         _path_geometry: PhysicalRect,
         _clip_geometry: PhysicalRect,
-        _commands: alloc::vec::Vec<path::Command>,
+        _commands: &[path::Command],
         _color: PremultipliedRgbaColor,
     ) {
         // Path rendering is not supported in line-by-line mode (PrepareScene/render_by_line)
@@ -2227,7 +2259,7 @@ impl ProcessScene for PrepareScene {
         &mut self,
         _path_geometry: PhysicalRect,
         _clip_geometry: PhysicalRect,
-        _commands: alloc::vec::Vec<path::Command>,
+        _commands: &[path::Command],
         _color: PremultipliedRgbaColor,
         _stroke_width: f32,
         _stroke_line_cap: i_slint_core::items::LineCap,
@@ -3033,11 +3065,6 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
             return;
         }
 
-        // Get the fitted path events from the Path item
-        let Some((offset, path_iterator)) = path.fitted_path_events(self_rc) else {
-            return;
-        };
-
         let physical_geom_f32 =
             geom.translate(self.current_state.offset.to_vector()).cast() * self.scale_factor;
         let rounded_geom = physical_geom_f32.round();
@@ -3048,11 +3075,43 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
             screen_size: rounded_geom.size.cast::<i16>() + euclid::size2(1, 1),
         };
 
-        let offset = offset * self.scale_factor + (physical_geom_f32.origin - rounded_geom.origin);
+        let frac = physical_geom_f32.origin - rounded_geom.origin;
 
-        // Convert to zeno commands
-        let zeno_commands =
-            path::convert_path_data_to_zeno(path_iterator, rotation, self.scale_factor, offset);
+        // Opti: команди з кешу, якщо фігура не змінилась (див. `path::cached_commands`).
+        let key = path::PathKey {
+            elements: path.elements(),
+            fit: path.fit(),
+            stroke_width: path.stroke_width().get(),
+            size: [geom.width(), geom.height()],
+            viewbox: [
+                path.viewbox_x(),
+                path.viewbox_y(),
+                path.viewbox_width(),
+                path.viewbox_height(),
+            ],
+            scale: self.scale_factor.get(),
+            frac: [frac.x, frac.y],
+            rotation: (
+                rotation.orientation,
+                [rotation.screen_size.width, rotation.screen_size.height],
+            ),
+        };
+        let Some(zeno_commands) =
+            path::cached_commands(path.get_ref() as *const _ as usize, key, || {
+                // Get the fitted path events from the Path item
+                let (offset, path_iterator) = path.fitted_path_events(self_rc)?;
+                let offset = offset * self.scale_factor + frac;
+                let commands = path::convert_path_data_to_zeno(
+                    path_iterator,
+                    rotation,
+                    self.scale_factor,
+                    offset,
+                );
+                Some(commands.into())
+            })
+        else {
+            return;
+        };
 
         let physical_clip =
             (self.current_state.clip.translate(self.current_state.offset.to_vector()).cast()
@@ -3074,7 +3133,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
                 self.processor.process_filled_path(
                     physical_geom,
                     clipped_geom,
-                    zeno_commands.clone(),
+                    &zeno_commands,
                     fill_color.into(),
                 );
             }
@@ -3093,7 +3152,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
                 self.processor.process_stroked_path(
                     physical_geom,
                     clipped_geom,
-                    zeno_commands,
+                    &zeno_commands,
                     stroke_color.into(),
                     physical_stroke_width,
                     stroke_line_cap,

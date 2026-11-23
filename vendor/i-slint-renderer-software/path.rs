@@ -57,6 +57,49 @@ pub fn convert_path_data_to_zeno(
     commands
 }
 
+/// Opti: усе, від чого залежать команди фігури в `draw_path`. За рівних ключів команди ті самі.
+#[cfg(feature = "std")]
+#[derive(PartialEq)]
+pub struct PathKey {
+    pub elements: i_slint_core::graphics::PathData,
+    pub fit: i_slint_core::items::ImageFit,
+    pub stroke_width: f32,
+    pub size: [f32; 2],
+    pub viewbox: [f32; 4],
+    pub scale: f32,
+    pub frac: [f32; 2],
+    pub rotation: (crate::RenderingRotation, [i16; 2]),
+}
+
+/// Opti: команди фігури з минулих кадрів, якщо ключ не змінився. Розбір рядка `commands` і
+/// перетворення в `zeno` робилися для кожної фігури щокадру: на схемі «Мережа» бігунці щокадру
+/// зачіпають рамку кожної лінії, хоч самі лінії не змінюються, — це була третина часу кадру.
+/// `item` — адреса елемента; кеш скидається, коли записів більшає за 128 (зниклі елементи).
+#[cfg(feature = "std")]
+pub fn cached_commands(
+    item: usize,
+    key: PathKey,
+    make: impl FnOnce() -> Option<alloc::rc::Rc<[Command]>>,
+) -> Option<alloc::rc::Rc<[Command]>> {
+    type Cache = std::collections::HashMap<usize, (PathKey, alloc::rc::Rc<[Command]>)>;
+    std::thread_local! {
+        static CACHE: core::cell::RefCell<Cache> = core::cell::RefCell::new(Cache::new());
+    }
+    let hit =
+        CACHE.with_borrow(|c| c.get(&item).filter(|(k, _)| *k == key).map(|(_, v)| v.clone()));
+    if hit.is_some() {
+        return hit;
+    }
+    let commands = make()?;
+    CACHE.with_borrow_mut(|c| {
+        if c.len() >= 128 {
+            c.clear();
+        }
+        c.insert(item, (key, commands.clone()));
+    });
+    Some(commands)
+}
+
 /// Common rendering logic for both filled and stroked paths
 fn render_path_with_style<T: TargetPixel>(
     commands: &[Command],
@@ -94,8 +137,8 @@ fn render_path_with_style<T: TargetPixel>(
     // Контури (підшляхи), що поза вікном з запасом на товщину лінії, не растеризуються: фігура з сотнями
     // кіл (точкові лінії схеми «Мережа») інакше розбирала б усі кола для кожної зміненої частини.
     let reach = match &style {
-        zeno::Style::Stroke(stroke) => stroke.width * stroke.miter_limit.max(1.0) + 2.0,
-        _ => 2.0,
+        zeno::Style::Stroke(stroke) => stroke_reach(stroke.width, stroke.miter_limit),
+        _ => FILL_REACH,
     };
     let visible = cull_subpaths(
         commands,
@@ -105,6 +148,10 @@ fn render_path_with_style<T: TargetPixel>(
         (y_end - path_y_start) as f32 + reach,
     );
     let commands = visible.as_slice();
+    // Opti: у цьому вікні жодного контуру — маска була б порожня.
+    if commands.is_empty() {
+        return;
+    }
 
     let mut mask_buffer = vec![0u8; win_width * win_height];
     Mask::new(commands)
@@ -131,6 +178,31 @@ fn render_path_with_style<T: TargetPixel>(
             }
         }
     }
+}
+
+/// Opti: запас навколо контуру, у межах якого заливка ще дає пікселі.
+pub const FILL_REACH: f32 = 2.0;
+
+/// Opti: те саме для обведення завтовшки `width`.
+pub fn stroke_reach(width: f32, miter_limit: f32) -> f32 {
+    width * miter_limit.max(1.0) + 2.0
+}
+
+/// Opti: підшляхи, що можуть дати пікселі в `clip` (екранні координати) із запасом `reach`.
+pub fn cull_to(
+    commands: &[Command],
+    path_geometry: &PhysicalRect,
+    clip: &PhysicalRect,
+    reach: f32,
+) -> Vec<Command> {
+    let (x, y) = (path_geometry.origin.x as f32, path_geometry.origin.y as f32);
+    cull_subpaths(
+        commands,
+        clip.origin.x as f32 - x - reach,
+        clip.origin.y as f32 - y - reach,
+        clip.max_x() as f32 - x + reach,
+        clip.max_y() as f32 - y + reach,
+    )
 }
 
 /// Opti: лишає лише підшляхи, чия рамка (за всіма точками, а не лише кінцевими) перетинає
@@ -338,5 +410,30 @@ mod tests {
             assert!(largest <= MAX_BYTE_DIFF, "частини {xs:?} x {ys:?}: різниця {largest}");
             assert!(diff <= MAX_DIFFERING_BYTES, "частини {xs:?} x {ys:?}: {diff} байтів відрізняються (найбільша різниця {largest})");
         }
+    }
+
+    #[test]
+    fn cached_commands_are_reused_until_the_key_changes() {
+        let key = |commands: &str| PathKey {
+            elements: i_slint_core::graphics::PathData::Commands(commands.into()),
+            fit: Default::default(),
+            stroke_width: 0.0,
+            size: [10.0, 10.0],
+            viewbox: [0.0; 4],
+            scale: 1.0,
+            frac: [0.0; 2],
+            rotation: (Default::default(), [11, 11]),
+        };
+        let made = core::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            Some(alloc::rc::Rc::from(vec![Command::Close]))
+        };
+        let item = 0x1234;
+        cached_commands(item, key("M 0 0 L 1 1"), make).unwrap();
+        cached_commands(item, key("M 0 0 L 1 1"), make).unwrap();
+        assert_eq!(made.get(), 1);
+        cached_commands(item, key("M 0 0 L 2 2"), make).unwrap();
+        assert_eq!(made.get(), 2);
     }
 }
