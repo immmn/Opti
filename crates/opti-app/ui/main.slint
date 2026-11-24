@@ -12,6 +12,8 @@ import { Procs, ProcsPage, ProcRow } from "procs.slint";
 import { Disk, DiskPage, DriveChip, Crumb, Arc, ItemRow, BigRow } from "disk.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Net, NetPage, NetRow, NetChip } from "net.slint";
+import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
+import { Display, DisplayPage, MonitorCard, Pick } from "display.slint";
 import { GraphNode, GraphLink, GraphGeo } from "netgraph.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
@@ -19,9 +21,10 @@ import { Splash } from "splash.slint";
 export { ApoSetup, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
 export { Disk, DriveChip, Crumb, Arc, ItemRow, BigRow, Health, Issue, Line, Net, NetRow, NetChip, GraphNode, GraphLink, GraphGeo }
+export { Apps, UpdateRow, BuiltinRow, Display, MonitorCard, Pick }
 
 export global Shell {
-    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net" або "health".
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps" або "display".
     in-out property <string> page: "home";
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
@@ -49,10 +52,12 @@ component NavButton inherits Rectangle {
     in property <string> page;
     // "Ctrl+1" … "Ctrl+0" — як у `key-pressed` вікна.
     in property <string> key;
+    // Button plus the gap below it; the rail makes it smaller when the window is too low for all buttons.
+    in property <length> step: 48px;
     property <bool> active: Shell.page == root.page;
     property <bool> tip-here: Shell.nav-hover == root.page;
 
-    height: 40px;
+    height: root.step - 8px;
     changed tip-here => {
         if (self.tip-here) {
             Shell.nav-hover-key = root.key;
@@ -98,6 +103,10 @@ component NavButton inherits Rectangle {
 
 component Rail inherits Card {
     width: 60px;
+    // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
+    // the language and theme buttons and the four gaps around them. Each button gets up to 48 px.
+    property <int> buttons: Shell.sound-available ? 12 : 11;
+    property <length> step: clamp((root.height - 2 * Theme.rail-pad - Theme.rail-tile-size - 1px - 80px - 32px) / root.buttons, 40px, 48px);
     VerticalLayout {
         padding: Theme.rail-pad;
         spacing: 8px;
@@ -119,54 +128,74 @@ component Rail inherits Card {
             background: Theme.border;
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/home.svg");
             page: "home";
             key: "Ctrl+1";
         }
         if Shell.sound-available : NavButton {
+            step: root.step;
             icon: @image-url("icons/sliders.svg");
             page: "sound";
             key: "Ctrl+2";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/gamepad.svg");
             page: "play";
             key: "Ctrl+3";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/trash.svg");
             page: "clean";
             key: "Ctrl+4";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/cpu.svg");
             page: "tweaks";
             key: "Ctrl+5";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/power.svg");
             page: "startup";
             key: "Ctrl+6";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/activity.svg");
             page: "procs";
             key: "Ctrl+7";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/hard-drive.svg");
             page: "disk";
             key: "Ctrl+8";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/wifi.svg");
             page: "net";
             key: "Ctrl+9";
         }
         NavButton {
+            step: root.step;
             icon: @image-url("icons/heart.svg");
             page: "health";
             key: "Ctrl+0";
+        }
+        NavButton {
+            step: root.step;
+            icon: @image-url("icons/package.svg");
+            page: "apps";
+        }
+        NavButton {
+            step: root.step;
+            icon: @image-url("icons/monitor.svg");
+            page: "display";
         }
 
         Rectangle { vertical-stretch: 1; }
@@ -234,6 +263,7 @@ export component MainWindow inherits Window {
                 if (Shell.page == "procs" && Procs.confirm-key != "") { Procs.cancel-end(); return accept; }
                 if (Shell.page == "disk" && Disk.confirm-title != "") { Disk.cancel-recycle(); return accept; }
                 if (Shell.page == "disk" && Disk.drives-open) { Disk.drives-open = false; return accept; }
+                if (Shell.page == "display" && Display.picker >= 0) { Display.close-sizes(); return accept; }
                 keys.focus();
             }
             // Ctrl+1…9 і Ctrl+0 — розділи в порядку бічної панелі (0 — десятий); нумерація стала:
@@ -292,6 +322,8 @@ export component MainWindow inherits Window {
                     if Shell.page == "disk" : DiskPage { width: parent.width; height: parent.height; }
                     if Shell.page == "net" : NetPage { width: parent.width; height: parent.height; }
                     if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "apps" : AppsPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "display" : DisplayPage { width: parent.width; height: parent.height; }
                 }
             }
         }

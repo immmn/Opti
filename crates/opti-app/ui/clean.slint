@@ -1,7 +1,7 @@
 // Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, IconButton, Keycap } from "widgets.slint";
+import { Card, PillButton, IconButton, Keycap, CheckBox } from "widgets.slint";
 
 export struct CleanRow {
     key: string,
@@ -40,23 +40,6 @@ export global Clean {
     callback select-all(bool);
     callback clean();
     callback rescan();
-}
-
-component CheckBox inherits Rectangle {
-    in property <bool> checked;
-    in property <bool> enabled: true;
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
-        : root.enabled ? Theme.track : Theme.raised;
-    animate background { duration: 120ms; }
-    if root.checked : Image {
-        source: @image-url("icons/check.svg");
-        width: 13px;
-        height: 13px;
-        colorize: Theme.invert-text;
-    }
 }
 
 component Row inherits Rectangle {

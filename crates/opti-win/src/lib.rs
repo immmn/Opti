@@ -2,9 +2,11 @@
 #![cfg(windows)]
 
 pub mod apo;
+pub mod appx;
 pub mod bg;
 pub mod devices;
 pub mod dialogs;
+pub mod display;
 pub mod dnsset;
 pub mod fsdelete;
 pub mod fxreg;

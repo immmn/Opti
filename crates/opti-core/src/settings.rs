@@ -39,6 +39,9 @@ pub struct Settings {
     pub graph_lines: GraphLines,
     /// "Always on top": the hotkey for the active window.
     pub pin: PinSettings,
+    /// "Programs": winget ids the user chose not to update.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apps_skip: Vec<String>,
 }
 
 /// "Always on top". On by default, `Ctrl+Alt+T`.
@@ -277,6 +280,7 @@ impl Default for Settings {
             splash: true,
             graph_lines: GraphLines::Dots,
             pin: PinSettings::default(),
+            apps_skip: Vec::new(),
         }
     }
 }
@@ -791,6 +795,8 @@ mod tests {
             power: Default::default(),
             apps: Vec::new(),
             hotkey: None,
+            refresh: Default::default(),
+            hdr: Default::default(),
         };
         let rule = |path: &str, preset: &str| AppRule { path: path.into(), preset: preset.into(), when: Default::default() };
         let mut s = Settings {

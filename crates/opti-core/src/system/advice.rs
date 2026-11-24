@@ -23,17 +23,26 @@ pub enum Advice {
     SmallRam { total: u64 },
     Tweaks { pending: u32 },
     NoSoundEngine,
+    /// A monitor runs at a lower refresh rate than it can (`hz` now, `max` possible).
+    LowRefresh { hz: u32, max: u32 },
+    /// Updates wait for installed programs.
+    Updates { count: u32 },
     AllGood,
 }
 
 impl Advice {
     pub fn level(&self) -> Level {
         match self {
-            Advice::LowDisk { .. } | Advice::RamFull { .. } | Advice::PowerSaver | Advice::Uptime { .. } => Level::Warn,
+            Advice::LowDisk { .. }
+            | Advice::RamFull { .. }
+            | Advice::PowerSaver
+            | Advice::Uptime { .. }
+            | Advice::LowRefresh { .. } => Level::Warn,
             Advice::Startup { .. }
             | Advice::Junk { .. }
             | Advice::SmallRam { .. }
             | Advice::Tweaks { .. }
+            | Advice::Updates { .. }
             | Advice::NoSoundEngine => {
                 Level::Info
             }
@@ -53,6 +62,8 @@ impl Advice {
             Advice::SmallRam { .. } => "advice.small_ram",
             Advice::Tweaks { .. } => "advice.tweaks",
             Advice::NoSoundEngine => "advice.no_engine",
+            Advice::LowRefresh { .. } => "advice.low_refresh",
+            Advice::Updates { .. } => "advice.updates",
             Advice::AllGood => "advice.all_good",
         }
     }
@@ -64,6 +75,8 @@ impl Advice {
             Advice::LowDisk { .. } | Advice::Junk { .. } => Some("clean"),
             Advice::Startup { .. } => Some("startup"),
             Advice::Tweaks { .. } => Some("tweaks"),
+            Advice::LowRefresh { .. } => Some("display"),
+            Advice::Updates { .. } => Some("apps"),
             _ => None,
         }
     }
@@ -97,6 +110,12 @@ pub fn recommendations(s: &Snapshot) -> Vec<Advice> {
     if s.ram_total > 0 && s.ram_total < 7 * GB + GB / 2 {
         out.push(Advice::SmallRam { total: s.ram_total });
     }
+    if let Some((hz, max)) = s.low_refresh {
+        out.push(Advice::LowRefresh { hz, max });
+    }
+    if let Some(count) = s.updates.filter(|&c| c > 0) {
+        out.push(Advice::Updates { count });
+    }
     if !s.sound_engine {
         out.push(Advice::NoSoundEngine);
     }
@@ -123,6 +142,8 @@ mod tests {
             power_saver: false,
             sound_engine: true,
             tweaks: Some((10, 10)),
+            low_refresh: None,
+            updates: None,
         }
     }
 
@@ -185,6 +206,19 @@ mod tests {
         let r = recommendations(&s);
         assert_eq!(r.len(), 4);
         assert!(r.contains(&Advice::SmallRam { total: 4 * GB }));
+    }
+
+    #[test]
+    fn low_refresh_warns_and_updates_inform() {
+        let mut s = calm();
+        s.low_refresh = Some((60, 144));
+        s.updates = Some(4);
+        let r = recommendations(&s);
+        assert_eq!(r, vec![Advice::LowRefresh { hz: 60, max: 144 }, Advice::Updates { count: 4 }]);
+        assert_eq!((r[0].page(), r[1].page()), (Some("display"), Some("apps")));
+        s.low_refresh = None;
+        s.updates = Some(0);
+        assert_eq!(recommendations(&s), vec![Advice::AllGood]);
     }
 
     #[test]

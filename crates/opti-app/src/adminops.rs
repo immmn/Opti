@@ -8,9 +8,10 @@
 //! folder (`opti_win::fsdelete`): a junction swapped in after the walk leads nowhere.
 
 use crate::{state, tweakstate};
+use opti_core::apps::builtin;
 use opti_core::clean::{self, Env, Kind};
 use opti_win::startup::{self, Item};
-use opti_win::{fsdelete, system};
+use opti_win::{appx, fsdelete, system};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -27,6 +28,9 @@ pub enum Task {
     /// Turn a startup entry "for all users" on or off. `source` — the `Debug` name of
     /// [`startup::Source`], `name` — the entry's value or file name.
     Startup { source: String, name: String, enable: bool },
+    /// Remove built-in programs for every user and from the system image. Only package names that
+    /// are on Opti's list and not protected are taken; the packages themselves are found here.
+    RemoveAppx(Vec<String>),
 }
 
 /// What one category cleanup did.
@@ -47,6 +51,11 @@ pub struct Outcome {
     pub cancelled: bool,
     /// The helper did not answer (did not start, failed or wrote no result).
     pub failed: bool,
+    /// Built-in programs: packages removed and packages that refused.
+    #[serde(default)]
+    pub appx_removed: u32,
+    #[serde(default)]
+    pub appx_failed: u32,
 }
 
 /// Runs the task through the helper with UAC (here, when Opti already has the rights).
@@ -137,8 +146,50 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
             };
             state::log(&format!("admin: startup {source} {name:?} -> {enable}: {:?}", outcome.startup_error));
         }
+        Task::RemoveAppx(names) => {
+            let wanted = listed_names(names);
+            let (removed, failed) = remove_appx(&wanted);
+            outcome.appx_removed = removed;
+            outcome.appx_failed = failed;
+            state::log(&format!("admin: appx {wanted:?}: removed {removed}, failed {failed}"));
+        }
     }
     outcome
+}
+
+/// The names from a request that Opti's list allows removing.
+fn listed_names(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        if builtin::find(name).is_some() && !out.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// Removes the packages with these names for every user, then takes them out of the system image.
+fn remove_appx(names: &[String]) -> (u32, u32) {
+    let wanted = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let (mut removed, mut failed) = (0, 0);
+    for p in appx::all_packages().into_iter().filter(|p| wanted(&p.name)) {
+        match appx::remove_for_all(&p.full) {
+            Ok(()) => removed += 1,
+            Err(code) => {
+                failed += 1;
+                state::log(&format!("admin: appx {} not removed: {code:#x}", p.full));
+            }
+        }
+    }
+    let mut families: Vec<String> = appx::provisioned().into_iter().filter(|p| wanted(&p.name)).map(|p| p.family).collect();
+    families.dedup();
+    for family in families {
+        if let Err(code) = appx::deprovision(&family) {
+            failed += 1;
+            state::log(&format!("admin: appx {family} not deprovisioned: {code:#x}"));
+        }
+    }
+    (removed, failed)
 }
 
 /// Windows error code "not found".
@@ -229,6 +280,16 @@ mod tests {
         assert_eq!(serde_json::from_str::<Task>(&text).expect("back"), task);
         let clean = serde_json::to_string(&Task::Clean(vec!["logs".into()])).expect("json");
         assert_eq!(clean, r#"{"Clean":["logs"]}"#, "no paths");
+    }
+
+    #[test]
+    fn helper_removes_only_listed_programs() {
+        let asked: Vec<String> = ["Microsoft.BingNews", "microsoft.bingnews", "Microsoft.WindowsStore", "Some.App", "king.com.CandyCrushSaga"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(listed_names(&asked), ["Microsoft.BingNews", "king.com.CandyCrushSaga"]);
+        let text = serde_json::to_string(&Task::RemoveAppx(vec!["Microsoft.BingNews".into()])).expect("json");
+        assert_eq!(text, r#"{"RemoveAppx":["Microsoft.BingNews"]}"#, "names only, no paths or full names");
     }
 
     #[test]

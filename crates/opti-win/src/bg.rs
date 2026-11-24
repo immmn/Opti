@@ -64,6 +64,8 @@ pub enum Event {
     Hotkey(i32),
     /// Повідомлення від іншої копії програми (`EXTERNAL_*`).
     External(usize),
+    /// Monitors, their resolution or refresh rate changed (`WM_DISPLAYCHANGE`).
+    DisplayChanged,
 }
 
 /// Пункт меню трея. `id == 0` — роздільник.
@@ -547,6 +549,10 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             }
             WM_EXTERNAL => {
                 (ctx.on_event)(Event::External(wparam));
+                0
+            }
+            WM_DISPLAYCHANGE => {
+                (ctx.on_event)(Event::DisplayChanged);
                 0
             }
             WM_DESTROY => {

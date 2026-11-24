@@ -323,3 +323,50 @@ export component ApoStatus inherits Text {
     font-size: 12px;
     wrap: word-wrap;
 }
+
+export component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
+        : root.enabled ? Theme.track : Theme.raised;
+    animate background { duration: 120ms; }
+    if root.checked : Image {
+        source: @image-url("icons/check.svg");
+        width: 13px;
+        height: 13px;
+        colorize: Theme.invert-text;
+    }
+}
+
+// Пігулка вкладки сталої ширини: ширина не залежить ні від мови, ні від вибору.
+export component TabPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    // Поки пресет редагують, вкладку не змінити: чернетка належить вкладці, де її почали.
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 104px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
+        : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
+    animate background { duration: 150ms; }
+
+    touch := TouchArea {
+        enabled: root.enabled && !root.selected;
+        mouse-cursor: root.enabled && !root.selected ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.text;
+        color: root.selected && root.enabled ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

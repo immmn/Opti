@@ -1,0 +1,430 @@
+// "Programs" page: updates of installed programs (winget) and removal of built-in Windows programs.
+
+import { Theme, Tr } from "theme.slint";
+import { Card, PillButton, CheckBox, TabPill } from "widgets.slint";
+
+export struct UpdateRow {
+    id: string,
+    name: string,
+    letter: string,
+    // "24.09 → 26.06"
+    versions: string,
+    // 0 — waiting for a click, 1 — in the queue, 2 — updating now, 3 — failed (see `note`)
+    state: int,
+    note: string,
+}
+
+export struct BuiltinRow {
+    key: string,
+    name: string,
+    desc: string,
+    letter: string,
+    checked: bool,
+    recommended: bool,
+}
+
+export global Apps {
+    in-out property <string> tab: "updates";
+    in property <[UpdateRow]> updates;
+    in property <[UpdateRow]> skipped;
+    in-out property <bool> skipped-open;
+    // winget is looking for updates.
+    in property <bool> checking;
+    // The update queue runs.
+    in property <bool> updating;
+    // No winget on this PC.
+    in property <bool> missing;
+    in property <string> checked-at;
+    in property <string> status;
+    in property <bool> status-ok;
+    in property <[BuiltinRow]> builtin;
+    in property <bool> builtin-loading;
+    in property <bool> removing;
+    in property <string> builtin-status;
+    in property <bool> builtin-ok;
+    in property <int> selected-count;
+    callback tab-changed();
+    callback check();
+    callback update(string);
+    callback update-all();
+    callback cancel();
+    callback skip(string);
+    callback unskip(string);
+    callback get-installer();
+    callback toggle(string);
+    callback remove();
+}
+
+component Letter inherits Rectangle {
+    in property <string> text;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: Theme.raised;
+    Text {
+        text: root.text;
+        color: Theme.text-2;
+        font-size: 14px;
+        font-weight: 600;
+    }
+}
+
+// A small text button inside a row ("Do not update", "Update again").
+component LinkButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    border-radius: 15px;
+    background: touch.has-hover && root.enabled ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text-2 : Theme.text-3;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component UpdateLine inherits Rectangle {
+    in property <UpdateRow> item;
+    in property <bool> skipped;
+    height: 58px;
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Letter { text: root.item.letter; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: root.skipped ? Theme.text-2 : Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.state == 3 ? root.item.note : root.item.versions;
+                color: root.item.state == 3 ? Theme.warn : Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.item.state == 1 || root.item.state == 2 : VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.state == 2 ? Tr.t("apps.updating") : Tr.t("apps.queued");
+                color: root.item.state == 2 ? Theme.text : Theme.text-3;
+                font-size: 12px;
+            }
+        }
+        if root.skipped : VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: Tr.t("apps.unskip");
+                clicked => { Apps.unskip(root.item.id); }
+            }
+        }
+        if !root.skipped && (root.item.state == 0 || root.item.state == 3) : VerticalLayout {
+            alignment: center;
+            LinkButton {
+                text: Tr.t("apps.skip");
+                enabled: !Apps.updating;
+                clicked => { Apps.skip(root.item.id); }
+            }
+        }
+        if !root.skipped && (root.item.state == 0 || root.item.state == 3) : VerticalLayout {
+            alignment: center;
+            PillButton {
+                height: 30px;
+                text: Tr.t("apps.update");
+                enabled: !Apps.updating && !Apps.checking;
+                clicked => { Apps.update(root.item.id); }
+            }
+        }
+    }
+}
+
+component BuiltinLine inherits Rectangle {
+    in property <BuiltinRow> item;
+    height: 58px;
+    border-radius: 14px;
+    background: touch.has-hover && !Apps.removing ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea {
+        enabled: !Apps.removing;
+        mouse-cursor: pointer;
+        clicked => { Apps.toggle(root.item.key); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            CheckBox {
+                checked: root.item.checked;
+                enabled: !Apps.removing;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Letter { text: root.item.letter; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.item.desc != "" : Text {
+                text: root.item.desc;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.item.recommended : VerticalLayout {
+            alignment: center;
+            Text {
+                text: Tr.t("apps.recommended");
+                color: Theme.text-3;
+                font-size: 11px;
+            }
+        }
+    }
+}
+
+component Tabs inherits HorizontalLayout {
+    spacing: 6px;
+    height: 32px;
+    for item in [{ id: "updates", key: "apps.tab.updates" }, { id: "builtin", key: "apps.tab.builtin" }] : TabPill {
+        text: Tr.t(item.key);
+        selected: Apps.tab == item.id;
+        clicked => {
+            Apps.tab = item.id;
+            Apps.tab-changed();
+        }
+    }
+    Rectangle { }
+}
+
+component Message inherits Text {
+    height: 80px;
+    color: Theme.text-3;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    wrap: word-wrap;
+}
+
+component ListCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        Tabs { }
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, items.preferred-height);
+                items := VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    if Apps.tab == "updates" && Apps.missing : Message { text: Tr.t("apps.missing"); }
+                    if Apps.tab == "updates" && !Apps.missing && Apps.checking && Apps.updates.length == 0 : Message {
+                        text: Tr.t("apps.checking");
+                    }
+                    if Apps.tab == "updates" && !Apps.missing && !Apps.checking && Apps.updates.length == 0 : Message {
+                        text: Tr.t("apps.none");
+                    }
+                    for row in (Apps.tab == "updates" ? Apps.updates : []) : UpdateLine { item: row; }
+                    if Apps.tab == "updates" && Apps.skipped.length > 0 : Rectangle {
+                        height: 36px;
+                        border-radius: 10px;
+                        background: skip-touch.has-hover ? Theme.raised : transparent;
+                        skip-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Apps.skipped-open = !Apps.skipped-open; }
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: Tr.t("apps.skipped") + ": " + Apps.skipped.length;
+                                color: Theme.text-2;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: Apps.skipped-open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: Theme.text-3;
+                                }
+                            }
+                            Rectangle { }
+                        }
+                    }
+                    for row in (Apps.tab == "updates" && Apps.skipped-open ? Apps.skipped : []) : UpdateLine {
+                        item: row;
+                        skipped: true;
+                    }
+                    if Apps.tab == "builtin" && Apps.builtin-loading : Message { text: Tr.t("apps.builtin.loading"); }
+                    if Apps.tab == "builtin" && !Apps.builtin-loading && Apps.builtin.length == 0 : Message {
+                        text: Tr.t("apps.builtin.none");
+                    }
+                    for row in (Apps.tab == "builtin" ? Apps.builtin : []) : BuiltinLine { item: row; }
+                }
+            }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+    }
+}
+
+component UpdatesCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        Text {
+            text: Tr.t("apps.available");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        Text {
+            text: Apps.missing ? "—" : Apps.updates.length;
+            color: Theme.text;
+            font-size: 44px;
+            font-weight: 600;
+        }
+        Text {
+            text: Apps.checking ? Tr.t("apps.checking") : Apps.checked-at;
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+        if Apps.status != "" : Text {
+            text: Apps.status;
+            color: Apps.status-ok ? Theme.ok : Theme.warn;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if Apps.missing : PillButton {
+            primary: true;
+            text: Tr.t("apps.get_installer");
+            clicked => { Apps.get-installer(); }
+        }
+        if !Apps.missing && !Apps.updating : PillButton {
+            primary: true;
+            text: Tr.t("apps.update_all");
+            enabled: !Apps.checking && Apps.updates.length > 0;
+            clicked => { Apps.update-all(); }
+        }
+        if Apps.updating : PillButton {
+            primary: true;
+            text: Tr.t("apps.cancel");
+            clicked => { Apps.cancel(); }
+        }
+        if !Apps.missing : PillButton {
+            text: Tr.t("apps.check");
+            enabled: !Apps.checking && !Apps.updating;
+            clicked => { Apps.check(); }
+        }
+    }
+}
+
+component BuiltinCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        Text {
+            text: Tr.t("apps.builtin.selected");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Apps.selected-count;
+                color: Theme.text;
+                font-size: 44px;
+                font-weight: 600;
+            }
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 9px;
+                Text {
+                    text: "/ " + Apps.builtin.length;
+                    color: Theme.text-3;
+                    font-size: 16px;
+                }
+            }
+            Rectangle { }
+        }
+        Text {
+            text: Tr.t("apps.builtin.hint");
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+        if Apps.builtin-status != "" : Text {
+            text: Apps.builtin-status;
+            color: Apps.builtin-ok ? Theme.ok : Theme.warn;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        PillButton {
+            primary: true;
+            text: Apps.removing ? Tr.t("apps.builtin.removing") : Tr.t("apps.builtin.remove");
+            enabled: !Apps.removing && Apps.selected-count > 0;
+            clicked => { Apps.remove(); }
+        }
+    }
+}
+
+export component AppsPage inherits Rectangle {
+    HorizontalLayout {
+        spacing: Theme.gap;
+        ListCard { horizontal-stretch: 1; }
+        VerticalLayout {
+            width: 300px;
+            if Apps.tab == "updates" : UpdatesCard { vertical-stretch: 1; }
+            if Apps.tab == "builtin" : BuiltinCard { vertical-stretch: 1; }
+        }
+    }
+}

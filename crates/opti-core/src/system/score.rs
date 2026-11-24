@@ -133,6 +133,8 @@ mod tests {
             power_saver: false,
             sound_engine: true,
             tweaks: None,
+            low_refresh: None,
+            updates: None,
         }
     }
 

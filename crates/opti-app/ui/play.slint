@@ -68,6 +68,11 @@ export global Play {
     in property <string> edit-name;
     in property <string> edit-sound;
     in property <string> edit-power;
+    // Screen in the scene: refresh rate "keep" / "max" / "min", HDR "keep" / "on" / "off".
+    in property <string> edit-refresh;
+    in property <string> edit-hdr;
+    // Some monitor can show HDR: only then the HDR row is there.
+    in property <bool> edit-hdr-able;
     in property <[AppRow]> edit-apps;
     // Комбінація сцени по клавішах ("Ctrl", "Alt", "G"); порожньо — комбінації немає.
     in property <[string]> edit-hotkey-keys;
@@ -107,6 +112,8 @@ export global Play {
     callback pick(string);
     callback close-picker();
     callback edit-power-set(string);
+    callback edit-refresh-set(string);
+    callback edit-hdr-set(string);
     callback edit-add-app();
     callback edit-remove-app(string);
     callback edit-capture-hotkey();
@@ -720,9 +727,26 @@ component Picker inherits Card {
     }
 }
 
+// A caption over a row of chips, like the power row: the screen rows of the scene editor.
+component ChipRow inherits VerticalLayout {
+    in property <string> label;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        color: Theme.text-2;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        @children
+        Rectangle { }
+    }
+}
+
 component SceneEditor inherits Card {
     width: 520px;
-    height: 500px;
+    height: 500px + 57px + (Play.edit-hdr-able ? 57px : 0px);
     TouchArea { }
     VerticalLayout {
         padding: 20px;
@@ -777,6 +801,22 @@ component SceneEditor inherits Card {
                 clicked => { Play.edit-power-set(key); }
             }
             Rectangle { }
+        }
+        ChipRow {
+            label: Tr.t("play.edit.refresh");
+            for key in ["keep", "max", "min"] : Chip {
+                text: Tr.t("refresh." + key);
+                selected: Play.edit-refresh == key;
+                clicked => { Play.edit-refresh-set(key); }
+            }
+        }
+        if Play.edit-hdr-able : ChipRow {
+            label: Tr.t("play.edit.hdr");
+            for key in ["keep", "on", "off"] : Chip {
+                text: Tr.t("hdr." + key);
+                selected: Play.edit-hdr == key;
+                clicked => { Play.edit-hdr-set(key); }
+            }
         }
         // Клік по рядку — ввести нову комбінацію (як на сторінці «Звук»). Ширина діалогу стала:
         // підпис помилки обрізається, а не розсуває рядок.

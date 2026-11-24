@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill } from "widgets.slint";
 
 export struct PresetRow {
     id: string,
@@ -1278,36 +1278,6 @@ component FavoritesOrder inherits Card {
 }
 
 // ---------------------------------------------------------------- вкладки й пристрої
-
-// Пігулка вкладки сталої ширини: ширина не залежить ні від мови, ні від вибору.
-component TabPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    // Поки пресет редагують, вкладку не змінити: чернетка належить вкладці, де її почали.
-    in property <bool> enabled: true;
-    callback clicked();
-
-    width: 104px;
-    height: 32px;
-    border-radius: 16px;
-    background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
-        : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
-    animate background { duration: 150ms; }
-
-    touch := TouchArea {
-        enabled: root.enabled && !root.selected;
-        mouse-cursor: root.enabled && !root.selected ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-    Text {
-        text: root.text;
-        color: root.selected && root.enabled ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
-        font-size: 12px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
 
 component SoundTabs inherits HorizontalLayout {
     spacing: 6px;

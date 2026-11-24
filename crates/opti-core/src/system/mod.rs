@@ -54,6 +54,10 @@ pub struct Snapshot {
     pub sound_engine: bool,
     /// Оптимізації: (застосовано рекомендованих, усього доступних рекомендованих).
     pub tweaks: Option<(u32, u32)>,
+    /// A monitor runs below what it can: (rate now, best rate).
+    pub low_refresh: Option<(u32, u32)>,
+    /// Updates waiting (not skipped), if the last check is fresh.
+    pub updates: Option<u32>,
 }
 
 impl Snapshot {

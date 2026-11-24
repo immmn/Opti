@@ -7,7 +7,7 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    apoinstall, cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
+    apoinstall, appspage, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
     startpage, tweakpage,
 };
 use crate::{curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
@@ -162,6 +162,8 @@ fn enter(page: &str) {
         "disk" => diskpage::open(),
         "health" => healthpage::open(),
         "net" => netpage::open(),
+        "apps" => appspage::open(),
+        "display" => displaypage::open(),
         _ => {}
     }
 }
@@ -725,6 +727,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     diskpage::connect(&ui);
     healthpage::connect(&ui);
     netpage::connect(&ui);
+    appspage::connect(&ui);
+    displaypage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -993,6 +997,8 @@ fn fill(ui: &MainWindow) {
         "disk" => diskpage::fill(ui),
         "health" => healthpage::fill(ui),
         "net" => netpage::fill(ui),
+        "apps" => appspage::fill(ui),
+        "display" => displaypage::fill(ui),
         _ => {}
     }
 }
@@ -1114,6 +1120,19 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 set_draft_name(weak);
             }
         });
+    }
+    // OPTI_SCREENSHOT_APPS=builtin — the "Built-in" tab of "Programs".
+    if std::env::var("OPTI_SCREENSHOT_APPS").is_ok_and(|v| v == "builtin") {
+        if let Some(ui) = window() {
+            ui.global::<crate::Apps>().set_tab("builtin".into());
+            ui.global::<crate::Apps>().invoke_tab_changed();
+        }
+    }
+    // OPTI_SCREENSHOT_SCENE=<id> — the scene editor of that scene ("Games and scenes").
+    if let Ok(id) = std::env::var("OPTI_SCREENSHOT_SCENE") {
+        if let Some(ui) = window() {
+            ui.global::<crate::Play>().invoke_edit_scene(id.into());
+        }
     }
     // OPTI_SCREENSHOT_NAV=<розділ> — підказка бічної панелі, ніби курсор на кнопці цього розділу.
     if let Ok(page) = std::env::var("OPTI_SCREENSHOT_NAV") {

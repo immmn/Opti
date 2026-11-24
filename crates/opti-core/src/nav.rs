@@ -1,7 +1,8 @@
 //! Сторінки програми й вибір тієї, що справді відкриється.
 
 /// Усі сторінки в порядку бічної панелі.
-pub const PAGES: [&str; 10] = ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health"];
+pub const PAGES: [&str; 12] =
+    ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps", "display"];
 
 /// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
 /// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.
@@ -48,7 +49,12 @@ mod tests {
         assert_eq!(resolve("net", false), Some("net"));
         assert_eq!(resolve("health", false), Some("health"));
         assert_eq!((PAGES[7], PAGES[8], PAGES[9]), ("disk", "net", "health"));
-        assert_eq!(PAGES.last(), Some(&"health"));
+    }
+
+    #[test]
+    fn programs_and_display_close_the_system_group() {
+        assert_eq!(&PAGES[10..], ["apps", "display"]);
+        assert_eq!(resolve("display", false), Some("display"));
     }
 
     #[test]

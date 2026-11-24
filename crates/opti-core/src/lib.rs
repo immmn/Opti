@@ -3,9 +3,11 @@
 //! Усе тут тестується на будь-якій машині: файлові операції працюють у теці,
 //! яку передає викликач, а системні речі (реєстр, трей, клавіші) живуть у `opti-win`.
 
+pub mod apps;
 pub mod audio;
 pub mod clean;
 pub mod disk;
+pub mod display;
 pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;

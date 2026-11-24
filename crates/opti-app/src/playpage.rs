@@ -6,7 +6,7 @@ use crate::{play, state};
 use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
 use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
-use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
+use opti_core::play::{scenes, AppRule, GameLog, Hdr, Power, Refresh, Scene, When};
 use opti_core::{hotkey, i18n, system::format};
 use opti_win::{dialogs, procs};
 use slint::{ComponentHandle, VecModel};
@@ -86,9 +86,12 @@ const EXE_FILTER: &[(&str, &str)] = &[("*.exe", "*.exe")];
 
 pub fn connect(ui: &MainWindow) {
     let play_ui = ui.global::<Play>();
+    // A scene may switch the screen mode, which takes a second: not on the window thread.
     play_ui.on_toggle_scene(|id| {
-        play::toggle_scene(&id);
-        crate::ui::refresh();
+        std::thread::spawn(move || {
+            play::toggle_scene(&id);
+            crate::ui::request_fill();
+        });
     });
     play_ui.on_edit_scene(|id| {
         let scene = state::app().settings().scenes.iter().find(|s| s.id == id.as_str()).cloned();
@@ -147,6 +150,22 @@ pub fn connect(ui: &MainWindow) {
         with(|p| {
             if let Some(d) = p.draft.as_mut() {
                 d.power = Power::from_key(&key);
+            }
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_refresh_set(|key| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                d.refresh = Refresh::from_key(&key);
+            }
+        });
+        crate::ui::refresh();
+    });
+    play_ui.on_edit_hdr_set(|key| {
+        with(|p| {
+            if let Some(d) = p.draft.as_mut() {
+                d.hdr = Hdr::from_key(&key);
             }
         });
         crate::ui::refresh();
@@ -225,6 +244,8 @@ pub fn connect(ui: &MainWindow) {
                 if let Some(default) = scenes::defaults().into_iter().find(|s| s.id == d.id) {
                     d.sound = default.sound;
                     d.power = default.power;
+                    d.refresh = default.refresh;
+                    d.hdr = default.hdr;
                 }
             }
         });
@@ -252,9 +273,13 @@ pub fn connect(ui: &MainWindow) {
                 *slot = draft;
             }
         });
-        // Змінену активну сцену вмикаємо заново — щоб діяли нові звук і живлення.
-        play::reapply_scene(&id);
-        play::sync_watcher();
+        // A changed active scene is turned on again so the new sound, power and screen apply; the
+        // screen may take a second to switch, so not on the window thread.
+        std::thread::spawn(move || {
+            play::reapply_scene(&id);
+            play::sync_watcher();
+            crate::ui::request_fill();
+        });
         // Нова комбінація діє одразу. Поки вводять іншу, клавіші зняті — їх поверне саме введення.
         if !keycapture::active() {
             state::app().register_hotkeys();
@@ -437,6 +462,25 @@ fn letter(title: &str) -> String {
     title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
 
+thread_local! {
+    /// Whether some monitor can show HDR, until the monitors change: reading every mode of every
+    /// monitor on each refresh of the editor would be wasted work.
+    static HDR_ABLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn hdr_able() -> bool {
+    HDR_ABLE.get().unwrap_or_else(|| {
+        let able = opti_win::display::monitors().iter().any(|m| m.hdr.is_some());
+        HDR_ABLE.set(Some(able));
+        able
+    })
+}
+
+/// Monitors came, went or changed (`WM_DISPLAYCHANGE`): ask about HDR again.
+pub fn screens_changed() {
+    HDR_ABLE.set(None);
+}
+
 pub fn fill(ui: &MainWindow) {
     let settings = state::app().settings().clone();
     let snap = play::snapshot();
@@ -568,6 +612,9 @@ pub fn fill(ui: &MainWindow) {
             play_ui.set_edit_name(play::scene_name(d).into());
             play_ui.set_edit_sound(sound_name(d.sound.as_deref()).into());
             play_ui.set_edit_power(d.power.key().into());
+            play_ui.set_edit_refresh(d.refresh.key().into());
+            play_ui.set_edit_hdr(d.hdr.key().into());
+            play_ui.set_edit_hdr_able(hdr_able() || d.hdr != Hdr::Keep);
             let keys: Vec<slint::SharedString> = match d.hotkey.as_deref().map(hotkey::parse) {
                 Some(Ok(combo)) => combo.parts().into_iter().map(Into::into).collect(),
                 Some(Err(_)) => vec!["?".into()],

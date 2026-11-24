@@ -348,6 +348,7 @@ fn undo(u: &Undo) {
     if let Some(c) = &u.power {
         undo_power(c);
     }
+    crate::screen::undo(&u.screen);
 }
 
 // ------------------------------------------------------------ гра
@@ -374,6 +375,7 @@ fn start_game(pid: u32, created: u64, path: &str) {
     let undo = Undo {
         power: if settings.power { set_power(Power::High) } else { None },
         sound: settings.sound.as_deref().and_then(set_sound),
+        screen: Vec::new(),
     };
     let session = GameSession {
         pid,
@@ -518,7 +520,11 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
     if active_scene().is_some() {
         deactivate_scene_quietly();
     }
-    let undo = Undo { sound: scene.sound.as_deref().and_then(set_sound), power: set_power(scene.power) };
+    let undo = Undo {
+        sound: scene.sound.as_deref().and_then(set_sound),
+        power: set_power(scene.power),
+        screen: crate::screen::apply(scene.refresh, scene.hdr),
+    };
     {
         let mut guard = rt();
         let seq = guard.state.next_seq();
@@ -615,7 +621,7 @@ pub fn auto_decide(front: Option<&str>) {
         (None, None) => return,
         (Some(s), None) => {
             // Правило перестало діяти: гра чи сцена над ним тепер повертають туди, куди повернуло б воно.
-            rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
+            rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None, screen: Vec::new() });
             undo_sound(&s.change);
             None
         }
@@ -723,7 +729,16 @@ mod tests {
     }
 
     fn scene(id: &str, sound: &str, power: Power) -> Scene {
-        Scene { id: id.into(), name: None, sound: Some(sound.into()), power, apps: Vec::new(), hotkey: None }
+        Scene {
+            id: id.into(),
+            name: None,
+            sound: Some(sound.into()),
+            power,
+            apps: Vec::new(),
+            hotkey: None,
+            refresh: Default::default(),
+            hdr: Default::default(),
+        }
     }
 
     /// Дві сцени, звук «flat», живлення «Збалансована», жодної сесії.

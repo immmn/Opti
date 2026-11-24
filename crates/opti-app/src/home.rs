@@ -79,6 +79,10 @@ struct Slow {
     power_saver: bool,
     /// Оптимізації: (застосовано рекомендованих, усього).
     tweaks: (u32, u32),
+    /// A monitor below its best refresh rate: (rate now, best rate).
+    low_refresh: Option<(u32, u32)>,
+    /// Program updates from the last fresh check.
+    updates: Option<u32>,
     at: Instant,
 }
 
@@ -205,6 +209,8 @@ fn load_slow_if_stale() {
             junk_partial: estimate.partial,
             power_saver: metrics::power_saver(),
             tweaks: crate::tweakstate::recommended_progress(&crate::tweakstate::scan().1),
+            low_refresh: crate::displaypage::low_refresh(),
+            updates: crate::appspage::advice_count(),
             at: Instant::now(),
         };
         *slow() = Some(loaded);
@@ -256,6 +262,8 @@ fn snapshot(l: &Live, s: Option<&Slow>, engine: bool) -> Snapshot {
         power_saver: s.is_some_and(|s| s.power_saver),
         sound_engine: engine,
         tweaks: s.map(|s| s.tweaks),
+        low_refresh: s.and_then(|s| s.low_refresh),
+        updates: s.and_then(|s| s.updates),
     }
 }
 
@@ -269,6 +277,8 @@ fn advice_text(a: &Advice) -> String {
         Advice::Junk { bytes: b } => i18n::tv(key, &[("size", &bytes(*b))]),
         Advice::SmallRam { total } => i18n::tv(key, &[("size", &bytes(*total))]),
         Advice::Tweaks { pending } => i18n::tv(key, &[("count", &pending.to_string())]),
+        Advice::LowRefresh { hz, max } => i18n::tv(key, &[("hz", &hz.to_string()), ("max", &max.to_string())]),
+        Advice::Updates { count } => i18n::tv(key, &[("count", &count.to_string())]),
         Advice::PowerSaver | Advice::NoSoundEngine | Advice::AllGood => i18n::t(key),
     }
 }

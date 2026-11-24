@@ -45,7 +45,27 @@ impl Undo {
         if let (Some(mine), Some(theirs)) = (&self.power, &mut newer.power) {
             mine.hand_over(theirs);
         }
+        for mine in &self.screen {
+            let Some(theirs) = newer.screen.iter_mut().find(|t| t.monitor == mine.monitor) else { continue };
+            if let (Some(a), Some(b)) = (&mine.hz, &mut theirs.hz) {
+                a.hand_over(b);
+            }
+            if let (Some(a), Some(b)) = (&mine.hdr, &mut theirs.hdr) {
+                a.hand_over(b);
+            }
+        }
     }
+}
+
+/// A monitor's refresh rate and HDR as changed by a scene. `monitor` — its device path, which
+/// stays the same across restarts (unlike `\\.\DISPLAY1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenChange {
+    pub monitor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hz: Option<Change<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<Change<bool>>,
 }
 
 /// Змінені звук і живлення.
@@ -57,6 +77,9 @@ pub struct Undo {
     /// GUID схеми живлення.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<Change<String>>,
+    /// Monitors whose refresh rate or HDR changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screen: Vec<ScreenChange>,
 }
 
 /// Процес, якому змінили пріоритет. `created` відрізняє його від нового процесу,
@@ -175,7 +198,7 @@ mod tests {
     use super::*;
 
     fn power(before: &str, after: &str) -> Undo {
-        Undo { sound: None, power: Some(Change { before: before.into(), after: after.into() }) }
+        Undo { power: Some(Change { before: before.into(), after: after.into() }), ..Undo::default() }
     }
 
     #[test]
@@ -192,9 +215,29 @@ mod tests {
     }
 
     #[test]
+    fn screen_hands_over_per_monitor() {
+        let screen = |monitor: &str, before: u32, after: u32| ScreenChange {
+            monitor: monitor.into(),
+            hz: Some(Change { before, after }),
+            hdr: None,
+        };
+        // A scene: 144 -> 60 on both monitors; then a newer scene: 60 -> 144 on the first one only.
+        let older = Undo { screen: vec![screen("A", 144, 60), screen("B", 75, 60)], ..Undo::default() };
+        let mut newer = Undo { screen: vec![screen("A", 60, 144)], ..Undo::default() };
+        older.hand_over(&mut newer);
+        assert_eq!(newer.screen[0].hz.as_ref().map(|c| c.before), Some(144));
+        assert_eq!(newer.screen.len(), 1, "the other monitor is not added");
+        // The rate was changed by hand since: nothing to return.
+        assert_eq!(newer.screen[0].hz.as_ref().and_then(|c| c.back(&120)), None);
+        let old: Undo = serde_json::from_str(r#"{"power":{"before":"a","after":"b"}}"#).expect("old file");
+        assert!(old.screen.is_empty());
+        assert!(!serde_json::to_string(&old).expect("json").contains("screen"));
+    }
+
+    #[test]
     fn sound_hand_over_reaches_the_auto_rule() {
         let ending =
-            Undo { sound: Some(Change { before: Some("flat".into()), after: Some("game".into()) }), power: None };
+            Undo { sound: Some(Change { before: Some("flat".into()), after: Some("game".into()) }), power: None, screen: Vec::new() };
         let mut state = PlayState {
             auto: Some(AutoSession {
                 rule: "x.exe".into(),
@@ -265,7 +308,7 @@ mod tests {
             }),
             game: Some(game(
                 2,
-                Undo { sound: Some(Change { before: Some("a".into()), after: Some("p0".into()) }), power: None },
+                Undo { sound: Some(Change { before: Some("a".into()), after: Some("p0".into()) }), power: None, screen: Vec::new() },
             )),
             last_seq: 2,
             ..PlayState::default()
@@ -337,7 +380,7 @@ mod tests {
                 started: 5,
                 undo: Undo {
                     sound: Some(Change { before: Some("balanced".into()), after: Some("steps".into()) }),
-                    power: None,
+                    ..Undo::default()
                 },
                 raised: Some(Priority { pid: 10, created: 99, class: NORMAL }),
                 lowered: vec![Priority { pid: 20, created: 7, class: NORMAL }],
