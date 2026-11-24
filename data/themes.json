@@ -1,0 +1,194 @@
+{
+  "standard": {
+    "light": {
+      "bg": "#e9e9eb", "bg-2": "#e9e9eb",
+      "spot1": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#ffffff", "raised": "#f0f0f2", "hover": "#e4e4e8", "track": "#d1d1d7", "knob": "#ffffff",
+      "border": "#00000014", "outline": "#00000021",
+      "text": "#111112", "text-2": "#55555a", "text-3": "#6c6c71",
+      "invert": "#111112", "invert-text": "#ffffff",
+      "disabled-fill": "#cfcfd4", "disabled-knob": "#f4f4f5",
+      "ring-1": "#e6e6ea", "ring-2": "#d9d9df", "ring-3": "#ccccd3", "ring-lit": "#b5b5be",
+      "ok": "#1f9d5c", "bad": "#d93a37", "warn": "#c97f0a",
+      "rail": "#ffffff", "rail-text": "#111112", "rail-text-2": "#55555a", "rail-active": "#f0f0f2",
+      "radius": 18, "control-radius": 18, "outlined-controls": false, "shadow": false, "bevel": false
+    },
+    "dark": {
+      "bg": "#0b0b0c", "bg-2": "#0b0b0c",
+      "spot1": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#141415", "raised": "#1f1f21", "hover": "#2a2a2d", "track": "#3a3a3e", "knob": "#d4d4d8",
+      "border": "#ffffff14", "outline": "#ffffff26",
+      "text": "#ffffff", "text-2": "#a1a1a6", "text-3": "#8c8c92",
+      "invert": "#f4f4f5", "invert-text": "#111112",
+      "disabled-fill": "#36363a", "disabled-knob": "#6b6b70",
+      "ring-1": "#2a2a2e", "ring-2": "#343439", "ring-3": "#3f3f45", "ring-lit": "#56565e",
+      "ok": "#34c77b", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#141415", "rail-text": "#ffffff", "rail-text-2": "#a1a1a6", "rail-active": "#1f1f21",
+      "radius": 18, "control-radius": 18, "outlined-controls": false, "shadow": false, "bevel": false
+    }
+  },
+  "olive": {
+    "light": {
+      "bg": "#e2e7d3", "bg-2": "#d9e0c5",
+      "spot1": {"color": "#c3d88f66", "x": 0.15, "y": 0.1, "size": 0.6},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#f3f6e8", "raised": "#e7ecd6", "hover": "#dbe2c6", "track": "#c1caa9", "knob": "#ffffff",
+      "border": "#00000014", "outline": "#00000026",
+      "text": "#1a2010", "text-2": "#464f34", "text-3": "#5a6445",
+      "invert": "#2c3a18", "invert-text": "#f3f6e8",
+      "disabled-fill": "#cdd5b8", "disabled-knob": "#f1f4e6",
+      "ring-1": "#e0e6cd", "ring-2": "#d2dab9", "ring-3": "#c3cca5", "ring-lit": "#a4b17f",
+      "ok": "#1f8f50", "bad": "#d03a35", "warn": "#b87408",
+      "rail": "#f3f6e8", "rail-text": "#1a2010", "rail-text-2": "#464f34", "rail-active": "#e7ecd6",
+      "radius": 18, "control-radius": 18, "outlined-controls": true, "shadow": false, "bevel": false
+    },
+    "dark": {
+      "bg": "#12150f", "bg-2": "#171b12",
+      "spot1": {"color": "#6f8f3a2e", "x": 0.85, "y": 0.1, "size": 0.6},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#1b2017", "raised": "#262d20", "hover": "#313a29", "track": "#3f4a35", "knob": "#d6dcc8",
+      "border": "#ffffff14", "outline": "#ffffff2a",
+      "text": "#f2f5ea", "text-2": "#b2bba0", "text-3": "#98a284",
+      "invert": "#b8e46c", "invert-text": "#14180e",
+      "disabled-fill": "#2f3629", "disabled-knob": "#5f6a52",
+      "ring-1": "#2a3224", "ring-2": "#343e2c", "ring-3": "#3f4b36", "ring-lit": "#5f7048",
+      "ok": "#4cd37f", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#1b2017", "rail-text": "#f2f5ea", "rail-text-2": "#b2bba0", "rail-active": "#262d20",
+      "radius": 18, "control-radius": 18, "outlined-controls": true, "shadow": false, "bevel": false
+    }
+  },
+  "beige": {
+    "light": {
+      "bg": "#eee5d6", "bg-2": "#e6d9c5",
+      "spot1": {"color": "#fff8e8cc", "x": 0.2, "y": 0.15, "size": 0.7},
+      "spot2": {"color": "#f2c9a044", "x": 0.9, "y": 0.9, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#ffffffb8", "raised": "#f6efe3", "hover": "#ebe0cf", "track": "#d6c9b4", "knob": "#ffffff",
+      "border": "#ffffff99", "outline": "#0000002a",
+      "text": "#1c1814", "text-2": "#524a40", "text-3": "#66594d",
+      "invert": "#111111", "invert-text": "#ffffff",
+      "disabled-fill": "#dbd0bd", "disabled-knob": "#f6efe3",
+      "ring-1": "#ece3d3", "ring-2": "#e0d4bf", "ring-3": "#d2c4aa", "ring-lit": "#b7a687",
+      "ok": "#1f8f50", "bad": "#d03a35", "warn": "#b87408",
+      "rail": "#ffffffb8", "rail-text": "#1c1814", "rail-text-2": "#524a40", "rail-active": "#f6efe3",
+      "radius": 24, "control-radius": 22, "outlined-controls": false, "shadow": true, "bevel": false
+    },
+    "dark": {
+      "bg": "#1d1612", "bg-2": "#271d16",
+      "spot1": {"color": "#8a5a3a33", "x": 0.2, "y": 0.1, "size": 0.7},
+      "spot2": {"color": "#c0803a1f", "x": 0.9, "y": 0.9, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#2f241dc8", "raised": "#3b2d24", "hover": "#47372c", "track": "#5a4838", "knob": "#e8dccb",
+      "border": "#ffffff1f", "outline": "#ffffff2e",
+      "text": "#f5ece0", "text-2": "#c9b9a5", "text-3": "#b0a08c",
+      "invert": "#f2e6d4", "invert-text": "#1d1612",
+      "disabled-fill": "#43352a", "disabled-knob": "#75654f",
+      "ring-1": "#3a2d24", "ring-2": "#46372c", "ring-3": "#544336", "ring-lit": "#7a6450",
+      "ok": "#4cd37f", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#2f241dc8", "rail-text": "#f5ece0", "rail-text-2": "#c9b9a5", "rail-active": "#3b2d24",
+      "radius": 24, "control-radius": 22, "outlined-controls": false, "shadow": true, "bevel": false
+    }
+  },
+  "pastel": {
+    "light": {
+      "bg": "#f1e6f1", "bg-2": "#e2e8fa",
+      "spot1": {"color": "#ffb8d466", "x": 0.1, "y": 0.1, "size": 0.6},
+      "spot2": {"color": "#b9a8ff55", "x": 0.9, "y": 0.2, "size": 0.6},
+      "spot3": {"color": "#a8f0d055", "x": 0.5, "y": 1.0, "size": 0.6},
+      "card": "#ffffffc4", "raised": "#f5eef8", "hover": "#ebe0f0", "track": "#d6cbe0", "knob": "#ffffff",
+      "border": "#ffffffb0", "outline": "#00000026",
+      "text": "#1b1b3a", "text-2": "#4a4a6e", "text-3": "#5e5e86",
+      "invert": "#1b2a5c", "invert-text": "#ffffff",
+      "disabled-fill": "#dcd2e6", "disabled-knob": "#f7f1fa",
+      "ring-1": "#ebe2f1", "ring-2": "#ddd2ea", "ring-3": "#cdc1de", "ring-lit": "#ab9fc8",
+      "ok": "#1f8f50", "bad": "#d03a35", "warn": "#b87408",
+      "rail": "#ffffffc4", "rail-text": "#1b1b3a", "rail-text-2": "#4a4a6e", "rail-active": "#f5eef8",
+      "radius": 24, "control-radius": 22, "outlined-controls": false, "shadow": true, "bevel": false
+    },
+    "dark": {
+      "bg": "#16132a", "bg-2": "#1e1838",
+      "spot1": {"color": "#b06ad040", "x": 0.1, "y": 0.1, "size": 0.6},
+      "spot2": {"color": "#5a80d238", "x": 0.9, "y": 0.2, "size": 0.6},
+      "spot3": {"color": "#6ad0a030", "x": 0.5, "y": 1.0, "size": 0.6},
+      "card": "#2a2548cc", "raised": "#383260", "hover": "#443d72", "track": "#4f4780", "knob": "#e6e0ff",
+      "border": "#ffffff1f", "outline": "#ffffff30",
+      "text": "#f4f1ff", "text-2": "#c4bee6", "text-3": "#aca5d4",
+      "invert": "#e2d8ff", "invert-text": "#16132a",
+      "disabled-fill": "#3d3766", "disabled-knob": "#766fa0",
+      "ring-1": "#352f58", "ring-2": "#413a6a", "ring-3": "#4f467d", "ring-lit": "#7468a8",
+      "ok": "#4cd37f", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#2a2548cc", "rail-text": "#f4f1ff", "rail-text-2": "#c4bee6", "rail-active": "#383260",
+      "radius": 24, "control-radius": 22, "outlined-controls": false, "shadow": true, "bevel": false
+    }
+  },
+  "glass": {
+    "light": {
+      "bg": "#c9ccd1", "bg-2": "#b9bec6",
+      "spot1": {"color": "#ffffff66", "x": 0.3, "y": 0.1, "size": 0.7},
+      "spot2": {"color": "#9fb4d044", "x": 0.9, "y": 0.9, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#f2f3f5d0", "raised": "#e6e8ec", "hover": "#d9dce2", "track": "#bcc1c9", "knob": "#ffffff",
+      "border": "#ffffffa0", "outline": "#00000026",
+      "text": "#14161a", "text-2": "#454953", "text-3": "#585d68",
+      "invert": "#1a1c20", "invert-text": "#ffffff",
+      "disabled-fill": "#d3d6dc", "disabled-knob": "#f4f5f7",
+      "ring-1": "#e3e5ea", "ring-2": "#d4d7de", "ring-3": "#c5c9d2", "ring-lit": "#a2a8b5",
+      "ok": "#1f8f50", "bad": "#d03a35", "warn": "#b87408",
+      "rail": "#16181c", "rail-text": "#ffffff", "rail-text-2": "#b4b8c0", "rail-active": "#34373d",
+      "radius": 20, "control-radius": 18, "outlined-controls": false, "shadow": true, "bevel": true
+    },
+    "dark": {
+      "bg": "#1a1c20", "bg-2": "#262a30",
+      "spot1": {"color": "#5a6a8a33", "x": 0.3, "y": 0.1, "size": 0.7},
+      "spot2": {"color": "#8a9ab824", "x": 0.9, "y": 0.9, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#2b2e34c8", "raised": "#373a41", "hover": "#42464e", "track": "#50545d", "knob": "#dfe2e8",
+      "border": "#ffffff24", "outline": "#ffffff30",
+      "text": "#f2f3f5", "text-2": "#bcc0c9", "text-3": "#a4a9b3",
+      "invert": "#eceef2", "invert-text": "#14161a",
+      "disabled-fill": "#3c4047", "disabled-knob": "#707580",
+      "ring-1": "#363940", "ring-2": "#41454d", "ring-3": "#4e535c", "ring-lit": "#6e7480",
+      "ok": "#4cd37f", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#0c0d0f", "rail-text": "#ffffff", "rail-text-2": "#b0b4bc", "rail-active": "#2c2f35",
+      "radius": 20, "control-radius": 18, "outlined-controls": false, "shadow": true, "bevel": true
+    }
+  },
+  "islands": {
+    "light": {
+      "bg": "#f4f4f5", "bg-2": "#f4f4f5",
+      "spot1": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#0c0c0d", "raised": "#1c1c1e", "hover": "#2a2a2d", "track": "#3a3a3e", "knob": "#d4d4d8",
+      "border": "#ffffff14", "outline": "#ffffff26",
+      "text": "#ffffff", "text-2": "#b0b0b6", "text-3": "#9a9aa0",
+      "invert": "#ffffff", "invert-text": "#111112",
+      "disabled-fill": "#36363a", "disabled-knob": "#6b6b70",
+      "ring-1": "#242427", "ring-2": "#2e2e32", "ring-3": "#3a3a3f", "ring-lit": "#56565e",
+      "ok": "#34c77b", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#0c0c0d", "rail-text": "#ffffff", "rail-text-2": "#b0b0b6", "rail-active": "#1c1c1e",
+      "radius": 28, "control-radius": 18, "outlined-controls": false, "shadow": false, "bevel": false
+    },
+    "dark": {
+      "bg": "#000000", "bg-2": "#000000",
+      "spot1": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot2": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#121214", "raised": "#1d1d20", "hover": "#28282c", "track": "#38383d", "knob": "#d4d4d8",
+      "border": "#ffffff14", "outline": "#ffffff26",
+      "text": "#ffffff", "text-2": "#a6a6ac", "text-3": "#8e8e94",
+      "invert": "#f4f4f5", "invert-text": "#111112",
+      "disabled-fill": "#34343a", "disabled-knob": "#6b6b70",
+      "ring-1": "#242427", "ring-2": "#2e2e32", "ring-3": "#3a3a3f", "ring-lit": "#56565e",
+      "ok": "#34c77b", "bad": "#f0524f", "warn": "#f5a524",
+      "rail": "#121214", "rail-text": "#ffffff", "rail-text-2": "#a6a6ac", "rail-active": "#1d1d20",
+      "radius": 28, "control-radius": 18, "outlined-controls": false, "shadow": false, "bevel": false
+    }
+  }
+}

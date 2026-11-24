@@ -20,5 +20,6 @@ pub mod startup;
 pub mod system;
 #[cfg(test)]
 mod testutil;
+pub mod themes;
 pub mod tray;
 pub mod tweaks;
