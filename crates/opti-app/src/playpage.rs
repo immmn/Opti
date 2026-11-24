@@ -27,6 +27,10 @@ struct Page {
     rules_open: bool,
     /// Запущені програми для вибору; `None` — список закрито.
     running: Option<Vec<String>>,
+    /// The "always on top" combination is being entered.
+    pin_capturing: bool,
+    /// Why the "always on top" combination was refused (translated); empty — all good.
+    pin_status: String,
 }
 
 thread_local! {
@@ -187,6 +191,26 @@ pub fn connect(ui: &MainWindow) {
             p.hotkey_status.clear();
         });
         keycapture::start(move |captured| finish_capture(&id, captured));
+        crate::ui::refresh();
+    });
+    play_ui.on_set_pin_enabled(|on| {
+        state::app().update_settings(|s| s.pin.enabled = on);
+        // While another combination is being entered all are unregistered; the capture restores them.
+        if !keycapture::active() {
+            state::app().register_hotkeys();
+        }
+        crate::ui::refresh();
+    });
+    play_ui.on_capture_pin_hotkey(|| {
+        if keycapture::active() {
+            return;
+        }
+        state::log("hotkey capture: pin");
+        with(|p| {
+            p.pin_capturing = true;
+            p.pin_status.clear();
+        });
+        keycapture::start(finish_pin_capture);
         crate::ui::refresh();
     });
     play_ui.on_edit_clear_hotkey(|| {
@@ -376,6 +400,20 @@ fn finish_capture(id: &str, captured: Captured) {
     });
 }
 
+/// The "always on top" combination was entered: save it at once (there is no separate Save).
+fn finish_pin_capture(captured: Captured) {
+    // Save before `with`: it takes the settings lock, not the page.
+    let status = match captured {
+        Captured::Cancelled => String::new(),
+        Captured::Combo(combo) => state::app().set_pin_hotkey(&combo).err().map(i18n::t).unwrap_or_default(),
+        Captured::Invalid(key) => i18n::t(key),
+    };
+    with(|p| {
+        p.pin_capturing = false;
+        p.pin_status = status;
+    });
+}
+
 /// Пресет чернетки сцени могли видалити на сторінці «Звук», поки редактор лишався відкритим:
 /// тоді звук сцени — «не змінювати», а не ідентифікатор неіснуючого пресета.
 fn drop_deleted_sound(draft: &mut Scene) {
@@ -499,6 +537,29 @@ pub fn fill(ui: &MainWindow) {
             play_ui.set_now_detail("".into());
         }
     }
+
+    // "Always on top".
+    let (pin_capturing, pin_status) = PAGE.with(|p| {
+        let p = p.borrow();
+        (p.pin_capturing, p.pin_status.clone())
+    });
+    let pin = &settings.pin;
+    let pin_keys: Vec<slint::SharedString> = match hotkey::parse(&pin.hotkey) {
+        Ok(combo) => combo.parts().into_iter().map(Into::into).collect(),
+        Err(_) => vec!["?".into()],
+    };
+    play_ui.set_pin_enabled(pin.enabled);
+    play_ui.set_pin_keys(slint::ModelRc::new(VecModel::from(pin_keys)));
+    play_ui.set_pin_capturing(pin_capturing);
+    // Another program took the saved combination — say so until it is changed.
+    let pin_status = if !pin_status.is_empty() {
+        pin_status
+    } else if pin.enabled && !state::app().pin_hotkey_ok() {
+        i18n::t("play.edit.hotkey_busy")
+    } else {
+        String::new()
+    };
+    play_ui.set_pin_status(pin_status.into());
 
     let (mut draft, picker, capturing, hotkey_status) = page;
     if let Some(d) = draft.as_mut() {

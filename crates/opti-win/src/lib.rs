@@ -15,6 +15,7 @@ pub mod keys;
 pub mod metrics;
 pub mod netcost;
 pub mod netinfo;
+pub mod pin;
 pub mod power;
 pub mod procs;
 pub mod reg;

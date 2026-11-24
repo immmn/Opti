@@ -7,7 +7,6 @@ use opti_core::audio::fx::Flow;
 use opti_core::audio::library::{delete_custom, save_custom, Category};
 use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::fsutil::{load_json_patiently, Load};
-use opti_core::play::Scene;
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
 use opti_core::{hotkey, i18n};
@@ -29,6 +28,8 @@ pub const HOTKEYS: usize = 4;
 pub const HOTKEY_SCENE_BASE: i32 = 100;
 /// Скільки сцен можуть мати комбінацію.
 pub const MAX_SCENE_HOTKEYS: usize = 16;
+/// "Always on top".
+pub const HOTKEY_PIN: i32 = 5;
 
 /// Номер сцени, якій належить комбінація `id`; `None` — це не комбінація сцени.
 pub fn scene_of_hotkey(id: i32) -> Option<usize> {
@@ -36,12 +37,26 @@ pub fn scene_of_hotkey(id: i32) -> Option<usize> {
     (index < MAX_SCENE_HOTKEYS).then_some(index)
 }
 
-/// Чи зайнята комбінація `combo` для сцени `scene_id`: її вже має одна з чотирьох звукових
-/// дій або інша сцена.
-fn scene_combo_taken(sound: &SoundSettings, scenes: &[Scene], scene_id: &str, combo: &str) -> bool {
+/// What a combination is being entered for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner<'a> {
+    /// Sound action: 0 next, 1 previous, 2 bypass, 3 compare.
+    Sound(usize),
+    Scene(&'a str),
+    Pin,
+}
+
+/// Whether `combo` is taken for `owner`: another sound action, another scene or "always on top"
+/// already has it. Each is registered on its own, so one of two equal combinations would never fire.
+fn combo_taken(settings: &Settings, owner: Owner, combo: &str) -> bool {
+    let sound = &settings.sound;
     let sound_combos = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
-    sound_combos.iter().any(|other| hotkey::same(other, combo))
-        || scenes.iter().any(|s| s.id != scene_id && s.hotkey.as_deref().is_some_and(|h| hotkey::same(h, combo)))
+    sound_combos.iter().enumerate().any(|(slot, other)| owner != Owner::Sound(slot) && hotkey::same(other, combo))
+        || settings
+            .scenes
+            .iter()
+            .any(|s| owner != Owner::Scene(&s.id) && s.hotkey.as_deref().is_some_and(|h| hotkey::same(h, combo)))
+        || (owner != Owner::Pin && hotkey::same(&settings.pin.hotkey, combo))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +286,8 @@ pub struct App {
     hotkeys_ok: Mutex<Option<[bool; HOTKEYS]>>,
     /// Сцени з комбінацією й чи вдалося її зареєструвати: (ідентифікатор сцени, успіх).
     scene_hotkeys_ok: Mutex<Vec<(String, bool)>>,
+    /// Whether "always on top" got registered; `None` — not tried yet or turned off.
+    pin_hotkey_ok: Mutex<Option<bool>>,
     /// Чи був рушій (Equalizer APO) при останній перевірці: щоб помітити, що він з'явився чи зник.
     engine_seen: AtomicBool,
 }
@@ -335,6 +352,7 @@ pub fn init() -> &'static App {
             bg: OnceLock::new(),
             hotkeys_ok: Mutex::new(None),
             scene_hotkeys_ok: Mutex::new(Vec::new()),
+            pin_hotkey_ok: Mutex::new(None),
             engine_seen: AtomicBool::new(apo::locate().is_some()),
         }
     })
@@ -743,9 +761,9 @@ impl App {
             log("hotkeys: not registered while a new combination is being entered");
             return;
         }
-        let (sound, scenes) = {
+        let (sound, scenes, pin) = {
             let settings = self.settings();
-            (settings.sound.clone(), settings.scenes.clone())
+            (settings.sound.clone(), settings.scenes.clone(), settings.pin.clone())
         };
         let combos = [
             (HOTKEY_NEXT, &sound.hotkey_next),
@@ -780,6 +798,14 @@ impl App {
         }
         log(&format!("scene hotkeys registered={scene_ok:?}"));
         *self.scene_hotkeys_ok.lock().unwrap_or_else(|e| e.into_inner()) = scene_ok;
+
+        bg.unregister_hotkey(HOTKEY_PIN);
+        let pin_ok = match hotkey::parse(&pin.hotkey) {
+            Ok(combo) if pin.enabled => Some(bg.register_hotkey(HOTKEY_PIN, combo.modifiers, combo.vk)),
+            _ => None,
+        };
+        log(&format!("pin hotkey enabled={} registered={pin_ok:?}", pin.enabled));
+        *self.pin_hotkey_ok.lock().unwrap_or_else(|e| e.into_inner()) = pin_ok;
     }
 
     /// Знімає всі комбінації — на час, поки користувач вводить нову.
@@ -791,13 +817,37 @@ impl App {
             for index in 0..MAX_SCENE_HOTKEYS {
                 bg.unregister_hotkey(HOTKEY_SCENE_BASE + index as i32);
             }
+            bg.unregister_hotkey(HOTKEY_PIN);
         }
     }
 
-    /// Чи зайнята комбінація для сцени `scene_id`: її вже має звукова дія чи інша сцена.
+    /// Whether the combination is taken for scene `scene_id`: a sound action, another scene or "always on top" has it.
     pub fn scene_hotkey_taken(&self, scene_id: &str, combo: &str) -> bool {
-        let settings = self.settings();
-        scene_combo_taken(&settings.sound, &settings.scenes, scene_id, combo)
+        combo_taken(&self.settings(), Owner::Scene(scene_id), combo)
+    }
+
+    /// Saves the "always on top" combination. Returns the translation key of the reason when it is refused.
+    pub fn set_pin_hotkey(&self, combo: &str) -> Result<(), &'static str> {
+        let combo = combo.to_lowercase();
+        hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
+        if combo_taken(&self.settings(), Owner::Pin, &combo) {
+            return Err("keys.err.duplicate");
+        }
+        self.update_settings(|s| s.pin.hotkey = combo);
+        Ok(())
+    }
+
+    /// Whether the "always on top" combination got registered. A turned-off one, or one not
+    /// registered yet, is not shown as taken.
+    pub fn pin_hotkey_ok(&self) -> bool {
+        self.pin_hotkey_ok.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(true)
+    }
+
+    /// On-screen hint without the pinned-device suffix.
+    pub fn show_plain_osd(&self, title: &str, text: &str) {
+        if let Some(bg) = self.bg.get() {
+            bg.show_osd(title, text);
+        }
     }
 
     /// Чи вдалося зареєструвати збережену комбінацію сцени. Сцену без комбінації,
@@ -812,15 +862,7 @@ impl App {
     pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
         hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
-        let (sound, scenes) = {
-            let settings = self.settings();
-            (settings.sound.clone(), settings.scenes.clone())
-        };
-        let others = [&sound.hotkey_next, &sound.hotkey_prev, &sound.hotkey_bypass, &sound.hotkey_compare];
-        // Комбінацію сцени теж не можна взяти: її реєструють окремо, і одна з двох не спрацювала б.
-        let clash = others.iter().enumerate().any(|(i, other)| i != slot && hotkey::same(other, &combo))
-            || scenes.iter().any(|s| s.hotkey.as_deref().is_some_and(|h| hotkey::same(h, &combo)));
-        if clash {
+        if combo_taken(&self.settings(), Owner::Sound(slot), &combo) {
             return Err("keys.err.duplicate");
         }
         self.update_settings(|s| match slot {
@@ -849,7 +891,10 @@ impl App {
         let scene_ids: Vec<String> = scenes.iter().map(|s| s.id.clone()).collect();
         // Сцени: клік вмикає, повторний — повертає як було.
         let active = crate::play::active_scene();
+        let pinned = crate::pin::titles();
         let label = |command: Command| match command {
+            Command::PinnedTitle => i18n::t("tray.pinned"),
+            Command::Unpin(index) => pinned.get(index).cloned().unwrap_or_default(),
             Command::Favorite(index) => favorites.get(index).map(|id| self.name_of(id)).unwrap_or_default(),
             Command::Scene(index) => scenes
                 .get(index)
@@ -878,13 +923,17 @@ impl App {
             };
             [MenuItem::new(TRAY_DEVICE_HEADER, text).disabled(true), MenuItem::separator()]
         });
-        let entries = tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on, splash)
-            .into_iter()
-            .map(|entry| match entry.command {
-                Some(command) => MenuItem::new(command.id(), label(command)).checked(entry.checked),
-                None => MenuItem::separator(),
-            });
-        header.into_iter().flatten().chain(entries).collect()
+        let item = |entry: tray::Entry| match entry.command {
+            Some(command) => MenuItem::new(command.id(), label(command))
+                .checked(entry.checked)
+                .disabled(command == Command::PinnedTitle),
+            None => MenuItem::separator(),
+        };
+        let entries =
+            tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on, splash);
+        // Pinned windows go first: they depend on neither sound nor scenes.
+        let pinned_items = tray::pinned(pinned.len()).into_iter().map(item);
+        pinned_items.chain(header.into_iter().flatten()).chain(entries.into_iter().map(item)).collect()
     }
 }
 
@@ -962,16 +1011,35 @@ mod tests {
 
     #[test]
     fn scene_combo_clashes_with_sound_actions_and_other_scenes_only() {
-        let sound = SoundSettings::default();
-        let mut scenes = opti_core::play::scenes::defaults();
-        scenes[1].hotkey = Some("ctrl+alt+w".into());
+        let mut settings = Settings::default();
+        settings.scenes[1].hotkey = Some("ctrl+alt+w".into());
+        let work = settings.scenes[1].id.clone();
+        let game = settings.scenes[0].id.clone();
         // Звукова комбінація зайнята для будь-якої сцени.
-        let next = sound.hotkey_next.clone();
-        assert!(scene_combo_taken(&sound, &scenes, "game", &next));
+        let next = settings.sound.hotkey_next.clone();
+        assert!(combo_taken(&settings, Owner::Scene(&game), &next));
         // Комбінація іншої сцени — зайнята, своя — ні; запис не важить.
-        assert!(scene_combo_taken(&sound, &scenes, "game", "Ctrl + Alt + W"));
-        assert!(!scene_combo_taken(&sound, &scenes, "work", "ctrl+alt+w"));
-        assert!(!scene_combo_taken(&sound, &scenes, "game", "ctrl+alt+g"));
+        assert!(combo_taken(&settings, Owner::Scene(&game), "Ctrl + Alt + W"));
+        assert!(!combo_taken(&settings, Owner::Scene(&work), "ctrl+alt+w"));
+        assert!(!combo_taken(&settings, Owner::Scene(&game), "ctrl+alt+g"));
+    }
+
+    #[test]
+    fn pin_combo_clashes_both_ways() {
+        let mut settings = Settings::default();
+        settings.scenes[0].hotkey = Some("ctrl+alt+g".into());
+        let work = settings.scenes[1].id.clone();
+        let pin = settings.pin.hotkey.clone();
+        let bypass = settings.sound.hotkey_bypass.clone();
+        // Neither sound nor a scene can take the "always on top" combination.
+        assert!(combo_taken(&settings, Owner::Sound(0), &pin));
+        assert!(combo_taken(&settings, Owner::Scene(&work), &pin));
+        // And "always on top" cannot take a sound or scene one; its own is free.
+        assert!(combo_taken(&settings, Owner::Pin, &bypass));
+        assert!(combo_taken(&settings, Owner::Pin, "ctrl+alt+g"));
+        assert!(!combo_taken(&settings, Owner::Pin, &pin));
+        // A sound action may keep its own combination.
+        assert!(!combo_taken(&settings, Owner::Sound(2), &bypass));
     }
 
     #[test]

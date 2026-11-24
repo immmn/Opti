@@ -9,6 +9,10 @@ use crate::audio::FLAT;
 /// вони йдуть першими, а обраним лишається необмежений хвіст.
 const SCENE_BASE: u32 = 100;
 const FAVORITE_BASE: u32 = 1000;
+/// "Always on top" windows: up to [`MAX_PINNED`] items, ids below scenes.
+const PIN_BASE: u32 = 50;
+/// How many pinned windows the menu shows.
+pub const MAX_PINNED: usize = 10;
 
 /// Дія, яку запускає пункт меню.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,10 @@ pub enum Command {
     Scene(usize),
     /// Заставка при запуску: вмикає й вимикає.
     Splash,
+    /// Title of the "Always on top" section: greyed out, runs nothing.
+    PinnedTitle,
+    /// Release "always on top" from the window at this place in the pinned list.
+    Unpin(usize),
 }
 
 impl Command {
@@ -39,6 +47,8 @@ impl Command {
             Command::Prev => 5,
             Command::Compare => 6,
             Command::Splash => 7,
+            Command::PinnedTitle => 8,
+            Command::Unpin(index) => PIN_BASE + index as u32,
             Command::Scene(index) => SCENE_BASE + index as u32,
             Command::Favorite(index) => FAVORITE_BASE + index as u32,
         }
@@ -54,6 +64,8 @@ impl Command {
             5 => Command::Prev,
             6 => Command::Compare,
             7 => Command::Splash,
+            8 => Command::PinnedTitle,
+            id if (PIN_BASE..PIN_BASE + MAX_PINNED as u32).contains(&id) => Command::Unpin((id - PIN_BASE) as usize),
             SCENE_BASE..FAVORITE_BASE => Command::Scene((id - SCENE_BASE) as usize),
             FAVORITE_BASE.. => Command::Favorite((id - FAVORITE_BASE) as usize),
             _ => return None,
@@ -109,6 +121,19 @@ pub fn menu(
         entries.push(SEPARATOR);
     }
     entries.extend([item(Command::Splash, splash), item(Command::Open, false), item(Command::Quit, false)]);
+    entries
+}
+
+/// The "Always on top" section at the top of the menu: title, `count` pinned windows (at most
+/// [`MAX_PINNED`]) and a separator. No pinned windows, no section.
+pub fn pinned(count: usize) -> Vec<Entry> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let item = |command| Entry { command: Some(command), checked: false };
+    let mut entries = vec![item(Command::PinnedTitle)];
+    entries.extend((0..count.min(MAX_PINNED)).map(|index| Entry { command: Some(Command::Unpin(index)), checked: true }));
+    entries.push(Entry { command: None, checked: false });
     entries
 }
 
@@ -233,6 +258,9 @@ mod tests {
             Command::Scene(0),
             Command::Scene(40),
             Command::Splash,
+            Command::PinnedTitle,
+            Command::Unpin(0),
+            Command::Unpin(MAX_PINNED - 1),
         ];
         for command in all {
             assert_eq!(Command::from_id(command.id()), Some(command));
@@ -253,5 +281,29 @@ mod tests {
     #[test]
     fn unknown_id_is_not_a_command() {
         assert_eq!(Command::from_id(77), None);
+    }
+
+    #[test]
+    fn pinned_windows_never_take_scene_or_favorite_ids() {
+        let last = Command::Unpin(MAX_PINNED - 1).id();
+        assert!(last < Command::Scene(0).id());
+        assert_eq!(Command::from_id(last + 1), None);
+        let ids: Vec<u32> = [Command::Open, Command::Quit, Command::Next, Command::Prev, Command::Bypass, Command::Compare, Command::Splash, Command::PinnedTitle]
+            .iter()
+            .map(|c| c.id())
+            .collect();
+        assert!(ids.iter().all(|id| *id < Command::Unpin(0).id()));
+    }
+
+    #[test]
+    fn pinned_section_is_title_windows_and_separator() {
+        assert!(pinned(0).is_empty());
+        let section = pinned(2);
+        assert_eq!(
+            commands(&section),
+            vec![Some(Command::PinnedTitle), Some(Command::Unpin(0)), Some(Command::Unpin(1)), None]
+        );
+        assert_eq!(checked(&section), vec![Command::Unpin(0), Command::Unpin(1)]);
+        assert_eq!(pinned(MAX_PINNED + 5).len(), MAX_PINNED + 2, "the menu shows no more than its limit");
     }
 }

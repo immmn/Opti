@@ -37,6 +37,22 @@ pub struct Settings {
     /// «Мережа»: лінії зв'язків — з точок чи суцільні.
     #[serde(deserialize_with = "lenient_graph_lines")]
     pub graph_lines: GraphLines,
+    /// "Always on top": the hotkey for the active window.
+    pub pin: PinSettings,
+}
+
+/// "Always on top". On by default, `Ctrl+Alt+T`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinSettings {
+    pub enabled: bool,
+    pub hotkey: String,
+}
+
+impl Default for PinSettings {
+    fn default() -> Self {
+        PinSettings { enabled: true, hotkey: "ctrl+alt+t".into() }
+    }
 }
 
 /// Вигляд ліній на схемі «Зв'язки».
@@ -260,6 +276,7 @@ impl Default for Settings {
             net: NetSettings::default(),
             splash: true,
             graph_lines: GraphLines::Dots,
+            pin: PinSettings::default(),
         }
     }
 }
@@ -469,6 +486,27 @@ mod tests {
         assert_eq!(settings.net, NetSettings { watch: true, reconnect: true });
         let partial: Settings = serde_json::from_str(r#"{ "net": { "reconnect": false } }"#).expect("читається");
         assert_eq!(partial.net, NetSettings { watch: true, reconnect: false });
+    }
+
+    #[test]
+    fn pin_settings_default_on_and_survive_missing_key() {
+        let settings: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("читається");
+        assert_eq!(settings.pin, PinSettings { enabled: true, hotkey: "ctrl+alt+t".into() });
+        let partial: Settings = serde_json::from_str(r#"{ "pin": { "enabled": false } }"#).expect("reads");
+        assert_eq!(partial.pin, PinSettings { enabled: false, hotkey: "ctrl+alt+t".into() });
+    }
+
+    #[test]
+    fn default_pin_hotkey_is_valid_and_not_a_sound_one() {
+        let pin = PinSettings::default().hotkey;
+        crate::hotkey::parse(&pin).expect("default combination is valid");
+        let s = SoundSettings::default();
+        for other in [&s.hotkey_next, &s.hotkey_prev, &s.hotkey_bypass, &s.hotkey_compare] {
+            assert!(!crate::hotkey::same(other, &pin), "{other}");
+        }
+        for scene in crate::play::scenes::defaults() {
+            assert!(scene.hotkey.as_deref().is_none_or(|h| !crate::hotkey::same(h, &pin)), "{}", scene.id);
+        }
     }
 
     #[test]

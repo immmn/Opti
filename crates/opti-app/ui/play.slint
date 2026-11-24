@@ -91,6 +91,14 @@ export global Play {
     in property <bool> running-open;
     in property <[AppRow]> running-apps;
 
+    // "Always on top".
+    in property <bool> pin-enabled;
+    // The combination key by key ("Ctrl", "Alt", "T").
+    in property <[string]> pin-keys;
+    in property <bool> pin-capturing;
+    // Why the combination was refused or that it is taken; empty — all good.
+    in property <string> pin-status;
+
     callback toggle-scene(string);
     callback download-engine();
     callback edit-scene(string);
@@ -122,6 +130,8 @@ export global Play {
     callback close-running();
     callback add-rule(string);
     callback add-rule-file();
+    callback set-pin-enabled(bool);
+    callback capture-pin-hotkey();
 }
 
 component SceneIcon inherits Image {
@@ -545,6 +555,73 @@ component GameModeCard inherits Card {
             color: Theme.text-3;
             font-size: 11px;
             wrap: word-wrap;
+        }
+    }
+}
+
+// "Always on top": description, combination (click to enter a new one) and switch in one row.
+component PinCard inherits Card {
+    HorizontalLayout {
+        padding: 18px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: Tr.t("pin.title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: Play.pin-status != "" ? Play.pin-status : Tr.t("pin.desc");
+                color: Play.pin-status != "" ? Theme.bad : Theme.text-3;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        // Fixed width: "Press a combination…" is cut, it does not widen the row.
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 170px;
+                height: 30px;
+                border-radius: 8px;
+                background: Play.pin-capturing || pin-key-touch.has-hover ? Theme.raised : transparent;
+                pin-key-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Play.capture-pin-hotkey(); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 4px;
+                    alignment: end;
+                    if Play.pin-capturing : Text {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: Tr.t("play.edit.hotkey_press");
+                        color: Theme.warn;
+                        font-size: 11px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    for key in Play.pin-capturing ? [] : Play.pin-keys : VerticalLayout {
+                        alignment: center;
+                        Keycap { text: key; }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: Play.pin-enabled;
+                toggled(on) => { Play.set-pin-enabled(on); }
+            }
         }
     }
 }
@@ -1245,6 +1322,7 @@ export component PlayPage inherits Rectangle {
             horizontal-stretch: 1;
             spacing: Theme.gap;
             ScenesCard { height: 236px; }
+            PinCard { }
             GamesCard { vertical-stretch: 1; }
         }
         VerticalLayout {

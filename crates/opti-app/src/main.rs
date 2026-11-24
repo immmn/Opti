@@ -34,6 +34,7 @@ mod netsample;
 mod nettest;
 mod netpage;
 mod netwatch;
+mod pin;
 mod play;
 mod playpage;
 mod procpage;
@@ -181,6 +182,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     editor::cancel();
     // Opti закривають посеред гри — повертаємо пріоритети й живлення одразу.
     play::shutdown();
+    // Without Opti nothing could release the windows it pinned.
+    pin::release_all();
     netwatch::stop();
     if let Some(handle) = service {
         handle.shutdown();
@@ -207,6 +210,7 @@ fn on_event(event: Event) {
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),
         Event::Hotkey(state::HOTKEY_COMPARE) => act(Action::Compare),
+        Event::Hotkey(state::HOTKEY_PIN) => pin::toggle(),
         // Комбінація сцени: як клік по ній — увімкнути або повернути як було.
         Event::Hotkey(id) => {
             let scene =
@@ -230,6 +234,8 @@ fn on_event(event: Event) {
                 }
             }
             Some(Command::Splash) => app.update_settings(|s| s.splash = !s.splash),
+            Some(Command::Unpin(index)) => pin::release(index),
+            Some(Command::PinnedTitle) => {}
             Some(Command::Scene(index)) => {
                 let scene = app.settings().scenes.get(index).map(|s| s.id.clone());
                 if let Some(id) = scene {
