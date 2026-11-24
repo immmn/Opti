@@ -7,16 +7,16 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
+    apoinstall, cleanpage, denoiseplugin, discord, diskpage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
     startpage, tweakpage,
 };
-use crate::{curve, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
+use crate::{curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::{hotkey, i18n, nav, splash};
-use opti_win::{apo, shortcut, system, winicon};
+use opti_win::{shortcut, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -76,6 +76,24 @@ pub fn request_refresh() {
 /// Оновити вікно, нічого не скидаючи (вибраний пресет, повідомлення), — з будь-якого потоку.
 pub fn request_fill() {
     let _ = slint::invoke_from_event_loop(refresh);
+}
+
+/// Equalizer APO setup state on the install buttons, from any thread.
+pub fn request_apo_setup() {
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(ui) = window() {
+            fill_apo_setup(&ui);
+        }
+    });
+}
+
+fn fill_apo_setup(ui: &MainWindow) {
+    let setup = ui.global::<ApoSetup>();
+    let (busy, status, failed) = apoinstall::view();
+    setup.set_can_install(apoinstall::supported());
+    setup.set_busy(busy);
+    setup.set_status(status.into());
+    setup.set_failed(failed);
 }
 
 /// Значення `page` у пораді, що веде не на розділ, а на сторінку завантаження рушія.
@@ -649,9 +667,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         });
         refresh();
     });
-    sound.on_install_engine(|| {
-        system::open(apo::DOWNLOAD_URL);
-    });
     sound.on_grant_access(move || {
         // Запит UAC і зміна прав тривають секунди — не в потоці інтерфейсу.
         if let Some(engine) = app.engine() {
@@ -666,6 +681,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         app.register_hotkeys();
         refresh();
     });
+
+    ui.global::<ApoSetup>().on_install(apoinstall::start);
 
     let home_global = ui.global::<Home>();
     let weak = ui.as_weak();
@@ -684,7 +701,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     });
     home_global.on_open_page(|page| {
         if page == DOWNLOAD_APO {
-            system::open(apo::DOWNLOAD_URL);
+            apoinstall::start();
         } else {
             open_page(&page);
         }
@@ -799,6 +816,7 @@ fn fill(ui: &MainWindow) {
     let app = state::app();
     let sound_on = app.sound_available();
     ui.global::<Shell>().set_sound_available(sound_on);
+    fill_apo_setup(ui);
     // Рушій зник, а відкрито «Звук» — переходимо на Головну. Чернетку редактора й вікно
     // «Порядок обраних» закриваємо, як при закритті вікна: інакше вони з'явилися б знову,
     // щойно рушій повернеться.
@@ -1056,6 +1074,10 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // відкрите вікно «Пристрої» для пристроїв цієї вкладки; OPTI_SCREENSHOT_MIC=1 — вкладка «Ввід»
     // зі списком пресетів, навіть коли справжній мікрофон не має Equalizer APO (лише показ).
     SCREENSHOT_MIC.with(|m| m.set(std::env::var_os("OPTI_SCREENSHOT_MIC").is_some_and(|v| v == "1")));
+    // OPTI_SCREENSHOT_APO=busy|error — Equalizer APO install buttons mid-download or after a failure.
+    if let Ok(kind) = std::env::var("OPTI_SCREENSHOT_APO") {
+        apoinstall::pretend(&kind);
+    }
     // OPTI_SCREENSHOT_DENOISE=busy|error — картка «Мікрофон» посеред завантаження плагіна чи після збою.
     match std::env::var("OPTI_SCREENSHOT_DENOISE").as_deref() {
         Ok("busy") => DENOISE.with(|d| *d.borrow_mut() = (true, i18n::t("mic.dn.working"))),

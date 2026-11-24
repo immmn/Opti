@@ -2,7 +2,7 @@
 // праворуч — шкала стану комп'ютера та відомості про систему.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, PillButton, Dot, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, ApoStatus, Card, Chip, PillButton, Dot, Tip, TipDelay } from "widgets.slint";
 
 export struct StatCard {
     label: string,
@@ -361,13 +361,15 @@ component LoadChart inherits Card {
 // ---------------------------------------------------------------- поради й диски
 
 // Кнопка поради. Ширина стала й вміщує найдовший підпис обома мовами
-// («Завантажити» / «Download», «Відкрити» / «Open»).
+// («Завантажити» / «Download», «Встановити» / «Install», «Відкрити» / «Open»).
 component AdviceButton inherits PillButton {
     in property <AdviceRow> advice;
+    property <bool> engine: root.advice.page == "download-apo";
     width: 120px;
     height: 30px;
-    // Порада про рушій веде на сторінку завантаження, решта — на розділ.
-    text: root.advice.page == "download-apo" ? Tr.t("engine.install") : Tr.t("advice.open");
+    // The engine advice installs Equalizer APO (or opens its download page); the rest open a page.
+    text: !root.engine ? Tr.t("advice.open") : ApoSetup.can-install ? Tr.t("engine.setup") : Tr.t("engine.install");
+    enabled: !root.engine || !ApoSetup.busy;
     clicked => { Home.open-page(root.advice.page); }
 }
 
@@ -409,6 +411,11 @@ component AdviceCard inherits Card {
                             font-weight: index == 0 ? 600 : 400;
                             wrap: word-wrap;
                         }
+                    }
+                    // Equalizer APO setup progress or failure, under the advice text (dot 8 + gap 10).
+                    if row.page == "download-apo" && ApoSetup.status != "" : VerticalLayout {
+                        padding-left: 18px;
+                        ApoStatus { }
                     }
                     // У вузькому вікні кнопка першої поради — під текстом, від його лівого краю
                     // (крапка 8 + проміжок 10): так великий текст має всю ширину картки.

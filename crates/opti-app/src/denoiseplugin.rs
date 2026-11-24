@@ -125,12 +125,12 @@ fn tar_args() -> [&'static str; 4] {
 }
 
 /// Запускає програму з System32 без вікна консолі в теці `dir`; `Some` — завершилась із кодом 0.
-fn tool(name: &str, args: &[&str], dir: &Path) -> Option<()> {
+pub(crate) fn tool(name: &str, args: &[&str], dir: &Path) -> Option<()> {
     // Повний шлях: інакше Windows спершу шукала б програму в теці Opti.exe (і в робочій теці).
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let (code, text) = tweaksys::run_limited_in(&format!(r"{root}\System32\{name}"), args, Some(dir), TOOL_TIMEOUT);
     if code != 0 {
-        state::log(&format!("denoise: {name} exited with {code}: {}", text.trim()));
+        state::log(&format!("tool: {name} exited with {code}: {}", text.trim()));
     }
     (code == 0).then_some(())
 }
@@ -191,7 +191,7 @@ pub(crate) fn write_verified(source: &Path, target_dir: &Path, expected: &str) -
 }
 
 /// Непередбачуваний хвіст імені: ключі `RandomState` std бере з генератора випадкових чисел ОС.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     use std::hash::{BuildHasher, Hasher};
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }

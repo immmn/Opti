@@ -8,7 +8,7 @@ use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
 use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
 use opti_core::{hotkey, i18n, system::format};
-use opti_win::{apo, dialogs, procs, system};
+use opti_win::{dialogs, procs};
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -111,9 +111,6 @@ pub fn connect(ui: &MainWindow) {
             _ => {}
         });
         crate::ui::refresh();
-    });
-    play_ui.on_download_engine(|| {
-        system::open(apo::DOWNLOAD_URL);
     });
     play_ui.on_open_picker(|target| {
         with(|p| p.picker = target.to_string());

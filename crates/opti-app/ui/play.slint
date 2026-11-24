@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap } from "widgets.slint";
 
 export struct SceneTile {
     id: string,
@@ -100,7 +100,6 @@ export global Play {
     in property <string> pin-status;
 
     callback toggle-scene(string);
-    callback download-engine();
     callback edit-scene(string);
     callback set-enabled(bool);
     callback set-option(string, bool);
@@ -1285,7 +1284,7 @@ component RunningChooser inherits Card {
     }
 }
 
-// Без Equalizer APO замість «Звуку за програмами» — підказка з кнопкою завантаження.
+// Без Equalizer APO замість «Звуку за програмами» — підказка з кнопкою встановлення.
 component EngineHintCard inherits Card {
     VerticalLayout {
         padding: 18px;
@@ -1303,14 +1302,13 @@ component EngineHintCard inherits Card {
             wrap: word-wrap;
         }
         HorizontalLayout {
-            PillButton {
+            ApoButton {
                 width: 130px;
                 primary: true;
-                text: Tr.t("engine.install");
-                clicked => { Play.download-engine(); }
             }
             Rectangle { }
         }
+        if ApoSetup.status != "" : ApoStatus { }
         Rectangle { vertical-stretch: 1; }
     }
 }

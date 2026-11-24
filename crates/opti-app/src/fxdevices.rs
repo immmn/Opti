@@ -5,13 +5,14 @@
 //! виконавець складає сам зі знімка пристрою, тож підставлений файл запиту не продиктує йому записи.
 //! У пісочниці (`OPTI_FX_SANDBOX=1`) усе виконується тут-таки, без UAC і без перезапуску служби.
 
-use crate::{denoiseplugin, state, tweakstate};
+use crate::{apoinstall, denoiseplugin, state, tweakstate};
 use opti_core::audio::denoise;
 use opti_core::audio::fx::{self, Flow, Refusal};
 use opti_win::fxreg::{self, Root};
-use opti_win::{apo, services, system};
+use opti_win::{apo, hash, procs, services, system};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "--fx-devices";
 const REQUEST_FILE: &str = "fx-request.json";
@@ -22,6 +23,18 @@ pub const ERR_NEWER: &str = "fx.err.newer";
 pub const ERR_UNUSUAL: &str = "fx.err.unusual";
 pub const ERR_WRITE: &str = "fx.err.write";
 pub const ERR_PLUGIN: &str = "fx.err.plugin";
+pub const ERR_APO_PRESENT: &str = "apo.err.present";
+pub const ERR_APO_CHECK: &str = "apo.err.check";
+pub const ERR_APO_RUN: &str = "apo.err.run";
+/// Equalizer APO itself in an [`Outcome`] (`done` / `errors`).
+pub const APO_ID: &str = "EqualizerAPO";
+
+/// How long the silent installer may run before it counts as failed.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Device windows Equalizer APO opens by itself after installing (1.4 and older); Opti turns devices on itself.
+const SELECTORS: [&str; 2] = ["deviceselector.exe", "configurator.exe"];
+/// How long to wait for those windows to appear after the installer has finished.
+const SELECTOR_WAIT: Duration = Duration::from_secs(15);
 
 /// Увімкнути (`enable`) чи вимкнути Equalizer APO на пристрої.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +51,12 @@ pub enum Task {
     /// Скопіювати файл із теки даних у `<InstallPath>\VSTPlugins\Opti\`.
     InstallPlugin {
         from: PathBuf,
+    },
+    /// Silently install Equalizer APO from a checked installer in the data folder, then turn it
+    /// on for the output device `device` (`{guid}`) when one is given.
+    InstallApo {
+        from: PathBuf,
+        device: Option<String>,
     },
 }
 
@@ -109,6 +128,8 @@ fn needs_uac(task: &Task, root: &Root, apo_override: bool, admin: bool) -> bool 
     let real = match task {
         Task::Devices(_) => *root == Root::Real,
         Task::InstallPlugin { .. } => !apo_override,
+        // The installer always changes the real system.
+        Task::InstallApo { .. } => true,
     };
     real && !admin
 }
@@ -120,7 +141,7 @@ fn run_elevated(task: Task) -> Outcome {
     let _ = std::fs::remove_file(&result_file);
     let asked = match &task {
         Task::Devices(changes) => changes.clone(),
-        Task::InstallPlugin { .. } => Vec::new(),
+        Task::InstallPlugin { .. } | Task::InstallApo { .. } => Vec::new(),
     };
     let written = serde_json::to_string(&task)
         .is_ok_and(|text| std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&request_file, text).is_ok());
@@ -144,8 +165,15 @@ fn run_elevated(task: Task) -> Outcome {
             outcome.errors.push((plugin_id(from), ERR_PLUGIN.to_string()));
         }
     }
+    if let Task::InstallApo { .. } = &task {
+        let said = outcome.done.iter().chain(outcome.errors.iter().map(|(id, _)| id)).any(|id| id == APO_ID);
+        if !outcome.cancelled && !said {
+            outcome.errors.push((APO_ID.to_string(), ERR_APO_RUN.to_string()));
+        }
+    }
     outcome
 }
+
 
 /// Підсумок виконавця з UAC. `code: None` — користувач відмовився, нічого не змінено.
 /// Виконавець завершився з кодом, відмінним від 0, або результату немає чи він зіпсований —
@@ -189,6 +217,29 @@ fn run_at(root: &Root, data_dir: &Path, install_dir: Option<&Path>, task: &Task)
                 }
                 outcome.restarted = restart.is_ok();
                 outcome.restart_failed = restart.is_err();
+            }
+        }
+        Task::InstallApo { from, device } => {
+            let present = apo::registered_install_dir().is_some();
+            match install_apo(from, data_dir, present, apoinstall::SHA256, run_installer) {
+                Ok(()) => {
+                    outcome.done.push(APO_ID.to_string());
+                    if let Some(dir) = apo::registered_install_dir() {
+                        close_selectors(&dir);
+                    }
+                    if let Some(guid) = device {
+                        let change = Change { flow: Flow::Render, guid: guid.clone(), enable: true };
+                        let devices = run_at(root, data_dir, install_dir, &Task::Devices(vec![change]));
+                        outcome.done.extend(devices.done);
+                        outcome.errors.extend(devices.errors);
+                        outcome.restarted = devices.restarted;
+                        outcome.restart_failed = devices.restart_failed;
+                    }
+                }
+                Err(key) => {
+                    state::log(&format!("fx: Equalizer APO not installed: {key}"));
+                    outcome.errors.push((APO_ID.to_string(), key.to_string()));
+                }
             }
         }
         Task::InstallPlugin { from } => {
@@ -297,6 +348,107 @@ fn install_plugin(from: &Path, data_dir: &Path, install_dir: Option<&Path>, expe
     }
     let target = plugin_dir(install_dir.ok_or("Equalizer APO не знайдено")?);
     denoiseplugin::write_verified(&source, &target, expected).map_err(|fail| format!("{fail:?}"))
+}
+
+/// Runs the Equalizer APO installer `from` (only a file in the data folder) when Equalizer APO
+/// is not installed yet (`present`). From the hash check until `run` returns the file stays open
+/// with writing and deleting denied, so nobody can swap it in between.
+fn install_apo(
+    from: &Path,
+    data_dir: &Path,
+    present: bool,
+    expected: &str,
+    run: impl FnOnce(&Path) -> Option<i32>,
+) -> Result<(), &'static str> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ`: while the file is open here, others may only read it.
+    const SHARE_READ: u32 = 1;
+    if present {
+        return Err(ERR_APO_PRESENT);
+    }
+    let source = plain_path(&from.canonicalize().map_err(|_| ERR_APO_CHECK)?);
+    let data = plain_path(&data_dir.canonicalize().map_err(|_| ERR_APO_CHECK)?);
+    if !source.starts_with(&data) || !source.is_file() {
+        return Err(ERR_APO_CHECK);
+    }
+    let mut file =
+        std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(&source).map_err(|_| ERR_APO_CHECK)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| ERR_APO_CHECK)?;
+    if !hash::sha256(&bytes).is_some_and(|digest| hash::hex(&digest).eq_ignore_ascii_case(expected)) {
+        return Err(ERR_APO_CHECK);
+    }
+    let code = run(&source);
+    drop(file);
+    if code == Some(0) {
+        Ok(())
+    } else {
+        state::log(&format!("fx: Equalizer APO installer exit code {code:?}"));
+        Err(ERR_APO_RUN)
+    }
+}
+
+/// `\\?\C:\…` → `C:\…`: `canonicalize` gives the verbatim form, which programs may not take as
+/// their own path. Network (`UNC`) paths stay as they are.
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The silent installer (`/S`); `None` — it did not start or ran longer than [`INSTALL_TIMEOUT`].
+fn run_installer(path: &Path) -> Option<i32> {
+    let mut child = std::process::Command::new(path).arg("/S").spawn().ok()?;
+    let deadline = Instant::now() + INSTALL_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+}
+
+/// Of `running` (pid, full exe path), the Equalizer APO device windows started from `dir`.
+fn selectors_in(running: &[(u32, String)], dir: &Path) -> Vec<u32> {
+    let prefix = format!("{}\\", dir.to_string_lossy().trim_end_matches('\\').to_lowercase());
+    running
+        .iter()
+        .filter(|(_, path)| {
+            let path = path.to_lowercase();
+            let name = path.rsplit('\\').next().unwrap_or_default();
+            path.starts_with(&prefix) && SELECTORS.contains(&name)
+        })
+        .map(|(pid, _)| *pid)
+        .collect()
+}
+
+/// Closes the device window Equalizer APO opens after installing: Opti turns devices on itself.
+/// Waits up to [`SELECTOR_WAIT`] for it to appear; other programs' processes are never touched.
+fn close_selectors(dir: &Path) {
+    let deadline = Instant::now() + SELECTOR_WAIT;
+    while Instant::now() < deadline {
+        let running: Vec<(u32, String)> = procs::list()
+            .into_iter()
+            .filter(|(_, name)| SELECTORS.contains(&name.as_str()))
+            .filter_map(|(pid, _)| procs::path(pid).map(|path| (pid, path)))
+            .collect();
+        let pids = selectors_in(&running, dir);
+        if !pids.is_empty() {
+            let targets: Vec<(u32, u64)> =
+                pids.iter().filter_map(|&pid| procs::created(pid).map(|created| (pid, created))).collect();
+            let ended = procs::terminate(&targets, 3_000);
+            state::log(&format!("fx: closed Equalizer APO device window: {ended:?}"));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 #[cfg(test)]
@@ -591,5 +743,90 @@ mod tests {
         assert_eq!(outcome.errors, errors(&[("{a}", ERR_WRITE), ("{b}", ERR_WRITE)]));
         assert!(outcome.done.is_empty());
         assert_eq!(outcome_from(Some(0), Some(&text), &asked), real);
+    }
+
+    /// Installer bytes in the data folder and their SHA-256.
+    fn installer(s: &Scratch, bytes: &[u8]) -> (PathBuf, String) {
+        let dir = s.data().join("apo-setup");
+        std::fs::create_dir_all(&dir).expect("installer folder");
+        let file = dir.join("EqualizerAPO-x64-1.4.2.exe");
+        std::fs::write(&file, bytes).expect("installer");
+        (file, hash::hex(&hash::sha256(bytes).expect("hash")))
+    }
+
+    #[test]
+    fn apo_installer_runs_only_when_checked_and_absent() {
+        let s = Scratch::new("apo-install");
+        let (file, right) = installer(&s, b"MZ fake installer");
+        let ran = std::cell::Cell::new(0);
+        let run = |_: &Path| {
+            ran.set(ran.get() + 1);
+            Some(0)
+        };
+        // Already installed: someone else's installation is never touched.
+        assert_eq!(install_apo(&file, &s.data(), true, &right, run), Err(ERR_APO_PRESENT));
+        // Bytes that do not match the hash in the code are never run.
+        assert_eq!(install_apo(&file, &s.data(), false, apoinstall::SHA256, run), Err(ERR_APO_CHECK));
+        // Only a file inside the data folder.
+        let outside = s.dir.join("outside.exe");
+        std::fs::write(&outside, b"MZ fake installer").expect("outside file");
+        assert_eq!(install_apo(&outside, &s.data(), false, &right, run), Err(ERR_APO_CHECK));
+        let sneaky = s.data().join(r"..\outside.exe");
+        assert_eq!(install_apo(&sneaky, &s.data(), false, &right, run), Err(ERR_APO_CHECK));
+        assert_eq!(ran.get(), 0, "nothing was run");
+        // Checked and absent: runs once; a non-zero exit code or a timeout is a failure.
+        assert_eq!(install_apo(&file, &s.data(), false, &right, run), Ok(()));
+        assert_eq!(ran.get(), 1);
+        assert_eq!(install_apo(&file, &s.data(), false, &right, |_| Some(2)), Err(ERR_APO_RUN));
+        assert_eq!(install_apo(&file, &s.data(), false, &right, |_| None), Err(ERR_APO_RUN));
+    }
+
+    #[test]
+    fn apo_installer_cannot_be_swapped_but_still_runs() {
+        let s = Scratch::new("apo-lock");
+        // A real program stands in for the installer: it must start while the file is held.
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let bytes = std::fs::read(format!(r"{system}\System32\hostname.exe")).expect("hostname.exe");
+        let (file, right) = installer(&s, &bytes);
+        let started = std::cell::Cell::new(None);
+        let result = install_apo(&file, &s.data(), false, &right, |path| {
+            assert!(std::fs::OpenOptions::new().write(true).open(path).is_err(), "writable while checked");
+            assert!(std::fs::remove_file(path).is_err(), "deletable while checked");
+            let code = run_installer(path);
+            started.set(Some(code.is_some()));
+            code
+        });
+        assert_eq!(started.get(), Some(true), "the held file still runs: {result:?}");
+        // After the run the file is free again.
+        assert!(std::fs::OpenOptions::new().write(true).open(&file).is_ok());
+    }
+
+    #[test]
+    fn only_device_windows_from_the_new_folder_are_closed() {
+        let dir = Path::new(r"C:\Program Files\EqualizerAPO");
+        let running = [
+            (1, r"C:\Program Files\EqualizerAPO\DeviceSelector.exe".to_string()),
+            (2, r"c:\program files\equalizerapo\configurator.exe".to_string()),
+            (3, r"D:\Programs\Equalizer APO\DeviceSelector.exe".to_string()),
+            (4, r"C:\Program Files\EqualizerAPO\Editor.exe".to_string()),
+            (5, r"C:\Program Files\EqualizerAPO2\DeviceSelector.exe".to_string()),
+            (6, r"C:\Program Files\EqualizerAPO\sub\DeviceSelector.exe".to_string()),
+        ];
+        assert_eq!(selectors_in(&running, dir), [1, 2, 6]);
+        assert_eq!(selectors_in(&running, Path::new(r"C:\Program Files\EqualizerAPO\")), [1, 2, 6]);
+    }
+
+    #[test]
+    fn apo_install_always_asks_for_rights_without_them() {
+        let task = Task::InstallApo { from: PathBuf::from("x.exe"), device: None };
+        assert!(needs_uac(&task, &Root::Sandbox("k".into()), true, false));
+        assert!(!needs_uac(&task, &Root::Real, false, true));
+    }
+
+    #[test]
+    fn verbatim_paths_become_plain() {
+        assert_eq!(plain_path(Path::new(r"\\?\C:\Users\a.exe")), PathBuf::from(r"C:\Users\a.exe"));
+        assert_eq!(plain_path(Path::new(r"\\?\UNC\srv\a.exe")), PathBuf::from(r"\\?\UNC\srv\a.exe"));
+        assert_eq!(plain_path(Path::new(r"C:\a.exe")), PathBuf::from(r"C:\a.exe"));
     }
 }

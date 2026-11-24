@@ -50,6 +50,21 @@ pub fn open(flow: Flow) {
     crate::ui::refresh();
 }
 
+/// Opens the output-device window after Equalizer APO got installed: the status says how turning
+/// it on for the default device went, and the user can add other devices right there.
+pub fn open_installed(outcome: &Outcome) {
+    open(Flow::Render);
+    with(|d| {
+        if !d.busy {
+            let (text, ok) = summary(outcome, &d.devices);
+            let done = i18n::t("apo.done");
+            d.status = Some((if ok { done } else { format!("{done}
+{text}") }, ok));
+        }
+    });
+    crate::ui::refresh();
+}
+
 /// Відкриває вікно з уже позначеними пристроями, на яких Windows обходить Equalizer APO:
 /// лишається натиснути «Застосувати» (запит UAC — як і для решти змін).
 pub fn open_to_fix(flow: Flow) {

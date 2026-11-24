@@ -1,6 +1,17 @@
 // Базові компоненти дизайн-системи.
 
-import { Theme } from "theme.slint";
+import { Theme, Tr } from "theme.slint";
+
+// Equalizer APO setup, shared by every card that offers it (Home, Sound, Play).
+export global ApoSetup {
+    // x64 Windows: Opti installs it itself; elsewhere the button opens the download page.
+    in property <bool> can-install;
+    in property <bool> busy;
+    // Progress or the last failure; empty when there is nothing to say.
+    in property <string> status;
+    in property <bool> failed;
+    callback install();
+}
 
 export component Card inherits Rectangle {
     background: Theme.card;
@@ -296,4 +307,19 @@ export component TipDelay inherits Rectangle {
             root.open = true;
         }
     }
+}
+
+// The Equalizer APO install button: "Install" where Opti installs it, "Download" elsewhere.
+export component ApoButton inherits PillButton {
+    text: ApoSetup.can-install ? Tr.t("engine.setup") : Tr.t("engine.install");
+    enabled: !ApoSetup.busy;
+    clicked => { ApoSetup.install(); }
+}
+
+// Status line of the Equalizer APO setup. Place it with `if ApoSetup.status != ""`.
+export component ApoStatus inherits Text {
+    text: ApoSetup.status;
+    color: ApoSetup.failed ? Theme.bad : Theme.text-2;
+    font-size: 12px;
+    wrap: word-wrap;
 }

@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip } from "widgets.slint";
 
 export struct PresetRow {
     id: string,
@@ -161,7 +161,6 @@ export global Sound {
     callback pin-device();
     callback unpin-device();
     callback filter-changed();
-    callback install-engine();
     callback grant-access();
     callback set-hotkeys-enabled(bool);
     callback chart-resized();
@@ -1139,11 +1138,10 @@ component EngineCard inherits Card {
 
         Rectangle { vertical-stretch: 1; }
 
+        if !Sound.engine-found && ApoSetup.status != "" : ApoStatus { }
         HorizontalLayout {
-            if !Sound.engine-found : PillButton {
+            if !Sound.engine-found : ApoButton {
                 primary: true;
-                text: Tr.t("engine.install");
-                clicked => { Sound.install-engine(); }
             }
             if Sound.engine-found && !Sound.engine-writable : PillButton {
                 primary: true;
