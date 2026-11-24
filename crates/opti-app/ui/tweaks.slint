@@ -61,6 +61,26 @@ component HeaderRow inherits Rectangle {
     }
 }
 
+// Wrapped text whose height comes from its own width. Inside a row layout Slint 1.18 measures
+// a wrapped Text against the whole row width, so rows came out short and the list could not
+// scroll to its last items.
+component WrapText inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    in property <length> font-size;
+    height: label.preferred-height;
+    label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.tint;
+        font-size: root.font-size;
+        wrap: word-wrap;
+    }
+}
+
 // Рядок зміни. Висота — за вмістом: опис переноситься повністю, примітка — під ним,
 // а не поверх наступного рядка.
 component ItemRow inherits Rectangle {
@@ -116,17 +136,15 @@ component ItemRow inherits Rectangle {
                 }
                 Rectangle { }
             }
-            Text {
+            WrapText {
                 text: root.item.desc;
-                color: Theme.text-3;
+                tint: Theme.text-3;
                 font-size: 11px;
-                wrap: word-wrap;
             }
-            if root.item.note != "" : Text {
+            if root.item.note != "" : WrapText {
                 text: root.item.note;
-                color: root.item.blocked ? Theme.warn : Theme.text-2;
+                tint: root.item.blocked ? Theme.warn : Theme.text-2;
                 font-size: 10px;
-                wrap: word-wrap;
             }
         }
         VerticalLayout {
