@@ -1,18 +1,20 @@
 //! Сторінка «Автозапуск»: список програм, що стартують із Windows, і їх перемикання.
 
 use crate::models::bind;
-use crate::{state, MainWindow, Startup, StartupRow};
+use crate::{adminops, state, MainWindow, Startup, StartupRow};
 use opti_core::i18n;
 use opti_win::startup::{self, Item};
 use opti_win::system;
 use slint::{ComponentHandle, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 thread_local! {
     static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
     static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
     static ROWS: Rc<VecModel<StartupRow>> = Rc::new(VecModel::default());
+    /// A change waits for the helper with administrator rights: the switches wait too.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Код помилки Windows «Відмовлено в доступі».
@@ -32,7 +34,34 @@ pub fn open() {
 }
 
 pub fn toggle(id: i32, on: bool) {
+    if BUSY.get() {
+        return;
+    }
     let Some(item) = ITEMS.with(|i| i.borrow().get(id.max(0) as usize).cloned()) else { return };
+    // An entry "for all users" without rights: one UAC prompt for this change, in the background.
+    if item.source.needs_admin() && !system::is_admin() {
+        BUSY.set(true);
+        STATUS.with(|s| s.borrow_mut().clear());
+        crate::ui::refresh();
+        let task = adminops::Task::Startup { source: adminops::source_id(&item), name: item.name.clone(), enable: on };
+        std::thread::spawn(move || {
+            let outcome = adminops::run(task);
+            let _ = slint::invoke_from_event_loop(move || {
+                BUSY.set(false);
+                let status = if outcome.cancelled {
+                    i18n::t("startup.cancelled")
+                } else if outcome.failed || outcome.startup_error.is_some() {
+                    state::log(&format!("startup: {} -> {on} via helper failed: {outcome:?}", item.name));
+                    i18n::t("startup.err.other")
+                } else {
+                    state::log(&format!("startup: {} -> {on} via helper", item.name));
+                    String::new()
+                };
+                finish(status);
+            });
+        });
+        return;
+    }
     let status = match startup::set_enabled(&item, on) {
         Ok(()) => {
             state::log(&format!("startup: {} -> {on}", item.name));
@@ -44,6 +73,11 @@ pub fn toggle(id: i32, on: bool) {
             i18n::t("startup.err.other")
         }
     };
+    finish(status);
+}
+
+/// After a change: the status line and the fresh state of every row.
+fn finish(status: String) {
     STATUS.with(|s| *s.borrow_mut() = status);
     // Порядок лишаємо тим самим, щоб рядок не «втік» з-під курсора; лише оновлюємо стан.
     let fresh = startup::list();
@@ -85,6 +119,7 @@ pub fn fill(ui: &MainWindow) {
             .collect();
         let enabled = items.iter().filter(|i| i.enabled).count();
         g.set_has_locked(rows.iter().any(|r| r.locked));
+        g.set_busy(BUSY.get());
         ROWS.with(|m| bind(m, rows, || g.get_rows(), |v| g.set_rows(v)));
         g.set_enabled_count(enabled as i32);
         g.set_total_count(items.len() as i32);

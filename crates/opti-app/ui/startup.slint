@@ -11,7 +11,7 @@ export struct StartupRow {
     source: string,
     enabled: bool,
     missing: bool,
-    // запис «для всіх користувачів», а прав адміністратора немає
+    // An entry "for all users" while Opti has no rights: a change asks for them (UAC).
     locked: bool,
 }
 
@@ -23,6 +23,8 @@ export global Startup {
     in property <int> level;
     in property <string> status;
     in property <bool> has-locked;
+    // A change waits for the administrator helper.
+    in property <bool> busy;
     callback toggle(int, bool);
 }
 
@@ -102,7 +104,7 @@ component Row inherits Rectangle {
             alignment: center;
             Toggle {
                 checked: root.item.enabled;
-                enabled: !root.item.locked;
+                enabled: !Startup.busy;
                 toggled(on) => { root.toggled(on); }
             }
         }

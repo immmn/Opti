@@ -13,6 +13,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adminops;
 mod apoinstall;
 mod chart;
 mod cleanpage;
@@ -78,6 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some(tweakstate::FLAG) {
         if let Some(request) = args.get(1) {
             tweakstate::run_helper(request);
+        }
+        return Ok(());
+    }
+    // Cleanup and startup changes that need administrator rights, started through UAC.
+    if args.first().map(String::as_str) == Some(adminops::FLAG) {
+        if let Some(request) = args.get(1) {
+            adminops::run_helper(request);
         }
         return Ok(());
     }

@@ -5,7 +5,7 @@
 //! перевіряти вживу, не ризикуючи справжніми файлами.
 
 use crate::models::bind;
-use crate::{state, Clean, CleanRow, MainWindow};
+use crate::{adminops, state, Clean, CleanRow, MainWindow};
 use opti_core::clean::{self, Category, Cleaned, Env, Found, Kind, CATEGORIES};
 use opti_core::i18n;
 use opti_core::system::format::{bytes, count};
@@ -32,6 +32,8 @@ struct Entry {
     found: Option<Found>,
     phase: Phase,
     cleaned: Option<Cleaned>,
+    /// Cleaned by the helper with administrator rights: what it skipped was in use, not locked.
+    elevated: bool,
 }
 
 #[derive(Default)]
@@ -107,7 +109,10 @@ pub fn rescan() {
         }
         p.generation += 1;
         p.entries =
-            CATEGORIES.iter().map(|cat| Entry { cat, found: None, phase: Phase::Scanning, cleaned: None }).collect();
+            CATEGORIES
+            .iter()
+            .map(|cat| Entry { cat, found: None, phase: Phase::Scanning, cleaned: None, elevated: false })
+            .collect();
         p.scanned_at = Some(Instant::now());
         Some(p.generation)
     });
@@ -178,13 +183,20 @@ pub fn start_clean() {
     }
     state::log(&format!("clean: start {keys:?} sandbox={}", sandbox_root().is_some()));
     crate::ui::refresh();
+    // Without rights the categories with a lock go to the helper, with one UAC prompt for all of
+    // them, after the rest. In the sandbox (`OPTI_CLEAN_ROOT`) everything stays here.
+    let elevate = !system::is_admin() && sandbox_root().is_none();
     std::thread::spawn(move || {
         let env = env();
-        let chosen: Vec<(usize, &'static Category)> =
-            CATEGORIES.iter().enumerate().filter(|(_, c)| keys.iter().any(|k| k == c.key)).collect();
-        let total = chosen.len().max(1);
+        type Picked = Vec<(usize, &'static Category)>;
+        let (locked, chosen): (Picked, Picked) = CATEGORIES
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| keys.iter().any(|k| k == c.key))
+            .partition(|(_, c)| elevate && c.admin && c.kind == Kind::Files);
+        let total = (chosen.len() + locked.len()).max(1);
         let mut sum = Cleaned::default();
-        for (step, (index, cat)) in chosen.into_iter().enumerate() {
+        for (step, (index, cat)) in chosen.iter().copied().enumerate() {
             let _ = slint::invoke_from_event_loop(move || {
                 with_page(|p| p.entries[index].phase = Phase::Cleaning);
                 crate::ui::refresh();
@@ -201,18 +213,29 @@ pub fn start_clean() {
                 Kind::Files => clean::clean(cat, &env, SystemTime::now()),
             };
             sum += result;
-            let progress = (step + 1) as f32 / total as f32;
+            show_done(index, result, false, (step + 1) as f32 / total as f32);
+        }
+        if !locked.is_empty() {
+            let indexes: Vec<usize> = locked.iter().map(|(index, _)| *index).collect();
             let _ = slint::invoke_from_event_loop(move || {
-                with_page(|p| {
-                    let e = &mut p.entries[index];
-                    e.phase = Phase::Done;
-                    e.cleaned = Some(result);
-                    e.found =
-                        Some(Found { bytes: e.found.map_or(0, |f| f.bytes).saturating_sub(result.freed), files: 0 });
-                    p.progress = progress;
-                });
+                with_page(|p| indexes.iter().for_each(|&i| p.entries[i].phase = Phase::Cleaning));
                 crate::ui::refresh();
             });
+            let keys = locked.iter().map(|(_, cat)| cat.key.to_string()).collect();
+            let outcome = adminops::run(adminops::Task::Clean(keys));
+            if outcome.cancelled || outcome.failed {
+                state::log(&format!("clean: helper cancelled={} failed={}", outcome.cancelled, outcome.failed));
+            }
+            for (step, (index, cat)) in locked.iter().copied().enumerate() {
+                let by_helper = outcome.cleaned.iter().find(|(key, _)| key == cat.key).map(|(_, c)| c);
+                // No answer for it (UAC refused, helper failed) — partly here, as without the helper.
+                let (result, elevated) = match by_helper {
+                    Some(c) => (Cleaned { freed: c.freed, deleted: c.deleted, skipped: c.skipped }, true),
+                    None => (clean::clean(cat, &env, SystemTime::now()), false),
+                };
+                sum += result;
+                show_done(index, result, elevated, (chosen.len() + step + 1) as f32 / total as f32);
+            }
         }
         state::log(&format!("clean: done {sum:?}"));
         let _ = slint::invoke_from_event_loop(move || {
@@ -231,12 +254,27 @@ pub fn start_clean() {
     });
 }
 
+/// A category finished: its row says what was freed (from any thread).
+fn show_done(index: usize, result: Cleaned, elevated: bool, progress: f32) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_page(|p| {
+            let e = &mut p.entries[index];
+            e.phase = Phase::Done;
+            e.cleaned = Some(result);
+            e.elevated = elevated;
+            e.found = Some(Found { bytes: e.found.map_or(0, |f| f.bytes).saturating_sub(result.freed), files: 0 });
+            p.progress = progress;
+        });
+        crate::ui::refresh();
+    });
+}
+
 fn note(e: &Entry, admin: bool) -> String {
     match (e.phase, e.cleaned) {
         // Порожня категорія — без «Звільнено 0 Б»: показуємо звичайний опис.
         (Phase::Done, Some(c)) if c.freed > 0 || c.skipped > 0 => {
             let size = bytes(c.freed);
-            if c.skipped > 0 && e.cat.admin && !admin {
+            if c.skipped > 0 && e.cat.admin && !admin && !e.elevated {
                 i18n::tv("clean.admin_skipped", &[("size", &size)])
             } else if c.skipped > 0 {
                 i18n::tv("clean.freed_skipped", &[("size", &size), ("n", &c.skipped.to_string())])
@@ -249,12 +287,23 @@ fn note(e: &Entry, admin: bool) -> String {
     }
 }
 
+/// Size of a category or of the selection: "—" when empty, "≥ 1.2 GB" when only partly visible.
+fn size_text(found: u64, partial: bool) -> String {
+    match (found, partial) {
+        (0, _) => "—".into(),
+        (n, true) => format!("≥ {}", bytes(n)),
+        (n, false) => bytes(n),
+    }
+}
+
 pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Clean>();
     let admin = system::is_admin();
     PAGE.with(|p| {
         let p = p.borrow();
         let largest = p.entries.iter().filter_map(|e| e.found.map(|f| f.bytes)).max().unwrap_or(0).max(1);
+        // Without rights a category with a lock cannot be read fully: its size is a lower bound.
+        let partial = |e: &Entry| e.cat.admin && !admin && sandbox_root().is_none();
         let rows: Vec<CleanRow> = p
             .entries
             .iter()
@@ -264,7 +313,7 @@ pub fn fill(ui: &MainWindow) {
                     key: e.cat.key.into(),
                     name: i18n::t(&e.cat.name_key()).into(),
                     desc: i18n::t(&e.cat.desc_key()).into(),
-                    size: if found.bytes == 0 { "—".into() } else { bytes(found.bytes).into() },
+                    size: size_text(found.bytes, partial(e)).into(),
                     ratio: found.bytes as f32 / largest as f32,
                     checked: is_selected(e.cat),
                     admin: e.cat.admin && !admin,
@@ -285,7 +334,7 @@ pub fn fill(ui: &MainWindow) {
         let selected_bytes: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.bytes)).sum();
         let selected_files: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.files)).sum();
         let scanning = p.entries.iter().any(|e| e.phase == Phase::Scanning);
-        g.set_total(bytes(selected_bytes).into());
+        g.set_total(size_text(selected_bytes, chosen.iter().any(|e| partial(e))).into());
         g.set_total_sub(
             if chosen.is_empty() {
                 i18n::t("clean.nothing")
@@ -296,7 +345,9 @@ pub fn fill(ui: &MainWindow) {
         );
         g.set_scanning(scanning);
         g.set_busy(p.busy);
-        g.set_can_clean(!p.busy && !scanning && !chosen.is_empty() && selected_bytes > 0);
+        // A category with a lock may hold more than is visible without rights.
+        let worth = selected_bytes > 0 || chosen.iter().any(|e| partial(e));
+        g.set_can_clean(!p.busy && !scanning && !chosen.is_empty() && worth);
         g.set_progress(p.progress);
         let (result, ok) = p.result.clone().unwrap_or_default();
         g.set_result(result.into());

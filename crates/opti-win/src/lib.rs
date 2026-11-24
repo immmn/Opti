@@ -6,6 +6,7 @@ pub mod bg;
 pub mod devices;
 pub mod dialogs;
 pub mod dnsset;
+pub mod fsdelete;
 pub mod fxreg;
 pub mod hash;
 pub mod health;

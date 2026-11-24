@@ -379,11 +379,25 @@ fn remove_file(path: &Path) -> bool {
 
 /// Очищає категорію. Самі кореневі теки лишаються; порожні підтеки прибираються.
 pub fn clean(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
+    // лише порожні; непорожня — не помилка
+    clean_with(cat, env, now, |_, file| remove_file(file), |_, dir| fs::remove_dir(dir).is_ok())
+}
+
+/// Like [`clean`], with the deletion supplied by the caller: `delete(root, path)` gets the category
+/// root the path was found under (the elevated helper deletes by handle within that root) and
+/// returns whether the file or the empty folder is gone.
+pub fn clean_with(
+    cat: &Category,
+    env: &Env,
+    now: SystemTime,
+    delete_file: impl Fn(&Path, &Path) -> bool,
+    delete_dir: impl Fn(&Path, &Path) -> bool,
+) -> Cleaned {
     let mut result = Cleaned::default();
     for root in unique_paths(cat, env) {
         let (files, dirs) = walk(&root);
         for file in files.iter().filter(|f| old_enough(f, cat.min_age, now)) {
-            if remove_file(&file.path) {
+            if delete_file(&root, &file.path) {
                 result.freed += file.size;
                 result.deleted += 1;
             } else {
@@ -391,7 +405,8 @@ pub fn clean(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
             }
         }
         for dir in dirs {
-            let _ = fs::remove_dir(dir); // лише порожні; непорожня — не помилка
+            // A folder that is not empty stays, and that is not an error.
+            let _ = delete_dir(&root, &dir);
         }
     }
     result
