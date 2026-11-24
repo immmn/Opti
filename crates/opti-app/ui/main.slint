@@ -1,6 +1,6 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
-import { Theme, Tr } from "theme.slint";
+import { Palette, Spot, Theme, Tr } from "theme.slint";
 import { ApoSetup, Card, IconButton, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
@@ -18,7 +18,7 @@ import { GraphNode, GraphLink, GraphGeo } from "netgraph.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
-export { ApoSetup, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
+export { ApoSetup, Palette, Spot, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
 export { Disk, DriveChip, Crumb, Arc, ItemRow, BigRow, Health, Issue, Line, Net, NetRow, NetChip, GraphNode, GraphLink, GraphGeo }
 export { Apps, UpdateRow, BuiltinRow, Display, MonitorCard, Pick }
@@ -65,7 +65,7 @@ component NavButton inherits Rectangle {
         }
     }
     border-radius: 12px;
-    background: root.active ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(0.5) : transparent;
+    background: root.active ? Theme.rail-active : touch.has-hover ? Theme.rail-active.with-alpha(0.5) : transparent;
     animate background { duration: 120ms; }
     // Зона наведення закриває й проміжки між кнопками (по 4 px згори й знизу при кроці 48 px):
     // з кнопки на кнопку курсор не виходить «нікуди», і підказка перемикається одразу, без нової затримки.
@@ -87,7 +87,7 @@ component NavButton inherits Rectangle {
         source: root.icon;
         width: 18px;
         height: 18px;
-        colorize: root.active ? Theme.text : Theme.text-3;
+        colorize: root.active ? Theme.rail-text : Theme.text-3;
     }
     // Тонка мітка ліворуч — як вибраний пункт меню на макетах.
     Rectangle {
@@ -96,13 +96,14 @@ component NavButton inherits Rectangle {
         width: 3px;
         height: root.active ? 18px : 0px;
         border-radius: 1.5px;
-        background: Theme.text;
+        background: Theme.rail-text;
         animate height { duration: 150ms; easing: ease-out; }
     }
 }
 
 component Rail inherits Card {
     width: 60px;
+    background: Theme.rail;
     // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
     // the language and theme buttons and the four gaps around them. Each button gets up to 48 px.
     property <int> buttons: Shell.sound-available ? 12 : 11;
@@ -119,7 +120,7 @@ component Rail inherits Card {
             background: Shell.splash ? transparent : Theme.hover;
             if !Shell.splash : Eye {
                 size: Theme.rail-eye-size;
-                ink: Theme.text;
+                ink: Theme.rail-text;
                 paper: Theme.hover;
             }
         }
@@ -203,20 +204,21 @@ component Rail inherits Card {
         Rectangle {
             height: 40px;
             border-radius: 20px;
-            background: lang-touch.has-hover ? Theme.raised : transparent;
+            background: lang-touch.has-hover ? Theme.rail-active : transparent;
             lang-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Shell.toggle-language(); }
             }
             Text {
                 text: Tr.lang == "uk" ? "UA" : "EN";
-                color: Theme.text-2;
+                color: Theme.rail-text-2;
                 font-size: 11px;
                 font-weight: 600;
             }
         }
         IconButton {
             diameter: 40px;
+            tint: Theme.rail-text-2;
             icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
             clicked => { Shell.toggle-theme(); }
         }

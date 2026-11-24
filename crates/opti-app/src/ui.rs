@@ -10,12 +10,15 @@ use crate::{
     apoinstall, appspage, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
     startpage, tweakpage,
 };
-use crate::{curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
+use crate::{
+    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Startup, Theme, Tr,
+    Tweaks,
+};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
-use opti_core::{hotkey, i18n, nav, splash};
+use opti_core::{hotkey, i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
@@ -816,6 +819,59 @@ fn gain_label(gain: f64) -> String {
     format!("{}  {plus}{} {}", i18n::t("edit.volume"), signed(gain), i18n::t("unit.db"))
 }
 
+/// `#rrggbb[aa]` from `data/themes.json` as a Slint colour (the data is checked by the core tests).
+fn slint_color(hex: &str) -> slint::Color {
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    themes::Rgba::parse(hex)
+        .map(|c| slint::Color::from_argb_u8(byte(c.a), byte(c.r), byte(c.g), byte(c.b)))
+        .unwrap_or_default()
+}
+
+fn slint_spot(s: &themes::Spot) -> Spot {
+    Spot { color: slint_color(&s.color), x: s.x, y: s.y, size: s.size }
+}
+
+/// The theme palette in the shape of the Slint `Palette` struct (`ui/theme.slint`).
+fn slint_palette(p: &themes::Palette) -> Palette {
+    Palette {
+        bg: slint_color(&p.bg),
+        bg_2: slint_color(&p.bg_2),
+        spot1: slint_spot(&p.spot1),
+        spot2: slint_spot(&p.spot2),
+        spot3: slint_spot(&p.spot3),
+        card: slint_color(&p.card),
+        raised: slint_color(&p.raised),
+        hover: slint_color(&p.hover),
+        track: slint_color(&p.track),
+        knob: slint_color(&p.knob),
+        border: slint_color(&p.border),
+        outline: slint_color(&p.outline),
+        text: slint_color(&p.text),
+        text_2: slint_color(&p.text_2),
+        text_3: slint_color(&p.text_3),
+        invert: slint_color(&p.invert),
+        invert_text: slint_color(&p.invert_text),
+        disabled_fill: slint_color(&p.disabled_fill),
+        disabled_knob: slint_color(&p.disabled_knob),
+        ring_1: slint_color(&p.ring_1),
+        ring_2: slint_color(&p.ring_2),
+        ring_3: slint_color(&p.ring_3),
+        ring_lit: slint_color(&p.ring_lit),
+        ok: slint_color(&p.ok),
+        bad: slint_color(&p.bad),
+        warn: slint_color(&p.warn),
+        rail: slint_color(&p.rail),
+        rail_text: slint_color(&p.rail_text),
+        rail_text_2: slint_color(&p.rail_text_2),
+        rail_active: slint_color(&p.rail_active),
+        radius: p.radius,
+        control_radius: p.control_radius,
+        outlined_controls: p.outlined_controls,
+        shadow: p.shadow,
+        bevel: p.bevel,
+    }
+}
+
 fn fill(ui: &MainWindow) {
     let app = state::app();
     let sound_on = app.sound_available();
@@ -839,7 +895,9 @@ fn fill(ui: &MainWindow) {
     let favorites = app.favorites();
     let is_favorite = |id: &str| favorites.iter().any(|f| f == id);
 
-    ui.global::<Theme>().set_dark(settings.theme != "light");
+    let dark = settings.theme != "light";
+    ui.global::<Theme>().set_dark(dark);
+    ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
     ui.global::<Tr>().set_lang(i18n::language().into());
     let sound = ui.global::<Sound>();
     let tab = sound.get_tab().to_string();
