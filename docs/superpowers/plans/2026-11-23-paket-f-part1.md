@@ -19,7 +19,7 @@ Spec item 4 (TLS reuse test) needs no code: `opti-win/src/http.rs` test `one_cli
 - Never touch: the real Equalizer APO config, the taskbar theme, this PC's network settings, **the user's real shortcuts** (tests use a temp dir with their own `.lnk`; the live check uses one test shortcut on the desktop that is deleted afterwards).
 - Slint: no `opacity`; dim with `Theme` colours; `animation-tick()` only inside the Live `if`; no Timer that ticks while idle; button/tooltip widths do not depend on changing numbers.
 - `app.settings()` returns a `MutexGuard`: read values into a separate `let`, never as a temporary inside a call that reaches the UI, state or `bg`.
-- UI strings in both `data/locales/uk.json` and `en.json`. Code comments in Ukrainian, matching the files.
+- UI strings in both `data/locales/uk.json` and `en.json`. Code comments in English, even where existing comments are in Ukrainian.
 - exe ≤ 14 MB (14 680 064 bytes). Report the size after each task that builds.
 - Each finished item is struck in `docs/rewrite-plan.md` 8.1 (`~~…~~ — зроблено <date>`) in the same task.
 - Commits: Ukrainian messages in repo style («Пакет F: …»), ending with the `Co-Authored-By` line; no push, no merge.
