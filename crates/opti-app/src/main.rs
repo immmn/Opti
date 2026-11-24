@@ -6,7 +6,7 @@
 //!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
 //!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs, disk,
-//!                                 net, health);
+//!                                 net, health, apps, display, appearance);
 //!                                 без Equalizer APO «sound» відкриває Головну
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
@@ -15,6 +15,7 @@
 
 mod adminops;
 mod apoinstall;
+mod appearancepage;
 mod apps;
 mod appspage;
 mod chart;
@@ -250,7 +251,11 @@ fn on_event(event: Event) {
                     act(Action::Apply(preset.clone()));
                 }
             }
-            Some(Command::Splash) => app.update_settings(|s| s.splash = !s.splash),
+            Some(Command::Splash) => {
+                app.update_settings(|s| s.splash = !s.splash);
+                // The same setting is a toggle on the "Appearance" page.
+                ui::request_fill();
+            }
             Some(Command::Unpin(index)) => pin::release(index),
             Some(Command::PinnedTitle) => {}
             Some(Command::Scene(index)) => {

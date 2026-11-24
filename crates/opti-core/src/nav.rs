@@ -1,8 +1,22 @@
 //! Сторінки програми й вибір тієї, що справді відкриється.
 
-/// Усі сторінки в порядку бічної панелі.
-pub const PAGES: [&str; 12] =
-    ["home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps", "display"];
+/// Усі сторінки в порядку бічної панелі. "appearance" is last: it opens from the button at the
+/// bottom of the rail, not from the list of sections, and has no Ctrl shortcut.
+pub const PAGES: [&str; 13] = [
+    "home",
+    "sound",
+    "play",
+    "clean",
+    "tweaks",
+    "startup",
+    "procs",
+    "disk",
+    "net",
+    "health",
+    "apps",
+    "display",
+    "appearance",
+];
 
 /// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
 /// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.
@@ -53,8 +67,15 @@ mod tests {
 
     #[test]
     fn programs_and_display_close_the_system_group() {
-        assert_eq!(&PAGES[10..], ["apps", "display"]);
+        assert_eq!(&PAGES[10..12], ["apps", "display"]);
         assert_eq!(resolve("display", false), Some("display"));
+    }
+
+    #[test]
+    fn appearance_page_exists() {
+        assert_eq!(resolve("appearance", false), Some("appearance"));
+        // Not a rail list item: it sits last, after the numbered sections.
+        assert_eq!(PAGES.last(), Some(&"appearance"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
 Іконки намальовано за набором Feather (https://feathericons.com), ліцензія MIT,
 Copyright (c) 2013-2023 Cole Bemis.
 
-Іконка gamepad.svg — з набору Lucide (https://lucide.dev, ліцензія ISC), похідного від Feather.
+Іконки gamepad.svg і palette.svg — з набору Lucide (https://lucide.dev, ліцензія ISC), похідного від Feather.

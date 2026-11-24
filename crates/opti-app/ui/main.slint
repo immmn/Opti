@@ -14,6 +14,7 @@ import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Net, NetPage, NetRow, NetChip } from "net.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Display, DisplayPage, MonitorCard, Pick } from "display.slint";
+import { Appearance, AppearancePage, ThemeTile } from "appearance.slint";
 import { GraphNode, GraphLink, GraphGeo } from "netgraph.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
@@ -21,10 +22,11 @@ import { Splash } from "splash.slint";
 export { ApoSetup, Palette, Spot, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
 export { Disk, DriveChip, Crumb, Arc, ItemRow, BigRow, Health, Issue, Line, Net, NetRow, NetChip, GraphNode, GraphLink, GraphGeo }
-export { Apps, UpdateRow, BuiltinRow, Display, MonitorCard, Pick }
+export { Apps, UpdateRow, BuiltinRow, Display, MonitorCard, Pick, Appearance, ThemeTile }
 
 export global Shell {
-    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps" або "display".
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps", "display"
+    // або "appearance" (the button at the bottom of the rail).
     in-out property <string> page: "home";
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
@@ -35,7 +37,6 @@ export global Shell {
     in-out property <string> nav-hover-key;
     in-out property <length> nav-hover-y;
     callback toggle-theme();
-    callback toggle-language();
     // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
     // Без заставки вони в стані «скінчилось» — нічого не зсунуто.
     in property <bool> splash: false;
@@ -87,7 +88,7 @@ component NavButton inherits Rectangle {
         source: root.icon;
         width: 18px;
         height: 18px;
-        colorize: root.active ? Theme.rail-text : Theme.text-3;
+        colorize: root.active ? Theme.rail-text : Theme.rail-text-3;
     }
     // Тонка мітка ліворуч — як вибраний пункт меню на макетах.
     Rectangle {
@@ -105,7 +106,7 @@ component Rail inherits Card {
     width: 60px;
     background: Theme.rail;
     // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
-    // the language and theme buttons and the four gaps around them. Each button gets up to 48 px.
+    // the appearance and theme buttons and the four gaps around them. Each button gets up to 48 px.
     property <int> buttons: Shell.sound-available ? 12 : 11;
     property <length> step: clamp((root.height - 2 * Theme.rail-pad - Theme.rail-tile-size - 1px - 80px - 32px) / root.buttons, 40px, 48px);
     VerticalLayout {
@@ -117,11 +118,11 @@ component Rail inherits Card {
             height: Theme.rail-tile-size;
             border-radius: 12px;
             // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
-            background: Shell.splash ? transparent : Theme.hover;
+            background: Shell.splash ? transparent : Theme.rail-tile;
             if !Shell.splash : Eye {
                 size: Theme.rail-eye-size;
                 ink: Theme.rail-text;
-                paper: Theme.hover;
+                paper: Theme.rail-tile;
             }
         }
         Rectangle {
@@ -201,20 +202,10 @@ component Rail inherits Card {
 
         Rectangle { vertical-stretch: 1; }
 
-        Rectangle {
-            height: 40px;
-            border-radius: 20px;
-            background: lang-touch.has-hover ? Theme.rail-active : transparent;
-            lang-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { Shell.toggle-language(); }
-            }
-            Text {
-                text: Tr.lang == "uk" ? "UA" : "EN";
-                color: Theme.rail-text-2;
-                font-size: 11px;
-                font-weight: 600;
-            }
+        // "Appearance": a section of its own, but at the bottom and always 40 px high.
+        NavButton {
+            icon: @image-url("icons/palette.svg");
+            page: "appearance";
         }
         IconButton {
             diameter: 40px;
@@ -326,6 +317,7 @@ export component MainWindow inherits Window {
                     if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
                     if Shell.page == "apps" : AppsPage { width: parent.width; height: parent.height; }
                     if Shell.page == "display" : DisplayPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "appearance" : AppearancePage { width: parent.width; height: parent.height; }
                 }
             }
         }

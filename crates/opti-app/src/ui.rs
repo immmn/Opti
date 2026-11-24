@@ -7,8 +7,8 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    apoinstall, appspage, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor, fxdialog, healthpage, home, netpage, playpage, procpage,
-    startpage, tweakpage,
+    apoinstall, appearancepage, appspage, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor, fxdialog,
+    healthpage, home, netpage, playpage, procpage, startpage, tweakpage,
 };
 use crate::{
     curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Startup, Theme, Tr,
@@ -380,6 +380,28 @@ pub fn apply_icon() {
     winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
 }
 
+/// Light or dark mode: saved, then everything that follows the mode — the window icon, the tray icon
+/// and the shortcuts on the desktop and in Start (the palette changes in `fill`).
+pub(crate) fn set_dark(dark: bool) {
+    let app = state::app();
+    app.update_settings(|s| s.theme = if dark { "dark" } else { "light" }.into());
+    apply_icon();
+    app.set_tray_light(!dark);
+    shortcut::retheme_in_background(!dark);
+    refresh();
+}
+
+/// Interface language: saved, the tray tooltip retold in it, the window refilled.
+pub(crate) fn set_language(lang: &str) {
+    i18n::set_language(lang);
+    let lang = i18n::language();
+    let app = state::app();
+    app.update_settings(|s| s.language = lang.into());
+    let current = app.sound_view().preset;
+    app.announce(&Ok(current), false);
+    refresh();
+}
+
 pub fn refresh() {
     if let Some(ui) = window() {
         fill(&ui);
@@ -735,22 +757,9 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
-    shell.on_toggle_theme(move || {
-        app.update_settings(|s| s.theme = if s.theme == "light" { "dark".into() } else { "light".into() });
-        let light = light_theme();
-        apply_icon();
-        app.set_tray_light(light);
-        shortcut::retheme_in_background(light);
-        refresh();
-    });
-    shell.on_toggle_language(move || {
-        let next = if i18n::language() == "uk" { "en" } else { "uk" };
-        i18n::set_language(next);
-        app.update_settings(|s| s.language = next.into());
-        let current = app.sound_view().preset;
-        app.announce(&Ok(current), false);
-        refresh();
-    });
+    // A light theme becomes dark and the other way round.
+    shell.on_toggle_theme(|| set_dark(light_theme()));
+    appearancepage::connect(&ui);
 
     ui.window().on_close_requested(|| {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
@@ -820,7 +829,7 @@ fn gain_label(gain: f64) -> String {
 }
 
 /// `#rrggbb[aa]` from `data/themes.json` as a Slint colour (the data is checked by the core tests).
-fn slint_color(hex: &str) -> slint::Color {
+pub(crate) fn slint_color(hex: &str) -> slint::Color {
     let byte = |v: f32| (v * 255.0).round() as u8;
     themes::Rgba::parse(hex)
         .map(|c| slint::Color::from_argb_u8(byte(c.a), byte(c.r), byte(c.g), byte(c.b)))
@@ -849,6 +858,8 @@ fn slint_palette(p: &themes::Palette) -> Palette {
         text: slint_color(&p.text),
         text_2: slint_color(&p.text_2),
         text_3: slint_color(&p.text_3),
+        bg_text: slint_color(&p.bg_text),
+        bg_text_2: slint_color(&p.bg_text_2),
         invert: slint_color(&p.invert),
         invert_text: slint_color(&p.invert_text),
         disabled_fill: slint_color(&p.disabled_fill),
@@ -864,6 +875,8 @@ fn slint_palette(p: &themes::Palette) -> Palette {
         rail_text: slint_color(&p.rail_text),
         rail_text_2: slint_color(&p.rail_text_2),
         rail_active: slint_color(&p.rail_active),
+        rail_text_3: slint_color(&p.rail_text_3),
+        rail_tile: slint_color(&p.rail_tile),
         radius: p.radius,
         control_radius: p.control_radius,
         outlined_controls: p.outlined_controls,
@@ -1057,6 +1070,7 @@ fn fill(ui: &MainWindow) {
         "net" => netpage::fill(ui),
         "apps" => appspage::fill(ui),
         "display" => displaypage::fill(ui),
+        "appearance" => appearancepage::fill(ui),
         _ => {}
     }
 }

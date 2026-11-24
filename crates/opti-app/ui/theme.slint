@@ -26,6 +26,8 @@ export struct Palette {
     text: color,
     text-2: color,
     text-3: color,
+    bg-text: color,
+    bg-text-2: color,
     invert: color,
     invert-text: color,
     disabled-fill: color,
@@ -41,6 +43,8 @@ export struct Palette {
     rail-text: color,
     rail-text-2: color,
     rail-active: color,
+    rail-text-3: color,
+    rail-tile: color,
     radius: length,
     control-radius: length,
     outlined-controls: bool,
@@ -69,6 +73,8 @@ export global Theme {
         text: #ffffff,
         text-2: #a1a1a6,
         text-3: #8c8c92,
+        bg-text: #ffffff,
+        bg-text-2: #8c8c92,
         invert: #f4f4f5,
         invert-text: #111112,
         disabled-fill: #36363a,
@@ -84,6 +90,8 @@ export global Theme {
         rail-text: #ffffff,
         rail-text-2: #a1a1a6,
         rail-active: #1f1f21,
+        rail-text-3: #8c8c92,
+        rail-tile: #2a2a2d,
         radius: 18px,
         control-radius: 18px,
         outlined-controls: false,
@@ -126,6 +134,10 @@ export global Theme {
     out property <color> text-2: p.text-2;
     // Дрібні підписи: контраст до тла не нижче ~5:1, інакше 11-піксельний текст розмивається.
     out property <color> text-3: p.text-3;
+    // Text straight on the window backdrop (page headers, the splash): in "islands" the cards are
+    // dark on a light backdrop, so card text would vanish there.
+    out property <color> bg-text: p.bg-text;
+    out property <color> bg-text-2: p.bg-text-2;
 
     // Інвертований акцент: активний елемент у монохромному інтерфейсі.
     out property <color> invert: p.invert;
@@ -153,6 +165,9 @@ export global Theme {
     out property <color> rail-text: p.rail-text;
     out property <color> rail-text-2: p.rail-text-2;
     out property <color> rail-active: p.rail-active;
+    // Inactive rail icons and the eye tile at the top of the rail.
+    out property <color> rail-text-3: p.rail-text-3;
+    out property <color> rail-tile: p.rail-tile;
 
     // Shape: card and control corner radii, outlined secondary controls, soft shadow, top bevel line.
     out property <length> radius: p.radius;

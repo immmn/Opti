@@ -41,6 +41,10 @@ pub struct Palette {
     pub text: String,
     pub text_2: String,
     pub text_3: String,
+    /// Text drawn straight on the window backdrop (page headers, the splash), not on a card;
+    /// `bg-text-2` is the dim line (it takes the place of `text-3` there).
+    pub bg_text: String,
+    pub bg_text_2: String,
     pub invert: String,
     pub invert_text: String,
     pub disabled_fill: String,
@@ -56,6 +60,10 @@ pub struct Palette {
     pub rail_text: String,
     pub rail_text_2: String,
     pub rail_active: String,
+    /// Inactive rail icons.
+    pub rail_text_3: String,
+    /// Background of the eye tile at the top of the rail.
+    pub rail_tile: String,
     pub radius: f32,
     pub control_radius: f32,
     pub outlined_controls: bool,
@@ -165,6 +173,8 @@ mod tests {
                 &p.text,
                 &p.text_2,
                 &p.text_3,
+                &p.bg_text,
+                &p.bg_text_2,
                 &p.invert,
                 &p.invert_text,
                 &p.disabled_fill,
@@ -180,6 +190,8 @@ mod tests {
                 &p.rail_text,
                 &p.rail_text_2,
                 &p.rail_active,
+                &p.rail_text_3,
+                &p.rail_tile,
             ];
             for hex in colours {
                 assert!(Rgba::parse(hex).is_some(), "{id} dark={dark}: {hex}");
@@ -188,9 +200,21 @@ mod tests {
                 assert!((0.0..=1.0).contains(&s.x) && (0.0..=1.0).contains(&s.y) && s.size > 0.0, "{id}");
             }
             // Backdrop and text colours are opaque.
-            for hex in
-                [&p.bg, &p.bg_2, &p.text, &p.text_2, &p.text_3, &p.invert, &p.invert_text, &p.rail_text, &p.rail_text_2]
-            {
+            for hex in [
+                &p.bg,
+                &p.bg_2,
+                &p.text,
+                &p.text_2,
+                &p.text_3,
+                &p.bg_text,
+                &p.bg_text_2,
+                &p.invert,
+                &p.invert_text,
+                &p.rail_text,
+                &p.rail_text_2,
+                &p.rail_text_3,
+                &p.rail_tile,
+            ] {
                 assert!((c(hex).a - 1.0).abs() < f32::EPSILON, "{id} dark={dark}: {hex}");
             }
         }
@@ -271,13 +295,16 @@ mod tests {
                 (p.card.as_str(), p.text.as_str(), p.text_2.as_str())
             );
             assert_eq!(p.rail_active, p.raised);
+            // Tokens added later copy the ones the standard theme used before them.
+            assert_eq!((p.bg_text.as_str(), p.bg_text_2.as_str()), (p.text.as_str(), p.text_3.as_str()));
+            assert_eq!((p.rail_text_3.as_str(), p.rail_tile.as_str()), (p.text_3.as_str(), p.hover.as_str()));
             assert_eq!((p.radius, p.control_radius), (18.0, 18.0));
             assert!(!p.outlined_controls && !p.shadow && !p.bevel);
         }
     }
 
-    /// Lowest contrast of any readable pair in the palette.
-    fn min_contrast(p: &Palette) -> (f32, String) {
+    /// The bare backdrop: both gradient stops and each visible spot over them.
+    fn backdrop(p: &Palette) -> Vec<(&'static str, Rgba)> {
         let (bg, bg2) = (c(&p.bg), c(&p.bg_2));
         let mut layers = vec![("bg", bg), ("bg-2", bg2)];
         for (name, s) in [("spot1", &p.spot1), ("spot2", &p.spot2), ("spot3", &p.spot3)] {
@@ -287,6 +314,14 @@ mod tests {
                 layers.push((name, over(spot, bg2)));
             }
         }
+        layers
+    }
+
+    /// Lowest contrast of any readable pair in the palette (the dim line on the backdrop aside,
+    /// see `background_text_is_readable`).
+    fn min_contrast(p: &Palette) -> (f32, String) {
+        let bg = c(&p.bg);
+        let layers = backdrop(p);
         let mut worst = (f32::MAX, String::new());
         let mut check = |what: String, fg: &str, under: Rgba| {
             let ratio = contrast(c(fg), under);
@@ -295,6 +330,8 @@ mod tests {
             }
         };
         for (name, layer) in &layers {
+            // Headers and the splash sit on the bare backdrop.
+            check(format!("bg-text on {name}"), &p.bg_text, *layer);
             let card = over(c(&p.card), *layer);
             for (tok, fg) in [("text", &p.text), ("text-2", &p.text_2), ("text-3", &p.text_3)] {
                 check(format!("{tok} on card over {name}"), fg, card);
@@ -303,6 +340,9 @@ mod tests {
             let rail = over(c(&p.rail), *layer);
             check(format!("rail-text on rail over {name}"), &p.rail_text, rail);
             check(format!("rail-text-2 on rail over {name}"), &p.rail_text_2, rail);
+            // Inactive rail icons are held to the body-text bar as well, though they are icons.
+            check(format!("rail-text-3 on rail over {name}"), &p.rail_text_3, rail);
+            check(format!("rail-text on rail-tile over {name}"), &p.rail_text, over(c(&p.rail_tile), rail));
             check(format!("rail-text on rail-active over {name}"), &p.rail_text, over(c(&p.rail_active), rail));
         }
         // Text on the raised and hover fills sits on top of the card.
@@ -321,6 +361,20 @@ mod tests {
             let (ratio, what) = min_contrast(&p);
             eprintln!("{id} dark={dark}: min {ratio:.2} ({what})");
             assert!(ratio >= 4.5, "{id} dark={dark}: {what} = {ratio:.2}");
+        }
+    }
+
+    /// The dim line on the backdrop (the Windows version under the Home greeting). The standard
+    /// light theme keeps today's `text-3` there (4.31:1) because the standard theme must stay
+    /// pixel-identical; every other palette meets 4.5:1.
+    #[test]
+    fn background_text_is_readable() {
+        for (id, dark, p) in all_palettes() {
+            let need = if id == "standard" && !dark { 4.3 } else { 4.5 };
+            for (name, layer) in backdrop(&p) {
+                let ratio = contrast(c(&p.bg_text_2), layer);
+                assert!(ratio >= need, "{id} dark={dark}: bg-text-2 on {name} = {ratio:.2}");
+            }
         }
     }
 

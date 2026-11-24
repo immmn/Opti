@@ -38,7 +38,7 @@ export component Splash inherits Rectangle {
             width: parent.width;
             horizontal-alignment: center;
             text: "Opti";
-            color: Theme.text;
+            color: Theme.bg-text;
             font-size: 22px;
             font-weight: 600;
         }
@@ -54,7 +54,7 @@ export component Splash inherits Rectangle {
                 width: 160px * bar;
                 height: parent.height;
                 border-radius: 1.5px;
-                background: Theme.text;
+                background: Theme.bg-text;
             }
         }
     }
@@ -65,12 +65,12 @@ export component Splash inherits Rectangle {
         height: tile;
         border-radius: tile * (0.22 + (12px / Theme.rail-tile-size - 0.22) * fly);
         // Кольори — як у плитки бічної панелі (Rail), куди вона прилітає.
-        background: Theme.hover;
+        background: Theme.rail-tile;
         Eye {
             size: eye-size;
             open: root.open;
-            ink: Theme.text;
-            paper: Theme.hover;
+            ink: Theme.rail-text;
+            paper: Theme.rail-tile;
         }
     }
 }
