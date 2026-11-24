@@ -640,9 +640,10 @@ component Scrim inherits Rectangle {
 }
 
 component Picker inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 360px;
     height: 480px;
-    background: Theme.card;
     TouchArea { }   // клік усередині не закриває
     VerticalLayout {
         padding: 16px;
@@ -745,6 +746,8 @@ component ChipRow inherits VerticalLayout {
 }
 
 component SceneEditor inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 520px;
     height: 500px + 57px + (Play.edit-hdr-able ? 57px : 0px);
     TouchArea { }
@@ -1151,6 +1154,8 @@ component RuleLine inherits Rectangle {
 }
 
 component RulesEditor inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     // Перетягування: який рядок підняли (-1 — жоден) і на скільки зсунули (спільне для рядків).
     property <int> drag-index: -1;
     property <length> drag-dy;
@@ -1253,6 +1258,8 @@ component RulesEditor inherits Card {
 }
 
 component RunningChooser inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 420px;
     height: 480px;
     TouchArea { }

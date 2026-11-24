@@ -260,6 +260,8 @@ component Scrim inherits Rectangle {
 }
 
 component SizePicker inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 320px;
     height: min(440px, 76px + Display.sizes.length * 38px);
     TouchArea { }

@@ -192,6 +192,8 @@ component DriveButton inherits Rectangle {
 
 // Розгорнутий список дисків (коли їх більше двох): рядок — літера й «зайнято з усього».
 component DriveMenu inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     property <length> line: 40px;
     width: 220px;
     height: min(Disk.drives.length, 8) * self.line + 12px;
@@ -838,6 +840,8 @@ component Scrim inherits Rectangle {
 }
 
 component ConfirmDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 380px;
     height: body.preferred-height;
     TouchArea { }   // клік усередині не закриває

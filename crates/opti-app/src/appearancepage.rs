@@ -1,10 +1,10 @@
-//! "Appearance" page: theme, light/dark mode, shape, menu, motion, language and the launch splash.
+//! "Appearance" page: theme, light/dark mode, menu, language, the launch splash and motion.
 //!
 //! Every choice is saved and applied at once (`ui::refresh`): the whole window is the preview.
 //! Pages that read the motion level (Disk, the network graph) take the new one on their next fill.
 
 use crate::{state, ui, Appearance, MainWindow, ThemeTile};
-use opti_core::settings::{Motion, Shape};
+use opti_core::settings::Motion;
 use opti_core::{i18n, themes};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -25,21 +25,6 @@ fn motion_of(id: &str) -> Option<Motion> {
     MOTIONS.iter().find(|(m, _)| *m == id).and_then(|(_, m)| *m)
 }
 
-fn shape_id(shape: Shape) -> &'static str {
-    match shape {
-        Shape::Standard => "standard",
-        Shape::Sample => "sample",
-    }
-}
-
-fn shape_of(id: &str) -> Shape {
-    if id == "sample" {
-        Shape::Sample
-    } else {
-        Shape::Standard
-    }
-}
-
 /// Saves a change and shows it.
 fn change(apply: impl FnOnce(&mut opti_core::settings::Settings)) {
     state::app().update_settings(apply);
@@ -54,15 +39,13 @@ pub fn connect(ui: &MainWindow) {
         }
     });
     page.on_set_dark(ui::set_dark);
-    // Standard theme, shape and rail; the mode and the language stay.
+    // Standard theme and rail; the mode and the language stay.
     page.on_reset(|| {
         change(|s| {
             s.palette = themes::THEMES[0].into();
-            s.shape = Shape::Standard;
             s.nav_expanded = false;
         })
     });
-    page.on_set_shape(|id| change(|s| s.shape = shape_of(&id)));
     page.on_set_expanded(|on| change(|s| s.nav_expanded = on));
     page.on_set_motion(|id| change(|s| s.motion = motion_of(&id)));
     page.on_set_lang(|lang| ui::set_language(&lang));
@@ -80,6 +63,7 @@ pub fn fill(ui: &MainWindow) {
                 id: (*id).into(),
                 name: i18n::t(&format!("appearance.theme.{id}")).into(),
                 bg: ui::slint_color(&p.bg),
+                bg_2: ui::slint_color(&p.bg_2),
                 rail: ui::slint_color(&p.rail),
                 card: ui::slint_color(&p.card),
                 card_2: ui::slint_color(&p.raised),
@@ -94,7 +78,6 @@ pub fn fill(ui: &MainWindow) {
         if themes::THEMES.contains(&settings.palette.as_str()) { settings.palette.as_str() } else { "standard" };
     page.set_palette(palette.into());
     page.set_dark(dark);
-    page.set_shape(shape_id(settings.shape).into());
     page.set_expanded(settings.nav_expanded);
     let motion = motion_id(settings.motion);
     page.set_motion(motion.into());
@@ -116,13 +99,5 @@ mod tests {
             assert_eq!(motion_of(id), motion);
             assert_eq!(motion_id(motion), id);
         }
-    }
-
-    #[test]
-    fn shape_ids_round_trip() {
-        for shape in [Shape::Standard, Shape::Sample] {
-            assert_eq!(shape_of(shape_id(shape)), shape);
-        }
-        assert_eq!(shape_of("round"), Shape::Standard);
     }
 }

@@ -239,6 +239,18 @@ export component MainWindow inherits Window {
     property <int> focus-tick: Sound.focus-tick;
     changed focus-tick => { keys.focus(); }
 
+    // Backdrop of the themes from the samples: a linear gradient `bg → bg-2` and up to three spots of
+    // light, one image drawn by Rust at the window's physical size (`backdrop.rs`), so a partial
+    // redraw copies it instead of computing gradients. The standard theme's flat backdrop is no image:
+    // nothing is drawn over the window's own `background`.
+    Image {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        source: Theme.backdrop;
+    }
+
     keys := FocusScope {
         key-pressed(event) => {
             // Esc закриває відкритий діалог так само, як клік повз нього: лише верхній.

@@ -312,6 +312,8 @@ component Scrim inherits Rectangle {
 }
 
 component ConfirmDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     width: 380px;
     height: body.preferred-height;
     TouchArea { }   // клік усередині не закриває

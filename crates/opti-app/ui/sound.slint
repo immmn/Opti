@@ -1158,6 +1158,8 @@ component EngineCard inherits Card {
 
 // Вікно «Порядок обраних»: у цьому порядку їх гортають клавіші, трей і швидке перемикання.
 component FavoritesOrder inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     property <int> drag-index: -1;
     property <length> drag-dy;
     width: 440px;
@@ -1362,6 +1364,8 @@ component LinkText inherits Rectangle {
 
 // Вікно «Пристрої»: перемикачі лише позначають, змінює все разом «Застосувати».
 component DevicesDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
     property <length> row-height: 46px;
     property <int> rows: Sound.fx-devices.length;
     width: 500px;

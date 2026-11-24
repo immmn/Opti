@@ -1,8 +1,7 @@
 //! Colour palettes of the themes (`data/themes.json`): six themes, each in a light and a dark mode.
 //!
 //! Every token has the name of the matching token in `ui/theme.slint`. Colours are `#rrggbb` or
-//! `#rrggbbaa`. The shape fields (`radius`, `control-radius`, `outlined-controls`, `shadow`, `bevel`)
-//! describe the theme's "sample" shape; the app applies the standard shape on top of them.
+//! `#rrggbbaa`. `radius` is the corner radius of cards; controls are pills in every theme.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -45,6 +44,8 @@ pub struct Palette {
     /// `bg-text-2` is the dim line (it takes the place of `text-3` there).
     pub bg_text: String,
     pub bg_text_2: String,
+    /// Scroll bars drawn on the backdrop beside the cards ("Стан ПК", "Мережа").
+    pub bg_text_3: String,
     pub invert: String,
     pub invert_text: String,
     pub disabled_fill: String,
@@ -65,10 +66,6 @@ pub struct Palette {
     /// Background of the eye tile at the top of the rail.
     pub rail_tile: String,
     pub radius: f32,
-    pub control_radius: f32,
-    pub outlined_controls: bool,
-    pub shadow: bool,
-    pub bevel: bool,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +172,7 @@ mod tests {
                 &p.text_3,
                 &p.bg_text,
                 &p.bg_text_2,
+                &p.bg_text_3,
                 &p.invert,
                 &p.invert_text,
                 &p.disabled_fill,
@@ -208,6 +206,7 @@ mod tests {
                 &p.text_3,
                 &p.bg_text,
                 &p.bg_text_2,
+                &p.bg_text_3,
                 &p.invert,
                 &p.invert_text,
                 &p.rail_text,
@@ -284,6 +283,9 @@ mod tests {
         for (name, got, want) in pairs {
             assert_eq!(got, want, "light {name}");
         }
+        // The dim line on the backdrop: dark keeps `text-3`; light is darker than `text-3` (#6c6c71 had
+        // 4.31:1 on the light backdrop, the user approved the change on 24.11.2026).
+        assert_eq!((dark.bg_text_2.as_str(), light.bg_text_2.as_str()), ("#8c8c92", "#69696e"));
         for p in [&dark, &light] {
             assert_eq!(p.bg, p.bg_2);
             for s in [&p.spot1, &p.spot2, &p.spot3] {
@@ -296,10 +298,9 @@ mod tests {
             );
             assert_eq!(p.rail_active, p.raised);
             // Tokens added later copy the ones the standard theme used before them.
-            assert_eq!((p.bg_text.as_str(), p.bg_text_2.as_str()), (p.text.as_str(), p.text_3.as_str()));
+            assert_eq!((p.bg_text.as_str(), p.bg_text_3.as_str()), (p.text.as_str(), p.text_3.as_str()));
             assert_eq!((p.rail_text_3.as_str(), p.rail_tile.as_str()), (p.text_3.as_str(), p.hover.as_str()));
-            assert_eq!((p.radius, p.control_radius), (18.0, 18.0));
-            assert!(!p.outlined_controls && !p.shadow && !p.bevel);
+            assert_eq!(p.radius, 18.0);
         }
     }
 
@@ -364,16 +365,24 @@ mod tests {
         }
     }
 
-    /// The dim line on the backdrop (the Windows version under the Home greeting). The standard
-    /// light theme keeps today's `text-3` there (4.31:1) because the standard theme must stay
-    /// pixel-identical; every other palette meets 4.5:1.
+    /// The dim line on the backdrop (the Windows version under the Home greeting).
     #[test]
     fn background_text_is_readable() {
         for (id, dark, p) in all_palettes() {
-            let need = if id == "standard" && !dark { 4.3 } else { 4.5 };
             for (name, layer) in backdrop(&p) {
                 let ratio = contrast(c(&p.bg_text_2), layer);
-                assert!(ratio >= need, "{id} dark={dark}: bg-text-2 on {name} = {ratio:.2}");
+                assert!(ratio >= 4.5, "{id} dark={dark}: bg-text-2 on {name} = {ratio:.2}");
+            }
+        }
+    }
+
+    /// Scroll bars on the backdrop are UI parts, not text: 3:1 (WCAG 1.4.11) on every backdrop layer.
+    #[test]
+    fn scrollbars_on_backdrop_are_visible() {
+        for (id, dark, p) in all_palettes() {
+            for (name, layer) in backdrop(&p) {
+                let ratio = contrast(c(&p.bg_text_3), layer);
+                assert!(ratio >= 3.0, "{id} dark={dark}: bg-text-3 on {name} = {ratio:.2}");
             }
         }
     }

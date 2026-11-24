@@ -1,4 +1,4 @@
-// "Appearance" page: theme and mode, shape, menu, motion, language and the launch splash.
+// "Appearance" page: theme and mode, menu, language, the launch splash and motion.
 // Every choice applies at once: the whole window is the preview.
 
 import { Theme, Tr } from "theme.slint";
@@ -9,6 +9,8 @@ export struct ThemeTile {
     id: string,
     name: string,
     bg: color,
+    // Second stop of the backdrop gradient (equal to `bg` when the backdrop is flat).
+    bg-2: color,
     rail: color,
     card: color,
     card-2: color,
@@ -19,8 +21,6 @@ export global Appearance {
     in property <[ThemeTile]> tiles;
     in property <string> palette: "standard";
     in property <bool> dark: true;
-    // "standard" or "sample".
-    in property <string> shape: "standard";
     in property <bool> expanded;
     // "auto", "off", "transitions" or "live"; the note says what the chosen level means.
     in property <string> motion: "auto";
@@ -30,7 +30,6 @@ export global Appearance {
     callback pick-theme(string);
     callback set-dark(bool);
     callback reset();
-    callback set-shape(string);
     callback set-expanded(bool);
     callback set-motion(string);
     callback set-lang(string);
@@ -113,7 +112,8 @@ component Tile inherits Rectangle {
             property <length> bottom-w: self.width - self.left - self.pad;
             height: root.mini-height;
             border-radius: 9px;
-            background: root.tile.bg;
+            background: root.tile.bg == root.tile.bg-2 ? root.tile.bg
+                : @linear-gradient(160deg, root.tile.bg 0%, root.tile.bg-2 100%);
             Rectangle {
                 x: parent.pad;
                 y: parent.pad;
@@ -232,14 +232,15 @@ component ThemeCard inherits Card {
         PillButton {
             height: 32px;
             text: Tr.t("appearance.reset");
-            enabled: Appearance.palette != "standard" || Appearance.shape != "standard" || Appearance.expanded;
+            enabled: Appearance.palette != "standard" || Appearance.expanded;
             clicked => { Appearance.reset(); }
         }
     }
 }
 
 export component AppearancePage inherits Rectangle {
-    // Three equal columns under the theme card; "Animations" takes two of them.
+    // Three equal columns under the theme card; "Animations" (four choices and a note) takes the
+    // whole row under them.
     property <length> column: (self.width - 2 * Theme.gap) / 3;
     VerticalLayout {
         spacing: Theme.gap;
@@ -248,21 +249,6 @@ export component AppearancePage inherits Rectangle {
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: Theme.gap;
-            Section {
-                width: root.column;
-                title: Tr.t("appearance.shape");
-                sub: Tr.t("appearance.shape.sub");
-                TabPill {
-                    text: Tr.t("appearance.shape.standard");
-                    selected: Appearance.shape == "standard";
-                    clicked => { Appearance.set-shape("standard"); }
-                }
-                TabPill {
-                    text: Tr.t("appearance.shape.sample");
-                    selected: Appearance.shape == "sample";
-                    clicked => { Appearance.set-shape("sample"); }
-                }
-            }
             Section {
                 width: root.column;
                 title: Tr.t("appearance.menu");
@@ -293,21 +279,6 @@ export component AppearancePage inherits Rectangle {
                     clicked => { Appearance.set-lang("en"); }
                 }
             }
-        }
-        HorizontalLayout {
-            vertical-stretch: 0;
-            spacing: Theme.gap;
-            Section {
-                width: 2 * root.column + Theme.gap;
-                title: Tr.t("appearance.motion");
-                sub: Tr.t("appearance.motion.sub");
-                note: Appearance.motion-note;
-                for m in ["auto", "off", "transitions", "live"] : TabPill {
-                    text: Tr.t("appearance.motion." + m);
-                    selected: Appearance.motion == m;
-                    clicked => { Appearance.set-motion(m); }
-                }
-            }
             Section {
                 width: root.column;
                 title: Tr.t("appearance.splash");
@@ -319,6 +290,17 @@ export component AppearancePage inherits Rectangle {
                         toggled(on) => { Appearance.set-splash(on); }
                     }
                 }
+            }
+        }
+        Section {
+            vertical-stretch: 0;
+            title: Tr.t("appearance.motion");
+            sub: Tr.t("appearance.motion.sub");
+            note: Appearance.motion-note;
+            for m in ["auto", "off", "transitions", "live"] : TabPill {
+                text: Tr.t("appearance.motion." + m);
+                selected: Appearance.motion == m;
+                clicked => { Appearance.set-motion(m); }
             }
         }
     }

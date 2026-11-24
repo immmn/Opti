@@ -45,33 +45,15 @@ pub struct Settings {
     /// Colour theme id (see `themes::THEMES`); an unknown id is shown as the standard theme.
     #[serde(deserialize_with = "lenient_palette")]
     pub palette: String,
-    /// Control shape: the standard one or the one from the theme samples.
-    #[serde(deserialize_with = "lenient_shape")]
-    pub shape: Shape,
     /// Navigation: expanded menu instead of the icon rail.
     #[serde(deserialize_with = "lenient_nav_expanded")]
     pub nav_expanded: bool,
-}
-
-/// Shape variant of cards and controls, kept for comparison.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Shape {
-    #[default]
-    Standard,
-    Sample,
 }
 
 /// A broken value is the standard theme, not an error of the whole settings file.
 fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(value.as_str().map_or_else(|| "standard".to_string(), str::to_string))
-}
-
-/// A broken value is the standard shape, not an error of the whole settings file.
-fn lenient_shape<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Shape, D::Error> {
-    let value = serde_json::Value::deserialize(de)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// A broken value is `false`, not an error of the whole settings file.
@@ -318,7 +300,6 @@ impl Default for Settings {
             pin: PinSettings::default(),
             apps_skip: Vec::new(),
             palette: "standard".into(),
-            shape: Shape::Standard,
             nav_expanded: false,
         }
     }
@@ -501,17 +482,13 @@ mod tests {
     #[test]
     fn appearance_fields_are_lenient() {
         let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("reads");
-        assert_eq!((s.palette.as_str(), s.shape, s.nav_expanded), ("standard", Shape::Standard, false));
-        let bad = r#"{ "theme": "light", "palette": 5, "shape": "round", "nav_expanded": "yes" }"#;
+        assert_eq!((s.palette.as_str(), s.nav_expanded), ("standard", false));
+        let bad = r#"{ "theme": "light", "palette": 5, "nav_expanded": "yes" }"#;
         let s: Settings = serde_json::from_str(bad).expect("reads");
-        assert_eq!(
-            (s.palette.as_str(), s.shape, s.nav_expanded, s.theme.as_str()),
-            ("standard", Shape::Standard, false, "light")
-        );
-        let custom =
-            Settings { palette: "glass".into(), shape: Shape::Sample, nav_expanded: true, ..Settings::default() };
+        assert_eq!((s.palette.as_str(), s.nav_expanded, s.theme.as_str()), ("standard", false, "light"));
+        let custom = Settings { palette: "glass".into(), nav_expanded: true, ..Settings::default() };
         let json = serde_json::to_string(&custom).expect("writes");
-        assert!(json.contains(r#""palette":"glass""#) && json.contains(r#""shape":"sample""#), "{json}");
+        assert!(json.contains(r#""palette":"glass""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
     }
 

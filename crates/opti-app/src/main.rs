@@ -18,6 +18,7 @@ mod apoinstall;
 mod appearancepage;
 mod apps;
 mod appspage;
+mod backdrop;
 mod chart;
 mod cleanpage;
 mod curve;

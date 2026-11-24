@@ -28,6 +28,7 @@ export struct Palette {
     text-3: color,
     bg-text: color,
     bg-text-2: color,
+    bg-text-3: color,
     invert: color,
     invert-text: color,
     disabled-fill: color,
@@ -46,10 +47,6 @@ export struct Palette {
     rail-text-3: color,
     rail-tile: color,
     radius: length,
-    control-radius: length,
-    outlined-controls: bool,
-    shadow: bool,
-    bevel: bool,
 }
 
 export global Theme {
@@ -75,6 +72,7 @@ export global Theme {
         text-3: #8c8c92,
         bg-text: #ffffff,
         bg-text-2: #8c8c92,
+        bg-text-3: #8c8c92,
         invert: #f4f4f5,
         invert-text: #111112,
         disabled-fill: #36363a,
@@ -93,10 +91,6 @@ export global Theme {
         rail-text-3: #8c8c92,
         rail-tile: #2a2a2d,
         radius: 18px,
-        control-radius: 18px,
-        outlined-controls: false,
-        shadow: false,
-        bevel: false,
     };
     // Ширина вікна — для компактнішого вигляду у вузькому вікні. Записує головне вікно,
     // коли змінюється розмір (прив'язка напряму дала б коло через розкладку).
@@ -119,6 +113,9 @@ export global Theme {
     out property <Spot> spot1: p.spot1;
     out property <Spot> spot2: p.spot2;
     out property <Spot> spot3: p.spot3;
+    // The gradient and the spots as one image at the window's physical size, drawn by Rust
+    // (`backdrop.rs`); empty for a flat backdrop.
+    in property <image> backdrop;
     out property <color> card: p.card;
     out property <color> raised: p.raised;
     // Кнопка із заливкою під курсором: світліша за `raised` (у світлій темі темніша), як у YouTube.
@@ -138,6 +135,8 @@ export global Theme {
     // dark on a light backdrop, so card text would vanish there.
     out property <color> bg-text: p.bg-text;
     out property <color> bg-text-2: p.bg-text-2;
+    // Scroll bars on the backdrop beside the cards.
+    out property <color> bg-text-3: p.bg-text-3;
 
     // Інвертований акцент: активний елемент у монохромному інтерфейсі.
     out property <color> invert: p.invert;
@@ -169,12 +168,12 @@ export global Theme {
     out property <color> rail-text-3: p.rail-text-3;
     out property <color> rail-tile: p.rail-tile;
 
-    // Shape: card and control corner radii, outlined secondary controls, soft shadow, top bevel line.
+    // Corner radius of cards, per theme; buttons, chips and tabs stay pills in every theme.
     out property <length> radius: p.radius;
-    out property <length> control-radius: p.control-radius;
-    out property <bool> outlined-controls: p.outlined-controls;
-    out property <bool> shadow: p.shadow;
-    out property <bool> bevel: p.bevel;
+    // The card as an opaque colour (the card composited over `bg`): popups over the page use it,
+    // so a translucent glass card does not let the page show through.
+    out property <color> card-solid: p.card.alpha == 255 ? p.card
+        : p.bg.mix(p.card.with-alpha(1), 1 - p.card.alpha / 255);
     out property <length> gap: 12px;
 }
 

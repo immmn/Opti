@@ -14,7 +14,9 @@ export global ApoSetup {
 }
 
 export component Card inherits Rectangle {
-    background: Theme.card;
+    // Popups over the page: an opaque card, so the page does not show through a translucent one.
+    in property <bool> solid;
+    background: root.solid ? Theme.card-solid : Theme.card;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;

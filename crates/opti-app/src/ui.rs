@@ -7,8 +7,8 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    apoinstall, appearancepage, appspage, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor, fxdialog,
-    healthpage, home, netpage, playpage, procpage, startpage, tweakpage,
+    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor,
+    fxdialog, healthpage, home, netpage, playpage, procpage, startpage, tweakpage,
 };
 use crate::{
     curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Startup, Theme, Tr,
@@ -306,6 +306,12 @@ fn watch_redraws(ui: &MainWindow) {
             | WindowEvent::ThemeChanged(_) => true,
             _ => false,
         };
+        // A new size (also after a DPI change): the backdrop image follows it in physical pixels.
+        if let WindowEvent::Resized(size) = event {
+            if let Some(ui) = self::window() {
+                backdrop::draw(&ui, size.width, size.height);
+            }
+        }
         if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
             let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
             if minimized != MINIMIZED.get() {
@@ -860,6 +866,7 @@ fn slint_palette(p: &themes::Palette) -> Palette {
         text_3: slint_color(&p.text_3),
         bg_text: slint_color(&p.bg_text),
         bg_text_2: slint_color(&p.bg_text_2),
+        bg_text_3: slint_color(&p.bg_text_3),
         invert: slint_color(&p.invert),
         invert_text: slint_color(&p.invert_text),
         disabled_fill: slint_color(&p.disabled_fill),
@@ -878,10 +885,6 @@ fn slint_palette(p: &themes::Palette) -> Palette {
         rail_text_3: slint_color(&p.rail_text_3),
         rail_tile: slint_color(&p.rail_tile),
         radius: p.radius,
-        control_radius: p.control_radius,
-        outlined_controls: p.outlined_controls,
-        shadow: p.shadow,
-        bevel: p.bevel,
     }
 }
 
@@ -911,6 +914,7 @@ fn fill(ui: &MainWindow) {
     let dark = settings.theme != "light";
     ui.global::<Theme>().set_dark(dark);
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
+    backdrop::refresh(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());
     let sound = ui.global::<Sound>();
     let tab = sound.get_tab().to_string();
