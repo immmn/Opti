@@ -201,7 +201,16 @@ pub fn post_to_running(code: usize) -> bool {
     // SAFETY: рядок класу живий до завершення виклику.
     unsafe {
         let hwnd = FindWindowW(class.as_ptr(), null());
-        !hwnd.is_null() && PostMessageW(hwnd, WM_EXTERNAL, code, 0) != 0
+        if hwnd.is_null() {
+            return false;
+        }
+        // This copy was just started by the user, so it may bring a window to the front; without
+        // passing that on, the running copy's window opens behind the active one.
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(hwnd, &mut pid) != 0 {
+            AllowSetForegroundWindow(pid);
+        }
+        PostMessageW(hwnd, WM_EXTERNAL, code, 0) != 0
     }
 }
 

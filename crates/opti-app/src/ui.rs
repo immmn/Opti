@@ -41,6 +41,9 @@ thread_local! {
     /// The native window that got its title strip, icon and frame colours (`apply_icon`): a window
     /// opened again is a new one, made by winit only after `show` returns.
     static DRESSED: Cell<isize> = const { Cell::new(0) };
+    /// The window has the keyboard focus (is the active window), and when it last lost it.
+    static FOCUSED: Cell<bool> = const { Cell::new(false) };
+    static FOCUS_LOST: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Відкритий розділ — переживає вивантаження вікна.
@@ -78,13 +81,17 @@ fn open_window() {
     launch(splash::wanted_on_open(visible, setting));
 }
 
-/// A click on the tray icon: the window open and in front hides to the tray, otherwise it opens
-/// (or comes to the front).
+/// A click on the tray icon, like a taskbar button: the active window hides to the tray, otherwise
+/// it opens or comes to the front. Pressing the icon activates the taskbar first, so "active" is
+/// also a window that lost the focus just before the click.
 pub fn request_toggle() {
     let _ = slint::invoke_from_event_loop(|| {
         if let Some(ui) = window() {
             let shown = ui.window().is_visible() && !MINIMIZED.get() && !HIDDEN.get();
-            if shown && !hwnd(&ui).is_some_and(winframe::is_covered) {
+            let lost = FOCUS_LOST.get().map(|t| t.elapsed());
+            let active = FOCUSED.get() || lost.is_some_and(|t| t < JUST_ACTIVE);
+            state::log(&format!("tray: shown={shown} focused={} lost={lost:?}", FOCUSED.get()));
+            if shown && active {
                 hide_to_tray(&ui);
                 return;
             }
@@ -92,6 +99,9 @@ pub fn request_toggle() {
         open_window();
     });
 }
+
+/// How long after losing the focus a window still counts as the active one for a tray click.
+const JUST_ACTIVE: Duration = Duration::from_millis(1000);
 
 /// Hides the window to the tray: no taskbar button, live measurements asleep; it stays loaded.
 fn hide_to_tray(ui: &MainWindow) {
@@ -323,6 +333,10 @@ pub fn show() {
     ui.window().set_minimized(false);
     HIDDEN.set(false);
     set_minimized(false);
+    // A window already shown but behind others comes to the front (a tray click, Opti started again).
+    if let Some(hwnd) = hwnd(&ui) {
+        winframe::to_front(hwnd);
+    }
 }
 
 /// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
@@ -349,6 +363,12 @@ fn watch_redraws(ui: &MainWindow) {
         if let Some(native) = native.filter(|&h| h != 0 && h != DRESSED.get()) {
             DRESSED.set(native);
             slint::Timer::single_shot(Duration::ZERO, apply_icon);
+        }
+        if let WindowEvent::Focused(focused) = event {
+            if FOCUSED.get() && !focused {
+                FOCUS_LOST.set(Some(Instant::now()));
+            }
+            FOCUSED.set(*focused);
         }
         let lost = match event {
             // WM_PAINT від системи має недійсну область; winit надсилає подію до `DefWindowProcW`,
