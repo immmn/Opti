@@ -220,7 +220,8 @@ fn on_event(event: Event) {
         let _ = slint::quit_event_loop();
     };
     match event {
-        Event::Open | Event::External(bg::EXTERNAL_SHOW) => ui::request_show(),
+        Event::TrayClick => ui::request_toggle(),
+        Event::External(bg::EXTERNAL_SHOW) => ui::request_show(),
         Event::Hotkey(state::HOTKEY_NEXT) => act(Action::Step(1)),
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),

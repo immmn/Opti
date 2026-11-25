@@ -17,7 +17,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
@@ -56,8 +57,8 @@ const OSD_TEXT: u32 = rgb(0xff, 0xff, 0xff);
 /// Що сталося у фоновій службі. Обробник викликається в потоці служби.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// Клік по значку в треї.
-    Open,
+    /// A click on the tray icon; a double click is one click too (`tray_click`).
+    TrayClick,
     /// Обрано пункт меню трея.
     Menu(u32),
     /// Натиснуто зареєстровану комбінацію.
@@ -507,6 +508,16 @@ fn paint_osd(hwnd: HWND, ctx: &Ctx) {
     }
 }
 
+thread_local! {
+    /// When the last tray click was handled (`GetTickCount64`, ms); the service window's thread only.
+    static LAST_CLICK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether a click at `now` is the second half of a double click that began at `last`.
+fn second_click(now: u64, last: u64, double_ms: u64) -> bool {
+    last != 0 && now.saturating_sub(last) < double_ms
+}
+
 unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: Windows викликає процедуру в потоці вікна з чинними параметрами.
     unsafe {
@@ -516,7 +527,15 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         match msg {
             WM_TRAY => {
                 match (lparam as u32) & 0xffff {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => (ctx.on_event)(Event::Open),
+                    // A double click sends UP, DBLCLK, UP: the second UP within the double-click
+                    // time belongs to the first click, so it is one toggle, not open-and-hide.
+                    WM_LBUTTONUP => {
+                        let now = GetTickCount64();
+                        if !second_click(now, LAST_CLICK.get(), u64::from(GetDoubleClickTime())) {
+                            LAST_CLICK.set(now);
+                            (ctx.on_event)(Event::TrayClick);
+                        }
+                    }
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, ctx),
                     _ => {}
                 }
@@ -609,6 +628,13 @@ fn ico_sizes(bytes: &[u8]) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_is_one_tray_click() {
+        assert!(!second_click(1_000, 0, 500), "the first click ever");
+        assert!(second_click(1_300, 1_000, 500), "the second half of a double click");
+        assert!(!second_click(1_600, 1_000, 500), "a new click");
+    }
 
     #[test]
     fn eye_icons_have_every_size() {

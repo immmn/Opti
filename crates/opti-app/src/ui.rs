@@ -20,7 +20,7 @@ use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::settings::{effective_motion, Motion};
 use opti_core::{hotkey, i18n, nav, splash, themes};
-use opti_win::{shortcut, system, winicon};
+use opti_win::{shortcut, system, winframe, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -35,6 +35,9 @@ thread_local! {
     static FIRST_PAINT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Вікно згорнуте — живі виміри сплять (`set_minimized`).
     static MINIMIZED: Cell<bool> = const { Cell::new(false) };
+    /// The window is hidden to the tray (minimized, or the tray icon clicked) but still loaded: it
+    /// comes back as it was, without the splash, like a minimized window used to.
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Відкритий розділ — переживає вивантаження вікна.
@@ -62,12 +65,46 @@ const LEVELS: [Level; 4] = [Level::Off, Level::Light, Level::Medium, Level::Stro
 
 /// Показати вікно — з будь-якого потоку.
 pub fn request_show() {
+    let _ = slint::invoke_from_event_loop(open_window);
+}
+
+fn open_window() {
+    let visible = window().is_some_and(|ui| ui.window().is_visible()) || HIDDEN.get();
+    // Окремий `let`: захисник `settings()` не має дожити до `launch` (див. `main`).
+    let setting = state::app().settings().splash;
+    launch(splash::wanted_on_open(visible, setting));
+}
+
+/// A click on the tray icon: the window open and in front hides to the tray, otherwise it opens
+/// (or comes to the front).
+pub fn request_toggle() {
     let _ = slint::invoke_from_event_loop(|| {
-        let visible = window().is_some_and(|ui| ui.window().is_visible());
-        // Окремий `let`: захисник `settings()` не має дожити до `launch` (див. `main`).
-        let setting = state::app().settings().splash;
-        launch(splash::wanted_on_open(visible, setting));
+        if let Some(ui) = window() {
+            let shown = ui.window().is_visible() && !MINIMIZED.get() && !HIDDEN.get();
+            if shown && !hwnd(&ui).is_some_and(winframe::is_covered) {
+                hide_to_tray(&ui);
+                return;
+            }
+        }
+        open_window();
     });
+}
+
+/// Hides the window to the tray: no taskbar button, live measurements asleep; it stays loaded.
+fn hide_to_tray(ui: &MainWindow) {
+    HIDDEN.set(true);
+    let _ = ui.hide();
+    set_minimized(true);
+}
+
+/// The window's own handle, once the native window exists.
+fn hwnd(ui: &MainWindow) -> Option<isize> {
+    ui.window()
+        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+            _ => None,
+        })
+        .flatten()
 }
 
 /// Оновити вікно, якщо воно відкрите, — з будь-якого потоку.
@@ -276,6 +313,7 @@ pub fn show() {
     // Під час першого показу до запуску циклу подій рідне вікно ще не створене — повторюємо вже в циклі.
     let _ = slint::invoke_from_event_loop(apply_icon);
     ui.window().set_minimized(false);
+    HIDDEN.set(false);
     set_minimized(false);
 }
 
@@ -337,6 +375,15 @@ fn watch_redraws(ui: &MainWindow) {
             let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
             if minimized != MINIMIZED.get() {
                 set_minimized(minimized);
+            }
+            // Minimizing hides Opti to the tray (the user's wish, 25.11.2026): no taskbar button.
+            // After this event: the window is still handling it.
+            if minimized && !HIDDEN.get() {
+                slint::Timer::single_shot(Duration::ZERO, || {
+                    if let Some(ui) = self::window() {
+                        hide_to_tray(&ui);
+                    }
+                });
             }
         }
         if lost {
@@ -427,11 +474,7 @@ thread_local! {
 /// without a border line, instead of the Windows accent colour on an active window. Repeated only
 /// when the window, palette or mode changed.
 fn apply_frame(ui: &MainWindow) {
-    let hwnd = ui.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
-        _ => None,
-    });
-    let Some(Some(hwnd)) = hwnd else {
+    let Some(hwnd) = hwnd(ui) else {
         return;
     };
     // Separate `let`: the settings guard must not live on into the calls below.
@@ -449,7 +492,7 @@ fn apply_frame(ui: &MainWindow) {
         let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         [byte(c.r), byte(c.g), byte(c.b)]
     };
-    opti_win::winframe::color(hwnd, rgb(&p.bg), rgb(&p.bg_text), dark);
+    winframe::color(hwnd, rgb(&p.bg), rgb(&p.bg_text), dark);
     FRAME.with(|f| *f.borrow_mut() = Some(key));
 }
 
@@ -866,6 +909,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         diskpage::forget();
         // Залишки процесу з правами «Стану ПК» у %TEMP% (ruling 10).
         healthpage::forget();
+        HIDDEN.set(false);
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
