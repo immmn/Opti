@@ -9,6 +9,7 @@ use crate::fsutil::Load;
 use crate::play::{scenes, AppRule, Scene};
 use crate::system::tier::Tier;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -48,6 +49,10 @@ pub struct Settings {
     /// Navigation: expanded menu instead of the icon rail.
     #[serde(deserialize_with = "lenient_nav_expanded")]
     pub nav_expanded: bool,
+    /// Sort of each list page: page id (`procs`, `startup`, `builtin`, `links`) → sort id.
+    /// The page checks the id itself (`listview::sort_or_default`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "lenient_sorts")]
+    pub sorts: BTreeMap<String, String>,
 }
 
 /// A broken value is the standard theme, not an error of the whole settings file.
@@ -60,6 +65,14 @@ fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D:
 fn lenient_nav_expanded<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(value.as_bool().unwrap_or(false))
+}
+
+/// A value that is not an object is an empty map; entries whose sort is not a string are dropped.
+/// Either way the rest of the settings file survives.
+fn lenient_sorts<'de, D: serde::Deserializer<'de>>(de: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    let entries = value.as_object().into_iter().flatten();
+    Ok(entries.filter_map(|(page, sort)| Some((page.clone(), sort.as_str()?.to_string()))).collect())
 }
 
 /// "Always on top". On by default, `Ctrl+Alt+T`.
@@ -301,6 +314,7 @@ impl Default for Settings {
             apps_skip: Vec::new(),
             palette: "standard".into(),
             nav_expanded: false,
+            sorts: BTreeMap::new(),
         }
     }
 }
@@ -490,6 +504,29 @@ mod tests {
         let json = serde_json::to_string(&custom).expect("writes");
         assert!(json.contains(r#""palette":"glass""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
+    }
+
+    #[test]
+    fn sorts_round_trip_and_load_leniently() {
+        let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("reads");
+        assert!(s.sorts.is_empty());
+        assert!(!serde_json::to_string(&s).expect("writes").contains("sorts"));
+        let mut custom = Settings::default();
+        custom.sorts.insert("procs".into(), "memory".into());
+        custom.sorts.insert("startup".into(), "name".into());
+        let json = serde_json::to_string(&custom).expect("writes");
+        assert!(json.contains(r#""sorts":{"procs":"memory","startup":"name"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
+        for bad in [r#""name""#, "5", "[]", "null"] {
+            let json = format!(r#"{{ "theme": "light", "sorts": {bad}, "palette": "glass" }}"#);
+            let s: Settings = serde_json::from_str(&json).expect("reads");
+            assert!(s.sorts.is_empty(), "{bad}");
+            assert_eq!((s.theme.as_str(), s.palette.as_str()), ("light", "glass"), "{bad}");
+        }
+        let mixed = r#"{ "sorts": { "procs": "memory", "startup": 3, "links": null }, "theme": "light" }"#;
+        let s: Settings = serde_json::from_str(mixed).expect("reads");
+        assert_eq!(s.sorts.into_iter().collect::<Vec<_>>(), [("procs".to_string(), "memory".to_string())]);
+        assert_eq!(s.theme, "light");
     }
 
     #[test]

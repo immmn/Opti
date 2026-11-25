@@ -1,7 +1,7 @@
 // Сторінка «Процеси»: хто навантажує комп'ютер просто зараз, і завершення програм.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, IconButton, PillButton } from "widgets.slint";
+import { Card, IconButton, PillButton, SortChips } from "widgets.slint";
 
 export struct ProcRow {
     // ім'я exe в нижньому регістрі — ключ групи
@@ -241,27 +241,10 @@ component ListCard inherits Card {
                     overflow: elide;
                 }
             }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 6px;
-                VerticalLayout {
-                    alignment: center;
-                    Chip {
-                        compact: true;
-                        text: Tr.t("procs.cpu");
-                        selected: Procs.sort == "cpu";
-                        clicked => { Procs.set-sort("cpu"); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Chip {
-                        compact: true;
-                        text: Tr.t("procs.memory");
-                        selected: Procs.sort == "memory";
-                        clicked => { Procs.set-sort("memory"); }
-                    }
-                }
+            SortChips {
+                items: [{ id: "cpu", label: Tr.t("procs.cpu") }, { id: "memory", label: Tr.t("procs.memory") }];
+                selected: Procs.sort;
+                picked(id) => { Procs.set-sort(id); }
             }
         }
         // Поки курсор над списком, Rust не переставляє рядки (значення оновлюються).

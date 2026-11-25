@@ -1334,6 +1334,16 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    // OPTI_SCREENSHOT_KEYS=<keys> — keys pressed in the window before the snapshot (Slint events
+    // sent to this window only, not desktop input), comma-separated: `ctrl+<key>`, `esc`, `enter`,
+    // or text typed as is. `ctrl+f,chrome` — the search of the page with "chrome" in it.
+    if let Ok(keys) = std::env::var("OPTI_SCREENSHOT_KEYS") {
+        slint::Timer::single_shot(Duration::from_millis(300), move || {
+            if let Some(ui) = window() {
+                press_keys(ui.window(), &keys);
+            }
+        });
+    }
     let path = path.to_string();
     // OPTI_SCREENSHOT_DELAY=<мс> — почекати довше, щоб Головна встигла накопичити графік.
     let delay = std::env::var("OPTI_SCREENSHOT_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(700);
@@ -1347,6 +1357,27 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     });
     slint::run_event_loop_until_quit()?;
     Ok(())
+}
+
+/// Presses `keys` (see `OPTI_SCREENSHOT_KEYS`) in `window`.
+fn press_keys(window: &slint::Window, keys: &str) {
+    use slint::platform::{Key, WindowEvent as Event};
+    let press = |text: SharedString| {
+        window.dispatch_event(Event::KeyPressed { text: text.clone() });
+        window.dispatch_event(Event::KeyReleased { text });
+    };
+    for token in keys.split(',') {
+        match (token, token.strip_prefix("ctrl+")) {
+            ("esc", _) => press(Key::Escape.into()),
+            ("enter", _) => press(Key::Return.into()),
+            (_, Some(key)) => {
+                window.dispatch_event(Event::KeyPressed { text: Key::Control.into() });
+                press(key.into());
+                window.dispatch_event(Event::KeyReleased { text: Key::Control.into() });
+            }
+            _ => token.chars().for_each(|c| press(c.into())),
+        }
+    }
 }
 
 fn save_png(

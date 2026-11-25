@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Spot, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, Card, Keyboard, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -397,6 +397,12 @@ export component MainWindow inherits Window {
     changed sound-editing => { keys.focus(); }
     property <int> focus-tick: Sound.focus-tick;
     changed focus-tick => { keys.focus(); }
+    // A search field is done with the focus (Enter, Esc): see `SearchField` in widgets.slint.
+    property <int> search-release: Keyboard.release-tick;
+    changed search-release => { keys.focus(); }
+    // Another page drops the old one's search field, and the focus with it (Ctrl+7 typed in the field).
+    property <string> shown-page: Shell.page;
+    changed shown-page => { keys.focus(); }
 
     // Backdrop of the themes from the samples: a linear gradient `bg → bg-2` and up to three spots of
     // light, one image drawn by Rust at the window's physical size (`backdrop.rs`), so a partial
@@ -435,6 +441,12 @@ export component MainWindow inherits Window {
             // Ctrl+1…9 і Ctrl+0 — розділи в порядку бічної панелі (0 — десятий); нумерація стала:
             // Ctrl+2 без рушія нічого не відкриває.
             if (event.modifiers.control && !event.modifiers.alt) {
+                // Ctrl+F: the search field of the open page (the one bound to `Keyboard.search-tick`).
+                // The letter is the layout's: "а" is the same key in the Ukrainian layout.
+                if (event.text == "f" || event.text == "F" || event.text == "а" || event.text == "А") {
+                    Keyboard.search-tick += 1;
+                    return accept;
+                }
                 if (event.text == "1") { Shell.open-page("home"); return accept; }
                 if (event.text == "2") { if (Shell.sound-available) { Shell.open-page("sound"); } return accept; }
                 if (event.text == "3") { Shell.open-page("play"); return accept; }

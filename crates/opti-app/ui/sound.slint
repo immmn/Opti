@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField } from "widgets.slint";
 
 export struct PresetRow {
     id: string,
@@ -68,7 +68,7 @@ export global Sound {
 
     // Редактор: чернетка, точки фільтрів і панель вибраного фільтра.
     in property <bool> editing;
-    // Лічильник «поверни фокус на головний FocusScope»: поле пошуку збільшує його, коли фокус йому більше не потрібен.
+    // Counter "give the focus back to the main FocusScope": a click on a preset raises it (the search field uses `Keyboard.release-tick`).
     in-out property <int> focus-tick;
     in-out property <string> draft-name;
     in property <bool> edit-can-delete;
@@ -760,42 +760,10 @@ component PresetList inherits Card {
             }
         }
 
-        Rectangle {
-            height: 36px;
-            border-radius: 18px;
-            background: Theme.raised;
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    Image {
-                        source: @image-url("icons/search.svg");
-                        width: 15px;
-                        height: 15px;
-                        colorize: Theme.text-3;
-                    }
-                }
-                input := TextInput {
-                    text <=> Sound.query;
-                    color: Theme.text;
-                    font-size: 13px;
-                    single-line: true;
-                    vertical-alignment: center;
-                    edited => { Sound.filter-changed(); }
-                    accepted => { Sound.focus-tick += 1; }
-                }
-            }
-            if input.text == "" : Text {
-                x: 35px;
-                y: 0;
-                height: parent.height;
-                text: Tr.t("sound.search");
-                color: Theme.text-3;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
+        SearchField {
+            text <=> Sound.query;
+            focus-tick: Keyboard.search-tick;
+            edited => { Sound.filter-changed(); }
         }
 
         HorizontalLayout {

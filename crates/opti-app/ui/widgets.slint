@@ -122,6 +122,96 @@ export component Chip inherits Rectangle {
     }
 }
 
+// Keyboard focus between the window and the search fields. The window (`main.slint`) raises
+// `search-tick` on Ctrl+F and gives the focus back to its key handler whenever `release-tick` changes.
+export global Keyboard {
+    in-out property <int> search-tick;
+    in-out property <int> release-tick;
+}
+
+// Search field of a list: magnifier, text, and the placeholder while it is empty. The page filters
+// (in Rust, before it builds its models) on `edited`. Enter keeps the text, Esc clears it; both hand
+// the focus back to the window, so Ctrl+1…0 and the digits on "Sound" work again. Esc in an empty
+// field goes on to the window: it closes the topmost dialog or just takes the focus away.
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: Tr.t("list.search");
+    // Ctrl+F: bind it to `Keyboard.search-tick` on the field that should answer (the one shown);
+    // every change focuses the field and selects its text.
+    in property <int> focus-tick;
+    callback edited();
+
+    height: 36px;
+    border-radius: 18px;
+    background: Theme.raised;
+    changed focus-tick => {
+        input.focus();
+        input.select-all();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/search.svg");
+                width: 15px;
+                height: 15px;
+                colorize: Theme.text-3;
+            }
+        }
+        input := TextInput {
+            text <=> root.text;
+            color: Theme.text;
+            font-size: 13px;
+            single-line: true;
+            vertical-alignment: center;
+            edited => { root.edited(); }
+            accepted => { Keyboard.release-tick += 1; }
+            key-pressed(event) => {
+                if (event.text == Key.Escape && root.text != "") {
+                    root.text = "";
+                    root.edited();
+                    Keyboard.release-tick += 1;
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+    if root.text == "" : Text {
+        x: 35px;
+        y: 0;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-3;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+}
+
+// Sort chips of a list, laid out from the right edge. A chip's width follows its label only, never
+// the choice, so picking a sort moves nothing. `selected` is an id from `items`.
+export component SortChips inherits HorizontalLayout {
+    in property <[{id: string, label: string}]> items;
+    in property <string> selected;
+    callback picked(string);
+
+    alignment: end;
+    spacing: 6px;
+    for item in root.items : VerticalLayout {
+        alignment: center;
+        Chip {
+            compact: true;
+            text: item.label;
+            selected: root.selected == item.id;
+            clicked => { root.picked(item.id); }
+        }
+    }
+}
+
 export component Toggle inherits Rectangle {
     in property <bool> checked;
     // Недоступний перемикач показує стан, але не перемикається.

@@ -23,7 +23,7 @@
   "sound.preamp": "Headroom",
   "sound.filters": "Filters",
   "sound.presets": "Presets",
-  "sound.search": "Search",
+  "list.search": "Search",
   "sound.empty": "Nothing found",
   "sound.deleted": "Deleted preset",
   "sound.bypass": "Bypass — hear it unprocessed",

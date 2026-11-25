@@ -11,6 +11,7 @@ pub mod display;
 pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;
+pub mod listview;
 pub mod nav;
 pub mod net;
 pub mod play;
