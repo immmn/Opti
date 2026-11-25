@@ -334,31 +334,6 @@ export component Grip inherits Image {
     colorize: root.active ? Theme.text-2 : Theme.text-3;
 }
 
-// Row of round dots instead of a fill bar. The count depends on the width only (never on the value),
-// so nothing jumps when a value changes; the gap is a whole number of pixels so the dots are evenly spaced.
-// Dot i is `fill` below `value`, else `fill-2` below `value-2` (when set), else the track colour.
-export component DotMeter inherits Rectangle {
-    in property <float> value;
-    in property <float> value-2: -1;
-    in property <color> fill: Theme.text;
-    in property <color> fill-2: Theme.warn;
-    in property <length> dot: 8px;
-    in property <length> gap: 5px;
-    property <int> n: Math.max(1, Math.floor((root.width + root.gap) / (root.dot + root.gap)));
-    property <length> step: root.n > 1 ? root.dot + Math.floor((root.width - root.n * root.dot) / (root.n - 1) / 1px) * 1px : root.dot;
-    property <int> filled: Math.round(Math.clamp(root.value, 0, 1) * root.n);
-    property <int> filled-2: root.value-2 >= 0 ? Math.round(Math.min(root.value-2, 1) * root.n) : 0;
-    height: root.dot;
-    for i in root.n : Rectangle {
-        x: i * root.step;
-        width: root.dot;
-        height: root.dot;
-        border-radius: root.dot / 2;
-        background: i < root.filled ? root.fill : i < root.filled-2 ? root.fill-2 : Theme.track;
-        animate background { duration: Theme.motion ? 150ms : 0ms; }
-    }
-}
-
 // Кругла позначка стану.
 export component Dot inherits Rectangle {
     width: 8px;
