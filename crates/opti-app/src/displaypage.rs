@@ -52,8 +52,18 @@ pub fn changed() {
     crate::home::mark_stale();
     crate::playpage::screens_changed();
     if crate::ui::showing("display") && !BUSY.get() {
-        reload();
-        crate::ui::refresh();
+        // Right after a mode change Windows answers slowly (40-130 ms): read the monitors off the
+        // window thread.
+        std::thread::spawn(|| {
+            let monitors = display::monitors();
+            let _ = slint::invoke_from_event_loop(move || {
+                // A change started meanwhile reads the monitors itself when it ends.
+                if !BUSY.get() {
+                    MONITORS.with(|m| *m.borrow_mut() = monitors);
+                    crate::ui::refresh();
+                }
+            });
+        });
     }
 }
 
@@ -70,9 +80,11 @@ fn run(job: impl FnOnce() -> bool + Send + 'static, done: impl FnOnce(bool) + Se
     crate::ui::refresh();
     std::thread::spawn(move || {
         let ok = job();
+        // Read here, not on the window thread: right after a change it takes up to 130 ms.
+        let monitors = display::monitors();
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.set(false);
-            reload();
+            MONITORS.with(|m| *m.borrow_mut() = monitors);
             done(ok);
             crate::home::mark_stale();
             crate::ui::refresh();
