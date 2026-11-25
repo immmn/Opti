@@ -364,5 +364,20 @@ pub fn fill(ui: &MainWindow) {
             g.set_drive_used_after(((d.total - after) as f64 / d.total as f64) as f32);
             g.set_drive_after(i18n::tv("clean.after", &[("free", &bytes(after))]).into());
         }
+        if let Some((used, after)) = screenshot_drive() {
+            g.set_drive_used(used);
+            g.set_drive_used_after(after);
+        }
     });
+}
+
+/// Screenshots only (`--screenshot` with `OPTI_SCREENSHOT_CLEAN_DRIVE=<used>,<after>`, shares 0..1):
+/// the drive meter shows these values, so the "will be freed" dots and the meter ends can be checked.
+fn screenshot_drive() -> Option<(f32, f32)> {
+    if !std::env::args().any(|a| a == "--screenshot") {
+        return None;
+    }
+    let value = std::env::var("OPTI_SCREENSHOT_CLEAN_DRIVE").ok()?;
+    let (used, after) = value.split_once(',')?;
+    Some((used.trim().parse().ok()?, after.trim().parse().ok()?))
 }
