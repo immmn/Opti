@@ -384,6 +384,44 @@ pub fn light_theme() -> bool {
 /// Ставить на вікно значок, що відповідає темі Opti (у потоці інтерфейсу).
 pub fn apply_icon() {
     winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
+    // On the first show the native window appears only now (see `show`).
+    if let Some(ui) = window() {
+        apply_frame(&ui);
+    }
+}
+
+thread_local! {
+    /// Window, palette and mode the title bar was last painted for.
+    static FRAME: RefCell<Option<(isize, String, bool)>> = const { RefCell::new(None) };
+}
+
+/// Title bar in the theme's background and text colours, without a border line, instead of the
+/// Windows accent colour on an active window. Repeated only when the window, palette or mode changed.
+fn apply_frame(ui: &MainWindow) {
+    let hwnd = ui.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+        _ => None,
+    });
+    let Some(Some(hwnd)) = hwnd else {
+        return;
+    };
+    // Separate `let`: the settings guard must not live on into the calls below.
+    let (palette, dark) = {
+        let settings = state::app().settings();
+        (settings.palette.clone(), settings.theme != "light")
+    };
+    let key = (hwnd, palette, dark);
+    if FRAME.with(|f| f.borrow().as_ref() == Some(&key)) {
+        return;
+    }
+    let p = themes::palette(&key.1, dark);
+    let rgb = |hex: &str| {
+        let c = themes::Rgba::parse(hex).unwrap_or(themes::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+        let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        [byte(c.r), byte(c.g), byte(c.b)]
+    };
+    opti_win::winframe::color(hwnd, rgb(&p.bg), rgb(&p.text), dark);
+    FRAME.with(|f| *f.borrow_mut() = Some(key));
 }
 
 /// Light or dark mode: saved, then everything that follows the mode — the window icon, the tray icon
@@ -915,6 +953,7 @@ fn fill(ui: &MainWindow) {
     ui.global::<Theme>().set_dark(dark);
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
     backdrop::refresh(ui);
+    apply_frame(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());
     let sound = ui.global::<Sound>();
     let tab = sound.get_tab().to_string();

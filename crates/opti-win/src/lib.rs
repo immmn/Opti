@@ -30,6 +30,7 @@ pub mod tcptable;
 pub mod tweaksys;
 pub mod watch;
 pub mod wifipower;
+pub mod winframe;
 pub mod winicon;
 pub mod wlan;
 pub mod wmi;
