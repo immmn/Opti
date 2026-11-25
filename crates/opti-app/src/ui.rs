@@ -989,7 +989,9 @@ fn fill(ui: &MainWindow) {
     ui.global::<Theme>().set_rail_capsule(settings.palette == "glass");
     let shell = ui.global::<Shell>();
     shell.set_nav_expanded(settings.nav_expanded || SCREENSHOT_NAV.get());
-    shell.set_nav_motion(effective_motion(settings.motion, home::tier()) != Motion::Off);
+    let motion_on = effective_motion(settings.motion, home::tier()) != Motion::Off;
+    shell.set_nav_motion(motion_on);
+    ui.global::<Theme>().set_motion(motion_on);
     backdrop::refresh(ui);
     apply_frame(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());

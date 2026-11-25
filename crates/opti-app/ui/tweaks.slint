@@ -1,7 +1,7 @@
 // Сторінка «Оптимізація»: зміни Windows із відкатом, профілі, застосування однією кнопкою.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Keycap, Chip } from "widgets.slint";
+import { DotMeter, Card, PillButton, Toggle, Keycap, Chip } from "widgets.slint";
 
 export struct TweakRow {
     // заголовок категорії замість рядка зміни
@@ -255,18 +255,9 @@ component SummaryCard inherits Card {
             }
             Rectangle { }
         }
-        Rectangle {
-            height: 6px;
-            border-radius: 3px;
-            background: Theme.raised;
-            Rectangle {
-                x: 0;
-                width: parent.width * (Tweaks.recommended > 0 ? Tweaks.applied / Tweaks.recommended : 0);
-                height: parent.height;
-                border-radius: 3px;
-                background: Theme.text;
-                animate width { duration: 300ms; easing: ease-out; }
-            }
+        DotMeter {
+            value: Tweaks.recommended > 0 ? Tweaks.applied / Tweaks.recommended : 0;
+            dot: 6px;
         }
         Rectangle { vertical-stretch: 1; }
         Text {

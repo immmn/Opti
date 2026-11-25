@@ -1,7 +1,7 @@
 // Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, IconButton, Keycap, CheckBox } from "widgets.slint";
+import { DotMeter, Card, PillButton, IconButton, Keycap, CheckBox } from "widgets.slint";
 
 export struct CleanRow {
     key: string,
@@ -257,26 +257,11 @@ component DriveCard inherits Card {
                 vertical-alignment: center;
             }
         }
-        // Сегментована смуга: зараз зайнято / що звільниться.
-        Rectangle {
-            height: 10px;
-            border-radius: 5px;
-            background: Theme.raised;
-            Rectangle {
-                x: 0;
-                width: parent.width * Clean.drive-used;
-                height: parent.height;
-                border-radius: 5px;
-                background: Theme.warn;
-            }
-            Rectangle {
-                x: 0;
-                width: parent.width * Clean.drive-used-after;
-                height: parent.height;
-                border-radius: 5px;
-                background: Theme.text;
-                animate width { duration: 300ms; easing: ease-out; }
-            }
+        // Used now (warn: what will be freed) / used after cleaning.
+        DotMeter {
+            value: Clean.drive-used-after;
+            value-2: Clean.drive-used;
+            dot: 10px;
         }
         Text {
             text: Clean.drive-after;

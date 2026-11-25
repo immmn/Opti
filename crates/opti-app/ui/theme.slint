@@ -52,6 +52,8 @@ export struct Palette {
 export global Theme {
     // Icons, the sun/moon button and `Tip` read the mode; colours come from `p`.
     in-out property <bool> dark: true;
+    // False when the motion level is "off": colour fades (dot meters) become instant.
+    in property <bool> motion: true;
     // The palette Opti sets from `data/themes.json`. Default: the standard dark palette,
     // so `--screenshot` and slint-viewer look as before.
     in property <Palette> p: {
