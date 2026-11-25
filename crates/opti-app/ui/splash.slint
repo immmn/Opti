@@ -1,5 +1,6 @@
 // Заставка: велика плитка із заплющеним оком, під нею «Opti» і смуга. Коли вікно готове,
-// плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail).
+// плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail), а зі
+// схованим меню — на його кнопку (`to-x`, `to-y`, `to-size`).
 // Без `opacity`: лише положення, розмір і колір.
 
 import { Theme } from "theme.slint";
@@ -9,13 +10,16 @@ export component Splash inherits Rectangle {
     in property <float> open;
     in property <float> bar;
     in property <float> fly;
+    in property <length> to-x: Theme.rail-tile-x;
+    in property <length> to-y: Theme.rail-tile-y;
+    in property <length> to-size: Theme.rail-tile-size;
 
     // Початок польоту: по центру вікна, на 24 px вище центру. Рахується від живого розміру вікна.
     property <length> big: 96px;
     property <length> start-x: (Theme.window-width - big) / 2;
     property <length> start-y: Theme.window-height / 2 - 24px - big / 2;
-    property <length> tile: big + (Theme.rail-tile-size - big) * fly;
-    property <length> eye-size: big * 0.72 + (Theme.rail-eye-size - big * 0.72) * fly;
+    property <length> tile: big + (to-size - big) * fly;
+    property <length> eye-size: big * 0.72 + (Theme.rail-eye-size * to-size / Theme.rail-tile-size - big * 0.72) * fly;
 
     // Поки йде заставка, вікно під нею не отримує ні кліків, ні прокрутки, ні курсора руки.
     TouchArea {
@@ -59,8 +63,8 @@ export component Splash inherits Rectangle {
         }
     }
     Rectangle {
-        x: start-x + (Theme.rail-tile-x - start-x) * fly;
-        y: start-y + (Theme.rail-tile-y - start-y) * fly;
+        x: start-x + (to-x - start-x) * fly;
+        y: start-y + (to-y - start-y) * fly;
         width: tile;
         height: tile;
         border-radius: tile * (0.22 + (12px / Theme.rail-tile-size - 0.22) * fly);

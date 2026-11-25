@@ -46,9 +46,13 @@ pub struct Settings {
     /// Colour theme id (see `themes::THEMES`); an unknown id is shown as the standard theme.
     #[serde(deserialize_with = "lenient_palette")]
     pub palette: String,
-    /// Navigation: expanded menu instead of the icon rail.
+    /// The old menu switch (before `nav_mode`): the expanded menu instead of the icon rail. Read
+    /// only to pick the mode of a settings file that has no `nav_mode` yet (see `Settings::nav`).
     #[serde(deserialize_with = "lenient_nav_expanded")]
     pub nav_expanded: bool,
+    /// How the section menu shows; `None` — chosen by `nav_expanded` (see `Settings::nav`).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_nav_mode")]
+    pub nav_mode: Option<NavMode>,
     /// Sort of each list page: page id (`procs`, `startup`, `builtin`, `links`) → sort id.
     /// The page checks the id itself (`listview::sort_or_default`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "lenient_sorts")]
@@ -65,6 +69,49 @@ fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D:
 fn lenient_nav_expanded<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(value.as_bool().unwrap_or(false))
+}
+
+/// How the section menu shows (the user's wish, 25.11.2026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavMode {
+    /// Icons; pointing at them expands the menu with names, which pushes the page aside.
+    Hover,
+    /// No menu on the window; a button in the title strip opens it over the page.
+    Hidden,
+    /// The menu with names always open.
+    Open,
+}
+
+impl NavMode {
+    pub const ALL: [NavMode; 3] = [NavMode::Hover, NavMode::Hidden, NavMode::Open];
+
+    /// The id in `settings.json`, the window and the text keys.
+    pub fn id(self) -> &'static str {
+        match self {
+            NavMode::Hover => "hover",
+            NavMode::Hidden => "hidden",
+            NavMode::Open => "open",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<NavMode> {
+        NavMode::ALL.into_iter().find(|m| m.id() == id)
+    }
+}
+
+/// An unknown value is `None` (the mode by `nav_expanded`), not an error of the whole settings file.
+fn lenient_nav_mode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<NavMode>, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+impl Settings {
+    /// The menu mode: the chosen one; without it the old switch's — expanded is "always open",
+    /// the icon rail is "on hover" (it expanded on a click before).
+    pub fn nav(&self) -> NavMode {
+        self.nav_mode.unwrap_or(if self.nav_expanded { NavMode::Open } else { NavMode::Hover })
+    }
 }
 
 /// A value that is not an object is an empty map; entries whose sort is not a string are dropped.
@@ -314,6 +361,7 @@ impl Default for Settings {
             apps_skip: Vec::new(),
             palette: "standard".into(),
             nav_expanded: false,
+            nav_mode: None,
             sorts: BTreeMap::new(),
         }
     }
@@ -504,6 +552,23 @@ mod tests {
         let json = serde_json::to_string(&custom).expect("writes");
         assert!(json.contains(r#""palette":"glass""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
+    }
+
+    #[test]
+    fn the_menu_mode_comes_from_the_old_switch_until_one_is_chosen() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("reads");
+        assert_eq!(read(r#"{ "theme": "light" }"#).nav(), NavMode::Hover);
+        assert_eq!(read(r#"{ "nav_expanded": true }"#).nav(), NavMode::Open);
+        assert_eq!(read(r#"{ "nav_expanded": true, "nav_mode": "hidden" }"#).nav(), NavMode::Hidden);
+        assert_eq!(read(r#"{ "nav_mode": "sideways" }"#).nav(), NavMode::Hover, "unknown value");
+        let chosen = Settings { nav_mode: Some(NavMode::Hidden), ..Settings::default() };
+        let json = serde_json::to_string(&chosen).expect("writes");
+        assert!(json.contains(r#""nav_mode":"hidden""#), "{json}");
+        assert_eq!(read(&json), chosen);
+        assert!(!serde_json::to_string(&Settings::default()).expect("writes").contains("nav_mode"));
+        for mode in NavMode::ALL {
+            assert_eq!(NavMode::from_id(mode.id()), Some(mode));
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
-use opti_core::settings::{effective_motion, Motion};
+use opti_core::settings::{effective_motion, Motion, NavMode};
 use opti_core::{hotkey, i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -62,7 +62,8 @@ thread_local! {
     static SPLASH_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     /// Завантаження плагіна шумоприглушення: (чи триває, текст перебігу чи підсумку).
     static DENOISE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
-    /// Screenshots only (`OPTI_SCREENSHOT_NAV_EXPANDED=1`): the menu is expanded whatever the setting.
+    /// Screenshots only (`OPTI_SCREENSHOT_NAV_EXPANDED=1`): the menu is open, "on hover" as "always
+    /// open" (the cursor is not on it).
     static SCREENSHOT_NAV: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -189,8 +190,11 @@ pub fn open_page(page: &str) {
     if let Some(ui) = window() {
         let shell = ui.global::<Shell>();
         shell.set_page(page.into());
-        // The menu over the page of a narrow window closes on a section, as a dropdown does.
-        shell.set_nav_open(false);
+        // The menu over the page closes on a section, as a dropdown does; the one beside the page
+        // opened by the cursor stays while the cursor is on it.
+        if !(shell.get_nav_beside() && shell.get_nav_mode() == NavMode::Hover.id()) {
+            shell.set_nav_open(false);
+        }
         fill(&ui);
     }
 }
@@ -503,17 +507,25 @@ pub fn apply_icon() {
     winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
     // On the first show the native window appears only now (see `show`).
     if let Some(ui) = window() {
-        if let Some(hwnd) = hwnd(&ui) {
-            opti_win::caption::install(hwnd, TITLE_HEIGHT, TITLE_BUTTONS);
-        }
+        apply_caption(&ui, state::app().settings().nav());
         apply_frame(&ui);
     }
 }
 
-/// Height of Opti's title strip and width of its buttons, logical pixels: `Theme.title-h` and the
-/// three 46 px `CaptionButton`s in main.slint.
+/// Height of Opti's title strip and width of its buttons, logical pixels: `Theme.title-h`, the
+/// three 46 px `CaptionButton`s at its right end and the hidden menu's one at its left end.
 const TITLE_HEIGHT: u32 = 32;
 const TITLE_BUTTONS: u32 = 3 * 46;
+const MENU_BUTTON: u32 = 46;
+
+/// Opti's own title strip on the native window, once it exists; with the hidden menu its left end
+/// is the menu button, not a part to drag the window by.
+fn apply_caption(ui: &MainWindow, nav: NavMode) {
+    if let Some(hwnd) = hwnd(ui) {
+        opti_win::caption::install(hwnd, TITLE_HEIGHT, TITLE_BUTTONS);
+        opti_win::caption::set_left(hwnd, if nav == NavMode::Hidden { MENU_BUTTON } else { 0 });
+    }
+}
 
 thread_local! {
     /// Window, palette and mode the title bar was last painted for.
@@ -958,10 +970,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested);
         }
     });
-    shell.on_toggle_nav(|| {
-        state::app().update_settings(|s| s.nav_expanded = !s.nav_expanded);
-        refresh();
-    });
     shell.set_nav_shadow(backdrop::menu_shadow());
     appearancepage::connect(&ui);
 
@@ -1116,7 +1124,12 @@ fn fill(ui: &MainWindow) {
     // "Glass" has a dark rail on a light window, unlike its cards (see `Theme.rail-capsule`).
     ui.global::<Theme>().set_rail_capsule(settings.palette == "glass");
     let shell = ui.global::<Shell>();
-    shell.set_nav_expanded(settings.nav_expanded || SCREENSHOT_NAV.get());
+    let nav = match settings.nav() {
+        NavMode::Hover if SCREENSHOT_NAV.get() => NavMode::Open,
+        nav => nav,
+    };
+    shell.set_nav_mode(nav.id().into());
+    apply_caption(ui, nav);
     shell.set_nav_motion(effective_motion(settings.motion, home::tier()) != Motion::Off);
     backdrop::refresh(ui);
     apply_frame(ui);

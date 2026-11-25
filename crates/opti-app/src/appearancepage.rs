@@ -4,7 +4,7 @@
 //! Pages that read the motion level (Disk, the network graph) take the new one on their next fill.
 
 use crate::{state, ui, Appearance, MainWindow, ThemeTile};
-use opti_core::settings::Motion;
+use opti_core::settings::{Motion, NavMode};
 use opti_core::{i18n, themes};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -39,14 +39,19 @@ pub fn connect(ui: &MainWindow) {
         }
     });
     page.on_set_dark(ui::set_dark);
-    // Standard theme and rail; the mode and the language stay.
+    // Standard theme and menu; the light or dark mode and the language stay.
     page.on_reset(|| {
         change(|s| {
             s.palette = themes::THEMES[0].into();
             s.nav_expanded = false;
+            s.nav_mode = None;
         })
     });
-    page.on_set_expanded(|on| change(|s| s.nav_expanded = on));
+    page.on_set_nav_mode(|id| {
+        if let Some(mode) = NavMode::from_id(&id) {
+            change(|s| s.nav_mode = Some(mode));
+        }
+    });
     page.on_set_motion(|id| change(|s| s.motion = motion_of(&id)));
     page.on_set_lang(|lang| ui::set_language(&lang));
     page.on_set_splash(|on| change(|s| s.splash = on));
@@ -78,7 +83,9 @@ pub fn fill(ui: &MainWindow) {
         if themes::THEMES.contains(&settings.palette.as_str()) { settings.palette.as_str() } else { "standard" };
     page.set_palette(palette.into());
     page.set_dark(dark);
-    page.set_expanded(settings.nav_expanded);
+    let nav = settings.nav().id();
+    page.set_nav_mode(nav.into());
+    page.set_nav_note(i18n::t(&format!("appearance.menu.{nav}.note")).into());
     let motion = motion_id(settings.motion);
     page.set_motion(motion.into());
     page.set_motion_note(i18n::t(&format!("appearance.motion.{motion}.note")).into());

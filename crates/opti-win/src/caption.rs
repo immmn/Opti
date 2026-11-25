@@ -30,6 +30,8 @@ struct Strip {
     height: u32,
     /// Width of the buttons at the right end of the strip: they get the clicks, not the caption.
     buttons: u32,
+    /// Width of a button at the left end of the strip (0 — none), see `set_left`.
+    left: u32,
 }
 
 thread_local! {
@@ -52,7 +54,7 @@ pub fn install(hwnd: isize, height: u32, buttons: u32) {
         if old == 0 {
             return;
         }
-        STRIPS.with(|s| s.borrow_mut().push(Strip { hwnd, old, height, buttons }));
+        STRIPS.with(|s| s.borrow_mut().push(Strip { hwnd, old, height, buttons, left: 0 }));
         SetWindowPos(
             window,
             null_mut(),
@@ -65,6 +67,16 @@ pub fn install(hwnd: isize, height: u32, buttons: u32) {
     }
 }
 
+/// Gives the strip of `hwnd` a button `left` wide (logical pixels) at its left end, or none with 0.
+/// A window without its own title strip is left as it is.
+pub fn set_left(hwnd: isize, left: u32) {
+    STRIPS.with(|s| {
+        if let Some(strip) = s.borrow_mut().iter_mut().find(|x| x.hwnd == hwnd) {
+            strip.left = left;
+        }
+    });
+}
+
 /// Height of the resize border at this DPI, and how far a maximized window reaches past the screen.
 fn frame(hwnd: HWND) -> i32 {
     // SAFETY: plain queries; a stale handle gives the system DPI or 0.
@@ -74,9 +86,21 @@ fn frame(hwnd: HWND) -> i32 {
     }
 }
 
+/// Sizes of a strip in physical pixels, for `hit`.
+#[derive(Clone, Copy)]
+struct Sizes {
+    width: i32,
+    border: i32,
+    strip: i32,
+    left: i32,
+    buttons: i32,
+}
+
 /// What a point of the client area is, in physical pixels from the client's top left: the top
-/// resize border (not when maximized), the caption, or the client (the buttons and below the strip).
-fn hit(x: i32, y: i32, width: i32, border: i32, strip: i32, buttons: i32, maximized: bool) -> u32 {
+/// resize border (not when maximized), the caption, or the client (the buttons at both ends and
+/// below the strip).
+fn hit(x: i32, y: i32, size: &Sizes, maximized: bool) -> u32 {
+    let Sizes { width, border, strip, left, buttons } = *size;
     if y >= strip {
         HTCLIENT
     } else if !maximized && y < border {
@@ -87,7 +111,7 @@ fn hit(x: i32, y: i32, width: i32, border: i32, strip: i32, buttons: i32, maximi
         } else {
             HTTOP
         }
-    } else if x >= width - buttons {
+    } else if x >= width - buttons || x < left {
         HTCLIENT
     } else {
         HTCAPTION
@@ -130,7 +154,14 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 let dpi = GetDpiForWindow(hwnd) as i32;
                 let px = |logical: u32| (logical as i32 * dpi + 48) / 96;
                 let maximized = IsZoomed(hwnd) != 0;
-                hit(point.x, point.y, client.right, frame(hwnd), px(strip.height), px(strip.buttons), maximized) as LRESULT
+                let size = Sizes {
+                    width: client.right,
+                    border: frame(hwnd),
+                    strip: px(strip.height),
+                    left: px(strip.left),
+                    buttons: px(strip.buttons),
+                };
+                hit(point.x, point.y, &size, maximized) as LRESULT
             }
             WM_NCDESTROY => {
                 STRIPS.with(|s| s.borrow_mut().retain(|x| x.hwnd != strip.hwnd));
@@ -147,8 +178,9 @@ mod tests {
 
     #[test]
     fn the_strip_is_caption_except_its_buttons_and_top_border() {
-        // 1000 px wide, border 8, strip 32, buttons 138.
-        let at = |x, y, maximized| hit(x, y, 1000, 8, 32, 138, maximized);
+        // 1000 px wide, border 8, strip 32, buttons 138, no left button.
+        let size = Sizes { width: 1000, border: 8, strip: 32, left: 0, buttons: 138 };
+        let at = |x, y, maximized| hit(x, y, &size, maximized);
         assert_eq!(at(500, 20, false), HTCAPTION);
         assert_eq!(at(900, 20, false), HTCLIENT, "a button");
         assert_eq!(at(500, 32, false), HTCLIENT, "below the strip");
@@ -157,5 +189,12 @@ mod tests {
         assert_eq!(at(998, 3, false), HTTOPRIGHT);
         assert_eq!(at(500, 3, true), HTCAPTION, "a maximized window is not resized");
         assert_eq!(at(990, 3, true), HTCLIENT);
+        assert_eq!(at(20, 20, false), HTCAPTION, "no left button");
+        let size = Sizes { left: 46, ..size };
+        let at = |x, y, maximized| hit(x, y, &size, maximized);
+        assert_eq!(at(20, 20, false), HTCLIENT, "the left button");
+        assert_eq!(at(46, 20, false), HTCAPTION);
+        assert_eq!(at(3, 3, false), HTTOPLEFT, "the corner still resizes");
+        assert_eq!(at(20, 3, true), HTCLIENT);
     }
 }

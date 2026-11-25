@@ -21,7 +21,9 @@ export global Appearance {
     in property <[ThemeTile]> tiles;
     in property <string> palette: "standard";
     in property <bool> dark: true;
-    in property <bool> expanded;
+    // "hover", "hidden" or "open" (`Shell.nav-mode`); the note says what the chosen one does.
+    in property <string> nav-mode: "hover";
+    in property <string> nav-note;
     // "auto", "off", "transitions" or "live"; the note says what the chosen level means.
     in property <string> motion: "auto";
     in property <string> motion-note;
@@ -30,7 +32,7 @@ export global Appearance {
     callback pick-theme(string);
     callback set-dark(bool);
     callback reset();
-    callback set-expanded(bool);
+    callback set-nav-mode(string);
     callback set-motion(string);
     callback set-lang(string);
     callback set-splash(bool);
@@ -232,15 +234,15 @@ component ThemeCard inherits Card {
         PillButton {
             height: 32px;
             text: Tr.t("appearance.reset");
-            enabled: Appearance.palette != "standard" || Appearance.expanded;
+            enabled: Appearance.palette != "standard" || Appearance.nav-mode != "hover";
             clicked => { Appearance.reset(); }
         }
     }
 }
 
 export component AppearancePage inherits Rectangle {
-    // Three equal columns under the theme card; "Animations" (four choices and a note) takes the
-    // whole row under them.
+    // Two rows under the theme card: "Menu" and "Animations" (choices and a note) take two thirds,
+    // the language and the splash the third beside them.
     property <length> column: (self.width - 2 * Theme.gap) / 3;
     VerticalLayout {
         spacing: Theme.gap;
@@ -250,18 +252,13 @@ export component AppearancePage inherits Rectangle {
             vertical-stretch: 0;
             spacing: Theme.gap;
             Section {
-                width: root.column;
                 title: Tr.t("appearance.menu");
                 sub: Tr.t("appearance.menu.sub");
-                TabPill {
-                    text: Tr.t("appearance.menu.rail");
-                    selected: !Appearance.expanded;
-                    clicked => { Appearance.set-expanded(false); }
-                }
-                TabPill {
-                    text: Tr.t("appearance.menu.expanded");
-                    selected: Appearance.expanded;
-                    clicked => { Appearance.set-expanded(true); }
+                note: Appearance.nav-note;
+                for m in ["hover", "hidden", "open"] : TabPill {
+                    text: Tr.t("appearance.menu." + m);
+                    selected: Appearance.nav-mode == m;
+                    clicked => { Appearance.set-nav-mode(m); }
                 }
             }
             Section {
@@ -279,6 +276,20 @@ export component AppearancePage inherits Rectangle {
                     clicked => { Appearance.set-lang("en"); }
                 }
             }
+        }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap;
+            Section {
+                title: Tr.t("appearance.motion");
+                sub: Tr.t("appearance.motion.sub");
+                note: Appearance.motion-note;
+                for m in ["auto", "off", "transitions", "live"] : TabPill {
+                    text: Tr.t("appearance.motion." + m);
+                    selected: Appearance.motion == m;
+                    clicked => { Appearance.set-motion(m); }
+                }
+            }
             Section {
                 width: root.column;
                 title: Tr.t("appearance.splash");
@@ -290,17 +301,6 @@ export component AppearancePage inherits Rectangle {
                         toggled(on) => { Appearance.set-splash(on); }
                     }
                 }
-            }
-        }
-        Section {
-            vertical-stretch: 0;
-            title: Tr.t("appearance.motion");
-            sub: Tr.t("appearance.motion.sub");
-            note: Appearance.motion-note;
-            for m in ["auto", "off", "transitions", "live"] : TabPill {
-                text: Tr.t("appearance.motion." + m);
-                selected: Appearance.motion == m;
-                clicked => { Appearance.set-motion(m); }
             }
         }
     }

@@ -36,23 +36,29 @@ export global Shell {
     in-out property <string> nav-hover-key;
     in-out property <length> nav-hover-y;
     callback toggle-theme();
-    // The menu: the rail widens into a list with section names. A window at least 1180 px wide
-    // makes room for it (`nav-expanded`, saved by Opti as `nav_expanded`); in a narrower one it opens
-    // over the page (`nav-open`, not saved) and closes on a section, a click outside or Esc.
-    in property <bool> nav-expanded;
+    // The menu: the rail widens into a list with section names. How it shows is `nav-mode` (saved by
+    // Opti as `nav_mode`): "hover" — icons that widen into the menu while the cursor rests on them;
+    // "hidden" — no rail, a button in the title strip opens the menu over the page; "open" — the
+    // menu stays open. Only a window at least 1180 px wide keeps the menu beside the page, pushing
+    // the page aside; in a narrower one it opens over the page. `nav-open` (not saved) is the menu
+    // opened by the cursor, the eye tile or the strip button; over the page it closes on a section,
+    // a click outside or Esc.
+    in property <string> nav-mode: "hover";
     in-out property <bool> nav-open;
     // The width animates (the motion level is not "off").
     in property <bool> nav-motion: true;
     out property <bool> nav-docked: Theme.window-width >= 1180px;
-    out property <bool> nav-wide: nav-docked ? nav-expanded : nav-open;
+    out property <bool> nav-hidden: nav-mode == "hidden";
+    // The menu lies beside the page rather than over it.
+    out property <bool> nav-beside: nav-docked && !nav-hidden;
+    out property <bool> nav-wide: (nav-mode == "open" && nav-docked) || nav-open;
+    // A click on the eye tile opens or closes the menu: not the menu that is always open beside the
+    // page, and not "on hover", where the cursor already opened it.
+    out property <bool> nav-clickable: nav-mode == "hidden" || (nav-mode == "open" && !nav-docked);
     // Soft shadow under the menu over the page (nine-slice image drawn by Opti, 24 px outside it).
     in property <image> nav-shadow;
-    // Saves the opposite of `nav-expanded`.
-    callback toggle-nav();
     public function toggle-menu() {
-        if (nav-docked) {
-            toggle-nav();
-        } else {
+        if (!(nav-mode == "open" && nav-docked)) {
             nav-open = !nav-open;
         }
     }
@@ -82,7 +88,7 @@ component RailRow inherits Rectangle {
     // The rail is wider than the strip (expanded, or on its way there or back).
     in property <bool> wide;
     in property <color> tint: Theme.rail-text-3;
-    // A thin line in the gap above the row: the first row of a group in the expanded menu.
+    // A thin line in the gap above the row: the first row of a group.
     in property <bool> group-start;
     out property <bool> hovered: touch.has-hover;
     callback clicked();
@@ -100,10 +106,11 @@ component RailRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    if root.group-start && root.wide : Rectangle {
-        x: 6px;
+    if root.group-start : Rectangle {
+        // Under the icon strip it keeps a little further from the button edges.
+        x: root.wide ? 6px : 8px;
         y: -4px;
-        width: parent.width - 12px;
+        width: parent.width - 2 * self.x;
         height: 1px;
         background: Theme.rail-text.with-alpha(0.08);
     }
@@ -187,173 +194,180 @@ component Rail inherits Card {
     in property <bool> wide;
     // Over the page: opaque, so the page does not show through a translucent rail.
     in property <bool> over;
+    // The cursor is on the rail, its buttons included ("on hover" opens the menu by it).
+    out property <bool> hovered: hover.has-hover;
     background: root.over ? Theme.rail-solid : Theme.rail;
     // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
     // the appearance and theme buttons and the four gaps around them. Each button gets up to 48 px.
     property <int> buttons: Shell.sound-available ? 12 : 11;
     property <length> step: clamp((root.height - 2 * Theme.rail-pad - Theme.rail-tile-size - 1px - 80px - 32px) / root.buttons, 40px, 48px);
-    VerticalLayout {
-        padding: Theme.rail-pad;
-        spacing: 8px;
+    // A parent of the buttons, so it stays hovered while the cursor is on one of them.
+    hover := TouchArea {
+        width: root.width;
+        height: root.height;
+        VerticalLayout {
+            padding: Theme.rail-pad;
+            spacing: 8px;
 
-        // The eye tile opens and closes the menu. While the splash runs, its tile flies to this place.
-        eye-row := Rectangle {
-            height: Theme.rail-tile-size;
-            // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
-            // Under the cursor it moves a step towards the text colour.
-            property <color> tile: eye-touch.has-hover ? Theme.rail-tile.mix(Theme.rail-text, 0.9) : Theme.rail-tile;
-            animate tile { duration: 120ms; }
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: Theme.rail-tile-size;
-                height: parent.height;
-                border-radius: 12px;
-                background: Shell.splash ? transparent : eye-row.tile;
-                if !Shell.splash : Eye {
-                    size: Theme.rail-eye-size;
-                    ink: Theme.rail-text;
-                    paper: eye-row.tile;
-                }
-            }
-            if root.wide && !Shell.splash : Rectangle {
-                clip: true;
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                Text {
-                    x: Theme.rail-tile-size + 12px;
-                    width: 100px;
+            // The eye tile opens and closes the menu. While the splash runs, its tile flies to this place.
+            eye-row := Rectangle {
+                height: Theme.rail-tile-size;
+                // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
+                // Under the cursor it moves a step towards the text colour.
+                property <color> tile: eye-touch.has-hover ? Theme.rail-tile.mix(Theme.rail-text, 0.9) : Theme.rail-tile;
+                animate tile { duration: 120ms; }
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: Theme.rail-tile-size;
                     height: parent.height;
-                    text: "Opti";
-                    color: Theme.rail-text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                    border-radius: 12px;
+                    background: Shell.splash ? transparent : eye-row.tile;
+                    if !Shell.splash : Eye {
+                        size: Theme.rail-eye-size;
+                        ink: Theme.rail-text;
+                        paper: eye-row.tile;
+                    }
                 }
-            }
-            eye-touch := TouchArea {
-                enabled: !Shell.splash;
-                mouse-cursor: pointer;
-                clicked => { Shell.toggle-menu(); }
-                changed has-hover => {
-                    if (self.has-hover) {
-                        Shell.nav-hover = "menu";
-                        Shell.nav-hover-key = "";
-                        Shell.nav-hover-y = self.absolute-position.y + self.height / 2;
-                    } else if (Shell.nav-hover == "menu") {
-                        Shell.nav-hover = "";
+                if root.wide && !Shell.splash : Rectangle {
+                    clip: true;
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    Text {
+                        x: Theme.rail-tile-size + 12px;
+                        width: 100px;
+                        height: parent.height;
+                        text: "Opti";
+                        color: Theme.rail-text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                eye-touch := TouchArea {
+                    enabled: !Shell.splash;
+                    mouse-cursor: Shell.nav-clickable ? pointer : default;
+                    clicked => { Shell.toggle-menu(); }
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            Shell.nav-hover = "menu";
+                            Shell.nav-hover-key = "";
+                            Shell.nav-hover-y = self.absolute-position.y + self.height / 2;
+                        } else if (Shell.nav-hover == "menu") {
+                            Shell.nav-hover = "";
+                        }
                     }
                 }
             }
-        }
-        Rectangle {
-            height: 1px;
-            background: Theme.border;
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/home.svg");
-            page: "home";
-            key: "Ctrl+1";
-        }
-        if Shell.sound-available : NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/sliders.svg");
-            page: "sound";
-            key: "Ctrl+2";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/gamepad.svg");
-            page: "play";
-            key: "Ctrl+3";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            group-start: true;
-            icon: @image-url("icons/trash.svg");
-            page: "clean";
-            key: "Ctrl+4";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/cpu.svg");
-            page: "tweaks";
-            key: "Ctrl+5";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/power.svg");
-            page: "startup";
-            key: "Ctrl+6";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            group-start: true;
-            icon: @image-url("icons/activity.svg");
-            page: "procs";
-            key: "Ctrl+7";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/hard-drive.svg");
-            page: "disk";
-            key: "Ctrl+8";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/wifi.svg");
-            page: "net";
-            key: "Ctrl+9";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            icon: @image-url("icons/heart.svg");
-            page: "health";
-            key: "Ctrl+0";
-        }
-        NavButton {
-            step: root.step;
-            wide: root.wide;
-            group-start: true;
-            icon: @image-url("icons/package.svg");
-            page: "apps";
-        }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/home.svg");
+                page: "home";
+                key: "Ctrl+1";
+            }
+            if Shell.sound-available : NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/sliders.svg");
+                page: "sound";
+                key: "Ctrl+2";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/gamepad.svg");
+                page: "play";
+                key: "Ctrl+3";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                group-start: true;
+                icon: @image-url("icons/trash.svg");
+                page: "clean";
+                key: "Ctrl+4";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/cpu.svg");
+                page: "tweaks";
+                key: "Ctrl+5";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/power.svg");
+                page: "startup";
+                key: "Ctrl+6";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                group-start: true;
+                icon: @image-url("icons/activity.svg");
+                page: "procs";
+                key: "Ctrl+7";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/hard-drive.svg");
+                page: "disk";
+                key: "Ctrl+8";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/wifi.svg");
+                page: "net";
+                key: "Ctrl+9";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                icon: @image-url("icons/heart.svg");
+                page: "health";
+                key: "Ctrl+0";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
+                group-start: true;
+                icon: @image-url("icons/package.svg");
+                page: "apps";
+            }
 
-        Rectangle { vertical-stretch: 1; }
+            Rectangle { vertical-stretch: 1; }
 
-        // "Appearance": a section of its own, but at the bottom and always 40 px high.
-        NavButton {
-            wide: root.wide;
-            icon: @image-url("icons/palette.svg");
-            page: "appearance";
-        }
-        RailRow {
-            height: 40px;
-            wide: root.wide;
-            tint: Theme.rail-text-2;
-            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-            label: Theme.dark ? Tr.t("nav.theme.light") : Tr.t("nav.theme.dark");
-            clicked => { Shell.toggle-theme(); }
+            // "Appearance": a section of its own, but at the bottom and always 40 px high.
+            NavButton {
+                wide: root.wide;
+                icon: @image-url("icons/palette.svg");
+                page: "appearance";
+            }
+            RailRow {
+                height: 40px;
+                wide: root.wide;
+                tint: Theme.rail-text-2;
+                icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                label: Theme.dark ? Tr.t("nav.theme.light") : Tr.t("nav.theme.dark");
+                clicked => { Shell.toggle-theme(); }
+            }
         }
     }
 }
 
 // One button of the title strip, drawn as Windows draws its own: 46 × 32 px, a 10 px glyph in the
 // text colour of the backdrop; close turns red under the pointer. kind: 0 minimize, 1 maximize,
-// 2 restore, 3 close.
+// 2 restore, 3 close, 4 the menu (at the left end, with the hidden menu).
 component CaptionButton inherits Rectangle {
     in property <int> kind;
     callback clicked();
@@ -398,6 +412,19 @@ component CaptionButton inherits Rectangle {
         stroke: root.glyph;
         stroke-width: 1px;
     }
+    // Menu: three lines, on whole pixels.
+    if root.kind == 4 : Rectangle {
+        y: 11px;
+        width: 14px;
+        height: 11px;
+        for i in 3 : Rectangle {
+            x: 0px;
+            y: i * 5px;
+            width: 14px;
+            height: 1px;
+            background: root.glyph;
+        }
+    }
 }
 
 // Minimize, maximize or restore, close: 138 px at the right end of the title strip (Rust's hit test
@@ -434,9 +461,9 @@ export component MainWindow inherits Window {
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
 
-    // Width of the rail: the 60 px strip or the 208 px menu.
+    // Width of the rail: the 60 px strip or the 208 px menu (the hidden menu is always the menu).
     property <length> menu-w: 208px;
-    property <length> rail-w: Shell.nav-wide ? root.menu-w : 60px;
+    property <length> rail-w: Shell.nav-wide || Shell.nav-hidden ? root.menu-w : 60px;
     animate rail-w {
         duration: Shell.nav-motion ? 200ms : 0ms;
         easing: ease-out;
@@ -445,16 +472,45 @@ export component MainWindow inherits Window {
     // the motion: the menu grows over the page, then the page steps aside; on the way back the rail
     // narrows first. Re-laying out the page on every frame reflows its text and rebuilds the curves
     // and graphs from Rust on each one: on "Sound" such frames took 14–18 ms, past the 11.8 ms tick.
-    property <length> slot-w: !Shell.nav-docked ? 60px
+    property <length> slot-w: Shell.nav-hidden ? 0px
+        : !Shell.nav-beside ? 60px
         : Shell.nav-wide ? (root.rail-w >= root.menu-w ? root.menu-w : 60px)
         : (root.rail-w <= 60px ? 60px : root.menu-w);
+    // The hidden menu slides in from past the left edge, its shadow too.
+    property <length> hide-dx: Shell.nav-hidden && !Shell.nav-open ? root.menu-w + Theme.window-pad + 30px : 0px;
+    animate hide-dx {
+        duration: Shell.nav-motion ? 200ms : 0ms;
+        easing: ease-out;
+    }
     // The rail covers part of the page.
-    property <bool> over: root.rail-w > root.slot-w;
-    // The narrow window's menu is open.
-    property <bool> floating: !Shell.nav-docked && Shell.nav-open;
+    property <bool> over: Shell.nav-hidden || root.rail-w > root.slot-w;
+    // The menu over the page is open.
+    property <bool> floating: !Shell.nav-beside && Shell.nav-open;
     property <bool> docked: Shell.nav-docked;
-    // A menu opened in a narrow window does not stay open when the window gets wide and narrow again.
+    // A menu opened in a narrow window does not stay open when the window gets wide and narrow
+    // again, nor in another mode.
     changed docked => { Shell.nav-open = false; }
+    property <string> nav-mode: Shell.nav-mode;
+    changed nav-mode => { Shell.nav-open = false; }
+    // "On hover": the cursor resting on the rail opens the menu, leaving it closes it. A section
+    // picked in the menu over the page closes it at once, and it opens again only when the cursor
+    // comes back onto the rail.
+    property <bool> rail-hovered: rail.hovered;
+    property <bool> hover-armed;
+    changed rail-hovered => { root.hover-armed = root.rail-hovered; }
+    Timer {
+        interval: 200ms;
+        running: Shell.nav-mode == "hover" && root.hover-armed && !Shell.nav-open && !Shell.splash;
+        triggered => {
+            root.hover-armed = false;
+            Shell.nav-open = true;
+        }
+    }
+    Timer {
+        interval: 300ms;
+        running: Shell.nav-mode == "hover" && Shell.nav-open && !root.rail-hovered;
+        triggered => { Shell.nav-open = false; }
+    }
 
     // Видалений TextInput (редактор, пошук) забирає фокус із собою — повертаємо його на keys, щоб Ctrl+1…9 і цифри працювали.
     property <bool> sound-editing: Sound.editing;
@@ -541,7 +597,7 @@ export component MainWindow inherits Window {
             padding-right: Theme.window-pad;
             padding-bottom: Theme.window-pad;
             padding-top: Theme.title-h;
-            spacing: Theme.gap;
+            spacing: root.slot-w > 0 ? Theme.gap : 0px;
             // Room for the rail; the rail itself lies over the layout (below), so it can grow over the page.
             Rectangle {
                 width: root.slot-w;
@@ -572,7 +628,7 @@ export component MainWindow inherits Window {
         if root.floating : TouchArea {
             clicked => { Shell.nav-open = false; }
         }
-        if root.over && !Shell.nav-docked : Image {
+        if root.over && !Shell.nav-beside : Image {
             x: rail.x - 24px;
             y: rail.y - 24px + 4px;
             width: rail.width + 48px;
@@ -580,7 +636,7 @@ export component MainWindow inherits Window {
             source: Shell.nav-shadow;
         }
         rail := Rail {
-            x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px);
+            x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px) - root.hide-dx;
             y: Theme.title-h;
             width: root.rail-w;
             height: root.height - Theme.title-h - Theme.window-pad;
@@ -592,8 +648,9 @@ export component MainWindow inherits Window {
     // Підказка бічної панелі: праворуч від панелі, по центру кнопки, у межах вікна. Кнопка «Звук»
     // може зникнути під курсором (рушій прибрали) — тоді й підказки до неї немає.
     // The expanded menu shows the names, so only the eye tile keeps its tip there.
+    // The eye tile has a tip only where a click on it opens or closes the menu.
     property <bool> nav-tip: Shell.nav-hover != "" && (Shell.nav-hover != "sound" || Shell.sound-available)
-        && (Shell.nav-hover == "menu" || root.rail-w <= 60px);
+        && (Shell.nav-hover == "menu" ? Shell.nav-clickable : root.rail-w <= 60px);
     nav-delay := TipDelay {
         inside: root.nav-tip;
     }
@@ -603,6 +660,15 @@ export component MainWindow inherits Window {
         detail: Shell.nav-hover-key;
         x: Theme.window-pad + root.rail-w + 8px;
         y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
+    }
+
+    // The hidden menu's button at the left end of the title strip (Rust's hit test leaves it the
+    // clicks, `ui::MENU_BUTTON`).
+    if Shell.nav-hidden : CaptionButton {
+        x: 0px;
+        y: 0px;
+        kind: 4;
+        clicked => { Shell.toggle-menu(); }
     }
 
     CaptionButtons {
@@ -618,5 +684,9 @@ export component MainWindow inherits Window {
         open: Shell.splash-open;
         bar: Shell.splash-bar;
         fly: Shell.splash-fly;
+        // With the hidden menu the tile lands on the menu button's lines.
+        to-x: Shell.nav-hidden ? 16px : Theme.rail-tile-x;
+        to-y: Shell.nav-hidden ? 9px : Theme.rail-tile-y;
+        to-size: Shell.nav-hidden ? 14px : Theme.rail-tile-size;
     }
 }
