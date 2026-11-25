@@ -167,6 +167,14 @@ export global Theme {
     // Inactive rail icons and the eye tile at the top of the rail.
     out property <color> rail-text-3: p.rail-text-3;
     out property <color> rail-tile: p.rail-tile;
+    // The rail over the page (the menu of a narrow window): opaque, like `card-solid`.
+    out property <color> rail-solid: p.rail.alpha == 255 ? p.rail
+        : p.bg.mix(p.rail.with-alpha(1), 1 - p.rail.alpha / 255);
+    // The rail is a dark capsule apart from the cards ("glass", set by Opti): the accent would
+    // vanish on it, so the active row of the expanded menu is `rail-active` there.
+    in property <bool> rail-capsule;
+    out property <color> rail-pill: rail-capsule ? p.rail-active : p.invert;
+    out property <color> rail-pill-text: rail-capsule ? p.rail-text : p.invert-text;
 
     // Corner radius of cards, per theme; buttons, chips and tabs stay pills in every theme.
     out property <length> radius: p.radius;

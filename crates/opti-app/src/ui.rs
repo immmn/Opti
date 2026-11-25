@@ -18,6 +18,7 @@ use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
+use opti_core::settings::{effective_motion, Motion};
 use opti_core::{hotkey, i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -52,6 +53,8 @@ thread_local! {
     static SPLASH_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     /// Завантаження плагіна шумоприглушення: (чи триває, текст перебігу чи підсумку).
     static DENOISE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
+    /// Screenshots only (`OPTI_SCREENSHOT_NAV_EXPANDED=1`): the menu is expanded whatever the setting.
+    static SCREENSHOT_NAV: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Рівні шумоприглушення в порядку пігулок картки «Мікрофон» (`Sound.denoise-level`).
@@ -129,7 +132,10 @@ pub fn open_page(page: &str) {
     enter(page);
     rewatch();
     if let Some(ui) = window() {
-        ui.global::<Shell>().set_page(page.into());
+        let shell = ui.global::<Shell>();
+        shell.set_page(page.into());
+        // The menu over the page of a narrow window closes on a section, as a dropdown does.
+        shell.set_nav_open(false);
         fill(&ui);
     }
 }
@@ -825,6 +831,11 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     shell.on_open_page(|page| open_page(&page));
     // A light theme becomes dark and the other way round.
     shell.on_toggle_theme(|| set_dark(light_theme()));
+    shell.on_toggle_nav(|| {
+        state::app().update_settings(|s| s.nav_expanded = !s.nav_expanded);
+        refresh();
+    });
+    shell.set_nav_shadow(backdrop::menu_shadow());
     appearancepage::connect(&ui);
 
     ui.window().on_close_requested(|| {
@@ -974,6 +985,11 @@ fn fill(ui: &MainWindow) {
     let dark = settings.theme != "light";
     ui.global::<Theme>().set_dark(dark);
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
+    // "Glass" has a dark rail on a light window, unlike its cards (see `Theme.rail-capsule`).
+    ui.global::<Theme>().set_rail_capsule(settings.palette == "glass");
+    let shell = ui.global::<Shell>();
+    shell.set_nav_expanded(settings.nav_expanded || SCREENSHOT_NAV.get());
+    shell.set_nav_motion(effective_motion(settings.motion, home::tier()) != Motion::Off);
     backdrop::refresh(ui);
     apply_frame(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());
@@ -1276,6 +1292,18 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ui) = window() {
             ui.global::<Shell>().set_nav_hover(page.into());
         }
+    }
+    // OPTI_SCREENSHOT_NAV_EXPANDED=1 — the expanded menu: docked in a window at least 1180 px wide,
+    // over the page in a narrower one. Later than the window size (OPTI_SCREENSHOT_SIZE), which
+    // closes a menu opened over the page; the motion is over before the snapshot.
+    if std::env::var_os("OPTI_SCREENSHOT_NAV_EXPANDED").is_some_and(|v| v == "1") {
+        slint::Timer::single_shot(Duration::from_millis(300), || {
+            SCREENSHOT_NAV.set(true);
+            if let Some(ui) = window() {
+                ui.global::<Shell>().set_nav_open(true);
+            }
+            refresh();
+        });
     }
     // OPTI_SCREENSHOT_DISK=<тека> — «Диск» із кільцями цієї теки (синхронне сканування, не диска).
     if let Some(folder) = std::env::var_os("OPTI_SCREENSHOT_DISK") {
