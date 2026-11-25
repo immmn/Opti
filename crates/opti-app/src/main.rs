@@ -276,6 +276,9 @@ fn on_event(event: Event) {
         Event::DisplayChanged => {
             let _ = slint::invoke_from_event_loop(displaypage::changed);
         }
+        Event::SettingChanged => {
+            let _ = slint::invoke_from_event_loop(ui::setting_changed);
+        }
         _ => {}
     }
 }

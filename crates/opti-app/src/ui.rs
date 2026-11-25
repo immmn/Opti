@@ -331,7 +331,7 @@ fn watch_redraws(ui: &MainWindow) {
         // A new size (also after a DPI change): the backdrop image follows it in physical pixels.
         if let WindowEvent::Resized(size) = event {
             if let Some(ui) = self::window() {
-                backdrop::draw(&ui, size.width, size.height);
+                backdrop::resized(&ui, size.width, size.height);
             }
         }
         if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
@@ -423,8 +423,10 @@ thread_local! {
     static FRAME: RefCell<Option<(isize, String, bool)>> = const { RefCell::new(None) };
 }
 
-/// Title bar in the theme's background and text colours, without a border line, instead of the
-/// Windows accent colour on an active window. Repeated only when the window, palette or mode changed.
+/// Title bar in the theme's background colour with the text that sits on that background
+/// (`bg-text`; `text` is the card text, white on the black Islands cards even in light mode),
+/// without a border line, instead of the Windows accent colour on an active window. Repeated only
+/// when the window, palette or mode changed.
 fn apply_frame(ui: &MainWindow) {
     let hwnd = ui.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
@@ -448,8 +450,21 @@ fn apply_frame(ui: &MainWindow) {
         let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         [byte(c.r), byte(c.g), byte(c.b)]
     };
-    opti_win::winframe::color(hwnd, rgb(&p.bg), rgb(&p.text), dark);
+    opti_win::winframe::color(hwnd, rgb(&p.bg), rgb(&p.bg_text), dark);
     FRAME.with(|f| *f.borrow_mut() = Some(key));
+}
+
+/// A system setting changed (`WM_SETTINGCHANGE`). winit then gives the window the light or dark
+/// mode of Windows apps again (the window has no theme of its own in winit), which can differ from
+/// Opti's: the caption buttons took the wrong mode. Paint the title bar again once the window has
+/// had the message too; the broadcast reaches the windows one after another.
+pub(crate) fn setting_changed() {
+    slint::Timer::single_shot(Duration::from_millis(250), || {
+        FRAME.with(|f| f.borrow_mut().take());
+        if let Some(ui) = window() {
+            apply_frame(&ui);
+        }
+    });
 }
 
 /// Light or dark mode: saved, then everything that follows the mode — the window icon, the tray icon

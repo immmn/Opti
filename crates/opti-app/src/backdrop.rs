@@ -10,8 +10,9 @@
 
 use crate::{MainWindow, Theme};
 use opti_core::themes::{self, Palette, Rgba};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::cell::RefCell;
+use std::time::Duration;
 
 /// Direction of the gradient, as in `@linear-gradient(160deg, …)`: from the top left down.
 const ANGLE_DEG: f32 = 160.0;
@@ -20,8 +21,12 @@ const ANGLE_DEG: f32 = 160.0;
 /// ends at 70 %, inside the box, so the spot has no visible rim.
 const SPOT_STOPS: [(f32, f32); 6] = [(0.0, 1.0), (0.175, 0.82), (0.35, 0.5), (0.525, 0.2), (0.63, 0.05), (0.7, 0.0)];
 
-/// Redraws the backdrop for the current palette at the window's current size.
+/// Redraws the backdrop for the current palette at the window's current size. While the window is
+/// still changing size the pending redraw of `resized` does it.
 pub fn refresh(ui: &MainWindow) {
+    if SETTLE.with(Timer::running) {
+        return;
+    }
     let size = ui.window().size();
     draw(ui, size.width, size.height);
 }
@@ -29,11 +34,38 @@ pub fn refresh(ui: &MainWindow) {
 thread_local! {
     /// Palette id and mode of the image the window shows now.
     static DRAWN: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// Redraw once the window has stopped changing size (`resized`).
+    static SETTLE: Timer = Timer::default();
+}
+
+/// How long the window keeps a size before the backdrop follows it. Dragging a window border sends
+/// a new size on every mouse move, and each whole-window image costs tens of milliseconds; until
+/// then the image stretches with the window.
+const SETTLE_TIME: Duration = Duration::from_millis(120);
+
+/// The window got a new size (`WindowEvent::Resized`, also after a DPI change).
+pub fn resized(ui: &MainWindow, width: u32, height: u32) {
+    // A minimized window reports 0 x 0: the image stays for the restore.
+    if width == 0 || height == 0 {
+        return;
+    }
+    // Nothing drawn yet (the first show, or the flat standard backdrop, which draws nothing): at once.
+    if ui.global::<Theme>().get_backdrop().size().width == 0 {
+        draw(ui, width, height);
+        return;
+    }
+    SETTLE.with(|t| {
+        t.start(TimerMode::SingleShot, SETTLE_TIME, || {
+            if let Some(ui) = crate::ui::window() {
+                refresh(&ui);
+            }
+        });
+    });
 }
 
 /// Redraws the backdrop for the current palette at `width × height` physical pixels, unless the
 /// window already shows that one (`ui::fill` runs on every refresh).
-pub fn draw(ui: &MainWindow, width: u32, height: u32) {
+fn draw(ui: &MainWindow, width: u32, height: u32) {
     let settings = crate::state::app().settings().clone();
     let key = (settings.palette.clone(), settings.theme != "light");
     let theme = ui.global::<Theme>();
@@ -57,43 +89,45 @@ fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgba
         return None;
     }
     let (w, h) = (width as f32, height as f32);
-    let mut pixels = vec![[0.0f32; 3]; (width * height) as usize];
 
     // The gradient line as in CSS: through the centre, long enough for the corners to hit 0 and 1.
     let (sin, cos) = ANGLE_DEG.to_radians().sin_cos();
     let (dx, dy) = (sin, -cos);
     let length = (w * sin).abs() + (h * cos).abs();
-    for (i, px) in pixels.iter_mut().enumerate() {
-        let (x, y) = ((i as u32 % width) as f32 + 0.5, (i as u32 / width) as f32 + 0.5);
-        let t = (0.5 + ((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length).clamp(0.0, 1.0);
-        *px = [lerp(from.r, to.r, t), lerp(from.g, to.g, t), lerp(from.b, to.b, t)];
-    }
 
-    // Each spot: a circle `size × the longer side` across its box, centred at (x, y) in window fractions.
-    for (spot, c) in spots {
-        let box_size = spot.size * w.max(h);
-        let radius = box_size * std::f32::consts::FRAC_1_SQRT_2;
-        let reach = radius * SPOT_STOPS[SPOT_STOPS.len() - 1].0;
-        let (cx, cy) = (spot.x * w, spot.y * h);
-        let x0 = (cx - reach).floor().max(0.0) as u32;
-        let x1 = ((cx + reach).ceil().max(0.0) as u32).min(width);
-        let y0 = (cy - reach).floor().max(0.0) as u32;
-        let y1 = ((cy + reach).ceil().max(0.0) as u32).min(height);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let d = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)) / radius;
-                let a = c.a * spot_alpha(d);
-                if a > 0.0 {
-                    let px = &mut pixels[(y * width + x) as usize];
-                    *px = [lerp(px[0], c.r, a), lerp(px[1], c.g, a), lerp(px[2], c.b, a)];
-                }
-            }
-        }
-    }
+    // Each spot: a circle `size × the longer side` across its box, centred at (x, y) in window
+    // fractions; kept as (centre x, centre y, radius, pixel columns, pixel rows, colour).
+    let spots: Vec<_> = spots
+        .into_iter()
+        .map(|(spot, c)| {
+            let radius = spot.size * w.max(h) * std::f32::consts::FRAC_1_SQRT_2;
+            let reach = radius * SPOT_STOPS[SPOT_STOPS.len() - 1].0;
+            let (cx, cy) = (spot.x * w, spot.y * h);
+            let x0 = (cx - reach).floor().max(0.0) as u32;
+            let x1 = ((cx + reach).ceil().max(0.0) as u32).min(width);
+            let y0 = (cy - reach).floor().max(0.0) as u32;
+            let y1 = ((cy + reach).ceil().max(0.0) as u32).min(height);
+            (cx, cy, radius, x0..x1, y0..y1, c)
+        })
+        .collect();
 
+    // Straight into the image, pixel by pixel: the gradient, then the spots over it in order.
     let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (out, px) in buffer.make_mut_slice().iter_mut().zip(&pixels) {
+    for (i, out) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let (col, row) = (i as u32 % width, i as u32 / width);
+        let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
+        let t = (0.5 + ((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length).clamp(0.0, 1.0);
+        let mut px = [lerp(from.r, to.r, t), lerp(from.g, to.g, t), lerp(from.b, to.b, t)];
+        for (cx, cy, radius, cols, rows, c) in &spots {
+            if !cols.contains(&col) || !rows.contains(&row) {
+                continue;
+            }
+            let a = c.a * spot_alpha((x - cx).hypot(y - cy) / radius);
+            if a > 0.0 {
+                px = [lerp(px[0], c.r, a), lerp(px[1], c.g, a), lerp(px[2], c.b, a)];
+            }
+        }
         *out = Rgba8Pixel { r: byte(px[0]), g: byte(px[1]), b: byte(px[2]), a: 255 };
     }
     Some(buffer)

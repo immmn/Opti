@@ -66,6 +66,8 @@ pub enum Event {
     External(usize),
     /// Monitors, their resolution or refresh rate changed (`WM_DISPLAYCHANGE`).
     DisplayChanged,
+    /// A system setting changed (`WM_SETTINGCHANGE`), the light/dark mode of apps among others.
+    SettingChanged,
 }
 
 /// Пункт меню трея. `id == 0` — роздільник.
@@ -553,6 +555,10 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             }
             WM_DISPLAYCHANGE => {
                 (ctx.on_event)(Event::DisplayChanged);
+                0
+            }
+            WM_SETTINGCHANGE => {
+                (ctx.on_event)(Event::SettingChanged);
                 0
             }
             WM_DESTROY => {

@@ -31,6 +31,8 @@ thread_local! {
     static TRIAL: RefCell<Option<Trial>> = const { RefCell::new(None) };
     static TICK: Timer = Timer::default();
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Number of the latest monitor read started off the window thread: only its result is shown.
+    static READ: Cell<u32> = const { Cell::new(0) };
     /// Monitor (GDI name) and the translation key of its last failure.
     static ERROR: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     static PICKER: Cell<i32> = const { Cell::new(-1) };
@@ -44,6 +46,8 @@ fn reload() {
 /// The page opens: the monitors as they are now.
 pub fn open() {
     ERROR.with(|e| *e.borrow_mut() = None);
+    // Fresher than any read still running.
+    next_read();
     reload();
 }
 
@@ -53,18 +57,26 @@ pub fn changed() {
     crate::playpage::screens_changed();
     if crate::ui::showing("display") && !BUSY.get() {
         // Right after a mode change Windows answers slowly (40-130 ms): read the monitors off the
-        // window thread.
-        std::thread::spawn(|| {
+        // window thread. A plugged monitor sends several changes; reads can end out of order.
+        let read = next_read();
+        std::thread::spawn(move || {
             let monitors = display::monitors();
             let _ = slint::invoke_from_event_loop(move || {
                 // A change started meanwhile reads the monitors itself when it ends.
-                if !BUSY.get() {
+                if !BUSY.get() && READ.get() == read {
                     MONITORS.with(|m| *m.borrow_mut() = monitors);
                     crate::ui::refresh();
                 }
             });
         });
     }
+}
+
+/// Starts a new monitor read; earlier ones still running are dropped when they end.
+fn next_read() -> u32 {
+    let read = READ.get().wrapping_add(1);
+    READ.set(read);
+    read
 }
 
 fn monitor(index: i32) -> Option<Monitor> {
@@ -78,6 +90,8 @@ fn run(job: impl FnOnce() -> bool + Send + 'static, done: impl FnOnce(bool) + Se
     }
     ERROR.with(|e| *e.borrow_mut() = None);
     crate::ui::refresh();
+    // The reads of earlier changes are older than this one's.
+    next_read();
     std::thread::spawn(move || {
         let ok = job();
         // Read here, not on the window thread: right after a change it takes up to 130 ms.

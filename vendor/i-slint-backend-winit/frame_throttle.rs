@@ -82,17 +82,30 @@ impl FrameThrottle for TimerBasedFrameThrottle {
     }
 }
 
-/// Opti: the fastest frame rate the software renderer is asked for.
+/// Opti: the fastest frame rate the software renderer is asked for, when the monitor allows a
+/// rate of at least `MIN_FRAMES_MILLIHERTZ` under it.
 const MAX_FRAMES_MILLIHERTZ: u64 = 90_000;
+/// Opti: 60 frames/s, with room for the 59.94 / 119.88 Hz kind of rates.
+const MIN_FRAMES_MILLIHERTZ: u64 = 59_000;
+/// Opti: Windows reports 0 or 1 Hz ("hardware default") for some virtual and remote displays.
+const LOWEST_REAL_REFRESH_MILLIHERTZ: u64 = 20_000;
 
 /// Opti: one frame every `n` monitor refreshes, the smallest `n` that keeps the rate at or below
-/// `MAX_FRAMES_MILLIHERTZ` (170 Hz -> 85 frames/s, 144 -> 72, 120 -> 60, 60 -> 60). Following a
-/// 170 Hz monitor left 5.9 ms per frame while a frame of a list scrolled in a theme with
-/// translucent cards takes 6-9 ms: the window thread rendered back to back, wheel input queued up
-/// and scrolling stuttered. A whole number of refreshes keeps the cadence even.
+/// `MAX_FRAMES_MILLIHERTZ` unless that drops it under `MIN_FRAMES_MILLIHERTZ` (170 Hz -> 85
+/// frames/s, 144 -> 72, 120 -> 60, 100 -> 100, 60 -> 60). Following a 170 Hz monitor left 5.9 ms
+/// per frame while a frame of a list scrolled in a theme with translucent cards takes 6-9 ms: the
+/// window thread rendered back to back, wheel input queued up and scrolling stuttered. A whole
+/// number of refreshes keeps the cadence even. An unreal rate counts as 60 Hz.
 fn frame_interval(refresh_millihertz: u64) -> std::time::Duration {
-    let refresh = refresh_millihertz.max(1);
-    let n = refresh.div_ceil(MAX_FRAMES_MILLIHERTZ).max(1);
+    let refresh = if refresh_millihertz < LOWEST_REAL_REFRESH_MILLIHERTZ {
+        60_000
+    } else {
+        refresh_millihertz
+    };
+    let mut n = refresh.div_ceil(MAX_FRAMES_MILLIHERTZ);
+    if n > 1 && refresh / n < MIN_FRAMES_MILLIHERTZ {
+        n -= 1;
+    }
     std::time::Duration::from_micros(n * 1_000_000_000 / refresh)
 }
 
