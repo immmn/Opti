@@ -38,6 +38,9 @@ thread_local! {
     /// The window is hidden to the tray (minimized, or the tray icon clicked) but still loaded: it
     /// comes back as it was, without the splash, like a minimized window used to.
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    /// The native window that got its title strip, icon and frame colours (`apply_icon`): a window
+    /// opened again is a new one, made by winit only after `show` returns.
+    static DRESSED: Cell<isize> = const { Cell::new(0) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Відкритий розділ — переживає вивантаження вікна.
@@ -337,6 +340,16 @@ fn apply_splash(ui: &MainWindow, frame: &splash::Frame) {
 /// змінене (правка №3 у `vendor/README.md`).
 fn watch_redraws(ui: &MainWindow) {
     ui.window().on_winit_window_event(|window, event| {
+        // The first event of a new native window: its title strip, icon and frame colours, after
+        // this event (the strip recalculates the frame, which sends the window more events).
+        let native = window.with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+            _ => 0,
+        });
+        if let Some(native) = native.filter(|&h| h != 0 && h != DRESSED.get()) {
+            DRESSED.set(native);
+            slint::Timer::single_shot(Duration::ZERO, apply_icon);
+        }
         let lost = match event {
             // WM_PAINT від системи має недійсну область; winit надсилає подію до `DefWindowProcW`,
             // тож область ще не очищена. Власні перемальовування winit її не мають.
