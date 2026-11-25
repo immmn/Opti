@@ -1692,6 +1692,13 @@ impl WinitWindowAdapter {
                 .into(),
             );
 
+            // Opti: `pending_redraw` was cleared above without drawing. A redraw the core had
+            // already asked for is then lost: the core does not ask again until a frame is drawn,
+            // and the patched frame throttle stops as soon as nothing is pending. Showing an
+            // already visible window again (ShownFirstTime -> Shown) froze it that way. Ask for
+            // the frame that draws the region marked dirty just above.
+            self.request_redraw();
+
             // Refresh the SlintContext color-scheme now that the window is mapped: on some platforms
             // `winit_window.theme()` only reports a real value once the window is shown.
             if let Some(theme) = winit_window.theme() {
