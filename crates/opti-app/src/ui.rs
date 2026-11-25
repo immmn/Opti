@@ -97,6 +97,11 @@ fn hide_to_tray(ui: &MainWindow) {
     set_minimized(true);
 }
 
+/// Whether the window is maximized (the title strip shows "restore" then).
+fn maximized(ui: &MainWindow) -> bool {
+    ui.window().with_winit_window(|w| w.is_maximized()) == Some(true)
+}
+
 /// The window's own handle, once the native window exists.
 fn hwnd(ui: &MainWindow) -> Option<isize> {
     ui.window()
@@ -371,6 +376,11 @@ fn watch_redraws(ui: &MainWindow) {
                 backdrop::resized(&ui, size.width, size.height);
             }
         }
+        if matches!(event, WindowEvent::Resized(_)) {
+            if let Some(ui) = self::window() {
+                ui.global::<Shell>().set_maximized(maximized(&ui));
+            }
+        }
         if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
             let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
             if minimized != MINIMIZED.get() {
@@ -460,9 +470,17 @@ pub fn apply_icon() {
     winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
     // On the first show the native window appears only now (see `show`).
     if let Some(ui) = window() {
+        if let Some(hwnd) = hwnd(&ui) {
+            opti_win::caption::install(hwnd, TITLE_HEIGHT, TITLE_BUTTONS);
+        }
         apply_frame(&ui);
     }
 }
+
+/// Height of Opti's title strip and width of its buttons, logical pixels: `Theme.title-h` and the
+/// three 46 px `CaptionButton`s in main.slint.
+const TITLE_HEIGHT: u32 = 32;
+const TITLE_BUTTONS: u32 = 3 * 46;
 
 thread_local! {
     /// Window, palette and mode the title bar was last painted for.
@@ -889,6 +907,24 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     shell.on_open_page(|page| open_page(&page));
     // A light theme becomes dark and the other way round.
     shell.on_toggle_theme(|| set_dark(light_theme()));
+    // The title strip's buttons (the system caption is gone, `opti_win::caption`). Minimize hides
+    // Opti to the tray, as the system minimize does (`watch_redraws`).
+    shell.on_window_minimize(|| {
+        if let Some(ui) = window() {
+            hide_to_tray(&ui);
+        }
+    });
+    shell.on_window_maximize(|| {
+        if let Some(ui) = window() {
+            ui.window().set_maximized(!maximized(&ui));
+        }
+    });
+    shell.on_window_close(|| {
+        if let Some(ui) = window() {
+            // As the system close: `on_close_requested` below unloads the window.
+            let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested);
+        }
+    });
     shell.on_toggle_nav(|| {
         state::app().update_settings(|s| s.nav_expanded = !s.nav_expanded);
         refresh();

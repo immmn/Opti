@@ -98,11 +98,14 @@ export global Theme {
     in-out property <length> window-height: 720px;
     // Поле вікна й поле бічної панелі (їх беруть main.slint і Rail).
     out property <length> window-pad: 12px;
+    // Opti's own title strip at the top of the window, in place of the system caption: the rail and
+    // the page start below it. Rust's hit test uses the same height (`ui::TITLE_HEIGHT`).
+    out property <length> title-h: 32px;
     out property <length> rail-pad: 10px;
     // Плитка бічної панелі: поле вікна + поле панелі. Одне й те саме для Rail і заставки,
     // яка летить у це місце (панель від ширини вікна не залежить); x і y збігаються.
     out property <length> rail-tile-x: window-pad + rail-pad;
-    out property <length> rail-tile-y: window-pad + rail-pad;
+    out property <length> rail-tile-y: title-h + rail-pad;
     out property <length> rail-tile-size: 40px;
     out property <length> rail-eye-size: 18px;
 

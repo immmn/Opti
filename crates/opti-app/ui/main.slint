@@ -56,6 +56,11 @@ export global Shell {
             nav-open = !nav-open;
         }
     }
+    // The window buttons of the title strip (`CaptionButtons`); `maximized` picks maximize or restore.
+    in property <bool> maximized;
+    callback window-minimize();
+    callback window-maximize();
+    callback window-close();
     // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
     // Без заставки вони в стані «скінчилось» — нічого не зсунуто.
     in property <bool> splash: false;
@@ -346,6 +351,72 @@ component Rail inherits Card {
     }
 }
 
+// One button of the title strip, drawn as Windows draws its own: 46 × 32 px, a 10 px glyph in the
+// text colour of the backdrop; close turns red under the pointer. kind: 0 minimize, 1 maximize,
+// 2 restore, 3 close.
+component CaptionButton inherits Rectangle {
+    in property <int> kind;
+    callback clicked();
+    property <bool> close: root.kind == 3;
+    property <color> glyph: root.close && (touch.has-hover || touch.pressed) ? #ffffff : Theme.bg-text;
+    width: 46px;
+    height: Theme.title-h;
+    background: root.close
+        ? (touch.pressed ? #c42b1ce6 : touch.has-hover ? #c42b1c : transparent)
+        : (touch.pressed ? Theme.bg-text.with-alpha(0.14) : touch.has-hover ? Theme.bg-text.with-alpha(0.08) : transparent);
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    // Minimize: a line.
+    if root.kind == 0 : Rectangle {
+        width: 10px;
+        height: 1px;
+        background: root.glyph;
+    }
+    // Maximize: a square.
+    if root.kind == 1 : Rectangle {
+        width: 10px;
+        height: 10px;
+        border-width: 1px;
+        border-color: root.glyph;
+    }
+    // Restore: a square with the edges of another one behind it.
+    if root.kind == 2 : Rectangle {
+        width: 10px;
+        height: 10px;
+        Rectangle { x: 2px; y: 0px; width: 8px; height: 1px; background: root.glyph; }
+        Rectangle { x: 9px; y: 0px; width: 1px; height: 8px; background: root.glyph; }
+        Rectangle { x: 0px; y: 2px; width: 8px; height: 8px; border-width: 1px; border-color: root.glyph; }
+    }
+    // Close: a cross.
+    if root.close : Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+        stroke: root.glyph;
+        stroke-width: 1px;
+    }
+}
+
+// Minimize, maximize or restore, close: 138 px at the right end of the title strip (Rust's hit test
+// gives this width to the buttons, `ui::TITLE_BUTTONS`).
+component CaptionButtons inherits HorizontalLayout {
+    CaptionButton {
+        kind: 0;
+        clicked => { Shell.window-minimize(); }
+    }
+    CaptionButton {
+        kind: Shell.maximized ? 2 : 1;
+        clicked => { Shell.window-maximize(); }
+    }
+    CaptionButton {
+        kind: 3;
+        clicked => { Shell.window-close(); }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "Opti";
     preferred-width: 1120px;
@@ -466,7 +537,10 @@ export component MainWindow inherits Window {
         }
 
         HorizontalLayout {
-            padding: Theme.window-pad;
+            padding-left: Theme.window-pad;
+            padding-right: Theme.window-pad;
+            padding-bottom: Theme.window-pad;
+            padding-top: Theme.title-h;
             spacing: Theme.gap;
             // Room for the rail; the rail itself lies over the layout (below), so it can grow over the page.
             Rectangle {
@@ -507,9 +581,9 @@ export component MainWindow inherits Window {
         }
         rail := Rail {
             x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px);
-            y: Theme.window-pad;
+            y: Theme.title-h;
             width: root.rail-w;
-            height: root.height - 2 * Theme.window-pad;
+            height: root.height - Theme.title-h - Theme.window-pad;
             wide: root.rail-w > 60px;
             over: root.over;
         }
@@ -529,6 +603,13 @@ export component MainWindow inherits Window {
         detail: Shell.nav-hover-key;
         x: Theme.window-pad + root.rail-w + 8px;
         y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
+    }
+
+    CaptionButtons {
+        x: root.width - self.width;
+        y: 0px;
+        width: 3 * 46px;
+        height: Theme.title-h;
     }
 
     if Shell.splash : Splash {
