@@ -381,6 +381,9 @@ pub struct WinitWindowAdapter {
     window: corelib::api::Window,
     pub(crate) self_weak: Weak<Self>,
     pending_redraw: Cell<bool>,
+    /// Opti: how long the last frame took to render (the frame throttle drops to every second
+    /// monitor refresh when frames do not fit into one).
+    last_draw: Cell<std::time::Duration>,
     constraints: Cell<corelib::window::LayoutConstraints>,
     /// Indicates if the window is shown, from the perspective of the API user.
     shown: Cell<WindowVisibility>,
@@ -478,6 +481,7 @@ impl WinitWindowAdapter {
             window: corelib::api::Window::new(self_weak.clone() as _),
             self_weak: self_weak.clone(),
             pending_redraw: Default::default(),
+            last_draw: Default::default(),
             constraints: Default::default(),
             shown: Default::default(),
             window_level: Default::default(),
@@ -857,7 +861,10 @@ impl WinitWindowAdapter {
         }
 
         let renderer = self.renderer();
+        // Opti: timed for the frame throttle (`last_draw`).
+        let started = std::time::Instant::now();
         let outcome = renderer.render(self.window());
+        self.last_draw.set(started.elapsed());
         // A timeout or an error ends the wait as well, so that the window can't stay invisible.
         #[cfg(target_os = "macos")]
         if !matches!(outcome, Ok(DrawOutcome::Occluded | DrawOutcome::Skipped)) {
@@ -1762,6 +1769,11 @@ impl WinitWindowAdapter {
 
     pub(crate) fn pending_redraw(&self) -> bool {
         self.pending_redraw.get()
+    }
+
+    /// Opti: how long the last frame took to render.
+    pub(crate) fn last_draw(&self) -> std::time::Duration {
+        self.last_draw.get()
     }
 
     pub async fn async_winit_window(
