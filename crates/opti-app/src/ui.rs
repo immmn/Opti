@@ -296,6 +296,22 @@ fn watch_redraws(ui: &MainWindow) {
                 if FIRST_PAINT.get().is_none() {
                     FIRST_PAINT.set(Some(Instant::now()));
                 }
+                // The splash frame is taken at the moment it is drawn. Frames come every 11.8 ms
+                // (170 Hz monitor), and a 16 ms timer moved the splash the same step on frames
+                // 11, 11 and 28 ms apart, so the motion pulsed.
+                if SPLASH_TIMER.with(|t| t.borrow().is_some()) {
+                    if let Some(ui) = self::window() {
+                        if splash_step(&ui) {
+                            // `draw` clears the pending redraw right after this event: ask for the
+                            // next frame once it is done.
+                            let _ = slint::invoke_from_event_loop(|| {
+                                if let Some(ui) = self::window() {
+                                    ui.window().request_redraw();
+                                }
+                            });
+                        }
+                    }
+                }
                 window.with_winit_window(|w| {
                     matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Win32(h)) if system::has_update_region(h.hwnd.get()))
                 }) == Some(true)
@@ -342,30 +358,36 @@ pub fn launch(splash: bool) {
     FIRST_PAINT.set(None);
     let shown = Instant::now();
     show();
+    // The frames themselves move the splash (`watch_redraws`); this timer only keeps it going
+    // while the window doesn't paint (minimized, hidden) and ends it with the window gone.
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
-        let ui = window();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+        let Some(ui) = window() else {
+            SPLASH_TIMER.with(|t| t.borrow_mut().take());
+            return;
+        };
         // Вікно, що так і не намалювалося (згорнуте, сховане), не тримає заставку вічно.
         if FIRST_PAINT.get().is_none() && shown.elapsed() > PAINT_WAIT {
             FIRST_PAINT.set(Some(Instant::now()));
         }
-        let Some(start) = FIRST_PAINT.get() else {
-            if ui.is_none() {
-                SPLASH_TIMER.with(|t| t.borrow_mut().take());
-            }
-            return;
-        };
-        // Вікно вже заповнене першим кадром — готове; смужка може дійти до кінця.
-        let frame = splash::frame(elapsed_ms(start), Some(0));
-        if let Some(ui) = &ui {
-            apply_splash(ui, &frame);
-        }
-        // Кінець чи закрите вікно (заставку скасовано): таймер зупинено й звільнено.
-        if frame.done || ui.is_none() {
-            SPLASH_TIMER.with(|t| t.borrow_mut().take());
-        }
+        splash_step(&ui);
     });
     SPLASH_TIMER.with(|t| *t.borrow_mut() = Some(timer));
+}
+
+/// Puts the splash frame of this moment on the window, once its clock runs (first paint). Returns
+/// whether the splash goes on; at its end the timer is stopped and freed.
+fn splash_step(ui: &MainWindow) -> bool {
+    let Some(start) = FIRST_PAINT.get() else {
+        return true;
+    };
+    // Вікно вже заповнене першим кадром — готове; смужка може дійти до кінця.
+    let frame = splash::frame(elapsed_ms(start), Some(0));
+    apply_splash(ui, &frame);
+    if frame.done {
+        SPLASH_TIMER.with(|t| t.borrow_mut().take());
+    }
+    !frame.done
 }
 
 /// Скільки чекати першого малювання, перш ніж запустити годинник заставки без нього.
