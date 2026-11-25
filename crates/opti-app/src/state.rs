@@ -299,8 +299,16 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OPTI_DATA_DIR") {
         return PathBuf::from(dir);
     }
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("Opti").join("v3")
+    // Tests never touch the user's real data folder (log lines, backups, settings).
+    #[cfg(test)]
+    {
+        use_test_data_dir()
+    }
+    #[cfg(not(test))]
+    {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        base.join("Opti").join("v3")
+    }
 }
 
 /// Тимчасова тека даних для тестів (`OPTI_DATA_DIR`), одна на процес: тести йдуть паралельно,
