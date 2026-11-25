@@ -29,6 +29,8 @@ export global Appearance {
     in property <string> motion-note;
     in property <string> lang: "uk";
     in property <bool> splash: true;
+    // Windows starts Opti in the tray at sign-in (read from the registry, not from the settings).
+    in property <bool> autostart;
     callback pick-theme(string);
     callback set-dark(bool);
     callback reset();
@@ -36,6 +38,7 @@ export global Appearance {
     callback set-motion(string);
     callback set-lang(string);
     callback set-splash(bool);
+    callback set-autostart(bool);
 }
 
 // Card title and the line under it.
@@ -82,6 +85,30 @@ component Section inherits Card {
             color: Theme.text-2;
             font-size: 12px;
             overflow: elide;
+        }
+    }
+}
+
+// A line of text with a switch at its right end.
+component ToggleRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: 28px;
+    spacing: 12px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text-2;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            checked: root.checked;
+            toggled(on) => { root.toggled(on); }
         }
     }
 }
@@ -290,15 +317,29 @@ export component AppearancePage inherits Rectangle {
                     clicked => { Appearance.set-motion(m); }
                 }
             }
-            Section {
+            // "Start": with Windows (in the tray) and the splash when the window opens.
+            Card {
                 width: root.column;
-                title: Tr.t("appearance.splash");
-                sub: Tr.t("appearance.splash.sub");
                 VerticalLayout {
-                    alignment: center;
-                    Toggle {
-                        checked: Appearance.splash;
-                        toggled(on) => { Appearance.set-splash(on); }
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+                    Head {
+                        title: Tr.t("appearance.start");
+                        sub: Tr.t("appearance.start.sub");
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        ToggleRow {
+                            text: Tr.t("appearance.autostart");
+                            checked: Appearance.autostart;
+                            toggled(on) => { Appearance.set-autostart(on); }
+                        }
+                        ToggleRow {
+                            text: Tr.t("appearance.splash");
+                            checked: Appearance.splash;
+                            toggled(on) => { Appearance.set-splash(on); }
+                        }
                     }
                 }
             }

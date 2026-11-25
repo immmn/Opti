@@ -1049,6 +1049,8 @@
   "appearance.motion.off.note": "Нічого не рухається: зміни видно одразу",
   "appearance.motion.transitions.note": "Плавні переходи лише у відповідь на дію",
   "appearance.motion.live.note": "Переходи й жива анімація, як-от трафік на схемі «Зв'язки»",
-  "appearance.splash": "Заставка при запуску",
-  "appearance.splash.sub": "Око, поки відкривається вікно"
+  "appearance.start": "Запуск",
+  "appearance.start.sub": "Як Opti запускається",
+  "appearance.autostart": "Разом з Windows, у треї",
+  "appearance.splash": "Заставка при відкритті"
 }

@@ -68,6 +68,16 @@ pub fn exe_from_command(command: &str) -> String {
     cmd.split(' ').next().unwrap_or("").to_string()
 }
 
+/// The autostart command of Opti itself: `exe` started in the tray, without a window.
+pub fn tray_command(exe: &str) -> String {
+    format!("\"{exe}\" --tray")
+}
+
+/// Whether an autostart command starts `exe` (Windows paths: case does not matter, Cyrillic too).
+pub fn starts(command: &str, exe: &str) -> bool {
+    !exe.is_empty() && exe_from_command(command).to_lowercase() == exe.to_lowercase()
+}
+
 /// Назва для людей: ім'я значення реєстру або файла без «.lnk».
 pub fn title(name: &str) -> String {
     let low = name.to_lowercase();
@@ -117,6 +127,17 @@ mod tests {
         assert_eq!(expand_vars(r"%Unknown%\a.exe", lookup), r"%Unknown%\a.exe");
         assert_eq!(expand_vars("100% sure", lookup), "100% sure");
         assert_eq!(expand_vars("no vars", lookup), "no vars");
+    }
+
+    #[test]
+    fn opti_knows_its_own_autostart_command() {
+        let exe = r"D:\Своє\Opti\Opti3.exe";
+        let command = tray_command(exe);
+        assert_eq!(command, r#""D:\Своє\Opti\Opti3.exe" --tray"#);
+        assert!(starts(&command, exe));
+        assert!(starts(&command, r"d:\СВОЄ\opti\opti3.EXE"), "case does not matter");
+        assert!(!starts(r#""D:\Своє\Opti\Opti.exe" --tray"#, exe), "the old Python Opti");
+        assert!(!starts(&command, ""));
     }
 
     #[test]

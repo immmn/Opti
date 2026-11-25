@@ -1049,6 +1049,8 @@
   "appearance.motion.off.note": "Nothing moves: changes show at once",
   "appearance.motion.transitions.note": "Smooth transitions only in response to an action",
   "appearance.motion.live.note": "Transitions plus live animation, such as traffic in Connections",
-  "appearance.splash": "Splash at launch",
-  "appearance.splash.sub": "The eye while the window opens"
+  "appearance.start": "Start",
+  "appearance.start.sub": "How Opti starts",
+  "appearance.autostart": "With Windows, in the tray",
+  "appearance.splash": "Splash when it opens"
 }

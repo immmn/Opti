@@ -1,4 +1,5 @@
-//! "Appearance" page: theme, light/dark mode, menu, language, the launch splash and motion.
+//! "Appearance" page: theme, light/dark mode, menu, language, motion, and how Opti starts (with
+//! Windows, the splash).
 //!
 //! Every choice is saved and applied at once (`ui::refresh`): the whole window is the preview.
 //! Pages that read the motion level (Disk, the network graph) take the new one on their next fill.
@@ -23,6 +24,11 @@ fn motion_id(motion: Option<Motion>) -> &'static str {
 /// The setting for a pill; an unknown id is "auto".
 fn motion_of(id: &str) -> Option<Motion> {
     MOTIONS.iter().find(|(m, _)| *m == id).and_then(|(_, m)| *m)
+}
+
+/// This exe, as Windows should start it.
+fn this_exe() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Saves a change and shows it.
@@ -55,6 +61,14 @@ pub fn connect(ui: &MainWindow) {
     page.on_set_motion(|id| change(|s| s.motion = motion_of(&id)));
     page.on_set_lang(|lang| ui::set_language(&lang));
     page.on_set_splash(|on| change(|s| s.splash = on));
+    // The registry is the setting: the switch shows what Windows will do, also after a change
+    // made in Task Manager or on the "Startup" page.
+    page.on_set_autostart(|on| {
+        if let Err(code) = opti_win::startup::set_self(&this_exe(), on) {
+            state::log(&format!("autostart: set {on} failed, error {code}"));
+        }
+        ui::refresh();
+    });
 }
 
 pub fn fill(ui: &MainWindow) {
@@ -91,6 +105,7 @@ pub fn fill(ui: &MainWindow) {
     page.set_motion_note(i18n::t(&format!("appearance.motion.{motion}.note")).into());
     page.set_lang(i18n::language().into());
     page.set_splash(settings.splash);
+    page.set_autostart(opti_win::startup::self_enabled(&this_exe()));
 }
 
 #[cfg(test)]

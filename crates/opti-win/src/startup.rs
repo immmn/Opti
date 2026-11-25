@@ -1,8 +1,9 @@
 //! Програми в автозапуску: реєстр Run і теки автозапуску.
 
 use crate::reg::{self, Hive, Value};
-use opti_core::startup::{exe_from_command, expand_vars, is_enabled, state_bytes, title};
+use opti_core::startup::{exe_from_command, expand_vars, is_enabled, starts, state_bytes, title, tray_command};
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::System::Registry::REG_SZ;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
@@ -163,6 +164,52 @@ pub fn list() -> Vec<Item> {
     items
 }
 
+/// Name of Opti's own value under the user's Run key. The old Python Opti used the same name, so
+/// turning autostart on replaces its entry rather than starting both.
+const SELF_NAME: &str = "Opti";
+
+/// Whether Windows starts `exe` at sign-in: Opti's value under the user's Run key starts it and is
+/// not turned off (in Task Manager or on the "Startup" page).
+pub fn self_enabled(exe: &str) -> bool {
+    enabled_as(SELF_NAME, exe)
+}
+
+fn enabled_as(name: &str, exe: &str) -> bool {
+    let Some(command) = reg::open(Hive::CurrentUser, RUN, false).and_then(|key| key.string(name)) else {
+        return false;
+    };
+    let states = approved_states(Source::RunUser);
+    let lower = name.to_lowercase();
+    starts(&expand(&command), exe) && is_enabled(states.iter().find(|(n, _)| *n == lower).map(|(_, b)| b.as_slice()))
+}
+
+/// Starts `exe` in the tray at sign-in, or no longer. On: Opti's Run value (any older one under
+/// the name included) starts `exe --tray` and is turned on. Off: the value is removed if it starts
+/// `exe`; a value of another program under the name is left alone. `Err` — a registry error code.
+pub fn set_self(exe: &str, on: bool) -> Result<(), u32> {
+    set_as(SELF_NAME, exe, on)
+}
+
+fn set_as(name: &str, exe: &str, on: bool) -> Result<(), u32> {
+    let (hive, sub) = Source::RunUser.approved();
+    let approved = format!(r"{APPROVED}\{sub}");
+    if on {
+        let mut data: Vec<u8> = tray_command(exe).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        data.extend([0, 0]);
+        reg::set_value(Hive::CurrentUser, RUN, name, REG_SZ, &data)?;
+        return reg::set_binary(hive, &approved, name, &state_bytes(true, filetime_now()));
+    }
+    let ours = reg::open(Hive::CurrentUser, RUN, false)
+        .and_then(|key| key.string(name))
+        .is_some_and(|command| starts(&expand(&command), exe));
+    if ours {
+        reg::delete_value(Hive::CurrentUser, RUN, name)?;
+        // The on/off mark of a value that is gone: nothing reads it any more.
+        let _ = reg::delete_value(hive, &approved, name);
+    }
+    Ok(())
+}
+
 /// Поточний час у форматі FILETIME (100-нс інтервали від 1601 року).
 fn filetime_now() -> u64 {
     const UNIX_TO_FILETIME_SECS: u64 = 11_644_473_600;
@@ -200,6 +247,29 @@ mod tests {
         assert!(!Source::FolderUser.needs_admin());
         assert!(Source::RunMachine.needs_admin());
         assert!(Source::FolderCommon.needs_admin());
+    }
+
+    /// Writes the user's Run key (a value of its own, removed at the end), so it is run by hand:
+    /// `cargo test -p opti-win startup -- --ignored`.
+    #[test]
+    #[ignore]
+    fn own_autostart_value_is_written_turned_on_and_removed() {
+        let name = "OptiAutostartTest";
+        let exe = r"C:\Своє\Opti\Opti3.exe";
+        let _ = set_as(name, exe, false);
+        assert!(!enabled_as(name, exe));
+        set_as(name, exe, true).expect("on");
+        assert!(enabled_as(name, exe));
+        let command = reg::open(Hive::CurrentUser, RUN, false).and_then(|k| k.string(name));
+        assert_eq!(command.as_deref(), Some(r#""C:\Своє\Opti\Opti3.exe" --tray"#));
+        assert!(!enabled_as(name, r"C:\Other\Opti.exe"), "another exe");
+        set_as(name, r"C:\Other\Opti.exe", false).expect("off for another exe");
+        assert!(enabled_as(name, exe), "another exe's off leaves the value");
+        set_as(name, exe, false).expect("off");
+        assert!(!enabled_as(name, exe));
+        assert!(reg::open(Hive::CurrentUser, RUN, false).and_then(|k| k.string(name)).is_none());
+        let (hive, sub) = Source::RunUser.approved();
+        assert!(reg::read_raw(hive, &format!(r"{APPROVED}\{sub}"), name).is_none(), "the mark is gone");
     }
 
     #[test]
