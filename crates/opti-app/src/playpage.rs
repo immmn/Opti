@@ -9,8 +9,8 @@ use opti_core::play::games::normalize;
 use opti_core::play::{scenes, AppRule, GameLog, Hdr, Power, Refresh, Scene, When};
 use opti_core::{hotkey, i18n, system::format};
 use opti_win::{dialogs, procs};
-use slint::{ComponentHandle, VecModel};
-use std::cell::RefCell;
+use slint::{ComponentHandle, Model, VecModel};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -45,6 +45,36 @@ thread_local! {
     static RUNNING: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     /// Назви програм за шляхом: опис файлу читається з диска, тож не на кожне оновлення.
     static NAMES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// A scene clicked in the window and shown on (`true`) or off at once, while it is still
+    /// being switched: the sound and the power plan take a moment (`play::toggle_scene`).
+    static CLICKED: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// Clicks on scenes so far: only the last click's switch clears `CLICKED`.
+    static CLICKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Whether a scene tile shows on and "turned on by a program", given the click being switched.
+fn shown_state(id: &str, active: bool, by_app: bool, clicked: &Option<(String, bool)>) -> (bool, bool) {
+    match clicked {
+        Some((scene, on)) if scene == id => (*on, by_app && *on),
+        // One scene at a time: the clicked one being turned on turns the others off.
+        Some((_, true)) => (false, false),
+        _ => (active, by_app),
+    }
+}
+
+/// Shows the clicked scene on the tiles at once, without a whole refresh of the window.
+fn show_clicked(ui: &MainWindow) {
+    let clicked = CLICKED.with(|c| c.borrow().clone());
+    let model = ui.global::<Play>().get_scenes();
+    for i in 0..model.row_count() {
+        let Some(mut tile) = model.row_data(i) else { continue };
+        let (active, by_app) = shown_state(&tile.id, tile.active, tile.by_app, &clicked);
+        if (active, by_app) != (tile.active, tile.by_app) {
+            tile.active = active;
+            tile.by_app = by_app;
+            model.set_row_data(i, tile);
+        }
+    }
 }
 
 fn app_name(path: &str) -> String {
@@ -86,11 +116,26 @@ const EXE_FILTER: &[(&str, &str)] = &[("*.exe", "*.exe")];
 
 pub fn connect(ui: &MainWindow) {
     let play_ui = ui.global::<Play>();
-    // A scene may switch the screen mode, which takes a second: not on the window thread.
+    // The sound and the power plan take a moment: not on the window thread. The tile shows the
+    // click at once and the real state once the switch is done.
     play_ui.on_toggle_scene(|id| {
+        let on = play::active_scene().as_deref() != Some(id.as_str());
+        let click = CLICKS.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        CLICKED.with(|c| *c.borrow_mut() = Some((id.to_string(), on)));
+        if let Some(ui) = crate::ui::window() {
+            show_clicked(&ui);
+        }
         std::thread::spawn(move || {
             play::toggle_scene(&id);
-            crate::ui::request_fill();
+            let _ = slint::invoke_from_event_loop(move || {
+                if CLICKS.with(Cell::get) == click {
+                    CLICKED.with(|c| *c.borrow_mut() = None);
+                }
+                crate::ui::refresh();
+            });
         });
     });
     play_ui.on_edit_scene(|id| {
@@ -493,19 +538,22 @@ pub fn fill(ui: &MainWindow) {
     let sound = state::app().sound_available();
     play_ui.set_sound_available(sound);
 
+    let clicked = CLICKED.with(|c| c.borrow().clone());
     let tiles: Vec<SceneTile> = settings
         .scenes
         .iter()
         .map(|s| {
             let active = snap.scene.as_ref().filter(|a| a.id == s.id);
+            let (active, by_app) =
+                shown_state(&s.id, active.is_some(), active.is_some_and(|a| a.by_app.is_some()), &clicked);
             SceneTile {
                 id: s.id.as_str().into(),
                 name: play::scene_name(s).into(),
                 sound: if sound { sound_name(s.sound.as_deref()) } else { String::new() }.into(),
                 power: power_name(s.power, true).into(),
                 apps: s.apps.len() as i32,
-                active: active.is_some(),
-                by_app: active.is_some_and(|a| a.by_app.is_some()),
+                active,
+                by_app,
             }
         })
         .collect();
@@ -712,4 +760,21 @@ pub fn fill(ui: &MainWindow) {
         CHOICES.with(|m| bind(m, choices, || play_ui.get_choices(), |v| play_ui.set_choices(v)));
     }
     play_ui.set_picker(picker.as_str().into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_state;
+
+    #[test]
+    fn a_clicked_scene_shows_its_new_state_and_turns_the_others_off() {
+        let on = Some(("work".to_string(), true));
+        assert_eq!(shown_state("work", false, false, &on), (true, false));
+        assert_eq!(shown_state("game", true, true, &on), (false, false));
+        let off = Some(("work".to_string(), false));
+        assert_eq!(shown_state("work", true, true, &off), (false, false));
+        // Turning one scene off leaves the others as they are.
+        assert_eq!(shown_state("game", false, false, &off), (false, false));
+        assert_eq!(shown_state("game", true, true, &None), (true, true));
+    }
 }
