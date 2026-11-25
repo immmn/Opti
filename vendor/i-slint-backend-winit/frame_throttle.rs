@@ -54,8 +54,7 @@ impl FrameThrottle for TimerBasedFrameThrottle {
             .unwrap_or(60000) as u64;
         let window_adapter = self.window_adapter.clone();
         let timer = Rc::downgrade(&self.timer);
-        let interval =
-            std::time::Duration::from_millis((1000 * 1000) / refresh_interval_millihertz);
+        let interval = frame_interval(refresh_interval_millihertz);
         self.timer.start(TimerMode::Repeated, interval, move || {
             let Some(timer) = timer.upgrade() else { return };
             let Some(adapter) = window_adapter.upgrade() else { return };
@@ -81,6 +80,20 @@ impl FrameThrottle for TimerBasedFrameThrottle {
             }
         });
     }
+}
+
+/// Opti: the fastest frame rate the software renderer is asked for.
+const MAX_FRAMES_MILLIHERTZ: u64 = 90_000;
+
+/// Opti: one frame every `n` monitor refreshes, the smallest `n` that keeps the rate at or below
+/// `MAX_FRAMES_MILLIHERTZ` (170 Hz -> 85 frames/s, 144 -> 72, 120 -> 60, 60 -> 60). Following a
+/// 170 Hz monitor left 5.9 ms per frame while a frame of a list scrolled in a theme with
+/// translucent cards takes 6-9 ms: the window thread rendered back to back, wheel input queued up
+/// and scrolling stuttered. A whole number of refreshes keeps the cadence even.
+fn frame_interval(refresh_millihertz: u64) -> std::time::Duration {
+    let refresh = refresh_millihertz.max(1);
+    let n = refresh.div_ceil(MAX_FRAMES_MILLIHERTZ).max(1);
+    std::time::Duration::from_micros(n * 1_000_000_000 / refresh)
 }
 
 fn redraw_now(window_adapter: &Weak<WinitWindowAdapter>) {
