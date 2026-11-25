@@ -7,7 +7,7 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, diskpage, displaypage, editor,
+    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, diskpage, editor,
     fxdialog, healthpage, home, netpage, playpage, procpage, startpage, tweakpage,
 };
 use crate::{
@@ -172,7 +172,6 @@ fn enter(page: &str) {
         "health" => healthpage::open(),
         "net" => netpage::open(),
         "apps" => appspage::open(),
-        "display" => displaypage::open(),
         _ => {}
     }
 }
@@ -816,6 +815,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     home_global.on_open_page(|page| {
         if page == DOWNLOAD_APO {
             apoinstall::start();
+        } else if page.starts_with("ms-settings:") {
+            opti_win::system::open(&page);
         } else {
             open_page(&page);
         }
@@ -840,7 +841,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     healthpage::connect(&ui);
     netpage::connect(&ui);
     appspage::connect(&ui);
-    displaypage::connect(&ui);
 
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
@@ -1165,7 +1165,6 @@ fn fill(ui: &MainWindow) {
         "health" => healthpage::fill(ui),
         "net" => netpage::fill(ui),
         "apps" => appspage::fill(ui),
-        "display" => displaypage::fill(ui),
         "appearance" => appearancepage::fill(ui),
         _ => {}
     }

@@ -6,7 +6,7 @@
 //!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
 //!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs, disk,
-//!                                 net, health, apps, display, appearance);
+//!                                 net, health, apps, appearance);
 //!                                 без Equalizer APO «sound» відкриває Головну
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
@@ -25,7 +25,6 @@ mod curve;
 mod denoiseplugin;
 mod discord;
 mod diskpage;
-mod displaypage;
 mod editor;
 mod fxdevices;
 mod fxdialog;
@@ -45,7 +44,6 @@ mod pin;
 mod play;
 mod playpage;
 mod procpage;
-mod screen;
 mod speedtest;
 mod startpage;
 mod status;
@@ -199,8 +197,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     editor::cancel();
     // Opti закривають посеред гри — повертаємо пріоритети й живлення одразу.
     play::shutdown();
-    // A display mode still on trial goes back: nobody pressed "Keep".
-    screen::shutdown();
     // Without Opti nothing could release the windows it pinned.
     pin::release_all();
     netwatch::stop();
@@ -274,7 +270,8 @@ fn on_event(event: Event) {
             ui::request_refresh();
         }
         Event::DisplayChanged => {
-            let _ = slint::invoke_from_event_loop(displaypage::changed);
+            // The low refresh rate advice of the Home page reads the monitors again.
+            let _ = slint::invoke_from_event_loop(home::mark_stale);
         }
         Event::SettingChanged => {
             let _ = slint::invoke_from_event_loop(ui::setting_changed);

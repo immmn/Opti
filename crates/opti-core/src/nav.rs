@@ -2,7 +2,7 @@
 
 /// Усі сторінки в порядку бічної панелі. "appearance" is last: it opens from the button at the
 /// bottom of the rail, not from the list of sections, and has no Ctrl shortcut.
-pub const PAGES: [&str; 13] = [
+pub const PAGES: [&str; 12] = [
     "home",
     "sound",
     "play",
@@ -14,7 +14,6 @@ pub const PAGES: [&str; 13] = [
     "net",
     "health",
     "apps",
-    "display",
     "appearance",
 ];
 
@@ -66,9 +65,10 @@ mod tests {
     }
 
     #[test]
-    fn programs_and_display_close_the_system_group() {
-        assert_eq!(&PAGES[10..12], ["apps", "display"]);
-        assert_eq!(resolve("display", false), Some("display"));
+    fn programs_close_the_system_group() {
+        assert_eq!(PAGES[10], "apps");
+        // The "Display" page is gone: a remembered one is not a page any more.
+        assert_eq!(resolve("display", false), None);
     }
 
     #[test]

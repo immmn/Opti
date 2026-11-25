@@ -68,14 +68,14 @@ impl Advice {
         }
     }
 
-    /// Розділ програми, де це виправляється (якщо вже є).
+    /// Розділ програми, де це виправляється (якщо вже є), or a Windows settings page (`ms-settings:`).
     pub fn page(&self) -> Option<&'static str> {
         match self {
             Advice::NoSoundEngine => None,
             Advice::LowDisk { .. } | Advice::Junk { .. } => Some("clean"),
             Advice::Startup { .. } => Some("startup"),
             Advice::Tweaks { .. } => Some("tweaks"),
-            Advice::LowRefresh { .. } => Some("display"),
+            Advice::LowRefresh { .. } => Some("ms-settings:display"),
             Advice::Updates { .. } => Some("apps"),
             _ => None,
         }
@@ -215,7 +215,7 @@ mod tests {
         s.updates = Some(4);
         let r = recommendations(&s);
         assert_eq!(r, vec![Advice::LowRefresh { hz: 60, max: 144 }, Advice::Updates { count: 4 }]);
-        assert_eq!((r[0].page(), r[1].page()), (Some("display"), Some("apps")));
+        assert_eq!((r[0].page(), r[1].page()), (Some("ms-settings:display"), Some("apps")));
         s.low_refresh = None;
         s.updates = Some(0);
         assert_eq!(recommendations(&s), vec![Advice::AllGood]);

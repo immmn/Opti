@@ -1,6 +1,5 @@
 //! Сцени: один клік перемикає звуковий пресет і схему живлення разом, а наступний —
 //! повертає як було. Сцена може вмикатися сама, коли запускається її програма.
-//! A scene may also set the refresh rate and HDR of the monitors.
 
 use super::games::normalize;
 use crate::tweaks::engine::{BALANCED, HIGH, ULTIMATE};
@@ -50,67 +49,6 @@ impl Power {
     }
 }
 
-/// Refresh rate of every monitor while the scene is on (at its current resolution).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Refresh {
-    #[default]
-    Keep,
-    Max,
-    Min,
-}
-
-impl Refresh {
-    pub const ALL: [Refresh; 3] = [Refresh::Keep, Refresh::Max, Refresh::Min];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Refresh::Keep => "keep",
-            Refresh::Max => "max",
-            Refresh::Min => "min",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Refresh {
-        Refresh::ALL.into_iter().find(|r| r.key() == key).unwrap_or_default()
-    }
-}
-
-/// HDR of every monitor that can do it, while the scene is on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Hdr {
-    #[default]
-    Keep,
-    On,
-    Off,
-}
-
-impl Hdr {
-    pub const ALL: [Hdr; 3] = [Hdr::Keep, Hdr::On, Hdr::Off];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Hdr::Keep => "keep",
-            Hdr::On => "on",
-            Hdr::Off => "off",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Hdr {
-        Hdr::ALL.into_iter().find(|h| h.key() == key).unwrap_or_default()
-    }
-
-    /// The wanted state; `None` — leave as is.
-    pub fn wanted(self) -> Option<bool> {
-        match self {
-            Hdr::Keep => None,
-            Hdr::On => Some(true),
-            Hdr::Off => Some(false),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub id: String,
@@ -128,14 +66,6 @@ pub struct Scene {
     /// Глобальна комбінація, яка вмикає сцену (текст для `hotkey::parse`); `None` — немає.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub refresh: Refresh,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub hdr: Hdr,
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
 }
 
 impl Scene {
@@ -145,7 +75,7 @@ impl Scene {
 
     /// Чи змінює сцена хоч щось.
     pub fn is_empty(&self) -> bool {
-        self.sound.is_none() && self.power == Power::Keep && self.refresh == Refresh::Keep && self.hdr == Hdr::Keep
+        self.sound.is_none() && self.power == Power::Keep
     }
 }
 
@@ -158,8 +88,6 @@ pub fn defaults() -> Vec<Scene> {
         power,
         apps: Vec::new(),
         hotkey: None,
-        refresh: Refresh::Keep,
-        hdr: Hdr::Keep,
     };
     vec![
         scene("game", "steps", Power::High),
@@ -209,18 +137,12 @@ mod tests {
     }
 
     #[test]
-    fn old_scenes_keep_the_screen_and_new_choices_round_trip() {
-        let s: Scene = serde_json::from_str(r#"{"id":"movie","sound":null}"#).expect("old scene");
-        assert_eq!((s.refresh, s.hdr), (Refresh::Keep, Hdr::Keep));
+    fn old_scenes_with_screen_choices_still_read() {
+        // Scenes used to set the refresh rate and HDR; Opti no longer changes the screen.
+        let s: Scene = serde_json::from_str(r#"{"id":"movie","sound":null,"refresh":"max","hdr":"on"}"#).expect("old scene");
         assert!(s.is_empty());
         let text = serde_json::to_string(&s).expect("json");
         assert!(!text.contains("refresh") && !text.contains("hdr"), "{text}");
-        let s = Scene { refresh: Refresh::Max, hdr: Hdr::On, ..s };
-        assert!(!s.is_empty());
-        let back: Scene = serde_json::from_str(&serde_json::to_string(&s).expect("json")).expect("back");
-        assert_eq!((back.refresh, back.hdr), (Refresh::Max, Hdr::On));
-        assert_eq!((Refresh::from_key("min"), Hdr::from_key("off").wanted()), (Refresh::Min, Some(false)));
-        assert_eq!((Refresh::from_key("?"), Hdr::from_key("?").wanted()), (Refresh::Keep, None));
     }
 
     #[test]

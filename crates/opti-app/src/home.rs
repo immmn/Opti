@@ -209,7 +209,7 @@ fn load_slow_if_stale() {
             junk_partial: estimate.partial,
             power_saver: metrics::power_saver(),
             tweaks: crate::tweakstate::recommended_progress(&crate::tweakstate::scan().1),
-            low_refresh: crate::displaypage::low_refresh(),
+            low_refresh: low_refresh(),
             updates: crate::appspage::advice_count(),
             at: Instant::now(),
         };
@@ -530,4 +530,11 @@ pub fn fill(ui: &MainWindow) {
     }
     info_rows.push(InfoRow { label: i18n::t("home.uptime").into(), value: duration(s.uptime_secs).into() });
     MODELS.with(|m| bind(&m.info, info_rows, || home.get_info(), |v| home.set_info(v)));
+}
+
+/// The first monitor running below its best rate: (rate now, best rate).
+fn low_refresh() -> Option<(u32, u32)> {
+    opti_win::display::monitors()
+        .iter()
+        .find_map(|m| opti_core::display::low_refresh(&m.modes, m.current).map(|top| (m.current.hz, top)))
 }

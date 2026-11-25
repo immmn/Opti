@@ -865,8 +865,6 @@ mod tests {
             power: Default::default(),
             apps: Vec::new(),
             hotkey: None,
-            refresh: Default::default(),
-            hdr: Default::default(),
         };
         let rule = |path: &str, preset: &str| AppRule { path: path.into(), preset: preset.into(), when: Default::default() };
         let mut s = Settings {
