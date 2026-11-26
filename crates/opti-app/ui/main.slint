@@ -5,26 +5,21 @@ import { ApoSetup, Card, Keyboard, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
-import { Startup, StartupPage, StartupRow } from "startup.slint";
 import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
-import { Procs, ProcsPage, ProcRow } from "procs.slint";
-import { Disk, DiskPage, DriveChip, Crumb, Arc, ItemRow, BigRow } from "disk.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
-import { Net, NetPage, NetRow, NetChip } from "net.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, ThemeTile } from "appearance.slint";
-import { GraphNode, GraphLink, GraphGeo } from "netgraph.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
 export { ApoSetup, Palette, Spot, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
-export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow, Procs, ProcRow }
-export { Disk, DriveChip, Crumb, Arc, ItemRow, BigRow, Health, Issue, Line, Net, NetRow, NetChip, GraphNode, GraphLink, GraphGeo }
+export { Clean, CleanRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
+export { Health, Issue, Line }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile }
 
 export global Shell {
-    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "procs", "disk", "net", "health", "apps"
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "health", "apps"
     // або "appearance" (the button at the bottom of the rail).
     in-out property <string> page: "home";
     // Чи є рушій: без нього розділу «Звук» немає.
@@ -82,7 +77,7 @@ export global Shell {
 component RailRow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
-    // "Ctrl+1" … "Ctrl+0" — як у `key-pressed` вікна.
+    // "Ctrl+1" … "Ctrl+7", as in the window's `key-pressed`.
     in property <string> key;
     in property <bool> active;
     // The rail is wider than the strip (expanded, or on its way there or back).
@@ -304,45 +299,17 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
-                icon: @image-url("icons/power.svg");
-                page: "startup";
+                group-start: true;
+                icon: @image-url("icons/heart.svg");
+                page: "health";
                 key: "Ctrl+6";
             }
             NavButton {
                 step: root.step;
                 wide: root.wide;
-                group-start: true;
-                icon: @image-url("icons/activity.svg");
-                page: "procs";
-                key: "Ctrl+7";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                icon: @image-url("icons/hard-drive.svg");
-                page: "disk";
-                key: "Ctrl+8";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                icon: @image-url("icons/wifi.svg");
-                page: "net";
-                key: "Ctrl+9";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                icon: @image-url("icons/heart.svg");
-                page: "health";
-                key: "Ctrl+0";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                group-start: true;
                 icon: @image-url("icons/package.svg");
                 page: "apps";
+                key: "Ctrl+7";
             }
 
             Rectangle { vertical-stretch: 1; }
@@ -552,13 +519,10 @@ export component MainWindow inherits Window {
                 if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
                 if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
                 if (Shell.page == "sound" && Sound.fx-open) { Sound.close-devices(); return accept; }
-                if (Shell.page == "procs" && Procs.confirm-key != "") { Procs.cancel-end(); return accept; }
-                if (Shell.page == "disk" && Disk.confirm-title != "") { Disk.cancel-recycle(); return accept; }
-                if (Shell.page == "disk" && Disk.drives-open) { Disk.drives-open = false; return accept; }
                 keys.focus();
             }
-            // Ctrl+1…9 і Ctrl+0 — розділи в порядку бічної панелі (0 — десятий); нумерація стала:
-            // Ctrl+2 без рушія нічого не відкриває.
+            // Ctrl+1…7 — sections in the order of the rail; the numbering is fixed:
+            // Ctrl+2 without the engine opens nothing.
             if (event.modifiers.control && !event.modifiers.alt) {
                 // Ctrl+F: the search field of the open page (the one bound to `Keyboard.search-tick`).
                 // The letter is the layout's: "а" is the same key in the Ukrainian layout.
@@ -571,11 +535,8 @@ export component MainWindow inherits Window {
                 if (event.text == "3") { Shell.open-page("play"); return accept; }
                 if (event.text == "4") { Shell.open-page("clean"); return accept; }
                 if (event.text == "5") { Shell.open-page("tweaks"); return accept; }
-                if (event.text == "6") { Shell.open-page("startup"); return accept; }
-                if (event.text == "7") { Shell.open-page("procs"); return accept; }
-                if (event.text == "8") { Shell.open-page("disk"); return accept; }
-                if (event.text == "9") { Shell.open-page("net"); return accept; }
-                if (event.text == "0") { Shell.open-page("health"); return accept; }
+                if (event.text == "6") { Shell.open-page("health"); return accept; }
+                if (event.text == "7") { Shell.open-page("apps"); return accept; }
             }
             if (Shell.page != "sound") {
                 return reject;
@@ -613,10 +574,6 @@ export component MainWindow inherits Window {
                     if Shell.page == "play" : PlayPage { width: parent.width; height: parent.height; }
                     if Shell.page == "clean" : CleanPage { width: parent.width; height: parent.height; }
                     if Shell.page == "tweaks" : TweaksPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "startup" : StartupPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "procs" : ProcsPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "disk" : DiskPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "net" : NetPage { width: parent.width; height: parent.height; }
                     if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
                     if Shell.page == "apps" : AppsPage { width: parent.width; height: parent.height; }
                     if Shell.page == "appearance" : AppearancePage { width: parent.width; height: parent.height; }

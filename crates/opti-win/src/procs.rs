@@ -13,7 +13,6 @@ use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVe
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
     GetPriorityClass, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
     WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -262,47 +261,6 @@ pub fn terminate(pids: &[(u32, u64)], wait_ms: u32) -> Ended {
     out
 }
 
-/// Знімок усіх процесів: ім'я з Toolhelp, решта — з відкритого процесу. Те, що не відкрилося
-/// (чужі й захищені), має `created`, `cpu_time` і `memory` рівні 0 та `path = None`.
-/// «System Idle Process» (pid 0) пропускається.
-pub fn snapshot() -> Vec<opti_core::system::procs::Sample> {
-    use opti_core::system::procs::Sample;
-    list()
-        .into_iter()
-        .filter(|(pid, _)| *pid != 0)
-        .map(|(pid, name)| {
-            let mut s = Sample { pid, created: 0, name, path: None, cpu_time: 0, memory: 0 };
-            if let Some(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
-                s.created = created_of(&h).unwrap_or_default();
-                s.path = exe_of(&h);
-                s.cpu_time = cpu_time_of(&h).unwrap_or_default();
-                s.memory = memory_of(&h).unwrap_or_default();
-            }
-            s
-        })
-        .collect()
-}
-
-/// Час процесора (ядро + користувач), одиниці 100 нс.
-fn cpu_time_of(h: &Handle) -> Option<u64> {
-    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    // SAFETY: усі чотири FILETIME — локальні змінні.
-    unsafe {
-        let (mut c, mut e, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
-        (GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) != 0).then(|| ticks(k) + ticks(u))
-    }
-}
-
-/// Робочий набір, байти.
-fn memory_of(h: &Handle) -> Option<u64> {
-    // SAFETY: структура ініціалізована нулями з правильним cb.
-    unsafe {
-        let mut m: PROCESS_MEMORY_COUNTERS = zeroed();
-        m.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        (K32GetProcessMemoryInfo(h.0, &mut m, m.cb) != 0).then_some(m.WorkingSetSize as u64)
-    }
-}
-
 /// Поточний клас пріоритету й час створення процесу.
 pub fn priority(pid: u32) -> Option<(u32, u64)> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
@@ -321,12 +279,6 @@ pub fn set_priority(pid: u32, created: u64, class: u32) -> bool {
     }
     // SAFETY: дескриптор із правом PROCESS_SET_INFORMATION.
     unsafe { SetPriorityClass(h.0, class) != 0 }
-}
-
-/// Лише опис файлу (FileDescription), без назви продукту: інакше багато системних програм
-/// звалися б однаково — «Microsoft® Windows® Operating System».
-pub fn file_description(path: &str) -> Option<String> {
-    version_text(path, &["FileDescription"])
 }
 
 /// Опис файлу з його версії («Counter-Strike 2»), інакше назва продукту, якщо є.
@@ -413,27 +365,6 @@ mod tests {
         let d = describe(&format!(r"{windir}\notepad.exe"));
         assert!(d.is_some_and(|d| !d.is_empty()));
         assert!(describe(r"C:\no\such.exe").is_none());
-    }
-
-    #[test]
-    fn snapshot_sees_this_process_with_memory_and_cpu_time() {
-        let me = std::process::id();
-        let all = snapshot();
-        let s = all.iter().find(|s| s.pid == me).expect("свій процес у знімку");
-        assert!(s.memory > 0);
-        assert!(s.created != 0);
-        assert_eq!(Some(s.created), created(me), "той самий запис часу створення");
-        assert!(s.path.as_deref().is_some_and(|p| p.to_lowercase().ends_with(".exe")));
-    }
-
-    #[test]
-    fn file_description_has_no_product_name_fallback() {
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        let cmd = format!(r"{windir}\System32\cmd.exe");
-        let d = file_description(&cmd).expect("опис cmd.exe");
-        assert!(!d.is_empty());
-        assert!(!d.contains("Operating System"), "назва продукту, а не опис файлу: {d}");
-        assert!(file_description(r"C:\no\such.exe").is_none());
     }
 
     #[test]

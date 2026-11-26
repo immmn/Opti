@@ -6,14 +6,12 @@
 pub mod apps;
 pub mod audio;
 pub mod clean;
-pub mod disk;
 pub mod display;
 pub mod fsutil;
 pub mod hotkey;
 pub mod i18n;
 pub mod listview;
 pub mod nav;
-pub mod net;
 pub mod play;
 pub mod settings;
 pub mod splash;

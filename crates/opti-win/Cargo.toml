@@ -9,17 +9,12 @@ rust-version.workspace = true
 opti-core = { path = "../opti-core" }
 serde_json.workspace = true
 windows-future = "0.3"
-windows = { version = "0.62", default-features = false, features = ["ApplicationModel", "Foundation_Collections", "Management_Deployment", "Win32_Foundation", "Win32_Networking_NetworkListManager", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Shell"] }
+windows = { version = "0.62", default-features = false, features = ["ApplicationModel", "Foundation_Collections", "Management_Deployment", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Devices_Properties",
     "Win32_Foundation",
-    "Win32_Networking_WinHttp",
-    "Win32_Networking_WinSock",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
-    "Win32_NetworkManagement_WiFi",
     "Win32_Storage_FileSystem",
     "Win32_System_Performance",
     "Win32_System_Power",

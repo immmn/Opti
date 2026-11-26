@@ -7,8 +7,6 @@ import { ApoSetup, ApoStatus, Card, Chip, PillButton, Dot, Tip, TipDelay } from 
 export struct StatCard {
     label: string,
     value: string,
-    // одиниця дрібніше поруч із числом («Кбіт/с»); порожньо — немає
-    unit: string,
     sub: string,
     // 0 — гаразд, 1 — увага, 2 — погано
     level: int,
@@ -163,17 +161,6 @@ component StatCell inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
-            if root.card.unit != "" : VerticalLayout {
-                alignment: end;
-                padding-bottom: root.narrow ? 4px : 5px;
-                Text {
-                    text: root.card.unit;
-                    color: Theme.text-2;
-                    font-size: 12px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-            }
             Rectangle { horizontal-stretch: 1; }
         }
         Text {
@@ -205,7 +192,6 @@ component LoadChart inherits Card {
     property <[{ id: int, key: string }]> tabs: [
         { id: 0, key: "home.cpu" },
         { id: 1, key: "home.ram" },
-        { id: 2, key: "home.net" },
         { id: 3, key: "home.gpu" },
         { id: 4, key: "home.diskio" }
     ];
@@ -213,7 +199,6 @@ component LoadChart inherits Card {
     property <[{ id: int, key: string }]> tabs-no-gpu: [
         { id: 0, key: "home.cpu" },
         { id: 1, key: "home.ram" },
-        { id: 2, key: "home.net" },
         { id: 4, key: "home.diskio" }
     ];
 

@@ -73,7 +73,8 @@ impl Advice {
         match self {
             Advice::NoSoundEngine => None,
             Advice::LowDisk { .. } | Advice::Junk { .. } => Some("clean"),
-            Advice::Startup { .. } => Some("startup"),
+            // The "Startup" page is gone: Windows' own list of startup apps.
+            Advice::Startup { .. } => Some("ms-settings:startupapps"),
             Advice::Tweaks { .. } => Some("tweaks"),
             Advice::LowRefresh { .. } => Some("ms-settings:display"),
             Advice::Updates { .. } => Some("apps"),
@@ -187,7 +188,7 @@ mod tests {
     fn advice_leads_to_the_page_that_fixes_it() {
         assert_eq!(Advice::Junk { bytes: GB }.page(), Some("clean"));
         assert_eq!(Advice::LowDisk { letter: 'C', free: GB }.page(), Some("clean"));
-        assert_eq!(Advice::Startup { count: 20 }.page(), Some("startup"));
+        assert_eq!(Advice::Startup { count: 20 }.page(), Some("ms-settings:startupapps"));
         assert_eq!(Advice::Uptime { secs: 1 }.page(), None);
     }
 

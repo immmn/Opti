@@ -8,13 +8,13 @@ use crate::models::bind;
 use crate::{chart, state, AdviceRow, DriveRow, Home, InfoRow, MainWindow, ScorePart, StatCard};
 use opti_core::i18n;
 use opti_core::system::advice::{self, Advice, Level};
-use opti_core::system::format::{bytes, duration, greeting_key, speed};
-use opti_core::system::history::{nice_ceiling, History};
+use opti_core::system::format::{bytes, duration, greeting_key};
+use opti_core::system::history::History;
 use opti_core::system::junk;
 use opti_core::system::score::{self, PartId, Verdict};
 use opti_core::system::tier::Tier;
 use opti_core::system::{Drive, Snapshot};
-use opti_win::metrics::{self, CpuMeter, Memory, NetMeter};
+use opti_win::metrics::{self, CpuMeter, Memory};
 use opti_win::{info, system};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -31,7 +31,6 @@ const MIN_SPAN: Duration = Duration::from_secs(20);
 
 pub const METRIC_CPU: i32 = 0;
 pub const METRIC_RAM: i32 = 1;
-pub const METRIC_NET: i32 = 2;
 pub const METRIC_GPU: i32 = 3;
 pub const METRIC_DISK: i32 = 4;
 
@@ -39,8 +38,6 @@ struct Live {
     tier: Tier,
     cpu: History,
     ram: History,
-    rx: History,
-    tx: History,
     gpu: History,
     disk: History,
     memory: Option<Memory>,
@@ -53,18 +50,7 @@ impl Live {
         let total = metrics::memory().map_or(0, |m| m.total);
         let tier = Tier::detect(total, info::threads());
         let h = || History::new(tier.history_len());
-        Live {
-            tier,
-            cpu: h(),
-            ram: h(),
-            rx: h(),
-            tx: h(),
-            gpu: h(),
-            disk: h(),
-            memory: None,
-            drives: Vec::new(),
-            drives_at: None,
-        }
+        Live { tier, cpu: h(), ram: h(), gpu: h(), disk: h(), memory: None, drives: Vec::new(), drives_at: None }
     }
 }
 
@@ -139,9 +125,8 @@ fn sampler() {
         // Після паузи лічильники починаються наново: інакше перший вимір усереднив би весь час сну.
         // Лічильники відеокарти й диска — в окремому процесі, що живе лише поки Головну видно.
         let interval = live().tier.interval();
-        let (mut cpu, mut net, helper) = (CpuMeter::default(), NetMeter::default(), Helper::spawn(interval));
+        let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
-        net.sample();
         load_slow_if_stale();
         while watched() {
             std::thread::sleep(interval);
@@ -155,10 +140,6 @@ fn sampler() {
                 if let Some(m) = memory {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
-                }
-                if let Some((rx, tx)) = net.sample() {
-                    l.rx.push(rx);
-                    l.tx.push(tx);
                 }
                 if let Some(v) = gpu {
                     l.gpu.push(v);
@@ -283,19 +264,9 @@ fn advice_text(a: &Advice) -> String {
     }
 }
 
-/// Значення показника для підписів графіка.
-fn format_metric(metric: i32, value: f64) -> String {
-    if metric == METRIC_NET {
-        speed(value)
-    } else {
-        pct(value)
-    }
-}
-
 fn metric_history(l: &Live, metric: i32) -> &History {
     match metric {
         METRIC_RAM => &l.ram,
-        METRIC_NET => &l.rx,
         METRIC_GPU => &l.gpu,
         METRIC_DISK => &l.disk,
         _ => &l.cpu,
@@ -305,7 +276,6 @@ fn metric_history(l: &Live, metric: i32) -> &History {
 fn metric_name(metric: i32) -> String {
     i18n::t(match metric {
         METRIC_RAM => "home.ram",
-        METRIC_NET => "home.net",
         METRIC_GPU => "home.gpu",
         METRIC_DISK => "home.diskio",
         _ => "home.cpu",
@@ -318,7 +288,7 @@ pub fn fill_chart(home: &Home) {
     let metric = home.get_metric();
     let history = metric_history(&l, metric);
     let values: Vec<f64> = history.values().collect();
-    let ceiling = if metric == METRIC_NET { nice_ceiling(history.max().max(125_000.0)) } else { 100.0 };
+    let ceiling = 100.0;
     let (w, h) = (f64::from(home.get_chart_width()), f64::from(home.get_chart_height()));
     let step = l.tier.interval().as_secs_f64();
     let min_points = (MIN_SPAN.as_secs_f64() / step).round() as usize;
@@ -337,7 +307,7 @@ pub fn fill_chart(home: &Home) {
         .into(),
     );
     let n = values.len();
-    let labels: Vec<SharedString> = values.iter().map(|v| format_metric(metric, *v).into()).collect();
+    let labels: Vec<SharedString> = values.iter().map(|v| pct(*v).into()).collect();
     let times: Vec<SharedString> = (0..n)
         .map(|i| {
             let ago = ((n - 1 - i) as f64 * step).round() as u64;
@@ -351,15 +321,12 @@ pub fn fill_chart(home: &Home) {
     home.set_chart_points(ModelRc::new(VecModel::from(points)));
     home.set_chart_labels(ModelRc::new(VecModel::from(labels)));
     home.set_chart_times(ModelRc::new(VecModel::from(times)));
-    home.set_chart_top(format_metric(metric, ceiling).into());
-    home.set_chart_mid(format_metric(metric, ceiling / 2.0).into());
-    home.set_chart_value(history.last().map(|v| format_metric(metric, v)).unwrap_or_else(|| "—".into()).into());
+    home.set_chart_top(pct(ceiling).into());
+    home.set_chart_mid(pct(ceiling / 2.0).into());
+    home.set_chart_value(history.last().map(pct).unwrap_or_else(|| "—".into()).into());
     home.set_chart_name(metric_name(metric).into());
-    let peak = if values.is_empty() {
-        String::new()
-    } else {
-        i18n::tv("home.chart.peak", &[("value", &format_metric(metric, history.max()))])
-    };
+    let peak =
+        if values.is_empty() { String::new() } else { i18n::tv("home.chart.peak", &[("value", &pct(history.max()))]) };
     home.set_chart_peak(peak.into());
 }
 
@@ -391,7 +358,6 @@ pub fn fill(ui: &MainWindow) {
                 .into(),
             level: cpu_now.map_or(0, |v| level_of(v, 70.0, 90.0)),
             metric: METRIC_CPU,
-            unit: Default::default(),
         },
         StatCard {
             label: i18n::t("home.ram").into(),
@@ -404,7 +370,6 @@ pub fn fill(ui: &MainWindow) {
                 .into(),
             level: mem.map_or(0, |m| level_of(m.used_pct, 80.0, 90.0)),
             metric: METRIC_RAM,
-            unit: Default::default(),
         },
     ];
     if let Some(d) = &system_drive {
@@ -414,29 +379,8 @@ pub fn fill(ui: &MainWindow) {
             sub: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
             level: level_of(100.0 - d.free_ratio() * 100.0, 80.0, 90.0),
             metric: METRIC_DISK,
-            unit: Default::default(),
         });
     }
-    // Число й одиниця окремо: одиниця дрібніше, щоб швидкість уміщалась у вузькому вікні.
-    let rx = l
-        .rx
-        .last()
-        .map(|v| {
-            let text = speed(v);
-            match text.rsplit_once(' ') {
-                Some((number, unit)) => (format!("↓ {number}"), unit.to_string()),
-                None => (format!("↓ {text}"), String::new()),
-            }
-        })
-        .unwrap_or_else(|| ("—".into(), String::new()));
-    stats.push(StatCard {
-        label: i18n::t("home.net").into(),
-        value: rx.0.into(),
-        unit: rx.1.into(),
-        sub: l.tx.last().map(|v| i18n::tv("home.net.up", &[("value", &speed(v))])).unwrap_or_default().into(),
-        level: 0,
-        metric: METRIC_NET,
-    });
     MODELS.with(|m| bind(&m.stats, stats, || home.get_stats(), |v| home.set_stats(v)));
     home.set_gpu_available(!l.gpu.is_empty());
     drop(l);

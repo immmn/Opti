@@ -2,13 +2,11 @@
 //! під час заповнення, тож після зміни мови текст і числа в ньому одразу змінюються.
 
 use opti_core::i18n;
-use opti_core::system::format::bytes_in;
 
-/// Значення для `{name}` у тексті. Розмір зберігається числом, бо одиниці залежать від мови.
+/// Значення для `{name}` у тексті.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
     Text(String),
-    Bytes(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +37,6 @@ impl<T> Status<T> {
         for (name, value) in &self.args {
             let value = match value {
                 Arg::Text(s) => s.clone(),
-                Arg::Bytes(n) => bytes_in(*n, lang),
             };
             text = text.replace(&format!("{{{name}}}"), &value);
         }
@@ -53,8 +50,8 @@ mod tests {
 
     #[test]
     fn status_translates_at_fill() {
-        let status = Status::new("disk.recycling", ());
+        let status = Status::new("health.cancelled", ());
         assert_ne!(status.text_in("uk"), status.text_in("en"));
-        assert_eq!(status.text_in("en"), i18n::tl("en", "disk.recycling"));
+        assert_eq!(status.text_in("en"), i18n::tl("en", "health.cancelled"));
     }
 }

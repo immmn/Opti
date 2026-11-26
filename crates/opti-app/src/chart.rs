@@ -30,19 +30,6 @@ pub fn series(values: &[f64], capacity: usize, ceiling: f64, width: f64, height:
     (line, area, normalized)
 }
 
-/// Вертикальні риски на всю висоту в точках, де `flags` — `true` (втрати пінгу). Точки розкладено
-/// так само, як у [`series`].
-pub fn marks(flags: &[bool], capacity: usize, width: f64, height: f64) -> String {
-    let capacity = capacity.max(flags.len()).max(2);
-    let offset = capacity - flags.len();
-    let mut out = String::new();
-    for (i, _) in flags.iter().enumerate().filter(|(_, on)| **on) {
-        let x = width * (offset + i) as f64 / (capacity - 1) as f64;
-        let _ = write!(out, "{}M {x:.1} 0.0 L {x:.1} {height:.1}", if out.is_empty() { "" } else { " " });
-    }
-    out
-}
-
 /// Шкала з рисок по колу (як «Total Revenue» на макеті): (засвічені, решта).
 /// Дуга — 300°, розрив унизу.
 pub fn gauge(score: u8, size: f64, ticks: usize) -> (String, String) {
@@ -103,15 +90,6 @@ mod tests {
     fn empty_or_unlaid_chart_draws_nothing() {
         assert_eq!(series(&[], 10, 100.0, 100.0, 100.0).0, "");
         assert_eq!(series(&[1.0], 10, 100.0, 0.0, 0.0).0, "");
-    }
-
-    #[test]
-    fn marks_line_up_with_the_series() {
-        assert_eq!(
-            marks(&[false, true, false, true], 5, 400.0, 40.0),
-            "M 200.0 0.0 L 200.0 40.0 M 400.0 0.0 L 400.0 40.0"
-        );
-        assert_eq!(marks(&[false, false], 5, 400.0, 40.0), "");
     }
 
     #[test]

@@ -7,12 +7,11 @@
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
-    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, diskpage, editor,
-    fxdialog, healthpage, home, netpage, playpage, procpage, startpage, tweakpage,
+    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog,
+    healthpage, home, playpage, tweakpage,
 };
 use crate::{
-    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Startup, Theme, Tr,
-    Tweaks,
+    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Theme, Tr, Tweaks,
 };
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
@@ -172,15 +171,11 @@ fn page() -> String {
     PAGE.with(|p| p.borrow().clone())
 }
 
-/// Відкриває розділ. Живі виміри Головної й «Процесів» і перебіг сканування «Диска» працюють,
-/// лише поки їх видно.
+/// Відкриває розділ. Живі виміри Головної працюють, лише поки її видно.
 pub fn open_page(page: &str) {
     let Some(page) = nav::resolve(page, state::app().sound_available()) else {
         return;
     };
-    if page != "disk" {
-        diskpage::left();
-    }
     if page != "sound" {
         editor::cancel_capture();
     }
@@ -203,9 +198,6 @@ pub fn open_page(page: &str) {
 fn rewatch() {
     let (current, shown) = (page(), window().is_some() && !MINIMIZED.get());
     home::watch(nav::watched(&current, "home", shown));
-    procpage::watch(nav::watched(&current, "procs", shown));
-    diskpage::watch(nav::watched(&current, "disk", shown));
-    netpage::watch(nav::watched(&current, "net", shown));
 }
 
 /// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
@@ -224,12 +216,8 @@ fn enter(page: &str) {
     match page {
         "sound" => sync_mic_section(),
         "clean" => cleanpage::open(),
-        "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
-        "procs" => procpage::open(window().as_ref()),
-        "disk" => diskpage::open(),
         "health" => healthpage::open(),
-        "net" => netpage::open(),
         "apps" => appspage::open(),
         _ => {}
     }
@@ -244,24 +232,6 @@ pub fn refresh_home() {
     }
 }
 
-/// Оновити «Процеси», якщо їх видно (викликається потоком вимірів і діями вкладки).
-pub fn refresh_procs() {
-    if page() == "procs" {
-        if let Some(ui) = window() {
-            procpage::fill(&ui);
-        }
-    }
-}
-
-/// Оновити «Диск», якщо його видно (перебіг сканування й дії вкладки).
-pub fn refresh_disk() {
-    if page() == "disk" {
-        if let Some(ui) = window() {
-            diskpage::fill(&ui);
-        }
-    }
-}
-
 /// Оновити «Стан ПК», якщо його видно (зібрані дані й дії вкладки).
 pub fn refresh_health() {
     if page() == "health" {
@@ -269,20 +239,6 @@ pub fn refresh_health() {
             healthpage::fill(&ui);
         }
     }
-}
-
-/// Оновити «Мережу», якщо її видно (крок сторожа, таймер вкладки, зібрані дані й дії).
-pub fn refresh_net() {
-    if page() == "net" {
-        if let Some(ui) = window() {
-            netpage::fill(&ui);
-        }
-    }
-}
-
-/// Чи відкрите вікно саме на цьому розділі.
-pub fn showing(name: &str) -> bool {
-    page() == name && window().is_some()
 }
 
 /// Показати повідомлення під кривою (у потоці інтерфейсу).
@@ -933,7 +889,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     clean.on_select_all(cleanpage::select_all);
     clean.on_clean(cleanpage::start_clean);
     clean.on_rescan(cleanpage::rescan);
-    ui.global::<Startup>().on_toggle(startpage::toggle);
     let tweaks = ui.global::<Tweaks>();
     tweaks.on_toggle(|id, on| tweakpage::toggle(&id, on));
     tweaks.on_profile(|id| tweakpage::use_profile(&id));
@@ -942,10 +897,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     tweaks.on_set_restore_point(tweakpage::set_restore_point);
     tweaks.on_set_only_recommended(tweakpage::set_only_recommended);
     playpage::connect(&ui);
-    procpage::connect(&ui);
-    diskpage::connect(&ui);
     healthpage::connect(&ui);
-    netpage::connect(&ui);
     appspage::connect(&ui);
 
     let shell = ui.global::<Shell>();
@@ -980,10 +932,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         // Вікно «Пристрої» — теж, якщо зміни не виконуються: нове вікно програми почне з «Виводу».
         fxdialog::forget();
         home::watch(false);
-        procpage::watch(false);
-        netpage::watch(false);
-        // Сканування диска скасовуємо, дерево звільняємо (ruling 6).
-        diskpage::forget();
         // Залишки процесу з правами «Стану ПК» у %TEMP% (ruling 10).
         healthpage::forget();
         HIDDEN.set(false);
@@ -1283,13 +1231,9 @@ fn fill(ui: &MainWindow) {
     match page().as_str() {
         "home" => home::fill(ui),
         "clean" => cleanpage::fill(ui),
-        "startup" => startpage::fill(ui),
         "tweaks" => tweakpage::fill(ui),
         "play" => playpage::fill(ui),
-        "procs" => procpage::fill(ui),
-        "disk" => diskpage::fill(ui),
         "health" => healthpage::fill(ui),
-        "net" => netpage::fill(ui),
         "apps" => appspage::fill(ui),
         "appearance" => appearancepage::fill(ui),
         _ => {}
@@ -1347,10 +1291,6 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // «Стан ПК» — з даними одразу, без фонового збору (див. `healthpage::screenshot_load`).
     if page() == "health" {
         healthpage::screenshot_load();
-    }
-    // «Мережа» — так само: `OPTI_SCREENSHOT_NET=<файл.json>` (див. `netpage::screenshot_load`).
-    if page() == "net" {
-        netpage::screenshot_load();
     }
     show();
     // OPTI_SCREENSHOT_SPLASH=<мс> — кадр заставки на цю мілісекунду (вікно вважається готовим одразу).
@@ -1443,18 +1383,6 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 ui.global::<Shell>().set_nav_open(true);
             }
             refresh();
-        });
-    }
-    // OPTI_SCREENSHOT_DISK=<тека> — «Диск» із кільцями цієї теки (синхронне сканування, не диска).
-    if let Some(folder) = std::env::var_os("OPTI_SCREENSHOT_DISK") {
-        diskpage::screenshot_scan(std::path::Path::new(&folder));
-    }
-    // OPTI_SCREENSHOT_DRIVES_OPEN=1 — ще й розгорнутий список дисків (разом з OPTI_SCREENSHOT_DRIVES=<n>).
-    if std::env::var_os("OPTI_SCREENSHOT_DRIVES_OPEN").is_some_and(|v| v == "1") {
-        slint::Timer::single_shot(Duration::from_millis(300), || {
-            if let Some(ui) = window() {
-                ui.global::<crate::Disk>().set_drives_open(true);
-            }
         });
     }
     // OPTI_SCREENSHOT_KEYS=<keys> — keys pressed in the window before the snapshot (Slint events

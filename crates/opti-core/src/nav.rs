@@ -2,16 +2,12 @@
 
 /// Усі сторінки в порядку бічної панелі. "appearance" is last: it opens from the button at the
 /// bottom of the rail, not from the list of sections, and has no Ctrl shortcut.
-pub const PAGES: [&str; 12] = [
+pub const PAGES: [&str; 8] = [
     "home",
     "sound",
     "play",
     "clean",
     "tweaks",
-    "startup",
-    "procs",
-    "disk",
-    "net",
     "health",
     "apps",
     "appearance",
@@ -38,7 +34,7 @@ mod tests {
     fn watched_only_when_visible() {
         assert!(watched("home", "home", true));
         assert!(!watched("home", "home", false));
-        assert!(!watched("procs", "home", true));
+        assert!(!watched("clean", "home", true));
     }
 
     #[test]
@@ -53,22 +49,12 @@ mod tests {
     }
 
     #[test]
-    fn processes_page_exists() {
-        assert_eq!(resolve("procs", false), Some("procs"));
-    }
-
-    #[test]
-    fn net_page_sits_between_disk_and_health() {
-        assert_eq!(resolve("net", false), Some("net"));
-        assert_eq!(resolve("health", false), Some("health"));
-        assert_eq!((PAGES[7], PAGES[8], PAGES[9]), ("disk", "net", "health"));
-    }
-
-    #[test]
-    fn programs_close_the_system_group() {
-        assert_eq!(PAGES[10], "apps");
-        // The "Display" page is gone: a remembered one is not a page any more.
-        assert_eq!(resolve("display", false), None);
+    fn health_and_programs_follow_the_tweaks() {
+        assert_eq!((PAGES[5], PAGES[6]), ("health", "apps"));
+        // Removed pages: a remembered one is not a page any more.
+        for gone in ["display", "startup", "procs", "disk", "net"] {
+            assert_eq!(resolve(gone, false), None, "{gone}");
+        }
     }
 
     #[test]

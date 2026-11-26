@@ -1,16 +1,15 @@
-//! Cleanup and startup changes that need administrator rights: categories with a lock and startup
-//! entries "for all users".
+//! Changes that need administrator rights: cleanup categories with a lock and built-in programs
+//! removed for every user.
 //!
 //! They run in `Opti.exe --admin-ops <request.json>`, started through UAC like the other helpers
-//! (`tweakstate`, `fxdevices`). The request names only what to do — category keys, or a startup
-//! entry by its source and name. The helper finds the folders and the entry itself, so a forged
-//! request cannot point it anywhere else, and it deletes only by handle within each category
-//! folder (`opti_win::fsdelete`): a junction swapped in after the walk leads nowhere.
+//! (`tweakstate`, `fxdevices`). The request names only what to do — category keys or package
+//! names. The helper finds the folders and packages itself, so a forged request cannot point it
+//! anywhere else, and it deletes only by handle within each category folder
+//! (`opti_win::fsdelete`): a junction swapped in after the walk leads nowhere.
 
 use crate::{state, tweakstate};
 use opti_core::apps::builtin;
 use opti_core::clean::{self, Env, Kind};
-use opti_win::startup::{self, Item};
 use opti_win::{appx, fsdelete, system};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -25,9 +24,6 @@ const RESULT_FILE: &str = "admin-result.json";
 pub enum Task {
     /// Clean these categories; only the ones that need administrator rights are taken.
     Clean(Vec<String>),
-    /// Turn a startup entry "for all users" on or off. `source` — the `Debug` name of
-    /// [`startup::Source`], `name` — the entry's value or file name.
-    Startup { source: String, name: String, enable: bool },
     /// Remove built-in programs for every user and from the system image. Only package names that
     /// are on Opti's list and not protected are taken; the packages themselves are found here.
     RemoveAppx(Vec<String>),
@@ -45,8 +41,6 @@ pub struct Cleaned {
 pub struct Outcome {
     /// Per category key.
     pub cleaned: Vec<(String, Cleaned)>,
-    /// Startup: `Some(code)` — the Windows error code of a failed change.
-    pub startup_error: Option<u32>,
     /// The user said no to UAC; nothing was done.
     pub cancelled: bool,
     /// The helper did not answer (did not start, failed or wrote no result).
@@ -64,7 +58,7 @@ pub fn run(task: Task) -> Outcome {
     if system::is_admin() {
         return run_at(&helper_env(), &task, SystemTime::now());
     }
-    // One helper at a time: the cleanup and a startup switch share the request and result files.
+    // One helper at a time: the cleanup and the program removal share the request and result files.
     static RUNNING: Mutex<()> = Mutex::new(());
     let _turn = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = state::data_dir();
@@ -137,15 +131,6 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
             outcome.cleaned = clean_at(env, keys, now);
             state::log(&format!("admin: cleaned {:?}", outcome.cleaned));
         }
-        Task::Startup { source, name, enable } => {
-            let items = startup::list();
-            outcome.startup_error = match machine_entry(&items, source, name) {
-                Some(item) => startup::set_enabled(item, *enable).err(),
-                // Not found or not "for all users": refused, nothing changed.
-                None => Some(ERROR_FILE_NOT_FOUND),
-            };
-            state::log(&format!("admin: startup {source} {name:?} -> {enable}: {:?}", outcome.startup_error));
-        }
         Task::RemoveAppx(names) => {
             let wanted = listed_names(names);
             let (removed, failed) = remove_appx(&wanted);
@@ -192,9 +177,6 @@ fn remove_appx(names: &[String]) -> (u32, u32) {
     (removed, failed)
 }
 
-/// Windows error code "not found".
-const ERROR_FILE_NOT_FOUND: u32 = 2;
-
 /// Cleans the categories `keys` that need administrator rights; any other key is ignored.
 /// Deletion is by handle and only within the category folder it was found in.
 fn clean_at(env: &Env, keys: &[String], now: SystemTime) -> Vec<(String, Cleaned)> {
@@ -210,45 +192,10 @@ fn clean_at(env: &Env, keys: &[String], now: SystemTime) -> Vec<(String, Cleaned
     done
 }
 
-/// The startup entry "for all users" with this source and name; entries of the current user are
-/// never changed by the helper.
-fn machine_entry<'a>(items: &'a [Item], source: &str, name: &str) -> Option<&'a Item> {
-    items.iter().find(|item| item.source.needs_admin() && source_id(item) == source && item.name == name)
-}
-
-/// How a startup entry's source travels in a request.
-pub fn source_id(item: &Item) -> String {
-    format!("{:?}", item.source)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tweakstate::tests::TempDir;
-    use opti_win::startup::Source;
-
-    fn item(source: Source, name: &str) -> Item {
-        Item {
-            name: name.into(),
-            title: name.into(),
-            command: "x.exe".into(),
-            exe: "x.exe".into(),
-            exists: true,
-            source,
-            enabled: true,
-        }
-    }
-
-    #[test]
-    fn helper_changes_only_entries_for_all_users() {
-        let items =
-            [item(Source::RunUser, "Mine"), item(Source::RunMachine, "Shared"), item(Source::FolderCommon, "Mine")];
-        assert_eq!(machine_entry(&items, "RunMachine", "Shared").map(|i| i.source), Some(Source::RunMachine));
-        assert!(machine_entry(&items, "RunUser", "Mine").is_none(), "the user's own entry");
-        assert!(machine_entry(&items, "RunMachine", "Mine").is_none(), "wrong source");
-        assert_eq!(machine_entry(&items, "FolderCommon", "Mine").map(|i| i.source), Some(Source::FolderCommon));
-        assert_eq!(source_id(&items[1]), "RunMachine");
-    }
 
     #[test]
     fn helper_cleans_only_locked_categories_and_never_outside_their_folders() {
@@ -275,11 +222,10 @@ mod tests {
 
     #[test]
     fn requests_name_only_what_to_do() {
-        let task = Task::Startup { source: "RunMachine".into(), name: "Shared".into(), enable: false };
-        let text = serde_json::to_string(&task).expect("json");
-        assert_eq!(serde_json::from_str::<Task>(&text).expect("back"), task);
-        let clean = serde_json::to_string(&Task::Clean(vec!["logs".into()])).expect("json");
+        let task = Task::Clean(vec!["logs".into()]);
+        let clean = serde_json::to_string(&task).expect("json");
         assert_eq!(clean, r#"{"Clean":["logs"]}"#, "no paths");
+        assert_eq!(serde_json::from_str::<Task>(&clean).expect("back"), task);
     }
 
     #[test]

@@ -8,7 +8,6 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{LocalFree, FILETIME};
-use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
@@ -22,8 +21,6 @@ use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemory
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 const DRIVE_FIXED: u32 = 3;
-const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
-const IF_OPER_STATUS_UP: i32 = 1;
 
 fn filetime(ft: FILETIME) -> u64 {
     (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
@@ -127,49 +124,6 @@ pub fn fixed_drives() -> Vec<Drive> {
         }
     }
     drives
-}
-
-/// Швидкість мережі (байт/с прийом, байт/с передача) між двома викликами.
-#[derive(Default)]
-pub struct NetMeter {
-    last: Option<(u64, u64, Instant)>,
-}
-
-/// Сумарні лічильники байтів фізичних адаптерів, що зараз підключені.
-fn net_totals() -> Option<(u64, u64)> {
-    let mut table: *mut MIB_IF_TABLE2 = null_mut();
-    // SAFETY: таблицю виділяє система й звільняє FreeMibTable; рядки читаються в її межах.
-    unsafe {
-        if GetIfTable2(&mut table) != 0 || table.is_null() {
-            return None;
-        }
-        let count = (*table).NumEntries as usize;
-        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
-        let (mut rx, mut tx) = (0u64, 0u64);
-        for row in rows {
-            // Біт 0 — HardwareInterface: без нього кожен фільтр і віртуальний адаптер рахував би ті самі байти ще раз.
-            let hardware = row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-            if hardware && row.Type != IF_TYPE_SOFTWARE_LOOPBACK && row.OperStatus == IF_OPER_STATUS_UP {
-                rx += row.InOctets;
-                tx += row.OutOctets;
-            }
-        }
-        FreeMibTable(table.cast());
-        Some((rx, tx))
-    }
-}
-
-impl NetMeter {
-    pub fn sample(&mut self) -> Option<(f64, f64)> {
-        let (rx, tx) = net_totals()?;
-        let now = Instant::now();
-        let result = self.last.and_then(|(rx0, tx0, t0)| {
-            let secs = now.duration_since(t0).as_secs_f64();
-            (secs > 0.05).then(|| (rx.saturating_sub(rx0) as f64 / secs, tx.saturating_sub(tx0) as f64 / secs))
-        });
-        self.last = Some((rx, tx, now));
-        result
-    }
 }
 
 /// Лічильники Windows (PDH): завантаження відеокарти й активність дисків.
@@ -320,16 +274,6 @@ mod tests {
         let drives = fixed_drives();
         assert!(drives.iter().any(|d| d.system), "{drives:?}");
         assert!(drives.iter().all(|d| d.free <= d.total));
-    }
-
-    #[test]
-    fn network_meter_gives_non_negative_speeds() {
-        let mut net = NetMeter::default();
-        net.sample();
-        std::thread::sleep(Duration::from_millis(100));
-        if let Some((rx, tx)) = net.sample() {
-            assert!(rx >= 0.0 && tx >= 0.0);
-        }
     }
 
     #[test]

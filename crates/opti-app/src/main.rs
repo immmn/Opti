@@ -5,8 +5,8 @@
 //!     Opti.exe --preset <назва> — увімкнути пресет і вийти; назва — ідентифікатор
 //!                                 пресета або next / prev / bypass / compare / off
 //!     Opti.exe --quit           — завершити запущену копію
-//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, startup, procs, disk,
-//!                                 net, health, apps, appearance);
+//!     Opti.exe --page sound     — відкрити одразу розділ (home, sound, play, clean, tweaks, health, apps,
+//!                                 appearance);
 //!                                 без Equalizer APO «sound» відкриває Головну
 //!
 //! Якщо Opti вже запущено, другий запуск лише показує вікно першої копії.
@@ -24,7 +24,6 @@ mod cleanpage;
 mod curve;
 mod denoiseplugin;
 mod discord;
-mod diskpage;
 mod editor;
 mod fxdevices;
 mod fxdialog;
@@ -34,18 +33,9 @@ mod helperfile;
 mod home;
 mod keycapture;
 mod models;
-mod netfix;
-mod netgraph;
-mod netsample;
-mod nettest;
-mod netpage;
-mod netwatch;
 mod pin;
 mod play;
 mod playpage;
-mod procpage;
-mod speedtest;
-mod startpage;
 mod status;
 mod state;
 mod tweakpage;
@@ -104,13 +94,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some(healthpage::FLAG) {
         if let Some(file) = args.get(1) {
             healthpage::run_helper(file, args.iter().any(|a| a == healthpage::RESTORE_POINT));
-        }
-        return Ok(());
-    }
-    // «Мережа»: виправлення Wi-Fi чи їх відкат, запущені через UAC.
-    if args.first().map(String::as_str) == Some(netfix::FLAG) {
-        if let Some(file) = args.get(1) {
-            netfix::run_helper(file);
         }
         return Ok(());
     }
@@ -176,8 +159,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Ігровий режим і сцени: повернути залишки попереднього сеансу, за потреби — стежити.
     play::init();
-    // Сторож з'єднання живе весь час роботи — і у вікні, і в треї.
-    netwatch::start();
     // Program updates are checked once a day in the background (advice on Home).
     apps::start_daily();
 
@@ -199,7 +180,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     play::shutdown();
     // Without Opti nothing could release the windows it pinned.
     pin::release_all();
-    netwatch::stop();
     if let Some(handle) = service {
         handle.shutdown();
     }

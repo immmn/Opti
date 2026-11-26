@@ -54,22 +54,6 @@ impl History {
     }
 }
 
-/// Верхня межа графіка: «кругле» число не менше за максимум, щоб пік не впирався в край.
-/// Для відсотків — завжди 100.
-pub fn nice_ceiling(max: f64) -> f64 {
-    if max <= 0.0 {
-        return 1.0;
-    }
-    let magnitude = 10f64.powf(max.log10().floor());
-    for step in [1.0, 2.0, 2.5, 5.0, 10.0] {
-        let candidate = step * magnitude;
-        if candidate >= max * 1.1 {
-            return candidate;
-        }
-    }
-    10.0 * magnitude
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,15 +78,6 @@ mod tests {
         assert_eq!(h.average(2), Some(35.0));
         assert_eq!(h.average(100), Some(25.0));
         assert_eq!(History::new(5).average(3), None);
-    }
-
-    #[test]
-    fn ceiling_leaves_headroom_above_the_peak() {
-        assert_eq!(nice_ceiling(0.0), 1.0);
-        assert_eq!(nice_ceiling(9.0), 10.0);
-        assert_eq!(nice_ceiling(10.0), 20.0);
-        assert_eq!(nice_ceiling(42.0), 50.0);
-        assert_eq!(nice_ceiling(1_300_000.0), 2_000_000.0);
     }
 
     #[test]
