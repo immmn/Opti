@@ -1,0 +1,442 @@
+//! The advanced startup list, "like Autoruns": what starts with Windows or plugs into it. Reads
+//! only; turning entries off and on lives with the administrator helper.
+
+mod services;
+pub mod sign;
+mod tasks;
+
+use crate::reg::{self, Hive, Value};
+use crate::startup::{self, Item};
+use opti_core::autoruns::image_of_command;
+pub use opti_core::autoruns::Category;
+use std::path::Path;
+
+/// Autoruns moves a turned-off value or key into this subkey of its own key. Opti does the same, so
+/// each sees what the other turned off.
+pub const DISABLED: &str = "AutorunsDisabled";
+
+const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const POLICY_RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const ACTIVE_SETUP: &str = r"Software\Microsoft\Active Setup\Installed Components";
+const OVERLAYS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers";
+const BHO: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects";
+const DELAY_LOAD: &str = r"Software\Microsoft\Windows\CurrentVersion\ShellServiceObjectDelayLoad";
+const SHARED_SCHEDULER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\SharedTaskScheduler";
+const IFEO: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+const WINDOWS: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Windows";
+const APP_CERT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls";
+const WINSOCK: &str = r"SYSTEM\CurrentControlSet\Services\WinSock2\Parameters";
+/// File types whose context menu handlers run in Explorer.
+const MENU_TYPES: [&str; 6] = ["*", "AllFilesystemObjects", "Directory", r"Directory\Background", "Drive", "Folder"];
+
+/// Where an entry is written, and so how it is turned off and on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// A Run value or a startup folder file: on and off through `StartupApproved`, as on the
+    /// basic tab.
+    Approved(Item),
+    /// The value `name` of `key`; a turned-off one sits in `key\AutorunsDisabled`.
+    Value {
+        hive: Hive,
+        key: String,
+        view32: bool,
+        name: String,
+    },
+    /// The subkey `name` of `parent`; a turned-off one sits in `parent\AutorunsDisabled`.
+    Key {
+        hive: Hive,
+        parent: String,
+        view32: bool,
+        name: String,
+    },
+    Task {
+        path: String,
+    },
+    /// `start` — the start type now; `early` — boot or system start.
+    Service {
+        name: String,
+        start: u32,
+        early: bool,
+    },
+    /// Shown only: Winsock providers are changed by `netsh winsock`, not in the registry, and a
+    /// mistake there leaves the PC without network.
+    Shown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub category: Category,
+    pub name: String,
+    /// Where it is written: a registry key, a folder, a task folder.
+    pub location: String,
+    pub command: String,
+    /// The file it starts, a full path when it was found; empty when it names none.
+    pub image: String,
+    pub exists: bool,
+    pub enabled: bool,
+    pub place: Place,
+}
+
+/// Everything, in the order of the categories. Takes a second or two (the Task Scheduler and the
+/// services): call it off the UI thread.
+pub fn list() -> Vec<Entry> {
+    let mut out = Vec::new();
+    logon(&mut out);
+    for task in tasks::list() {
+        let folder = match task.path.rfind('\\') {
+            Some(0) | None => "\\".to_string(),
+            Some(i) => task.path[..i].to_string(),
+        };
+        let command =
+            if task.arguments.is_empty() { task.exe.clone() } else { format!("{} {}", task.exe, task.arguments) };
+        let (image, exists) = file(&quoted(&task.exe));
+        out.push(Entry {
+            category: Category::Tasks,
+            name: task.name,
+            location: folder,
+            command,
+            image,
+            exists,
+            enabled: task.enabled,
+            place: Place::Task { path: task.path },
+        });
+    }
+    for service in services::list() {
+        let exists = Path::new(&service.image).is_file();
+        out.push(Entry {
+            category: if service.driver { Category::Drivers } else { Category::Services },
+            name: service.title,
+            location: format!(r"HKLM\{}\{}", services::SERVICES, service.name),
+            command: service.command,
+            image: service.image,
+            exists,
+            enabled: service.enabled,
+            place: Place::Service { name: service.name, start: service.start, early: service.early },
+        });
+    }
+    explorer(&mut out);
+    other(&mut out);
+    out
+}
+
+/// The text with environment variables expanded (as Windows does for the commands it starts).
+pub(crate) fn expand(text: &str) -> String {
+    startup::expand(text)
+}
+
+/// A path as a command: in quotes, so spaces stay part of it.
+fn quoted(path: &str) -> String {
+    format!("\"{}\"", path.trim_matches('"'))
+}
+
+/// The file a command starts, found on disk (System32, PATH) when it is a short name.
+fn file(command: &str) -> (String, bool) {
+    let image = image_of_command(&expand(command));
+    match startup::locate(&image) {
+        Some(path) => (path.to_string_lossy().into_owned(), true),
+        None => (image, false),
+    }
+}
+
+/// `HKLM\Software\WOW6432Node\…` for the 32-bit view: as `regedit` shows it.
+fn location(hive: Hive, key: &str, view32: bool) -> String {
+    let root = if hive == Hive::CurrentUser { "HKCU" } else { "HKLM" };
+    let key = if view32 && key.len() > 9 && key[..9].eq_ignore_ascii_case(r"Software\") {
+        format!(r"Software\WOW6432Node\{}", &key[9..])
+    } else {
+        key.to_string()
+    };
+    format!(r"{root}\{key}")
+}
+
+fn string(value: &Value) -> Option<&str> {
+    match value {
+        Value::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// String values of `key` that are commands (and of `key\AutorunsDisabled`, turned off).
+/// `only` — just these value names (Winlogon), otherwise every named value.
+fn values(out: &mut Vec<Entry>, category: Category, hive: Hive, key: &str, view32: bool, only: &[&str]) {
+    for (path, enabled) in [(key.to_string(), true), (format!(r"{key}\{DISABLED}"), false)] {
+        let Some(open) = reg::open(hive, &path, view32) else { continue };
+        for (name, value) in open.values() {
+            let Some(command) = string(&value).map(str::trim).filter(|c| !c.is_empty()) else { continue };
+            let wanted =
+                if only.is_empty() { !name.is_empty() } else { only.iter().any(|o| o.eq_ignore_ascii_case(&name)) };
+            if !wanted {
+                continue;
+            }
+            let (image, exists) = file(command);
+            out.push(Entry {
+                category,
+                name: name.clone(),
+                location: location(hive, key, view32),
+                command: command.to_string(),
+                image,
+                exists,
+                enabled,
+                place: Place::Value { hive, key: key.to_string(), view32, name },
+            });
+        }
+    }
+}
+
+/// Subkeys of `parent` (and of `parent\AutorunsDisabled`, turned off), each read by `entry`:
+/// (name, command, file) or `None` to skip.
+fn subkeys(
+    out: &mut Vec<Entry>,
+    category: Category,
+    hive: Hive,
+    parent: &str,
+    view32: bool,
+    entry: impl Fn(&str, &reg::Key) -> Option<(String, String, String)>,
+) {
+    for (path, enabled) in [(parent.to_string(), true), (format!(r"{parent}\{DISABLED}"), false)] {
+        let Some(open) = reg::open(hive, &path, view32) else { continue };
+        for sub in open.subkeys() {
+            if sub.eq_ignore_ascii_case(DISABLED) {
+                continue;
+            }
+            let Some(key) = reg::open(hive, &format!(r"{path}\{sub}"), view32) else { continue };
+            let Some((name, command, image)) = entry(&sub, &key) else { continue };
+            let exists = Path::new(&image).is_file();
+            out.push(Entry {
+                category,
+                name,
+                location: location(hive, parent, view32),
+                command,
+                image,
+                exists,
+                enabled,
+                place: Place::Key { hive, parent: parent.to_string(), view32, name: sub },
+            });
+        }
+    }
+}
+
+fn logon(out: &mut Vec<Entry>) {
+    for item in startup::list() {
+        let folder = matches!(item.source, startup::Source::FolderUser | startup::Source::FolderCommon);
+        let link = folder && item.exe.to_ascii_lowercase().ends_with(".lnk");
+        let (image, exists) = if link {
+            match crate::shortcut::target(Path::new(&item.exe)) {
+                Some(target) => (target.clone(), Path::new(&target).is_file()),
+                None => (item.exe.clone(), false),
+            }
+        } else {
+            file(&item.command)
+        };
+        let location = match item.source {
+            startup::Source::RunUser => location(Hive::CurrentUser, RUN, false),
+            startup::Source::RunMachine => location(Hive::LocalMachine, RUN, false),
+            startup::Source::RunMachine32 => location(Hive::LocalMachine, RUN, true),
+            startup::Source::FolderUser | startup::Source::FolderCommon => {
+                Path::new(&item.exe).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+        };
+        out.push(Entry {
+            category: Category::Logon,
+            name: item.title.clone(),
+            location,
+            command: item.command.clone(),
+            image,
+            exists,
+            enabled: item.enabled,
+            place: Place::Approved(item),
+        });
+    }
+    // Run values that Autoruns turned off: only the AutorunsDisabled part (the rest is above).
+    for (hive, view32) in [(Hive::CurrentUser, false), (Hive::LocalMachine, false), (Hive::LocalMachine, true)] {
+        let mut run = Vec::new();
+        values(&mut run, Category::Logon, hive, RUN, view32, &[]);
+        out.extend(run.into_iter().filter(|e| !e.enabled));
+    }
+    for (hive, view32) in [(Hive::CurrentUser, false), (Hive::LocalMachine, false), (Hive::LocalMachine, true)] {
+        values(out, Category::Logon, hive, RUN_ONCE, view32, &[]);
+    }
+    for hive in [Hive::CurrentUser, Hive::LocalMachine] {
+        values(out, Category::Logon, hive, POLICY_RUN, false, &[]);
+    }
+    values(out, Category::Logon, Hive::LocalMachine, WINLOGON, false, &["Shell", "Userinit", "Taskman"]);
+    values(out, Category::Logon, Hive::CurrentUser, WINLOGON, false, &["Shell"]);
+    for view32 in [false, true] {
+        subkeys(out, Category::Logon, Hive::LocalMachine, ACTIVE_SETUP, view32, |sub, key| {
+            let command = key.string("StubPath").filter(|c| !c.trim().is_empty())?;
+            let name = key.string("").filter(|n| !n.is_empty()).unwrap_or_else(|| sub.to_string());
+            let (image, _) = file(&command);
+            Some((name, command, image))
+        });
+    }
+}
+
+/// The DLL of a COM class (`InprocServer32`), in the same registry view.
+fn class_dll(clsid: &str, view32: bool) -> Option<String> {
+    let path = format!(r"Software\Classes\CLSID\{clsid}\InprocServer32");
+    let dll = reg::open(Hive::LocalMachine, &path, view32)
+        .or_else(|| reg::open(Hive::CurrentUser, &path, false))
+        .and_then(|k| k.string(""))?;
+    let (image, _) = file(&quoted(&expand(&dll)));
+    Some(image)
+}
+
+fn class_name(clsid: &str, view32: bool) -> Option<String> {
+    reg::open(Hive::LocalMachine, &format!(r"Software\Classes\CLSID\{clsid}"), view32)
+        .and_then(|k| k.string(""))
+        .filter(|n| !n.trim().is_empty())
+}
+
+fn explorer(out: &mut Vec<Entry>) {
+    // A handler subkey names its class in the default value, or is named by the class itself.
+    let handler = |view32: bool| {
+        move |sub: &str, key: &reg::Key| {
+            let clsid = key.string("").filter(|c| c.starts_with('{')).unwrap_or_else(|| sub.to_string());
+            let dll = class_dll(&clsid, view32)?;
+            Some((sub.trim().to_string(), clsid, dll))
+        }
+    };
+    for kind in MENU_TYPES {
+        let parent = format!(r"Software\Classes\{kind}\ShellEx\ContextMenuHandlers");
+        subkeys(out, Category::Explorer, Hive::LocalMachine, &parent, false, handler(false));
+    }
+    subkeys(out, Category::Explorer, Hive::LocalMachine, OVERLAYS, false, handler(false));
+    for view32 in [false, true] {
+        subkeys(out, Category::Explorer, Hive::LocalMachine, BHO, view32, |sub, _| {
+            let dll = class_dll(sub, view32)?;
+            Some((class_name(sub, view32).unwrap_or_else(|| sub.to_string()), sub.to_string(), dll))
+        });
+    }
+    // Values: name → class (delay load) and class → name (shared scheduler).
+    for (key, class_in_value) in [(DELAY_LOAD, true), (SHARED_SCHEDULER, false)] {
+        for (path, enabled) in [(key.to_string(), true), (format!(r"{key}\{DISABLED}"), false)] {
+            let Some(open) = reg::open(Hive::LocalMachine, &path, false) else { continue };
+            for (name, value) in open.values() {
+                let Some(text) = string(&value) else { continue };
+                let (clsid, title) = if class_in_value { (text, name.as_str()) } else { (name.as_str(), text) };
+                let Some(image) = class_dll(clsid, false) else { continue };
+                out.push(Entry {
+                    category: Category::Explorer,
+                    name: if title.is_empty() { clsid.to_string() } else { title.to_string() },
+                    location: location(Hive::LocalMachine, key, false),
+                    command: clsid.to_string(),
+                    exists: Path::new(&image).is_file(),
+                    image,
+                    enabled,
+                    place: Place::Value { hive: Hive::LocalMachine, key: key.to_string(), view32: false, name },
+                });
+            }
+        }
+    }
+}
+
+fn other(out: &mut Vec<Entry>) {
+    for view32 in [false, true] {
+        let Some(ifeo) = reg::open(Hive::LocalMachine, IFEO, view32) else { continue };
+        for exe in ifeo.subkeys() {
+            let key = format!(r"{IFEO}\{exe}");
+            let mut found = Vec::new();
+            values(&mut found, Category::Other, Hive::LocalMachine, &key, view32, &["Debugger"]);
+            out.extend(found.into_iter().map(|e| Entry { name: exe.clone(), ..e }));
+        }
+        values(out, Category::Other, Hive::LocalMachine, WINDOWS, view32, &["AppInit_DLLs"]);
+    }
+    values(out, Category::Other, Hive::LocalMachine, APP_CERT, false, &[]);
+    winsock(out);
+}
+
+/// Winsock protocol and name space providers: one row per provider DLL and name.
+fn winsock(out: &mut Vec<Entry>) {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut add = |out: &mut Vec<Entry>, name: String, dll: String, location: String| {
+        if dll.is_empty() || seen.iter().any(|(n, d)| *n == name && d.eq_ignore_ascii_case(&dll)) {
+            return;
+        }
+        seen.push((name.clone(), dll.clone()));
+        let (image, exists) = file(&quoted(&dll));
+        out.push(Entry {
+            category: Category::Other,
+            name,
+            location,
+            command: dll,
+            image,
+            exists,
+            enabled: true,
+            place: Place::Shown,
+        });
+    };
+    let protocols = format!(r"{WINSOCK}\Protocol_Catalog9\Catalog_Entries64");
+    if let Some(root) = reg::open(Hive::LocalMachine, &protocols, false) {
+        for sub in root.subkeys() {
+            let Some(key) = reg::open(Hive::LocalMachine, &format!(r"{protocols}\{sub}"), false) else { continue };
+            let item = key.values().into_iter().find_map(|(n, v)| match v {
+                Value::Binary(bytes) if n.eq_ignore_ascii_case("PackedCatalogItem") => Some(bytes),
+                _ => None,
+            });
+            if let Some((dll, name)) = item.as_deref().and_then(packed_item) {
+                add(out, services::indirect(&name), dll, location(Hive::LocalMachine, &protocols, false));
+            }
+        }
+    }
+    let spaces = format!(r"{WINSOCK}\NameSpace_Catalog5\Catalog_Entries64");
+    if let Some(root) = reg::open(Hive::LocalMachine, &spaces, false) {
+        for sub in root.subkeys() {
+            let Some(key) = reg::open(Hive::LocalMachine, &format!(r"{spaces}\{sub}"), false) else { continue };
+            let dll = key.string("LibraryPath").unwrap_or_default();
+            let name = key.string("DisplayString").map(|s| services::indirect(&s)).unwrap_or_else(|| sub.clone());
+            add(out, name, dll, location(Hive::LocalMachine, &spaces, false));
+        }
+    }
+}
+
+/// `PackedCatalogItem`: the provider DLL as an ANSI path (`MAX_PATH` bytes), then
+/// `WSAPROTOCOL_INFOW` whose last field, the protocol name, starts 116 bytes into it.
+fn packed_item(bytes: &[u8]) -> Option<(String, String)> {
+    const PATH: usize = 260;
+    const NAME: usize = PATH + 116;
+    let path = bytes.get(..PATH)?;
+    let dll = String::from_utf8_lossy(&path[..path.iter().position(|&b| b == 0).unwrap_or(PATH)]).into_owned();
+    let name = bytes.get(NAME..).map(reg::utf16_string).unwrap_or_default();
+    Some((dll, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_32_bit_view_is_shown_as_regedit_does() {
+        assert_eq!(
+            location(Hive::LocalMachine, RUN, true),
+            r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+        );
+        assert_eq!(location(Hive::CurrentUser, RUN, false), r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run");
+        assert_eq!(location(Hive::LocalMachine, APP_CERT, true), format!(r"HKLM\{APP_CERT}"));
+    }
+
+    #[test]
+    fn a_packed_winsock_item_gives_its_dll_and_name() {
+        let mut bytes = vec![0u8; 260 + 116];
+        bytes[..25].copy_from_slice(br"%SystemRoot%\system32\a.d");
+        bytes.extend("MSAFD Tcpip [TCP/IP]".encode_utf16().flat_map(u16::to_le_bytes));
+        bytes.extend([0, 0, 0, 0]);
+        let (dll, name) = packed_item(&bytes).expect("parsed");
+        assert_eq!(dll, r"%SystemRoot%\system32\a.d");
+        assert_eq!(name, "MSAFD Tcpip [TCP/IP]");
+        assert_eq!(packed_item(&[0u8; 10]), None);
+    }
+
+    #[test]
+    fn this_pc_has_entries_in_every_reading_category() {
+        // Reads only. Every Windows has logon, task, service, driver and Winsock entries.
+        let all = list();
+        for category in [Category::Logon, Category::Tasks, Category::Services, Category::Drivers, Category::Other] {
+            assert!(all.iter().any(|e| e.category == category), "{category:?}");
+        }
+        // Userinit is Windows' own logon entry.
+        assert!(all.iter().any(|e| e.name.eq_ignore_ascii_case("Userinit") && e.exists), "Userinit");
+        assert!(all.iter().filter(|e| e.place == Place::Shown).all(|e| e.category == Category::Other));
+    }
+}

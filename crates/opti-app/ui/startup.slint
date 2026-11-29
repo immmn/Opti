@@ -1,7 +1,7 @@
 // Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField } from "widgets.slint";
+import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox } from "widgets.slint";
 
 export struct StartupRow {
     id: int,
@@ -13,6 +13,24 @@ export struct StartupRow {
     missing: bool,
     // An entry "for all users" while Opti has no rights: a change asks for them (UAC).
     locked: bool,
+}
+
+// A row of the "Advanced" tab.
+export struct ExtRow {
+    // Index in Rust's list.
+    id: int,
+    letter: string,
+    name: string,
+    // The verified signer; "" while checking or without a signature.
+    publisher: string,
+    // 0 — checking, 1 — signed, 2 — no valid signature, 3 — the file is missing.
+    sign: int,
+    path: string,
+    // Category and where it is written.
+    place: string,
+    enabled: bool,
+    // Winsock providers: shown, never switched here.
+    shown-only: bool,
 }
 
 export global Startup {
@@ -31,6 +49,19 @@ export global Startup {
     in-out property <string> query;
     // "Nothing found for «…»" while the search hides every row, else "".
     in property <string> not-found;
+    // "Advanced": the rows of the chosen category, Microsoft's hidden unless `show-microsoft`.
+    in property <[ExtRow]> ext-rows;
+    // The first reading of the list (a second or two).
+    in property <bool> ext-loading;
+    // "all" or a category id (`autoruns::Category::id`).
+    in-out property <string> category: "all";
+    in-out property <bool> show-microsoft;
+    // Of all categories, Microsoft's left out unless shown.
+    in property <int> ext-total;
+    in property <int> ext-unsigned;
+    in property <int> ext-disabled;
+    // Files whose signature is still being checked.
+    in property <int> ext-checking;
     callback toggle(int, bool);
     callback tab-changed();
     callback filter-changed();
@@ -119,6 +150,137 @@ component Row inherits Rectangle {
     }
 }
 
+component ExtLine inherits Rectangle {
+    in property <ExtRow> item;
+
+    height: 64px;
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: 120ms; }
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Theme.raised;
+                Text {
+                    text: root.item.letter;
+                    color: root.item.enabled ? Theme.text-2 : Theme.text-3;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.item.name;
+                    color: root.item.enabled ? Theme.text : Theme.text-2;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.item.sign == 3 : VerticalLayout {
+                    alignment: center;
+                    Keycap { text: Tr.t("startup.missing"); }
+                }
+                Rectangle { }
+            }
+            Text {
+                text: root.item.path;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.place;
+                color: Theme.text-3;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 150px;
+            Text {
+                text: root.item.sign == 1 ? root.item.publisher
+                    : root.item.sign == 2 ? Tr.t("autoruns.unsigned")
+                    : root.item.sign == 0 ? Tr.t("autoruns.checking") : "";
+                color: root.item.sign == 2 ? Theme.warn : root.item.sign == 1 ? Theme.text-2 : Theme.text-3;
+                font-size: 11px;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 40px;
+            if !root.item.shown-only : Toggle {
+                checked: root.item.enabled;
+                // Switching comes with the next step of the package.
+                enabled: false;
+            }
+        }
+    }
+}
+
+component Categories inherits HorizontalLayout {
+    spacing: 6px;
+    height: 28px;
+    for item in [
+        { id: "all", key: "autoruns.cat.all" },
+        { id: "logon", key: "autoruns.cat.logon" },
+        { id: "tasks", key: "autoruns.cat.tasks" },
+        { id: "services", key: "autoruns.cat.services" },
+        { id: "drivers", key: "autoruns.cat.drivers" },
+        { id: "explorer", key: "autoruns.cat.explorer" },
+        { id: "other", key: "autoruns.cat.other" },
+    ] : Chip {
+        compact: true;
+        text: Tr.t(item.key);
+        selected: Startup.category == item.id;
+        clicked => {
+            Startup.category = item.id;
+            Startup.filter-changed();
+        }
+    }
+    Rectangle { }
+}
+
+component MicrosoftSwitch inherits Rectangle {
+    height: 32px;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Startup.show-microsoft = !Startup.show-microsoft;
+            Startup.filter-changed();
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            CheckBox { checked: Startup.show-microsoft; }
+        }
+        Text {
+            text: Tr.t("autoruns.microsoft");
+            color: touch.has-hover ? Theme.text : Theme.text-2;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component Tabs inherits HorizontalLayout {
     spacing: 6px;
     height: 32px;
@@ -159,10 +321,16 @@ component ListCard inherits Card {
                 overflow: elide;
             }
         }
-        SearchField {
-            text <=> Startup.query;
-            focus-tick: Keyboard.search-tick;
-            edited => { Startup.filter-changed(); }
+        if Startup.extended : Categories { }
+        HorizontalLayout {
+            spacing: 12px;
+            SearchField {
+                horizontal-stretch: 1;
+                text <=> Startup.query;
+                focus-tick: Keyboard.search-tick;
+                edited => { Startup.filter-changed(); }
+            }
+            if Startup.extended : MicrosoftSwitch { }
         }
         Rectangle {
             vertical-stretch: 1;
@@ -176,8 +344,12 @@ component ListCard inherits Card {
                         item: row;
                         toggled(on) => { Startup.toggle(row.id, on); }
                     }
-                    if Startup.extended : Message { text: Tr.t("startup.extended.soon"); }
-                    if !Startup.extended && Startup.not-found != "" : Message { text: Startup.not-found; }
+                    for row in (Startup.extended ? Startup.ext-rows : []) : ExtLine { item: row; }
+                    if Startup.extended && Startup.ext-loading : Message { text: Tr.t("autoruns.loading"); }
+                    if Startup.extended && !Startup.ext-loading && Startup.ext-rows.length == 0 && Startup.not-found == "" : Message {
+                        text: Tr.t("autoruns.empty");
+                    }
+                    if Startup.not-found != "" : Message { text: Startup.not-found; }
                     if !Startup.extended && Startup.rows.length == 0 && Startup.not-found == "" : Message {
                         text: Tr.t("startup.empty");
                     }
@@ -286,15 +458,104 @@ component HintCard inherits Card {
     }
 }
 
+component CountLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> count;
+    in property <color> dot;
+
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.dot;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        color: Theme.text-2;
+        font-size: 12px;
+    }
+    Text {
+        text: root.count;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
+component ExtSummaryCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("autoruns.total");
+            color: Theme.text-2;
+            font-size: 12px;
+        }
+        Text {
+            text: Startup.ext-loading ? "…" : Startup.ext-total;
+            color: Theme.text;
+            font-size: 44px;
+            font-weight: 600;
+        }
+        CountLine {
+            label: Tr.t("autoruns.unsigned");
+            count: Startup.ext-unsigned;
+            dot: Startup.ext-unsigned > 0 ? Theme.warn : Theme.ok;
+        }
+        CountLine {
+            label: Tr.t("autoruns.disabled");
+            count: Startup.ext-disabled;
+            dot: Theme.text-3;
+        }
+        Text {
+            text: Startup.ext-checking > 0 ? Tr.t("autoruns.signing") + " " + Startup.ext-checking : "";
+            color: Theme.text-3;
+            font-size: 11px;
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component ExtHintCard inherits Card {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text {
+            text: Tr.t("autoruns.hint.title");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: Tr.t("autoruns.hint.text");
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
 export component StartupPage inherits Rectangle {
     HorizontalLayout {
         spacing: Theme.gap;
         ListCard { horizontal-stretch: 1; }
-        VerticalLayout {
+        if !Startup.extended : VerticalLayout {
             width: 300px;
             spacing: Theme.gap;
             SummaryCard { height: 190px; }
             HintCard { vertical-stretch: 1; }
+        }
+        if Startup.extended : VerticalLayout {
+            width: 300px;
+            spacing: Theme.gap;
+            ExtSummaryCard { height: 220px; }
+            ExtHintCard { vertical-stretch: 1; }
         }
     }
 }

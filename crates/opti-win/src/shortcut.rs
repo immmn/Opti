@@ -11,7 +11,7 @@ use windows::core::{Interface, PCWSTR};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-    STGM_READWRITE,
+    STGM_READ, STGM_READWRITE,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows_sys::Win32::Foundation::HANDLE;
@@ -135,6 +135,21 @@ fn retheme_one(path: &Path, exe: &str, want: i32) -> bool {
         unsafe { SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW, file.as_ptr().cast(), null()) };
     }
     saved
+}
+
+/// Where a shortcut leads; `None` for a broken or unreadable one, or one without a file (a URL).
+pub fn target(link: &Path) -> Option<String> {
+    let _com = Com::new()?;
+    let file = crate::wide(&link.to_string_lossy());
+    // SAFETY: the calls are on live COM interfaces created here; the buffer size is passed exactly.
+    unsafe {
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = shell.cast().ok()?;
+        persist.Load(PCWSTR(file.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        shell.GetPath(&mut buf, null_mut::<WIN32_FIND_DATAW>(), 0).ok()?;
+        Some(text_of(&buf)).filter(|path| !path.is_empty())
+    }
 }
 
 /// Відкриває ярлик `file` (UTF-16 із нулем) і, якщо він веде на `exe`, а значок інший, ставить `want`.

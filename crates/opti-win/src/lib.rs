@@ -3,6 +3,7 @@
 
 pub mod apo;
 pub mod appx;
+pub mod autoruns;
 pub mod bg;
 pub mod caption;
 pub mod devices;

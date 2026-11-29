@@ -31,8 +31,12 @@ fn reload() {
 pub fn open() {
     STATUS.with(|s| s.borrow_mut().clear());
     reload();
+    let extended = state::app().settings().startup_extended;
     if let Some(ui) = crate::ui::window() {
-        ui.global::<Startup>().set_extended(state::app().settings().startup_extended);
+        ui.global::<Startup>().set_extended(extended);
+    }
+    if extended {
+        crate::autorunpage::open();
     }
 }
 
@@ -41,6 +45,9 @@ pub fn connect(g: &Startup) {
     g.on_tab_changed(|| {
         let extended = crate::ui::window().is_some_and(|ui| ui.global::<Startup>().get_extended());
         state::app().update_settings(|s| s.startup_extended = extended);
+        if extended {
+            crate::autorunpage::open();
+        }
         crate::ui::refresh();
     });
     g.on_filter_changed(crate::ui::refresh);
@@ -158,4 +165,8 @@ pub fn fill(ui: &MainWindow) {
         g.set_level(level);
     });
     g.set_status(STATUS.with(|s| s.borrow().clone()).into());
+    // The advanced tab has its own rows and its own "nothing found".
+    if g.get_extended() {
+        crate::autorunpage::fill(ui);
+    }
 }

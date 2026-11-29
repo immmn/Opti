@@ -76,26 +76,34 @@ fn approved_states(source: Source) -> Vec<(String, Vec<u8>)> {
         .unwrap_or_default()
 }
 
-fn expand(text: &str) -> String {
+pub(crate) fn expand(text: &str) -> String {
     expand_vars(text, |name| std::env::var(name).ok())
 }
 
 /// Чи існує файл; для коротких імен (`rundll32`) — пошук у PATH і System32.
 fn file_exists(exe: &str) -> bool {
+    locate(exe).is_some()
+}
+
+/// The file itself: an absolute path as it is, a short name (`rundll32`, `cmd.exe`) found in
+/// System32 or on PATH. `None` — there is no such file.
+pub(crate) fn locate(exe: &str) -> Option<PathBuf> {
     if exe.is_empty() {
-        return false;
+        return None;
     }
     let path = Path::new(exe);
     if path.is_absolute() {
-        return path.is_file();
+        return path.is_file().then(|| path.to_path_buf());
     }
-    let with_ext = |dir: &Path| {
+    let found = |dir: PathBuf| {
         let candidate = dir.join(exe);
-        candidate.is_file() || candidate.with_extension("exe").is_file()
+        [candidate.clone(), candidate.with_extension("exe")].into_iter().find(|c| c.is_file())
     };
     let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
-    system.iter().any(|d| with_ext(d))
-        || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| with_ext(&d)))
+    system
+        .into_iter()
+        .find_map(found)
+        .or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).find_map(found)))
 }
 
 fn startup_folder(source: Source) -> Option<PathBuf> {

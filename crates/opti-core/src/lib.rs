@@ -5,6 +5,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod autoruns;
 pub mod clean;
 pub mod display;
 pub mod fsutil;
