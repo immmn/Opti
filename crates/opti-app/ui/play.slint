@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, SearchField } from "widgets.slint";
 
 export struct SceneTile {
     id: string,
@@ -90,6 +90,12 @@ export global Play {
     // «Valorant · Кроки» — правило, що діє зараз; порожньо — звичайний пресет.
     in property <string> auto-now;
     in property <bool> rules-open;
+    // Search in the rules window (program, path, preset); never saved, cleared when it closes.
+    in-out property <string> rules-query;
+    // The rules the search shows, in the list's order.
+    in property <[RuleRow]> rules-shown;
+    // "Nothing found for «…»"; empty — something is shown or nothing is searched.
+    in property <string> rules-not-found;
     in property <bool> running-open;
     in property <[AppRow]> running-apps;
 
@@ -124,6 +130,7 @@ export global Play {
     callback set-auto-over-scenes(bool);
     callback open-rules();
     callback close-rules();
+    callback rules-filter-changed();
     callback rule-toggle-when(string);
     callback rule-remove(string);
     // Перетягнули правило на нове місце в списку.
@@ -1156,6 +1163,11 @@ component RulesEditor inherits Card {
             font-size: 11px;
             wrap: word-wrap;
         }
+        SearchField {
+            text <=> Play.rules-query;
+            focus-tick: Keyboard.search-tick;
+            edited => { Play.rules-filter-changed(); }
+        }
         Rectangle {
             vertical-stretch: 1;
             border-radius: 12px;
@@ -1169,9 +1181,9 @@ component RulesEditor inherits Card {
                 rule-list := VerticalLayout {
                     alignment: start;
                     padding: 4px;
-                    for r[i] in Play.rules : slot := DragSlot {
+                    for r[i] in Play.rules-shown : slot := DragSlot {
                         index: i;
-                        count: Play.rules.length;
+                        count: Play.rules-shown.length;
                         row-height: RuleMetrics.row;
                         drag-index <=> root.drag-index;
                         drag-dy <=> root.drag-dy;
@@ -1182,9 +1194,9 @@ component RulesEditor inherits Card {
                             lifted: slot.lifted;
                         }
                     }
-                    if Play.rules.length == 0 : Text {
+                    if Play.rules.length == 0 || Play.rules-not-found != "" : Text {
                         height: 120px;
-                        text: Tr.t("auto.empty");
+                        text: Play.rules.length == 0 ? Tr.t("auto.empty") : Play.rules-not-found;
                         color: Theme.text-3;
                         font-size: 12px;
                         wrap: word-wrap;

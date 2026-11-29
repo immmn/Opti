@@ -7,7 +7,7 @@ use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
 use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
 use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
-use opti_core::{hotkey, i18n, system::format};
+use opti_core::{hotkey, i18n, listview, system::format};
 use opti_win::{dialogs, procs};
 use slint::{ComponentHandle, Model, VecModel};
 use std::cell::{Cell, RefCell};
@@ -42,6 +42,7 @@ thread_local! {
     static APPS: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     static RULES: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
     static RULES_PREVIEW: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
+    static RULES_SHOWN: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
     static RUNNING: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     /// Назви програм за шляхом: опис файлу читається з диска, тож не на кожне оновлення.
     static NAMES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
@@ -383,8 +384,12 @@ pub fn connect(ui: &MainWindow) {
             p.rules_open = false;
             p.running = None;
         });
+        if let Some(ui) = crate::ui::window() {
+            ui.global::<Play>().set_rules_query("".into());
+        }
         crate::ui::refresh();
     });
+    play_ui.on_rules_filter_changed(crate::ui::refresh);
     play_ui.on_rule_toggle_when(|path| {
         let path = normalize(&path);
         change_rules(|rules| {
@@ -399,10 +404,13 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_rule_move(|path, to| {
         let path = normalize(&path);
+        // While searching, `to` is a place in the shown rows: the rule lands where that row is.
+        let query = crate::ui::window().map(|ui| ui.global::<Play>().get_rules_query().to_string()).unwrap_or_default();
         change_rules(|rules| {
+            let to = full_index(rules, &query, to.max(0) as usize);
             if let Some(from) = rules.iter().position(|r| normalize(&r.path) == path) {
                 let rule = rules.remove(from);
-                rules.insert((to.max(0) as usize).min(rules.len()), rule);
+                rules.insert(to.min(rules.len()), rule);
             }
         });
     });
@@ -430,6 +438,30 @@ pub fn connect(ui: &MainWindow) {
             let _ = slint::invoke_from_event_loop(move || add_rule(path));
         });
     });
+}
+
+/// Whether the rules search shows this rule: program name, path or preset.
+fn rule_matches(r: &RuleRow, query: &str) -> bool {
+    listview::matches(query, &[r.name.as_str(), r.path.as_str(), r.preset.as_str()])
+}
+
+/// The place in the whole list of the row at `shown` among the rows the search shows (past the
+/// last shown row — the end). Without a search the two are the same.
+fn full_index(rules: &[AppRule], query: &str, shown: usize) -> usize {
+    if query.trim().is_empty() {
+        return shown;
+    }
+    let matching: Vec<usize> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            let name = app_name(&r.path);
+            let preset = state::app().name_of(&r.preset);
+            listview::matches(query, &[name.as_str(), r.path.as_str(), preset.as_str()])
+        })
+        .map(|(i, _)| i)
+        .collect();
+    matching.get(shown).copied().unwrap_or(rules.len())
 }
 
 /// Комбінацію для сцени `id` введено. Якщо редактор тим часом закрили чи відкрили іншу сцену,
@@ -680,6 +712,15 @@ pub fn fill(ui: &MainWindow) {
         })
         .collect();
     let preview: Vec<RuleRow> = rules.iter().take(2).cloned().collect();
+    let query = play_ui.get_rules_query().to_string();
+    let shown: Vec<RuleRow> = rules.iter().filter(|r| rule_matches(r, &query)).cloned().collect();
+    let not_found = if !rules.is_empty() && shown.is_empty() {
+        i18n::tv("list.not_found", &[("query", query.trim())])
+    } else {
+        String::new()
+    };
+    play_ui.set_rules_not_found(not_found.into());
+    RULES_SHOWN.with(|m| bind(m, shown, || play_ui.get_rules_shown(), |v| play_ui.set_rules_shown(v)));
     RULES.with(|m| bind(m, rules, || play_ui.get_rules(), |v| play_ui.set_rules(v)));
     RULES_PREVIEW.with(|m| bind(m, preview, || play_ui.get_rules_preview(), |v| play_ui.set_rules_preview(v)));
     play_ui.set_auto_enabled(settings.auto.enabled);
