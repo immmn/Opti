@@ -269,13 +269,19 @@ mod tests {
     struct Sandbox {
         path: String,
         root: Root,
+        // Tests share the sandbox key: one test's cleanup must not delete it under another's write
+        // (ERROR_KEY_DELETED, 1018), so sandboxes take turns.
+        _turn: std::sync::MutexGuard<'static, ()>,
     }
+
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl Sandbox {
         fn new(test: &str) -> Sandbox {
+            let turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let path = format!(r"{SANDBOX}\test-{test}-{}", std::process::id());
             reg::delete_tree(Hive::CurrentUser, &path).expect("старі залишки");
-            Sandbox { root: Root::Sandbox(path.clone()), path }
+            Sandbox { root: Root::Sandbox(path.clone()), path, _turn: turn }
         }
 
         /// Шлях `HKLM` → шлях у цій пісочниці.

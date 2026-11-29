@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn broken_file_is_not_replaced_by_defaults_on_reload() {
-        let path = temp_file("broken");
+        let path = temp_file("broken-reload");
         fs::create_dir_all(path.parent().expect("тека")).expect("тека");
         fs::write(&path, "{ \"sound\": ").expect("запис");
         assert_eq!(Settings::load_checked(&path), None);
