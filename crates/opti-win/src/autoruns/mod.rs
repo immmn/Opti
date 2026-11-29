@@ -112,6 +112,9 @@ impl Entry {
             Place::Service { name, early, .. } => (name.as_str(), *early),
             _ => (self.name.as_str(), false),
         };
+        // A file in the Windows folder without a signature found (the catalog check fails when
+        // CryptSvc is off, say) is taken as Windows' own: better a warning too many than none.
+        let publisher = publisher.or_else(|| in_windows(&self.image, &system_root()).then_some(WINDOWS_PUBLISHER));
         risk(self.category, self.spot(), name, publisher, early)
     }
 
@@ -120,8 +123,21 @@ impl Entry {
     pub fn locked(&self) -> bool {
         match self.place {
             Place::Shown => true,
-            _ => self.enabled && self.spot() == Spot::Winlogon && windows_logon_file(&self.image, &system_root()),
+            _ => self.enabled && self.spot() == Spot::Winlogon && self.windows_logon(),
         }
+    }
+
+    /// Windows' own `explorer.exe` or `userinit.exe`: in the Windows folder, or named bare (as
+    /// `Shell=explorer.exe` is), whatever PATH finds for that name.
+    fn windows_logon(&self) -> bool {
+        let bare = self.command.split(',').map(|part| part.trim().trim_matches('"')).any(|part| {
+            !part.contains(['\\', '/'])
+                && matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "explorer.exe" | "explorer" | "userinit.exe" | "userinit"
+                )
+        });
+        bare || windows_logon_file(&self.image, &system_root())
     }
 
     /// Switching it needs administrator rights: what is for all users, services and drivers. A
@@ -136,8 +152,21 @@ impl Entry {
     }
 }
 
+/// The Windows folder from the registry, as the administrator helper takes it (not from the
+/// environment, which the caller sets).
 fn system_root() -> String {
-    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())
+    crate::system::read_hklm_string(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "SystemRoot", false)
+        .or_else(|| std::env::var("SystemRoot").ok())
+        .unwrap_or_else(|| r"C:\Windows".into())
+}
+
+/// The publisher taken for an unsigned file of the Windows folder.
+const WINDOWS_PUBLISHER: &str = "Microsoft Windows";
+
+/// The file is in the Windows folder or under it.
+fn in_windows(image: &str, system_root: &str) -> bool {
+    let root = format!(r"{}\", system_root.trim_end_matches('\\').to_lowercase());
+    image.replace('/', "\\").to_lowercase().starts_with(&root)
 }
 
 /// Turns an entry off or on, the way Autoruns does: a registry value or key goes into the
@@ -182,7 +211,8 @@ pub fn list() -> Vec<Entry> {
         };
         let command =
             if task.arguments.is_empty() { task.exe.clone() } else { format!("{} {}", task.exe, task.arguments) };
-        let (image, exists) = file(&quoted(&task.exe));
+        // With the arguments: `rundll32.exe <dll>,Entry` is about the DLL, not rundll32.
+        let (image, exists) = file(&format!("{} {}", quoted(&task.exe), task.arguments));
         out.push(Entry {
             category: Category::Tasks,
             name: task.name,
@@ -601,6 +631,39 @@ mod tests {
         assert!(!shell(r"C:\Shells\other.exe".into(), true).locked());
         assert_eq!(set_enabled(&entry_at(Place::Shown, true), false), Err(ERROR_NOT_SUPPORTED));
         assert!(entry_at(Place::Shown, true).locked());
+    }
+
+    #[test]
+    fn a_bare_windows_shell_is_locked_wherever_path_finds_it() {
+        let place =
+            Place::Value { hive: Hive::LocalMachine, key: WINLOGON.into(), view32: false, name: "Shell".into() };
+        let bare = Entry {
+            command: "explorer.exe".into(),
+            image: r"D:\Elsewhere\explorer.exe".into(),
+            ..entry_at(place.clone(), true)
+        };
+        assert!(bare.locked());
+        let userinit = Entry { command: r"userinit.exe, D:\x\more.exe".into(), ..entry_at(place.clone(), true) };
+        assert!(userinit.locked());
+        // Another program of that name in a folder of its own is not Windows'.
+        let other = Entry {
+            command: r"D:\Shells\explorer.exe".into(),
+            image: r"D:\Shells\explorer.exe".into(),
+            ..entry_at(place, true)
+        };
+        assert!(!other.locked());
+    }
+
+    #[test]
+    fn an_unsigned_service_of_the_windows_folder_still_warns() {
+        let service = |image: String| Entry {
+            category: Category::Services,
+            image,
+            ..entry_at(Place::Service { name: "SomeSvc".into(), start: 2, early: false }, true)
+        };
+        let root = system_root();
+        assert_eq!(service(format!(r"{root}\System32\somesvc.dll")).risk(None), Some(Risk::Windows));
+        assert_eq!(service(r"D:\Tools\somesvc.exe".into()).risk(None), None);
     }
 
     #[test]

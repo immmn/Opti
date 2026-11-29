@@ -40,8 +40,9 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
     /// A reading was asked for while one ran: the list may be older than the last change.
     static AGAIN: Cell<bool> = const { Cell::new(false) };
-    /// The entry the open warning asks about (its index) and the state asked for.
-    static PENDING: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    /// The entry the open warning asks about (its place, `Place::id`) and the state asked for. By
+    /// place, not by row: the list may be read again while the warning is open.
+    static PENDING: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
     /// The result line of the last change.
     static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -71,11 +72,12 @@ fn open() {
 
 /// The page or the tab is entered: the last result line goes, the list is read afresh.
 pub fn enter() {
+    leave();
     STATUS.with(|s| s.borrow_mut().clear());
     open();
 }
 
-/// The page is left: a warning still open is the same as "Cancel".
+/// The page is left (or entered again): a warning still open is the same as "Cancel".
 pub fn leave() {
     if PENDING.take().is_some() {
         show_warning(None);
@@ -91,16 +93,33 @@ pub fn toggle(id: i32, on: bool) {
     if entry.locked() || entry.enabled == on {
         return;
     }
-    // A signature not checked yet decides the warning for Microsoft's services: check it now.
+    // A signature not checked yet decides the warning for Microsoft's services: check it now, off
+    // the UI thread (a big file takes a while); the switches wait meanwhile.
     let known = SIGNERS.with(|s| s.borrow().get(&key(&entry.image)).cloned());
-    let publisher = match known {
-        Some(publisher) => publisher,
-        None if entry.exists => autoruns::sign::signer(&entry.image),
-        None => None,
-    };
+    match known {
+        Some(publisher) => decide(entry, on, publisher),
+        None if entry.exists => {
+            BUSY.set(true);
+            crate::ui::refresh();
+            std::thread::spawn(move || {
+                let publisher = autoruns::sign::signer(&entry.image);
+                let _ = slint::invoke_from_event_loop(move || {
+                    SIGNERS.with(|s| s.borrow_mut().insert(key(&entry.image), publisher.clone()));
+                    BUSY.set(false);
+                    decide(entry, on, publisher);
+                    crate::ui::refresh();
+                });
+            });
+        }
+        None => decide(entry, on, None),
+    }
+}
+
+/// Asks first when turning off may break something, otherwise switches.
+fn decide(entry: Entry, on: bool, publisher: Option<String>) {
     match entry.risk(publisher.as_deref()).filter(|_| !on) {
         Some(risk) => {
-            PENDING.set(Some((id as usize, on)));
+            PENDING.with(|p| *p.borrow_mut() = Some((entry.place.id(), on)));
             show_warning(Some((&entry.name, i18n::t(risk.key()))));
         }
         None => apply(entry, on, false),
@@ -111,8 +130,13 @@ pub fn toggle(id: i32, on: bool) {
 pub fn answer(choice: i32) {
     let pending = PENDING.take();
     show_warning(None);
-    let Some((index, on)) = pending.filter(|_| choice > 0) else { return };
-    if let Some(entry) = ENTRIES.with(|e| e.borrow().get(index).cloned()) {
+    let Some((id, on)) = pending.filter(|_| choice > 0) else { return };
+    if BUSY.get() || LOADING.get() {
+        return;
+    }
+    // The same entry, still in the state the warning was about; otherwise nothing is done.
+    let entry = ENTRIES.with(|e| e.borrow().iter().find(|e| e.place.id() == id && e.enabled != on).cloned());
+    if let Some(entry) = entry {
         apply(entry, on, choice == 2);
     }
 }
@@ -180,8 +204,11 @@ fn switch(entry: &Entry, on: bool, restore_point: bool) -> Done {
             outcome.autorun_error.map_or(Done::Changed, Done::Code)
         }
     };
-    // With rights the helper's work runs right here, restore point included.
-    if system::is_admin() || entry.needs_admin() {
+    // With rights the helper's work runs right here, restore point included. A task with a
+    // restore point goes there at once too: Windows' tasks (the ones warned about) need rights, and
+    // so the point and the switch take one UAC, not two.
+    let task = matches!(entry.place, Place::Task { .. });
+    if system::is_admin() || entry.needs_admin() || (restore_point && task) {
         return helper(Some(entry.place.id()), restore_point);
     }
     if restore_point {
@@ -205,7 +232,8 @@ fn message(done: Done, restore_point: bool) -> String {
         Done::Changed => String::new(),
         Done::Cancelled => i18n::t("startup.cancelled"),
         Done::NoRestorePoint => i18n::t("autoruns.err.restore"),
-        Done::Code(ERROR_ACCESS_DENIED) => i18n::t("startup.err.admin"),
+        // Only the helper's answer (a refusal here goes on to the helper): even with rights.
+        Done::Code(ERROR_ACCESS_DENIED) => i18n::t("autoruns.err.protected"),
         Done::Code(ERROR_ALREADY_EXISTS) => i18n::t("autoruns.err.exists"),
         Done::Code(ERROR_FILE_NOT_FOUND) => i18n::t("autoruns.err.gone"),
         Done::Code(_) | Done::Failed => i18n::t("startup.err.other"),
@@ -375,7 +403,7 @@ mod tests {
         assert_eq!(message(Done::NoRestorePoint, true), i18n::t("autoruns.err.restore"));
         assert_eq!(message(Done::Code(ERROR_ALREADY_EXISTS), false), i18n::t("autoruns.err.exists"));
         assert_eq!(message(Done::Code(ERROR_FILE_NOT_FOUND), false), i18n::t("autoruns.err.gone"));
-        assert_eq!(message(Done::Code(ERROR_ACCESS_DENIED), false), i18n::t("startup.err.admin"));
+        assert_eq!(message(Done::Code(ERROR_ACCESS_DENIED), false), i18n::t("autoruns.err.protected"));
         assert_eq!(message(Done::Code(1), false), i18n::t("startup.err.other"));
         assert_eq!(message(Done::Failed, true), i18n::t("startup.err.other"));
         // Every risk has its text in the dictionary.

@@ -501,6 +501,9 @@ export component MainWindow inherits Window {
     // Another page drops the old one's search field, and the focus with it (Ctrl+8 typed in the field).
     property <string> shown-page: Shell.page;
     changed shown-page => { keys.focus(); }
+    // The startup warning: Esc cancels it even when the search field had the focus.
+    property <bool> startup-warning: Startup.warn-open;
+    changed startup-warning => { keys.focus(); }
 
     // Backdrop of the themes from the samples: a linear gradient `bg → bg-2` and up to three spots of
     // light, one image drawn by Rust at the window's physical size (`backdrop.rs`), so a partial

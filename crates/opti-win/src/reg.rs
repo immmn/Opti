@@ -323,8 +323,11 @@ pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) ->
 
 /// Moves the subkey `name` of `from`, with everything in it, under `to` (created when missing), in
 /// one registry view. A key of that name already under `to` is never overwritten: `Err(183)`.
-/// When the copy is made but the original cannot be removed, both stay: nothing is lost.
+/// The original must be removable before anything is copied; when it still cannot be removed, the
+/// copy goes and the original stays as it was.
 pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> Result<(), u32> {
+    // Removable: the key itself with delete rights (a key of TrustedInstaller refuses here).
+    drop(open_view(hive, &format!(r"{from}\{name}"), KEY_READ | KEY_SET_VALUE | DELETE, view32)?);
     let source = open_view(hive, &format!(r"{from}\{name}"), KEY_READ, view32)?;
     let target_path = format!(r"{to}\{name}");
     if open_view(hive, &target_path, KEY_READ, view32).is_ok() {
@@ -338,7 +341,13 @@ pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> R
         let _ = delete_tree_view(hive, to, name, view32);
         return Err(copied);
     }
-    delete_tree_view(hive, from, name, view32)
+    let removed = delete_tree_view(hive, from, name, view32);
+    // Not removed (a subkey of another owner): back to one copy, where it was, when the original
+    // is still whole. A part already removed stays in the copy: then both stay, nothing is lost.
+    if removed.is_err() && open_view(hive, &format!(r"{from}\{name}"), KEY_READ, view32).is_ok() {
+        let _ = delete_tree_view(hive, to, name, view32);
+    }
+    removed
 }
 
 fn delete_tree_view(hive: Hive, parent: &str, leaf: &str, view32: bool) -> Result<(), u32> {

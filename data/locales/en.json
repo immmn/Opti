@@ -336,6 +336,7 @@
   "autoruns.err.restore": "No restore point — nothing changed.",
   "autoruns.err.exists": "That name is taken — nothing changed.",
   "autoruns.err.gone": "The entry is gone.",
+  "autoruns.err.protected": "Windows protects this entry — it cannot be changed even with administrator rights.",
   "note.logoff": "Takes effect after you sign in again",
   "note.reboot": "Takes effect after a restart",
   "reason.win11_only": "Windows 11 only",
