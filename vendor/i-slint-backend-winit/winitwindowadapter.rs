@@ -1373,6 +1373,14 @@ impl WinitWindowAdapter {
                 #[allow(unused_mut)]
                 let mut text = to_slint_key(&event, &key_code);
 
+                // Opti: Ctrl+letter shortcuts in any keyboard layout (vendor/README.md, backend №5).
+                // Slint knows Ctrl+V and the like only by a Latin letter, while a Ukrainian layout
+                // gives "м": the letter of the same physical key is taken, as Windows programs do.
+                #[cfg(target_os = "windows")]
+                if let Some(latin) = latin_shortcut_letter(&event, &text) {
+                    text = latin;
+                }
+
                 #[cfg(target_os = "windows")]
                 let text_without_modifiers = {
                     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -2336,6 +2344,28 @@ impl Drop for WinitWindowAdapter {
             }
         }
     }
+}
+
+/// Opti (backend №5): with Ctrl down and Alt up (Ctrl+Alt is AltGr), a key that gives one non-Latin
+/// letter becomes the Latin letter of the same physical key: "м" → "v". Other keys, Latin layouts
+/// and text typed without Ctrl stay as they are.
+#[cfg(target_os = "windows")]
+fn latin_shortcut_letter(event: &winit::event::KeyEvent, text: &str) -> Option<SharedString> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU};
+    let mut chars = text.chars();
+    let letter = chars.next()?;
+    if chars.next().is_some() || letter.is_ascii() || !letter.is_alphabetic() {
+        return None;
+    }
+    // SAFETY: reads the key state of this thread's message queue; no pointers involved.
+    let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+    if !down(VK_CONTROL.0) || down(VK_MENU.0) {
+        return None;
+    }
+    let winit::keyboard::PhysicalKey::Code(code) = event.physical_key else { return None };
+    let name = format!("{code:?}");
+    let latin = name.strip_prefix("Key").filter(|l| l.len() == 1)?;
+    Some(latin.to_ascii_lowercase().into())
 }
 
 // Winit doesn't automatically resize the window to satisfy constraints. Qt does it though, and so do we here.
