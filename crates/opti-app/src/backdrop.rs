@@ -133,11 +133,12 @@ fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgba
     Some(buffer)
 }
 
-/// Shadow of the menu that opens over the page (`Shell.nav-shadow`): a blurred rounded box in
-/// black, with nine-slice edges so it stretches to any size. `main.slint` places it 24 px
-/// (`SHADOW_MARGIN`) around the menu; inside the box it lies under the menu.
-pub fn menu_shadow() -> Image {
-    let (buffer, edge) = shadow_pixels();
+/// Shadow of the menu that opens over the page (`Shell.nav-shadow`, `nav-shadow-dark` for the dark
+/// themes): a blurred rounded box in black, with nine-slice edges so it stretches to any size.
+/// `main.slint` places it 24 px (`SHADOW_MARGIN`) around the menu; inside the box it lies under
+/// the menu.
+pub fn menu_shadow(dark: bool) -> Image {
+    let (buffer, edge) = shadow_pixels(if dark { SHADOW_ALPHA_DARK } else { SHADOW_ALPHA });
     let mut image = Image::from_rgba8(buffer);
     image.set_nine_slice_edges(edge, edge, edge, edge);
     image
@@ -150,10 +151,13 @@ const SHADOW_RADIUS: f32 = 20.0;
 /// Spread of the blur (the standard deviation of a Gaussian) and the alpha under the box.
 const SHADOW_SIGMA: f32 = 7.0;
 const SHADOW_ALPHA: f32 = 0.34;
+/// Black over a dark page darkens it only a little: the dark themes need more of it to be seen.
+/// 0.55 is about the most the 24 px margin fades out to nothing at the image edge.
+const SHADOW_ALPHA_DARK: f32 = 0.55;
 
 /// The shadow image and its nine-slice edge: a corner holds the margin and the rounded corner,
 /// the middle (4 px) is the flat inside of the box.
-fn shadow_pixels() -> (SharedPixelBuffer<Rgba8Pixel>, u16) {
+fn shadow_pixels(alpha: f32) -> (SharedPixelBuffer<Rgba8Pixel>, u16) {
     let edge = SHADOW_MARGIN + SHADOW_RADIUS as u16 + 4;
     let size = 2 * u32::from(edge) + 4;
     let half = size as f32 / 2.0 - f32::from(SHADOW_MARGIN);
@@ -165,7 +169,7 @@ fn shadow_pixels() -> (SharedPixelBuffer<Rgba8Pixel>, u16) {
         let (qx, qy) = (x.abs() - (half - SHADOW_RADIUS), y.abs() - (half - SHADOW_RADIUS));
         let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - SHADOW_RADIUS;
         // A Gaussian blur of the box edge: the logistic curve close to the normal distribution.
-        let a = SHADOW_ALPHA / (1.0 + (1.702 * d / SHADOW_SIGMA).exp());
+        let a = alpha / (1.0 + (1.702 * d / SHADOW_SIGMA).exp());
         *px = Rgba8Pixel { r: 0, g: 0, b: 0, a: (a * 255.0).round() as u8 };
     }
     (buffer, edge)
@@ -211,13 +215,19 @@ mod tests {
 
     #[test]
     fn shadow_fades_out_at_the_image_edge() {
-        let (image, edge) = shadow_pixels();
+        for full in [SHADOW_ALPHA, SHADOW_ALPHA_DARK] {
+            shadow_fades_out(full);
+        }
+    }
+
+    fn shadow_fades_out(full: f32) {
+        let (image, edge) = shadow_pixels(full);
         let size = image.width() as usize;
         assert_eq!((size, image.height() as usize), (2 * usize::from(edge) + 4, size));
         let alpha = |x: usize, y: usize| image.as_slice()[y * size + x].a;
         // Nothing at the outer edge, so the stretched edges show no line; full under the box.
         assert!((0..size).all(|i| alpha(i, 0) == 0 && alpha(0, i) == 0 && alpha(size - 1, i) == 0));
-        assert!(alpha(size / 2, size / 2).abs_diff((SHADOW_ALPHA * 255.0).round() as u8) <= 1);
+        assert!(alpha(size / 2, size / 2).abs_diff((full * 255.0).round() as u8) <= 1);
         // The middle rows and columns, stretched by nine-slice, are the same along their length
         // (deep under the box the blur leaves at most a rounding step).
         let middle = usize::from(edge)..size - usize::from(edge);

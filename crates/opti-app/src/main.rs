@@ -172,6 +172,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui::launch(opti_core::splash::wanted(tray, screenshot_mode, splash_setting));
     }
     slint::run_event_loop_until_quit()?;
+    // Quit from the tray or `--quit` leaves the window as it was: its place is saved here.
+    ui::save_place();
 
     // Вихід з трею чи `--quit` не закриває вікно: незбережену чернетку редактора теж скасовуємо,
     // інакше в Equalizer APO лишився б незбережений пресет.

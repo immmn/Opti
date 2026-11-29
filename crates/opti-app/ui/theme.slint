@@ -1,21 +1,9 @@
 // Токени дизайну. Усі кольори й розміри інтерфейс бере тільки звідси:
 // зміна теми — це зміна однієї властивості, без перебудови вікна.
 
-// A spot of light on the backdrop: colour, centre and size as fractions of the window.
-export struct Spot {
-    color: color,
-    x: float,
-    y: float,
-    size: float,
-}
-
 // One theme in one mode, mirroring `data/themes.json` (see `opti_core::themes::Palette`).
 export struct Palette {
     bg: color,
-    bg-2: color,
-    spot1: Spot,
-    spot2: Spot,
-    spot3: Spot,
     card: color,
     raised: color,
     hover: color,
@@ -56,10 +44,6 @@ export global Theme {
     // so `--screenshot` and slint-viewer look as before.
     in property <Palette> p: {
         bg: #0b0b0c,
-        bg-2: #0b0b0c,
-        spot1: { color: #00000000, x: 0.5, y: 0.5, size: 0.5 },
-        spot2: { color: #00000000, x: 0.5, y: 0.5, size: 0.5 },
-        spot3: { color: #00000000, x: 0.5, y: 0.5, size: 0.5 },
         card: #141415,
         raised: #1f1f21,
         hover: #2a2a2d,
@@ -110,14 +94,8 @@ export global Theme {
     out property <length> rail-eye-size: 18px;
 
     out property <color> bg: p.bg;
-    // Second stop of the backdrop's linear gradient (equal to `bg` in the standard theme).
-    out property <color> bg-2: p.bg-2;
-    // Up to three spots of light on the backdrop; an unused spot is transparent.
-    out property <Spot> spot1: p.spot1;
-    out property <Spot> spot2: p.spot2;
-    out property <Spot> spot3: p.spot3;
-    // The gradient and the spots as one image at the window's physical size, drawn by Rust
-    // (`backdrop.rs`); empty for a flat backdrop.
+    // The backdrop's gradient and spots of light (`bg-2`, `spot*` in `data/themes.json`) as one
+    // image at the window's physical size, drawn by Rust (`backdrop.rs`); empty for a flat backdrop.
     in property <image> backdrop;
     out property <color> card: p.card;
     out property <color> raised: p.raised;

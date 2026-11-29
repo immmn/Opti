@@ -1,10 +1,13 @@
 //! Title bar and border colours of a window (Windows 11, build 22000+, honours them; older Windows
-//! ignores the attributes and keeps its own frame), and bringing it to the front.
+//! ignores the attributes and keeps its own frame), bringing it to the front, and whether a saved
+//! place is still on a monitor.
 
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
+use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
 use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
 /// `COLORREF` (0x00BBGGRR) of an RGB colour.
@@ -39,9 +42,24 @@ pub fn to_front(hwnd: isize) {
     }
 }
 
+/// Whether a window whose frame starts at `(x, y)` (physical pixels of the virtual screen) can be
+/// grabbed there: a point of its title strip lies on a monitor that is connected now.
+pub fn on_screen(x: i32, y: i32) -> bool {
+    let grip = POINT { x: x.saturating_add(120), y: y.saturating_add(16) };
+    // SAFETY: a plain call on a value.
+    !unsafe { MonitorFromPoint(grip, MONITOR_DEFAULTTONULL) }.is_null()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_monitor_is_on_screen_and_far_away_is_not() {
+        assert!(on_screen(0, 0));
+        assert!(!on_screen(-40_000, -40_000));
+        assert!(!on_screen(i32::MAX, i32::MAX));
+    }
 
     #[test]
     fn colorref_is_bgr() {

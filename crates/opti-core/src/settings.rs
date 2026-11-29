@@ -48,10 +48,41 @@ pub struct Settings {
     /// How the section menu shows; `None` — chosen by `nav_expanded` (see `Settings::nav`).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_nav_mode")]
     pub nav_mode: Option<NavMode>,
-    /// Sort of each list page: page id (`procs`, `startup`, `builtin`, `links`) → sort id.
-    /// The page checks the id itself (`listview::sort_or_default`).
+    /// Sort of each list page: page id → sort id. The page checks the id itself
+    /// (`listview::sort_or_default`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "lenient_sorts")]
     pub sorts: BTreeMap<String, String>,
+    /// Where the window was last time; `None` — Windows places it (the first start).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_window")]
+    pub window: Option<WindowPlace>,
+}
+
+/// The window's place: the top-left corner of its frame in physical pixels of the virtual screen,
+/// the size in logical pixels (the same window on a monitor with another scale), and whether it
+/// was maximized (then the place is the one it returns to).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl WindowPlace {
+    /// A size a window can have: anything else came from a broken or edited file.
+    pub fn usable(&self) -> bool {
+        let fits = |v: f32| v.is_finite() && (100.0..=20_000.0).contains(&v);
+        fits(self.width) && fits(self.height)
+    }
+}
+
+/// A broken or unusable value is no place (Windows places the window), not an error of the whole
+/// settings file.
+fn lenient_window<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<WindowPlace>, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value::<WindowPlace>(value).ok().filter(WindowPlace::usable))
 }
 
 /// A broken value is the standard theme, not an error of the whole settings file.
@@ -323,6 +354,7 @@ impl Default for Settings {
             nav_expanded: false,
             nav_mode: None,
             sorts: BTreeMap::new(),
+            window: None,
         }
     }
 }
@@ -560,6 +592,32 @@ mod tests {
         let json = serde_json::to_string(&live).expect("запис");
         assert!(json.contains(r#""motion":"live""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").motion, Some(Motion::Live));
+    }
+
+    #[test]
+    fn window_place_round_trips_and_a_broken_one_is_dropped() {
+        assert_eq!(Settings::default().window, None);
+        assert!(!serde_json::to_string(&Settings::default()).expect("json").contains("window"));
+        let place = WindowPlace { x: -1200, y: 40, width: 1180.0, height: 760.0, maximized: true };
+        let saved = Settings { window: Some(place), ..Settings::default() };
+        let json = serde_json::to_string(&saved).expect("json");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads").window, Some(place));
+        // An older place without `maximized` is a normal window.
+        let old = r#"{ "window": { "x": 10, "y": 20, "width": 1000, "height": 700 }, "theme": "light" }"#;
+        let s: Settings = serde_json::from_str(old).expect("reads");
+        assert_eq!(s.window, Some(WindowPlace { x: 10, y: 20, width: 1000.0, height: 700.0, maximized: false }));
+        for bad in [
+            "3",
+            r#""x""#,
+            "null",
+            r#"{ "x": 1 }"#,
+            r#"{ "x": 1, "y": 2, "width": 0, "height": 700 }"#,
+            r#"{ "x": 1, "y": 2, "width": 1000, "height": 1e9 }"#,
+        ] {
+            let json = format!(r#"{{ "window": {bad}, "theme": "light" }}"#);
+            let s: Settings = serde_json::from_str(&json).expect("the rest survives");
+            assert_eq!((s.window, s.theme.as_str()), (None, "light"), "{bad}");
+        }
     }
 
     #[test]
@@ -866,7 +924,8 @@ mod tests {
             apps: Vec::new(),
             hotkey: None,
         };
-        let rule = |path: &str, preset: &str| AppRule { path: path.into(), preset: preset.into(), when: Default::default() };
+        let rule =
+            |path: &str, preset: &str| AppRule { path: path.into(), preset: preset.into(), when: Default::default() };
         let mut s = Settings {
             scenes: vec![scene("a", "bass"), scene("b", "rock")],
             auto: AutoSettings { rules: vec![rule("a.exe", "bass"), rule("b.exe", "rock")], ..Default::default() },

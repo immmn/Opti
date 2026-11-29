@@ -1,6 +1,6 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
-import { Palette, Spot, Theme, Tr } from "theme.slint";
+import { Palette, Theme, Tr } from "theme.slint";
 import { ApoSetup, Card, Keyboard, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HotkeyRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
@@ -13,7 +13,7 @@ import { Appearance, AppearancePage, ThemeTile } from "appearance.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
-export { ApoSetup, Palette, Spot, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
+export { ApoSetup, Palette, Theme, Tr, Sound, PresetRow, HotkeyRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 export { Health, Issue, Line }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile }
@@ -50,8 +50,10 @@ export global Shell {
     // A click on the eye tile opens or closes the menu: not the menu that is always open beside the
     // page, and not "on hover", where the cursor already opened it.
     out property <bool> nav-clickable: nav-mode == "hidden" || (nav-mode == "open" && !nav-docked);
-    // Soft shadow under the menu over the page (nine-slice image drawn by Opti, 24 px outside it).
+    // Soft shadow under the menu over the page (nine-slice image drawn by Opti, 24 px outside it),
+    // darker for the dark themes.
     in property <image> nav-shadow;
+    in property <image> nav-shadow-dark;
     public function toggle-menu() {
         if (!(nav-mode == "open" && nav-docked)) {
             nav-open = !nav-open;
@@ -194,7 +196,7 @@ component Rail inherits Card {
     background: root.over ? Theme.rail-solid : Theme.rail;
     // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
     // the appearance and theme buttons and the four gaps around them. Each button gets up to 48 px.
-    property <int> buttons: Shell.sound-available ? 12 : 11;
+    property <int> buttons: Shell.sound-available ? 7 : 6;
     property <length> step: clamp((root.height - 2 * Theme.rail-pad - Theme.rail-tile-size - 1px - 80px - 32px) / root.buttons, 40px, 48px);
     // A parent of the buttons, so it stays hovered while the cursor is on one of them.
     hover := TouchArea {
@@ -435,14 +437,15 @@ export component MainWindow inherits Window {
         duration: Shell.nav-motion ? 200ms : 0ms;
         easing: ease-out;
     }
-    // Width the layout keeps for the rail. Docked, the page changes its width once, at the end of
-    // the motion: the menu grows over the page, then the page steps aside; on the way back the rail
-    // narrows first. Re-laying out the page on every frame reflows its text and rebuilds the curves
-    // and graphs from Rust on each one: on "Sound" such frames took 14–18 ms, past the 11.8 ms tick.
+    // Width the layout keeps for the rail. Docked, the page changes its width once per motion: the
+    // menu grows over the page, then the page steps aside; on the way back the page takes its width
+    // back first and the menu narrows over it (narrowing first left a strip of the backdrop between
+    // the rail and the page for the whole motion). Re-laying out the page on every frame reflows its
+    // text and rebuilds the curves and graphs from Rust on each one: on "Sound" such frames took
+    // 14–18 ms, past the 11.8 ms tick.
     property <length> slot-w: Shell.nav-hidden ? 0px
-        : !Shell.nav-beside ? 60px
-        : Shell.nav-wide ? (root.rail-w >= root.menu-w ? root.menu-w : 60px)
-        : (root.rail-w <= 60px ? 60px : root.menu-w);
+        : Shell.nav-beside && Shell.nav-wide && root.rail-w >= root.menu-w ? root.menu-w
+        : 60px;
     // The hidden menu slides in from past the left edge, its shadow too.
     property <length> hide-dx: Shell.nav-hidden && !Shell.nav-open ? root.menu-w + Theme.window-pad + 30px : 0px;
     animate hide-dx {
@@ -590,7 +593,7 @@ export component MainWindow inherits Window {
             y: rail.y - 24px + 4px;
             width: rail.width + 48px;
             height: rail.height + 48px;
-            source: Shell.nav-shadow;
+            source: Theme.dark ? Shell.nav-shadow-dark : Shell.nav-shadow;
         }
         rail := Rail {
             x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px) - root.hide-dx;

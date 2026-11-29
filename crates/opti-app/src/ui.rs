@@ -11,13 +11,13 @@ use crate::{
     healthpage, home, playpage, tweakpage,
 };
 use crate::{
-    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Spot, Theme, Tr, Tweaks,
+    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Theme, Tr, Tweaks,
 };
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
-use opti_core::settings::{effective_motion, Motion, NavMode};
+use opti_core::settings::{effective_motion, Motion, NavMode, WindowPlace};
 use opti_core::{hotkey, i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -35,7 +35,7 @@ thread_local! {
     /// Вікно згорнуте — живі виміри сплять (`set_minimized`).
     static MINIMIZED: Cell<bool> = const { Cell::new(false) };
     /// The window is hidden to the tray (minimized, or the tray icon clicked) but still loaded: it
-    /// comes back as it was, without the splash, like a minimized window used to.
+    /// comes back on the same page, with the splash as any window that was not on screen.
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
     /// The native window that got its title strip, icon and frame colours (`apply_icon`): a window
     /// opened again is a new one, made by winit only after `show` returns.
@@ -64,6 +64,13 @@ thread_local! {
     /// Screenshots only (`OPTI_SCREENSHOT_NAV_EXPANDED=1`): the menu is open, "on hover" as "always
     /// open" (the cursor is not on it).
     static SCREENSHOT_NAV: Cell<bool> = const { Cell::new(false) };
+    /// Screenshot mode: the window keeps its own size and place and saves neither.
+    static SCREENSHOT: Cell<bool> = const { Cell::new(false) };
+    /// The window's place while it is a normal window (not maximized or minimized): a maximized
+    /// window returns there, and it is what gets saved (`save_place`).
+    static PLACE: Cell<Option<WindowPlace>> = const { Cell::new(None) };
+    /// A new window was placed maximized: it is maximized right after it is shown.
+    static MAXIMIZE_ON_SHOW: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Рівні шумоприглушення в порядку пігулок картки «Мікрофон» (`Sound.denoise-level`).
@@ -75,10 +82,13 @@ pub fn request_show() {
 }
 
 fn open_window() {
-    let visible = window().is_some_and(|ui| ui.window().is_visible()) || HIDDEN.get();
+    // A window hidden to the tray is not on screen: it opens with the splash, as one unloaded does.
+    let visible = window().is_some_and(|ui| ui.window().is_visible());
     // Окремий `let`: захисник `settings()` не має дожити до `launch` (див. `main`).
     let setting = state::app().settings().splash;
-    launch(splash::wanted_on_open(visible, setting));
+    let splash = splash::wanted_on_open(visible, setting);
+    state::log(&format!("window: open visible={visible} hidden={} splash={splash}", HIDDEN.get()));
+    launch(splash);
 }
 
 /// A click on the tray icon, like a taskbar button: the active window hides to the tray, otherwise
@@ -105,6 +115,7 @@ const JUST_ACTIVE: Duration = Duration::from_millis(1000);
 
 /// Hides the window to the tray: no taskbar button, live measurements asleep; it stays loaded.
 fn hide_to_tray(ui: &MainWindow) {
+    save_place();
     HIDDEN.set(true);
     let _ = ui.hide();
     set_minimized(true);
@@ -274,8 +285,66 @@ fn ensure_window() -> Option<MainWindow> {
         return None;
     };
     state::log("window: built");
+    place(&ui);
     WINDOW.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
     Some(ui)
+}
+
+/// Puts a new window where it was last time, if that place is still on a monitor; otherwise
+/// Windows places it.
+fn place(ui: &MainWindow) {
+    if SCREENSHOT.get() {
+        return;
+    }
+    let saved = state::app().settings().window;
+    let Some(saved) = saved.filter(|p| winframe::on_screen(p.x, p.y)) else {
+        return;
+    };
+    ui.window().set_position(slint::PhysicalPosition::new(saved.x, saved.y));
+    ui.window().set_size(slint::LogicalSize::new(saved.width, saved.height));
+    PLACE.set(Some(WindowPlace { maximized: false, ..saved }));
+    MAXIMIZE_ON_SHOW.set(saved.maximized);
+}
+
+/// Remembers the place of a normal window (after it moved or changed size).
+fn track_place(ui: &MainWindow) {
+    let normal = ui.window().with_winit_window(|w| !w.is_maximized() && w.is_minimized() != Some(true));
+    if normal != Some(true) || !ui.window().is_visible() {
+        return;
+    }
+    let (position, size, scale) = (ui.window().position(), ui.window().size(), ui.window().scale_factor());
+    if size.width == 0 || size.height == 0 || scale <= 0.0 {
+        return;
+    }
+    let logical = size.to_logical(scale);
+    PLACE.set(Some(WindowPlace {
+        x: position.x,
+        y: position.y,
+        width: logical.width,
+        height: logical.height,
+        maximized: false,
+    }));
+}
+
+/// Saves where the window is, for the next start: its normal place and whether it is maximized.
+/// Only a change is written.
+pub fn save_place() {
+    if SCREENSHOT.get() {
+        return;
+    }
+    let Some(ui) = window() else {
+        return;
+    };
+    let Some(place) = PLACE.get() else {
+        return;
+    };
+    let place = WindowPlace { maximized: maximized(&ui), ..place };
+    let app = state::app();
+    // A separate `let`: the `settings()` guard must not live into `update_settings`.
+    let saved = app.settings().window;
+    if saved != Some(place) && place.usable() {
+        app.update_settings(|s| s.window = Some(place));
+    }
 }
 
 /// Показує вікно; якщо його вивантажено — будує заново.
@@ -291,6 +360,9 @@ pub fn show() {
     // Під час першого показу до запуску циклу подій рідне вікно ще не створене — повторюємо вже в циклі.
     let _ = slint::invoke_from_event_loop(apply_icon);
     ui.window().set_minimized(false);
+    if MAXIMIZE_ON_SHOW.replace(false) {
+        ui.window().set_maximized(true);
+    }
     HIDDEN.set(false);
     set_minimized(false);
     // A window already shown but behind others comes to the front (a tray click, Opti started again).
@@ -372,6 +444,11 @@ fn watch_redraws(ui: &MainWindow) {
         if matches!(event, WindowEvent::Resized(_)) {
             if let Some(ui) = self::window() {
                 ui.global::<Shell>().set_maximized(maximized(&ui));
+            }
+        }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+            if let Some(ui) = self::window() {
+                track_place(&ui);
             }
         }
         if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
@@ -922,7 +999,8 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested);
         }
     });
-    shell.set_nav_shadow(backdrop::menu_shadow());
+    shell.set_nav_shadow(backdrop::menu_shadow(false));
+    shell.set_nav_shadow_dark(backdrop::menu_shadow(true));
     appearancepage::connect(&ui);
 
     ui.window().on_close_requested(|| {
@@ -934,6 +1012,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         home::watch(false);
         // Залишки процесу з правами «Стану ПК» у %TEMP% (ruling 10).
         healthpage::forget();
+        save_place();
         HIDDEN.set(false);
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
@@ -997,18 +1076,10 @@ pub(crate) fn slint_color(hex: &str) -> slint::Color {
         .unwrap_or_default()
 }
 
-fn slint_spot(s: &themes::Spot) -> Spot {
-    Spot { color: slint_color(&s.color), x: s.x, y: s.y, size: s.size }
-}
-
 /// The theme palette in the shape of the Slint `Palette` struct (`ui/theme.slint`).
 fn slint_palette(p: &themes::Palette) -> Palette {
     Palette {
         bg: slint_color(&p.bg),
-        bg_2: slint_color(&p.bg_2),
-        spot1: slint_spot(&p.spot1),
-        spot2: slint_spot(&p.spot2),
-        spot3: slint_spot(&p.spot3),
         card: slint_color(&p.card),
         raised: slint_color(&p.raised),
         hover: slint_color(&p.hover),
@@ -1288,6 +1359,7 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
 /// `OPTI_SCREENSHOT_EDIT=<id>` — перед знімком відкрити редактор для цього пресета
 /// (`new` — новий пресет), щоб перевіряти вигляд редактора.
 pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    SCREENSHOT.set(true);
     // «Стан ПК» — з даними одразу, без фонового збору (див. `healthpage::screenshot_load`).
     if page() == "health" {
         healthpage::screenshot_load();
