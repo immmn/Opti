@@ -4,7 +4,7 @@
 
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
@@ -39,6 +39,16 @@ pub fn to_front(hwnd: isize) {
     // SAFETY: a stale or foreign handle only makes the call fail.
     unsafe {
         SetForegroundWindow(hwnd as _);
+    }
+}
+
+/// Cloaks the window (`on`) or uncloaks it: a cloaked window is shown and painted as usual, but the
+/// desktop does not show it.
+pub fn cloak(hwnd: isize, on: bool) {
+    let value: i32 = on.into();
+    // SAFETY: a stale handle only makes the call fail; the value lives through the call.
+    unsafe {
+        DwmSetWindowAttribute(hwnd as _, DWMWA_CLOAK as u32, (&raw const value).cast(), size_of::<i32>() as u32);
     }
 }
 

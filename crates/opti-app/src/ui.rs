@@ -32,6 +32,9 @@ thread_local! {
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
     /// Коли вікно вперше намалювалося після запуску заставки (`watch_redraws`).
     static FIRST_PAINT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// A hidden window shown again is cloaked until its first frame is drawn (`show`): this one,
+    /// and since when.
+    static CLOAKED: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
     /// Вікно згорнуте — живі виміри сплять (`set_minimized`).
     static MINIMIZED: Cell<bool> = const { Cell::new(false) };
     /// The window is hidden to the tray (minimized, or the tray icon clicked) but still loaded: it
@@ -380,6 +383,15 @@ pub fn show() {
     ui.global::<Shell>().set_page(page().into());
     enter(&page());
     fill(&ui);
+    // Windows drops what a hidden window showed, and Slint draws a window shown again only on the
+    // next turn of the event loop: in between the window is blank, a white flash. The first show
+    // has no such gap (Slint draws before it shows). So a hidden window is shown cloaked and
+    // uncloaked after its first frame (`watch_redraws`), or after `CLOAK_WAIT` without one.
+    if let Some(native) = hwnd(&ui).filter(|_| !ui.window().is_visible()) {
+        winframe::cloak(native, true);
+        CLOAKED.set(Some((native, Instant::now())));
+        slint::Timer::single_shot(CLOAK_WAIT, || uncloak("no frame"));
+    }
     let _ = ui.show();
     apply_icon();
     // Під час першого показу до запуску циклу подій рідне вікно ще не створене — повторюємо вже в циклі.
@@ -393,6 +405,17 @@ pub fn show() {
     // A window already shown but behind others comes to the front (a tray click, Opti started again).
     if let Some(hwnd) = hwnd(&ui) {
         winframe::to_front(hwnd);
+    }
+}
+
+/// The longest a window shown again stays cloaked when it draws no frame (minimized, say).
+const CLOAK_WAIT: Duration = Duration::from_millis(300);
+
+/// Shows the window cloaked by `show`, if it still is.
+fn uncloak(why: &str) {
+    if let Some((native, since)) = CLOAKED.take() {
+        winframe::cloak(native, false);
+        state::log(&format!("window: uncloaked after {} ms ({why})", since.elapsed().as_millis()));
     }
 }
 
@@ -433,6 +456,10 @@ fn watch_redraws(ui: &MainWindow) {
             WindowEvent::RedrawRequested => {
                 if FIRST_PAINT.get().is_none() {
                     FIRST_PAINT.set(Some(Instant::now()));
+                }
+                // The frame is drawn right after this event: uncloak once it is.
+                if CLOAKED.get().is_some() {
+                    let _ = slint::invoke_from_event_loop(|| uncloak("drawn"));
                 }
                 // The splash frame is taken at the moment it is drawn. Frames come every 11.8 ms
                 // (170 Hz monitor), and a 16 ms timer moved the splash the same step on frames
