@@ -641,11 +641,7 @@ pub fn auto_decide(front: Option<&str>) {
         }
         return;
     }
-    let target = if settings.enabled {
-        rules::choose(&settings.rules, front, &|path| procs::running(path).is_some()).cloned()
-    } else {
-        None
-    };
+    let target = if settings.enabled { rules::choose(&settings.rules, front, &app_running).cloned() } else { None };
     let current = current_sound();
     let session = rt().state.auto.clone();
     let next = match (session, target) {
@@ -710,6 +706,15 @@ pub fn auto_changed() {
 /// Програма, чиє правило зараз діє, і пресет.
 pub fn auto_now() -> Option<(String, String)> {
     rt().state.auto.as_ref().map(|s| (s.rule.clone(), s.change.after.clone().unwrap_or_default()))
+}
+
+/// Whether a rule's program runs: at the saved path or in a newer version folder of it.
+fn app_running(rule_path: &str) -> bool {
+    let name = games::normalize(rule_path).rsplit('\\').next().unwrap_or_default().to_string();
+    procs::list()
+        .into_iter()
+        .filter(|(_, n)| *n == name)
+        .any(|(pid, _)| procs::path(pid).is_some_and(|p| rules::same_app(&p, rule_path)))
 }
 
 #[cfg(test)]

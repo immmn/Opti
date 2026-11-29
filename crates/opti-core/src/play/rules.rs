@@ -27,8 +27,32 @@ pub struct AppRule {
 
 /// Правило для програми за шляхом.
 pub fn find<'a>(rules: &'a [AppRule], path: &str) -> Option<&'a AppRule> {
+    rules.iter().find(|r| same_app(&r.path, path))
+}
+
+/// The same program, also after an update that moved it to a new version folder: Discord and other
+/// self-updating apps run from `…\Discord\app-1.0.9270\Discord.exe` after `app-1.0.9268`.
+pub fn same_app(a: &str, b: &str) -> bool {
+    app_key(a) == app_key(b)
+}
+
+/// The normalized path with every version folder replaced by `*`.
+fn app_key(path: &str) -> String {
     let low = normalize(path);
-    rules.iter().find(|r| normalize(&r.path) == low)
+    let mut parts: Vec<&str> = low.split('\\').collect();
+    let folders = parts.len().saturating_sub(1);
+    for part in &mut parts[..folders] {
+        if is_version(part) {
+            *part = "*";
+        }
+    }
+    parts.join("\\")
+}
+
+/// `1.0.9270`, `app-1.0.9270`, `v2.3`: digits with at least one dot, after an optional word.
+fn is_version(folder: &str) -> bool {
+    let number = folder.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start_matches(['-', '_']);
+    number.contains('.') && number.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Яке правило зараз діє: спершу правило активного вікна, потім перше в списку
@@ -73,6 +97,24 @@ mod tests {
         assert_eq!(choose(&rules, Some(VALORANT), &spotify_on).map(|r| r.preset.as_str()), Some("steps"));
         // Spotify закрили — звичайний пресет
         assert!(choose(&rules, Some(CHROME), &|_: &str| false).is_none());
+    }
+
+    #[test]
+    fn a_rule_survives_an_update_into_a_new_version_folder() {
+        let old = r"C:\Users\u\AppData\Local\Discord\app-1.0.9268\Discord.exe";
+        let new = r"C:\Users\u\AppData\Local\Discord\app-1.0.9270\Discord.exe";
+        let rules = vec![rule(old, "voice", When::Front)];
+        assert_eq!(choose(&rules, Some(new), &|_: &str| false).map(|r| r.preset.as_str()), Some("voice"));
+        assert!(same_app(r"C:\Apps\Tool\2.3.1\tool.exe", r"c:/apps/tool/v2.4/TOOL.EXE"));
+        // Another program in the same version folder, or the same name elsewhere, is not the same app.
+        assert!(!same_app(old, r"C:\Users\u\AppData\Local\Discord\app-1.0.9270\Update.exe"));
+        assert!(!same_app(old, r"C:\Users\u\AppData\Local\Other\app-1.0.9270\Discord.exe"));
+        // Folders that only look like numbers are kept: `win64`, `Office16`, `2024`.
+        assert!(!same_app(r"C:\Games\win64\a.exe", r"C:\Games\win32\a.exe"));
+        assert!(!same_app(r"C:\Office16\a.exe", r"C:\Office15\a.exe"));
+        assert!(!same_app(r"C:\2024\a.exe", r"C:\2025\a.exe"));
+        // The file name itself is never a version.
+        assert!(!same_app(r"C:\Tool\1.2.exe", r"C:\Tool\1.3.exe"));
     }
 
     #[test]

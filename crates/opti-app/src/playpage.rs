@@ -6,7 +6,7 @@ use crate::{play, state};
 use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
 use opti_core::audio::FLAT;
 use opti_core::play::games::normalize;
-use opti_core::play::{scenes, AppRule, GameLog, Power, Scene, When};
+use opti_core::play::{rules, scenes, AppRule, GameLog, Power, Scene, When};
 use opti_core::{hotkey, i18n, listview, system::format};
 use opti_win::{dialogs, procs};
 use slint::{ComponentHandle, Model, VecModel};
@@ -83,7 +83,7 @@ fn change_rules(f: impl FnOnce(&mut Vec<AppRule>)) {
 
 /// Додає програму й одразу відкриває вибір пресета для неї.
 fn add_rule(path: String) {
-    let exists = state::app().settings().auto.rules.iter().any(|r| normalize(&r.path) == normalize(&path));
+    let exists = state::app().settings().auto.rules.iter().any(|r| rules::same_app(&r.path, &path));
     if !exists {
         // Для початку — пресет, що грає зараз (якщо це не «без обробки»).
         let preset = state::app()
@@ -365,10 +365,10 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_open_running(|| {
         // Перелік вікон — у фоні: так вікно не підвисає. Програми, що вже мають правило, не показуємо.
-        let taken: Vec<String> = state::app().settings().auto.rules.iter().map(|r| normalize(&r.path)).collect();
+        let taken: Vec<String> = state::app().settings().auto.rules.iter().map(|r| r.path.clone()).collect();
         std::thread::spawn(move || {
             let apps: Vec<String> =
-                procs::windowed().into_iter().filter(|p| !taken.contains(&normalize(p))).collect();
+                procs::windowed().into_iter().filter(|p| !taken.iter().any(|t| rules::same_app(t, p))).collect();
             let _ = slint::invoke_from_event_loop(move || {
                 with(|p| p.running = Some(apps));
                 crate::ui::refresh();
