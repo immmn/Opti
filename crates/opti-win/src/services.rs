@@ -8,11 +8,38 @@ use windows_sys::Win32::Foundation::{
     ERROR_SERVICE_NOT_ACTIVE, ERROR_TIMEOUT,
 };
 use windows_sys::Win32::System::Services::{
-    CloseServiceHandle, ControlService, EnumDependentServicesW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
-    StartServiceW, ENUM_SERVICE_STATUSW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACTIVE, SERVICE_CONTROL_STOP,
-    SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    ChangeServiceConfigW, CloseServiceHandle, ControlService, EnumDependentServicesW, OpenSCManagerW, OpenServiceW,
+    QueryServiceStatus, StartServiceW, ENUM_SERVICE_STATUSW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACTIVE,
+    SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP, SERVICE_ENUMERATE_DEPENDENTS, SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS,
+    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
 };
+
+/// Sets how a service or driver starts (0 boot … 4 disabled) through the service manager, so it
+/// and the registry agree at once. `Err` — a Windows error code (5 — no rights).
+pub fn set_start(name: &str, start: u32) -> Result<(), u32> {
+    let service = Handle::scm()?.service(name, SERVICE_CHANGE_CONFIG)?;
+    // SAFETY: the handle is open with the right to change the configuration; null — "no change".
+    let ok = unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            SERVICE_NO_CHANGE,
+            start,
+            SERVICE_NO_CHANGE,
+            null(),
+            null(),
+            null_mut(),
+            null(),
+            null(),
+            null(),
+            null(),
+        )
+    };
+    if ok == 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
+}
 
 /// Як часто питати, чи служба вже зупинилась.
 const POLL: Duration = Duration::from_millis(100);

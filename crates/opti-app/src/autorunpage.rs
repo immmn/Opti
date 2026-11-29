@@ -1,12 +1,14 @@
 //! The "Advanced" tab of "Startup": everything that starts with Windows or plugs into it, as in
 //! Autoruns. The list is read in the background each time the tab opens; signatures are checked
 //! in the background too, once per file for the whole session, and rows update as they arrive.
+//! Turning off something that may break Windows asks first and offers a restore point.
 
 use crate::models::bind;
-use crate::{ExtRow, MainWindow, Startup};
+use crate::{adminops, state, ExtRow, MainWindow, Startup};
 use opti_core::autoruns::is_microsoft;
 use opti_core::{i18n, listview};
 use opti_win::autoruns::{self, Category, Entry, Place};
+use opti_win::system;
 use slint::{ComponentHandle, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -21,6 +23,11 @@ const SIGN_SIGNED: i32 = 1;
 const SIGN_UNSIGNED: i32 = 2;
 const SIGN_MISSING: i32 = 3;
 
+/// Windows error codes the result line tells apart.
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
 thread_local! {
     static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
@@ -29,11 +36,20 @@ thread_local! {
     static SIGNERS: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
     static SIGNING: Cell<bool> = const { Cell::new(false) };
     static ROWS: Rc<VecModel<ExtRow>> = Rc::new(VecModel::default());
+    /// A change runs (the helper may wait for UAC): the switches wait too.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// A reading was asked for while one ran: the list may be older than the last change.
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// The entry the open warning asks about (its index) and the state asked for.
+    static PENDING: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    /// The result line of the last change.
+    static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The tab is shown: a fresh list in the background.
-pub fn open() {
+/// A fresh list in the background.
+fn open() {
     if LOADING.get() {
+        AGAIN.set(true);
         return;
     }
     LOADING.set(true);
@@ -43,10 +59,157 @@ pub fn open() {
         let _ = slint::invoke_from_event_loop(move || {
             ENTRIES.with(|e| *e.borrow_mut() = entries);
             LOADING.set(false);
+            if AGAIN.replace(false) {
+                open();
+                return;
+            }
             sign_missing();
             crate::ui::refresh();
         });
     });
+}
+
+/// The page or the tab is entered: the last result line goes, the list is read afresh.
+pub fn enter() {
+    STATUS.with(|s| s.borrow_mut().clear());
+    open();
+}
+
+/// The page is left: a warning still open is the same as "Cancel".
+pub fn leave() {
+    if PENDING.take().is_some() {
+        show_warning(None);
+    }
+}
+
+/// A switch on a row. Turning off something that may break Windows asks first.
+pub fn toggle(id: i32, on: bool) {
+    if BUSY.get() || LOADING.get() {
+        return;
+    }
+    let Some(entry) = ENTRIES.with(|e| e.borrow().get(id.max(0) as usize).cloned()) else { return };
+    if entry.locked() || entry.enabled == on {
+        return;
+    }
+    // A signature not checked yet decides the warning for Microsoft's services: check it now.
+    let known = SIGNERS.with(|s| s.borrow().get(&key(&entry.image)).cloned());
+    let publisher = match known {
+        Some(publisher) => publisher,
+        None if entry.exists => autoruns::sign::signer(&entry.image),
+        None => None,
+    };
+    match entry.risk(publisher.as_deref()).filter(|_| !on) {
+        Some(risk) => {
+            PENDING.set(Some((id as usize, on)));
+            show_warning(Some((&entry.name, i18n::t(risk.key()))));
+        }
+        None => apply(entry, on, false),
+    }
+}
+
+/// The warning's answer: 0 — cancel, 1 — turn off without a restore point, 2 — with one.
+pub fn answer(choice: i32) {
+    let pending = PENDING.take();
+    show_warning(None);
+    let Some((index, on)) = pending.filter(|_| choice > 0) else { return };
+    if let Some(entry) = ENTRIES.with(|e| e.borrow().get(index).cloned()) {
+        apply(entry, on, choice == 2);
+    }
+}
+
+fn show_warning(about: Option<(&str, String)>) {
+    if let Some(ui) = crate::ui::window() {
+        let g = ui.global::<Startup>();
+        g.set_warn_open(about.is_some());
+        if let Some((name, text)) = about {
+            g.set_warn_name(name.into());
+            g.set_warn_text(text.into());
+        }
+    }
+}
+
+/// The warning with the text of this risk (`autoruns.risk.<risk>`), for a screenshot: no entry
+/// waits on it, so every answer only closes it.
+pub fn screenshot_warning(risk: &str) {
+    show_warning(Some(("WinDefend", i18n::t(&format!("autoruns.risk.{risk}")))));
+}
+
+/// How a change ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    Changed,
+    /// The user said no to UAC.
+    Cancelled,
+    /// The restore point was not made, so nothing changed.
+    NoRestorePoint,
+    /// A Windows error code.
+    Code(u32),
+    /// The helper did not answer.
+    Failed,
+}
+
+/// Switches in the background; the list is read again afterwards.
+fn apply(entry: Entry, on: bool, restore_point: bool) {
+    BUSY.set(true);
+    STATUS.with(|s| s.borrow_mut().clear());
+    crate::ui::refresh();
+    std::thread::spawn(move || {
+        let done = switch(&entry, on, restore_point);
+        let _ = slint::invoke_from_event_loop(move || {
+            state::log(&format!("autoruns: {} -> {on} (point {restore_point}): {done:?}", entry.place.id()));
+            STATUS.with(|s| *s.borrow_mut() = message(done, restore_point));
+            BUSY.set(false);
+            crate::home::mark_stale();
+            open();
+        });
+    });
+}
+
+/// The change itself. What needs rights goes to the helper (one UAC), and so does the restore
+/// point; an entry of the user's own is switched here, after the helper made the point.
+fn switch(entry: &Entry, on: bool, restore_point: bool) -> Done {
+    let helper = |id: Option<String>, restore_point: bool| {
+        let outcome = adminops::run(adminops::Task::Autorun { id, enable: on, restore_point });
+        if outcome.cancelled {
+            Done::Cancelled
+        } else if outcome.failed {
+            Done::Failed
+        } else if outcome.restore_error.is_some() {
+            Done::NoRestorePoint
+        } else {
+            outcome.autorun_error.map_or(Done::Changed, Done::Code)
+        }
+    };
+    // With rights the helper's work runs right here, restore point included.
+    if system::is_admin() || entry.needs_admin() {
+        return helper(Some(entry.place.id()), restore_point);
+    }
+    if restore_point {
+        let made = helper(None, true);
+        if made != Done::Changed {
+            return made;
+        }
+    }
+    match autoruns::set_enabled(entry, on) {
+        Ok(()) => Done::Changed,
+        // A task of the system or of another user: the helper with rights.
+        Err(ERROR_ACCESS_DENIED) => helper(Some(entry.place.id()), false),
+        Err(code) => Done::Code(code),
+    }
+}
+
+/// The result line over the list; empty when all went as asked without a restore point.
+fn message(done: Done, restore_point: bool) -> String {
+    match done {
+        Done::Changed if restore_point => i18n::t("autoruns.restore_done"),
+        Done::Changed => String::new(),
+        Done::Cancelled => i18n::t("startup.cancelled"),
+        Done::NoRestorePoint => i18n::t("autoruns.err.restore"),
+        Done::Code(ERROR_ACCESS_DENIED) => i18n::t("startup.err.admin"),
+        Done::Code(ERROR_ALREADY_EXISTS) => i18n::t("autoruns.err.exists"),
+        Done::Code(ERROR_FILE_NOT_FOUND) => i18n::t("autoruns.err.gone"),
+        Done::Code(_) | Done::Failed => i18n::t("startup.err.other"),
+    }
 }
 
 fn key(path: &str) -> String {
@@ -147,6 +310,7 @@ pub fn fill(ui: &MainWindow) {
                     place: format!("{} · {}", i18n::t(entry.category.key()), entry.location).into(),
                     enabled: entry.enabled,
                     shown_only: entry.place == Place::Shown,
+                    locked: entry.locked(),
                 });
             }
             rows
@@ -163,6 +327,8 @@ pub fn fill(ui: &MainWindow) {
     g.set_ext_unsigned(unsigned);
     g.set_ext_disabled(disabled);
     g.set_ext_checking(checking);
+    g.set_ext_busy(BUSY.get() || loading);
+    g.set_status(STATUS.with(|s| s.borrow().clone()).into());
     ROWS.with(|m| bind(m, rows, || g.get_ext_rows(), |v| g.set_ext_rows(v)));
 }
 
@@ -200,5 +366,22 @@ mod tests {
         assert_eq!(letter("{89B4C1CD-B018}"), "8");
         assert_eq!(letter("steam"), "S");
         assert_eq!(letter("@@"), "?");
+    }
+
+    #[test]
+    fn every_result_has_its_line() {
+        assert_eq!(message(Done::Changed, false), "");
+        assert_eq!(message(Done::Changed, true), i18n::t("autoruns.restore_done"));
+        assert_eq!(message(Done::NoRestorePoint, true), i18n::t("autoruns.err.restore"));
+        assert_eq!(message(Done::Code(ERROR_ALREADY_EXISTS), false), i18n::t("autoruns.err.exists"));
+        assert_eq!(message(Done::Code(ERROR_FILE_NOT_FOUND), false), i18n::t("autoruns.err.gone"));
+        assert_eq!(message(Done::Code(ERROR_ACCESS_DENIED), false), i18n::t("startup.err.admin"));
+        assert_eq!(message(Done::Code(1), false), i18n::t("startup.err.other"));
+        assert_eq!(message(Done::Failed, true), i18n::t("startup.err.other"));
+        // Every risk has its text in the dictionary.
+        for risk in ["boot", "security", "network", "programs", "windows"] {
+            let key = format!("autoruns.risk.{risk}");
+            assert_ne!(i18n::t(&key), key);
+        }
     }
 }

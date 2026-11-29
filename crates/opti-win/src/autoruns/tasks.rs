@@ -1,6 +1,7 @@
 //! Task Scheduler tasks that start a program (COM `ITaskService`), hidden ones included.
 
 use windows::core::{Interface, BSTR};
+use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -35,14 +36,36 @@ pub fn list() -> Vec<Task> {
     .unwrap_or_default()
 }
 
-fn with_service<T>(work: impl FnOnce(&ITaskService) -> windows::core::Result<T>) -> Option<T> {
+/// Turns a task on or off by its path. `Err` — a Windows error code (5 — no rights, 2 — no such
+/// task) or, for other failures, the HRESULT.
+pub fn set_enabled(path: &str, on: bool) -> Result<(), u32> {
+    with_service(|service| {
+        // SAFETY: COM is initialized for this thread inside `with_service`.
+        unsafe {
+            let task = service.GetFolder(&BSTR::from("\\"))?.GetTask(&BSTR::from(path))?;
+            task.SetEnabled(VARIANT_BOOL(if on { -1 } else { 0 }))
+        }
+    })
+}
+
+/// A Windows error code from an HRESULT: `0x8007xxxx` carries one in its low half.
+fn code(error: &windows::core::Error) -> u32 {
+    let hr = error.code().0 as u32;
+    if hr & 0xFFFF_0000 == 0x8007_0000 {
+        hr & 0xFFFF
+    } else {
+        hr
+    }
+}
+
+fn with_service<T>(work: impl FnOnce(&ITaskService) -> windows::core::Result<T>) -> Result<T, u32> {
     // SAFETY: the usual COM start for this thread, paired with `CoUninitialize` when it was ours;
     // the service is dropped inside the closure, before that.
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         let owns = hr.is_ok();
         if !owns && hr.0 != RPC_E_CHANGED_MODE {
-            return None;
+            return Err(hr.0 as u32);
         }
         let result = (|| {
             let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
@@ -53,7 +76,7 @@ fn with_service<T>(work: impl FnOnce(&ITaskService) -> windows::core::Result<T>)
         if owns {
             CoUninitialize();
         }
-        result.ok()
+        result.map_err(|e| code(&e))
     }
 }
 
@@ -127,5 +150,45 @@ mod tests {
         let tasks = list();
         assert!(!tasks.is_empty());
         assert!(tasks.iter().all(|t| t.path.starts_with('\\') && !t.exe.is_empty()));
+    }
+
+    #[test]
+    fn a_missing_task_cannot_be_switched() {
+        assert_eq!(set_enabled(r"\Opti\no such task", true), Err(2));
+    }
+
+    /// Creates Opti's own task for the current user with `schtasks`, switches it off and on, then
+    /// removes it. Changes the Task Scheduler, so it runs only when asked: `--ignored`.
+    #[test]
+    #[ignore]
+    fn an_own_test_task_turns_off_and_back_on() {
+        let name = format!(r"\Opti-test-task-{}", std::process::id());
+        let schtasks = |args: &[&str]| {
+            std::process::Command::new("schtasks.exe").args(args).output().is_ok_and(|o| o.status.success())
+        };
+        let created = schtasks(&[
+            "/create",
+            "/tn",
+            &name,
+            "/tr",
+            r"C:\Windows\System32\cmd.exe /c exit",
+            "/sc",
+            "once",
+            "/st",
+            "23:59",
+            "/f",
+        ]);
+        assert!(created, "schtasks /create");
+        let state = || list().into_iter().find(|t| t.path.eq_ignore_ascii_case(&name)).map(|t| t.enabled);
+        let result = (|| {
+            assert_eq!(state(), Some(true));
+            set_enabled(&name, false)?;
+            assert_eq!(state(), Some(false));
+            set_enabled(&name, true)?;
+            assert_eq!(state(), Some(true));
+            Ok::<(), u32>(())
+        })();
+        assert!(schtasks(&["/delete", "/tn", &name, "/f"]), "schtasks /delete");
+        assert_eq!(result, Ok(()));
     }
 }

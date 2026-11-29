@@ -36,7 +36,7 @@ pub fn open() {
         ui.global::<Startup>().set_extended(extended);
     }
     if extended {
-        crate::autorunpage::open();
+        crate::autorunpage::enter();
     }
 }
 
@@ -46,11 +46,13 @@ pub fn connect(g: &Startup) {
         let extended = crate::ui::window().is_some_and(|ui| ui.global::<Startup>().get_extended());
         state::app().update_settings(|s| s.startup_extended = extended);
         if extended {
-            crate::autorunpage::open();
+            crate::autorunpage::enter();
         }
         crate::ui::refresh();
     });
     g.on_filter_changed(crate::ui::refresh);
+    g.on_ext_toggle(crate::autorunpage::toggle);
+    g.on_warn_answer(crate::autorunpage::answer);
 }
 
 /// The page is left: the search starts empty next time (the query is never saved).
@@ -58,6 +60,7 @@ pub fn leave() {
     if let Some(ui) = crate::ui::window() {
         ui.global::<Startup>().set_query("".into());
     }
+    crate::autorunpage::leave();
 }
 
 pub fn toggle(id: i32, on: bool) {

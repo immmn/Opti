@@ -1490,6 +1490,11 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             ui.global::<crate::Play>().invoke_open_rules();
         }
     }
+    // OPTI_SCREENSHOT_WARN=<risk> — the warning before turning off an advanced startup entry, with
+    // that risk's text ("Startup"); shown only, nothing waits on it.
+    if let Ok(risk) = std::env::var("OPTI_SCREENSHOT_WARN") {
+        crate::autorunpage::screenshot_warning(&risk);
+    }
     // OPTI_SCREENSHOT_NAV=<розділ> — підказка бічної панелі, ніби курсор на кнопці цього розділу.
     if let Ok(page) = std::env::var("OPTI_SCREENSHOT_NAV") {
         if let Some(ui) = window() {

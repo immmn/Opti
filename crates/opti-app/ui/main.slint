@@ -524,6 +524,7 @@ export component MainWindow inherits Window {
                 // Поки вводять комбінацію, Esc скасовує саме введення, а не закриває редактор.
                 if (Shell.page == "appearance" && Keys.capturing >= 0) { return accept; }
                 if (Shell.page == "appearance" && Keys.open) { Keys.close(); return accept; }
+                if (Shell.page == "startup" && Startup.warn-open) { Startup.warn-answer(0); return accept; }
                 if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
                 if (Shell.page == "play" && Play.edit-id != "") { Play.edit-cancel(); return accept; }
                 if (Shell.page == "play" && Play.running-open) { Play.close-running(); return accept; }

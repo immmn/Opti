@@ -4,10 +4,11 @@ use crate::wide;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
-    RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
+    RegCloseKey, RegCopyTreeW, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
+    RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
+    KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY,
+    RRF_SUBKEY_WOW6464KEY,
 };
 
 /// Код помилки Windows «файл (ключ чи значення) не знайдено».
@@ -16,6 +17,8 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_MORE_DATA: u32 = 234;
 /// Право видаляти ключ.
 const DELETE: u32 = 0x0001_0000;
+/// "Already exists": a move never overwrites what is at the target.
+const ERROR_ALREADY_EXISTS: u32 = 183;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hive {
@@ -115,8 +118,7 @@ pub fn read_raw(hive: Hive, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
     // SAFETY: спершу дізнаємось розмір, потім читаємо в буфер саме такого розміру.
     unsafe {
         let (mut kind, mut size) = (0u32, 0u32);
-        let status =
-            RegGetValueW(root_of(hive), path.as_ptr(), name.as_ptr(), flags, &mut kind, null_mut(), &mut size);
+        let status = RegGetValueW(root_of(hive), path.as_ptr(), name.as_ptr(), flags, &mut kind, null_mut(), &mut size);
         if status != ERROR_SUCCESS {
             return None;
         }
@@ -225,6 +227,133 @@ pub fn delete_key(hive: Hive, path: &str) -> Result<(), u32> {
         Ok(())
     } else {
         Err(status)
+    }
+}
+
+fn view_flag(view32: bool) -> u32 {
+    if view32 {
+        KEY_WOW64_32KEY
+    } else {
+        KEY_WOW64_64KEY
+    }
+}
+
+/// Opens a key with `access` in one registry view; it closes itself.
+fn open_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<Key, u32> {
+    let path = wide(path);
+    let mut key: HKEY = null_mut();
+    // SAFETY: the string is live; the key is written into a local and owned by `Key`.
+    let status = unsafe { RegOpenKeyExW(root_of(hive), path.as_ptr(), 0, access | view_flag(view32), &mut key) };
+    if status == ERROR_SUCCESS {
+        Ok(Key(key))
+    } else {
+        Err(status)
+    }
+}
+
+/// Opens a key with `access` in one registry view, creating it (and the keys above) when missing.
+fn create_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<Key, u32> {
+    let path = wide(path);
+    let mut key: HKEY = null_mut();
+    // SAFETY: the string is live; the key is written into a local and owned by `Key`.
+    let status = unsafe {
+        RegCreateKeyExW(
+            root_of(hive),
+            path.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            access | view_flag(view32),
+            null(),
+            &mut key,
+            null_mut(),
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(Key(key))
+    } else {
+        Err(status)
+    }
+}
+
+fn query(key: &Key, name: &[u16]) -> Result<(u32, Vec<u8>), u32> {
+    let (mut kind, mut len) = (0u32, 0u32);
+    // SAFETY: the key is open; the first call only asks the size, the second fills a buffer of it.
+    unsafe {
+        let status = RegQueryValueExW(key.0, name.as_ptr(), null(), &mut kind, null_mut(), &mut len);
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        let mut data = vec![0u8; len as usize];
+        let status = RegQueryValueExW(key.0, name.as_ptr(), null(), &mut kind, data.as_mut_ptr(), &mut len);
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        data.truncate(len as usize);
+        Ok((kind, data))
+    }
+}
+
+/// Moves the value `name` of the key `from` to the key `to` (created when missing), in one
+/// registry view: how Autoruns turns a value off (into `…\AutorunsDisabled`) and back on. A value
+/// of that name already at `to` is never overwritten: `Err(183)`.
+pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> Result<(), u32> {
+    let name = wide(name);
+    let source = open_view(hive, from, KEY_QUERY_VALUE | KEY_SET_VALUE, view32)?;
+    let (kind, data) = query(&source, &name)?;
+    let target = create_view(hive, to, KEY_QUERY_VALUE | KEY_SET_VALUE, view32)?;
+    if query(&target, &name).is_ok() {
+        return Err(ERROR_ALREADY_EXISTS);
+    }
+    // SAFETY: both keys are open with the rights used; the buffers are live and sized.
+    unsafe {
+        let status = RegSetValueExW(target.0, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32);
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        let status = RegDeleteValueW(source.0, name.as_ptr());
+        if status != ERROR_SUCCESS {
+            // The copy goes, so the value is not in both places.
+            RegDeleteValueW(target.0, name.as_ptr());
+            return Err(status);
+        }
+    }
+    Ok(())
+}
+
+/// Moves the subkey `name` of `from`, with everything in it, under `to` (created when missing), in
+/// one registry view. A key of that name already under `to` is never overwritten: `Err(183)`.
+/// When the copy is made but the original cannot be removed, both stay: nothing is lost.
+pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> Result<(), u32> {
+    let source = open_view(hive, &format!(r"{from}\{name}"), KEY_READ, view32)?;
+    let target_path = format!(r"{to}\{name}");
+    if open_view(hive, &target_path, KEY_READ, view32).is_ok() {
+        return Err(ERROR_ALREADY_EXISTS);
+    }
+    let target = create_view(hive, &target_path, KEY_ALL_ACCESS, view32)?;
+    // SAFETY: both keys are open with the rights `RegCopyTreeW` needs.
+    let copied = unsafe { RegCopyTreeW(source.0, null(), target.0) };
+    drop((source, target));
+    if copied != ERROR_SUCCESS {
+        let _ = delete_tree_view(hive, to, name, view32);
+        return Err(copied);
+    }
+    delete_tree_view(hive, from, name, view32)
+}
+
+fn delete_tree_view(hive: Hive, parent: &str, leaf: &str, view32: bool) -> Result<(), u32> {
+    let key = open_view(hive, parent, KEY_READ | KEY_SET_VALUE | DELETE, view32)?;
+    let leaf = wide(leaf);
+    // SAFETY: the key is open with delete rights; the string is live.
+    unsafe {
+        let status = RegDeleteTreeW(key.0, leaf.as_ptr());
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        match RegDeleteKeyExW(key.0, leaf.as_ptr(), view_flag(view32), 0) {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            status => Err(status),
+        }
     }
 }
 

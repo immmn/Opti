@@ -1,7 +1,7 @@
 // Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox } from "widgets.slint";
+import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox, PillButton, Scrim } from "widgets.slint";
 
 export struct StartupRow {
     id: int,
@@ -31,6 +31,8 @@ export struct ExtRow {
     enabled: bool,
     // Winsock providers: shown, never switched here.
     shown-only: bool,
+    // Windows' own Winlogon programs: shown on, never turned off.
+    locked: bool,
 }
 
 export global Startup {
@@ -62,6 +64,15 @@ export global Startup {
     in property <int> ext-disabled;
     // Files whose signature is still being checked.
     in property <int> ext-checking;
+    // A change or a reading runs: the switches wait.
+    in property <bool> ext-busy;
+    // The warning before turning off something that may break Windows.
+    in property <bool> warn-open;
+    in property <string> warn-name;
+    in property <string> warn-text;
+    callback ext-toggle(int, bool);
+    // 0 — cancel, 1 — turn off without a restore point, 2 — with one.
+    callback warn-answer(int);
     callback toggle(int, bool);
     callback tab-changed();
     callback filter-changed();
@@ -227,8 +238,8 @@ component ExtLine inherits Rectangle {
             width: 40px;
             if !root.item.shown-only : Toggle {
                 checked: root.item.enabled;
-                // Switching comes with the next step of the package.
-                enabled: false;
+                enabled: !root.item.locked && !Startup.ext-busy;
+                toggled(on) => { Startup.ext-toggle(root.item.id, on); }
             }
         }
     }
@@ -541,6 +552,52 @@ component ExtHintCard inherits Card {
     }
 }
 
+component WarnDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
+    width: 440px;
+    height: inner.preferred-height;
+    // A click on the dialog itself does not reach the scrim (which cancels).
+    TouchArea { }
+    inner := VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        Text {
+            text: Tr.t("autoruns.warn.title") + " «" + Startup.warn-name + "»?";
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Startup.warn-text;
+            color: Theme.warn;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Tr.t("autoruns.warn.point");
+            color: Theme.text-3;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 6px; }
+        PillButton {
+            primary: true;
+            text: Tr.t("autoruns.warn.with_point");
+            clicked => { Startup.warn-answer(2); }
+        }
+        PillButton {
+            text: Tr.t("autoruns.warn.without_point");
+            clicked => { Startup.warn-answer(1); }
+        }
+        PillButton {
+            text: Tr.t("autoruns.warn.cancel");
+            clicked => { Startup.warn-answer(0); }
+        }
+    }
+}
+
 export component StartupPage inherits Rectangle {
     HorizontalLayout {
         spacing: Theme.gap;
@@ -556,6 +613,13 @@ export component StartupPage inherits Rectangle {
             spacing: Theme.gap;
             ExtSummaryCard { height: 220px; }
             ExtHintCard { vertical-stretch: 1; }
+        }
+    }
+    if Startup.warn-open : Scrim {
+        dismiss => { Startup.warn-answer(0); }
+        WarnDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
     }
 }

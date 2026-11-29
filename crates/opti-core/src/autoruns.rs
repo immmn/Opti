@@ -99,9 +99,163 @@ pub fn is_microsoft(signer: &str) -> bool {
         && !lower.contains("third party")
 }
 
+/// What turning an entry off may break: the warning before it says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Risk {
+    /// Drivers, boot and system services, Winlogon: Windows may not start or let anyone in.
+    Boot,
+    /// Defender, the firewall and antivirus programs.
+    Security,
+    /// Services the network needs.
+    Network,
+    /// IFEO debuggers, AppInit and AppCert DLLs: other programs rely on them.
+    Programs,
+    /// Microsoft's own services and tasks: a part of Windows may stop working.
+    Windows,
+}
+
+impl Risk {
+    /// Translation key of the warning text.
+    pub fn key(self) -> &'static str {
+        match self {
+            Risk::Boot => "autoruns.risk.boot",
+            Risk::Security => "autoruns.risk.security",
+            Risk::Network => "autoruns.risk.network",
+            Risk::Programs => "autoruns.risk.programs",
+            Risk::Windows => "autoruns.risk.windows",
+        }
+    }
+}
+
+/// Where an entry sits, for the risk rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    /// The Winlogon `Shell`, `Userinit` or `Taskman` value.
+    Winlogon,
+    /// IFEO `Debugger`, `AppInit_DLLs`, `AppCertDlls`.
+    Injection,
+    Usual,
+}
+
+/// Windows' own security services (and the tray icon of Windows Security).
+const SECURITY_NAMES: [&str; 13] = [
+    "WinDefend",
+    "WdNisSvc",
+    "WdNisDrv",
+    "WdFilter",
+    "WdBoot",
+    "Sense",
+    "SecurityHealthService",
+    "SecurityHealth",
+    "wscsvc",
+    "mpssvc",
+    "BFE",
+    "SgrmBroker",
+    "MDCoreSvc",
+];
+/// Publishers of antivirus programs (a part of the signer's name, lower case).
+const SECURITY_VENDORS: [&str; 16] = [
+    "eset",
+    "kaspersky",
+    "avast",
+    "avg technologies",
+    "bitdefender",
+    "norton",
+    "nortonlifelock",
+    "gen digital",
+    "mcafee",
+    "malwarebytes",
+    "sophos",
+    "trend micro",
+    "avira",
+    "doctor web",
+    "f-secure",
+    "comodo",
+];
+/// Services the network needs.
+const NETWORK_NAMES: [&str; 9] = [
+    "Dhcp",
+    "Dnscache",
+    "NlaSvc",
+    "nsi",
+    "netprofm",
+    "Wlansvc",
+    "WinHttpAutoProxySvc",
+    "iphlpsvc",
+    "LanmanWorkstation",
+];
+
+/// What turning off may break. `name` — the service key name or the entry's name, `publisher` — the
+/// verified signer, `early` — a boot or system start type.
+pub fn risk(category: Category, spot: Spot, name: &str, publisher: Option<&str>, early: bool) -> Option<Risk> {
+    let named = |list: &[&str]| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let vendor = publisher.map(str::to_ascii_lowercase).is_some_and(|p| SECURITY_VENDORS.iter().any(|v| p.contains(v)));
+    if named(&SECURITY_NAMES) || vendor {
+        return Some(Risk::Security);
+    }
+    if category == Category::Drivers || early || spot == Spot::Winlogon {
+        return Some(Risk::Boot);
+    }
+    if named(&NETWORK_NAMES) {
+        return Some(Risk::Network);
+    }
+    if spot == Spot::Injection {
+        return Some(Risk::Programs);
+    }
+    let microsoft = publisher.is_some_and(is_microsoft);
+    (microsoft && matches!(category, Category::Services | Category::Tasks)).then_some(Risk::Windows)
+}
+
+/// Windows' own Winlogon programs: without `explorer.exe` and `userinit.exe` from the Windows
+/// folder no one can sign in, so these are never turned off.
+pub fn windows_logon_file(image: &str, system_root: &str) -> bool {
+    let lower = image.replace('/', "\\").to_lowercase();
+    let root = system_root.trim_end_matches('\\').to_lowercase();
+    let (folder, file) = lower.rsplit_once('\\').unwrap_or(("", &lower));
+    let in_windows = folder == root || folder == format!(r"{root}\system32");
+    in_windows && matches!(file, "explorer.exe" | "userinit.exe")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn risky_entries_say_what_may_break() {
+        let ms = Some("Microsoft Windows");
+        let usual = Spot::Usual;
+        assert_eq!(risk(Category::Drivers, usual, "nvlddmkm", Some("NVIDIA Corporation"), false), Some(Risk::Boot));
+        assert_eq!(risk(Category::Services, usual, "SomeSvc", None, true), Some(Risk::Boot));
+        assert_eq!(risk(Category::Logon, Spot::Winlogon, "Shell", ms, false), Some(Risk::Boot));
+        assert_eq!(risk(Category::Services, usual, "WinDefend", ms, false), Some(Risk::Security));
+        assert_eq!(risk(Category::Logon, usual, "SecurityHealth", ms, false), Some(Risk::Security));
+        assert_eq!(risk(Category::Services, usual, "ekrn", Some("ESET, spol. s r.o."), false), Some(Risk::Security));
+        // A security driver: Security, the clearer reason, wins over Boot.
+        assert_eq!(risk(Category::Drivers, usual, "WdFilter", ms, true), Some(Risk::Security));
+        assert_eq!(risk(Category::Services, usual, "Dnscache", ms, false), Some(Risk::Network));
+        assert_eq!(risk(Category::Other, Spot::Injection, "taskmgr.exe", None, false), Some(Risk::Programs));
+        assert_eq!(risk(Category::Tasks, usual, "Some task", ms, false), Some(Risk::Windows));
+        assert_eq!(risk(Category::Services, usual, "Spooler", ms, false), Some(Risk::Windows));
+    }
+
+    #[test]
+    fn ordinary_programs_are_turned_off_without_a_warning() {
+        assert_eq!(risk(Category::Logon, Spot::Usual, "Steam", Some("Valve Corp."), false), None);
+        assert_eq!(risk(Category::Tasks, Spot::Usual, "GoogleUpdate", Some("Google LLC"), false), None);
+        assert_eq!(risk(Category::Services, Spot::Usual, "SteamService", None, false), None);
+        // Microsoft's Explorer add-ins are not services: no warning.
+        assert_eq!(risk(Category::Explorer, Spot::Usual, "Sharing", Some("Microsoft Windows"), false), None);
+    }
+
+    #[test]
+    fn only_windows_own_logon_programs_are_kept_on() {
+        let root = r"C:\WINDOWS";
+        assert!(windows_logon_file(r"C:\WINDOWS\explorer.exe", root));
+        assert!(windows_logon_file(r"c:\windows\system32\USERINIT.EXE", root));
+        // Another shell, or explorer.exe elsewhere, can be turned off.
+        assert!(!windows_logon_file(r"C:\Program Files\Shell\explorer.exe", root));
+        assert!(!windows_logon_file(r"C:\WINDOWS\system32\other.exe", root));
+    }
 
     #[test]
     fn categories_round_trip_by_id() {

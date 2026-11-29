@@ -3,6 +3,7 @@
 use crate::reg::{self, Hive};
 use crate::wide;
 use opti_core::autoruns::{driver_path, image_of_command};
+use windows_sys::Win32::System::Registry::REG_DWORD;
 use windows_sys::Win32::UI::Shell::SHLoadIndirectString;
 
 pub(super) const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
@@ -85,6 +86,30 @@ pub fn list() -> Vec<Service> {
     out
 }
 
+fn saved(name: &str) -> Option<u32> {
+    reg::open(Hive::LocalMachine, SAVED, false).and_then(|k| k.dword(name))
+}
+
+/// Turns a service or driver off (start type "Disabled", the old one saved under Opti's key) or
+/// back on (the saved start type; "Automatic" when none was saved). `start` — its start type now.
+/// `Err` — a Windows error code (5 — no rights).
+pub(super) fn set_enabled(name: &str, start: u32, on: bool) -> Result<(), u32> {
+    if on {
+        crate::services::set_start(name, saved(name).unwrap_or(AUTO))?;
+        return reg::delete_value(Hive::LocalMachine, SAVED, name);
+    }
+    // A start type saved earlier stays: it is the one from before Opti.
+    let ours = saved(name).is_none();
+    if ours {
+        reg::set_value(Hive::LocalMachine, SAVED, name, REG_DWORD, &start.to_le_bytes())?;
+    }
+    crate::services::set_start(name, DISABLED).inspect_err(|_| {
+        if ours {
+            let _ = reg::delete_value(Hive::LocalMachine, SAVED, name);
+        }
+    })
+}
+
 /// `@%SystemRoot%\system32\x.dll,-101` is a string resource; plain text stays as it is.
 pub(super) fn indirect(text: &str) -> String {
     if !text.starts_with('@') {
@@ -115,5 +140,46 @@ mod tests {
         // A boot driver every Windows has.
         let disk = all.iter().find(|s| s.name.eq_ignore_ascii_case("disk")).expect("disk driver");
         assert!(disk.driver && disk.early && disk.image.to_lowercase().ends_with(r"drivers\disk.sys"), "{disk:?}");
+    }
+
+    #[test]
+    fn without_rights_a_service_is_not_changed() {
+        if crate::system::is_admin() {
+            return;
+        }
+        // Not even Opti's own key is written: the start type would be saved for nothing.
+        assert!(set_enabled("Opti-no-such-service", AUTO, false).is_err());
+        assert_eq!(saved("Opti-no-such-service"), None);
+    }
+
+    /// Creates Opti's own service with `sc`, turns it off and on, then removes it. Needs
+    /// administrator rights and changes the system: it runs only when asked (`--ignored`) and only
+    /// as an administrator.
+    #[test]
+    #[ignore]
+    fn an_own_test_service_turns_off_and_back_on() {
+        if !crate::system::is_admin() {
+            eprintln!("skipped: needs administrator rights");
+            return;
+        }
+        let name = format!("OptiTestSvc{}", std::process::id());
+        let sc =
+            |args: &[&str]| std::process::Command::new("sc.exe").args(args).output().is_ok_and(|o| o.status.success());
+        let bin = r"C:\Windows\System32\cmd.exe /c exit";
+        assert!(sc(&["create", &name, "binPath=", bin, "start=", "auto"]), "sc create");
+        let start = || list().into_iter().find(|s| s.name == name).map(|s| (s.start, s.enabled));
+        let result = (|| {
+            assert_eq!(start(), Some((AUTO, true)));
+            set_enabled(&name, AUTO, false)?;
+            assert_eq!(start(), Some((DISABLED, false)));
+            assert_eq!(saved(&name), Some(AUTO));
+            set_enabled(&name, DISABLED, true)?;
+            assert_eq!(start(), Some((AUTO, true)));
+            assert_eq!(saved(&name), None);
+            Ok::<(), u32>(())
+        })();
+        assert!(sc(&["delete", &name]), "sc delete");
+        let _ = reg::delete_value(Hive::LocalMachine, SAVED, &name);
+        assert_eq!(result, Ok(()));
     }
 }

@@ -7,8 +7,8 @@ mod tasks;
 
 use crate::reg::{self, Hive, Value};
 use crate::startup::{self, Item};
-use opti_core::autoruns::image_of_command;
-pub use opti_core::autoruns::Category;
+use opti_core::autoruns::{image_of_command, risk, windows_logon_file, Spot};
+pub use opti_core::autoruns::{Category, Risk};
 use std::path::Path;
 
 /// Autoruns moves a turned-off value or key into this subkey of its own key. Opti does the same, so
@@ -77,6 +77,97 @@ pub struct Entry {
     pub exists: bool,
     pub enabled: bool,
     pub place: Place,
+}
+
+/// Windows error code: this entry is not switched here.
+const ERROR_NOT_SUPPORTED: u32 = 50;
+
+impl Place {
+    /// A stable name of the entry for the administrator helper. The helper looks for the entry of
+    /// this name in its own fresh list, so a request cannot point at anything else.
+    pub fn id(&self) -> String {
+        match self {
+            Place::Approved(item) => format!("approved|{:?}|{}", item.source, item.name),
+            Place::Value { hive, key, view32, name } => format!("value|{hive:?}|{view32}|{key}|{name}"),
+            Place::Key { hive, parent, view32, name } => format!("key|{hive:?}|{view32}|{parent}|{name}"),
+            Place::Task { path } => format!("task|{path}"),
+            Place::Service { name, .. } => format!("service|{name}"),
+            Place::Shown => "shown".into(),
+        }
+    }
+}
+
+impl Entry {
+    fn spot(&self) -> Spot {
+        match &self.place {
+            Place::Value { key, .. } if key == WINLOGON => Spot::Winlogon,
+            Place::Value { key, .. } if key == WINDOWS || key == APP_CERT || key.starts_with(IFEO) => Spot::Injection,
+            _ => Spot::Usual,
+        }
+    }
+
+    /// What turning it off may break; `publisher` — the verified signer, when known.
+    pub fn risk(&self, publisher: Option<&str>) -> Option<Risk> {
+        let (name, early) = match &self.place {
+            Place::Service { name, early, .. } => (name.as_str(), *early),
+            _ => (self.name.as_str(), false),
+        };
+        risk(self.category, self.spot(), name, publisher, early)
+    }
+
+    /// Never switched here: Winsock providers, and Windows' own `explorer.exe` and `userinit.exe`
+    /// in Winlogon (without them no one can sign in).
+    pub fn locked(&self) -> bool {
+        match self.place {
+            Place::Shown => true,
+            _ => self.enabled && self.spot() == Spot::Winlogon && windows_logon_file(&self.image, &system_root()),
+        }
+    }
+
+    /// Switching it needs administrator rights: what is for all users, services and drivers. A
+    /// task may need them too; that shows only when the switch says "no rights".
+    pub fn needs_admin(&self) -> bool {
+        match &self.place {
+            Place::Approved(item) => item.source.needs_admin(),
+            Place::Value { hive, .. } | Place::Key { hive, .. } => *hive == Hive::LocalMachine,
+            Place::Service { .. } => true,
+            Place::Task { .. } | Place::Shown => false,
+        }
+    }
+}
+
+fn system_root() -> String {
+    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())
+}
+
+/// Turns an entry off or on, the way Autoruns does: a registry value or key goes into the
+/// `AutorunsDisabled` subkey of its key and back; Run values and startup folder files through
+/// `StartupApproved` (as Task Manager); a task through the Task Scheduler; a service or driver gets
+/// the start type "Disabled", the old one saved. `Err` — a Windows error code: 5 — no rights,
+/// 50 — this entry is not switched here.
+pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
+    if entry.locked() {
+        return Err(ERROR_NOT_SUPPORTED);
+    }
+    if entry.enabled == on {
+        return Ok(());
+    }
+    match &entry.place {
+        Place::Approved(item) => startup::set_enabled(item, on),
+        Place::Value { hive, key, view32, name } => {
+            let off = format!(r"{key}\{DISABLED}");
+            let (from, to) = if on { (off.as_str(), key.as_str()) } else { (key.as_str(), off.as_str()) };
+            reg::move_value(*hive, from, to, name, *view32)
+        }
+        Place::Key { hive, parent, view32, name } => {
+            let off = format!(r"{parent}\{DISABLED}");
+            let (from, to) = if on { (off.as_str(), parent.as_str()) } else { (parent.as_str(), off.as_str()) };
+            reg::move_key(*hive, from, to, name, *view32)
+        }
+        Place::Task { path } => tasks::set_enabled(path, on),
+        Place::Service { name, start, .. } => services::set_enabled(name, *start, on),
+        Place::Shown => Err(ERROR_NOT_SUPPORTED),
+    }
 }
 
 /// Everything, in the order of the categories. Takes a second or two (the Task Scheduler and the
@@ -405,6 +496,122 @@ fn packed_item(bytes: &[u8]) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opti's own key under HKCU for one test, removed afterwards (also when the test fails).
+    struct Sandbox(String);
+
+    impl Sandbox {
+        fn new(test: &str) -> Sandbox {
+            let path = format!(r"Software\Opti\autoruns-test-{test}-{}", std::process::id());
+            let _ = reg::delete_tree(Hive::CurrentUser, &path);
+            Sandbox(path)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = reg::delete_tree(Hive::CurrentUser, &self.0);
+        }
+    }
+
+    fn sz(text: &str) -> Vec<u8> {
+        text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn entry_at(place: Place, enabled: bool) -> Entry {
+        Entry {
+            category: Category::Logon,
+            name: "OptiTest".into(),
+            location: String::new(),
+            command: String::new(),
+            image: String::new(),
+            exists: false,
+            enabled,
+            place,
+        }
+    }
+
+    #[test]
+    fn a_value_moves_into_autoruns_disabled_and_back() {
+        let sandbox = Sandbox::new("value");
+        let key = format!(r"{}\Run", sandbox.0);
+        reg::set_value(Hive::CurrentUser, &key, "OptiTest", 1, &sz(r"C:\x\opti-test.exe /a")).expect("value");
+        let place = Place::Value { hive: Hive::CurrentUser, key: key.clone(), view32: false, name: "OptiTest".into() };
+        let read = |path: &str| reg::open(Hive::CurrentUser, path, false).and_then(|k| k.string("OptiTest"));
+        let off = format!(r"{key}\{DISABLED}");
+
+        set_enabled(&entry_at(place.clone(), true), false).expect("off");
+        assert_eq!(read(&key), None);
+        assert_eq!(read(&off).as_deref(), Some(r"C:\x\opti-test.exe /a"));
+        // The list reads it back as a turned-off entry of the same place.
+        let mut found = Vec::new();
+        values(&mut found, Category::Logon, Hive::CurrentUser, &key, false, &[]);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].enabled && found[0].place == place);
+
+        set_enabled(&entry_at(place, false), true).expect("on");
+        assert_eq!(read(&key).as_deref(), Some(r"C:\x\opti-test.exe /a"));
+        assert_eq!(read(&off), None);
+    }
+
+    #[test]
+    fn a_key_moves_with_everything_in_it_and_never_overwrites() {
+        let sandbox = Sandbox::new("key");
+        let parent = format!(r"{}\Handlers", sandbox.0);
+        let inner = format!(r"{parent}\OptiTest\Inner");
+        reg::set_value(Hive::CurrentUser, &format!(r"{parent}\OptiTest"), "", 1, &sz("{class}")).expect("default");
+        reg::set_value(Hive::CurrentUser, &inner, "Deep", 1, &sz("kept")).expect("deep");
+        let place =
+            Place::Key { hive: Hive::CurrentUser, parent: parent.clone(), view32: false, name: "OptiTest".into() };
+        let off = format!(r"{parent}\{DISABLED}\OptiTest");
+
+        set_enabled(&entry_at(place.clone(), true), false).expect("off");
+        assert!(!reg::key_exists(Hive::CurrentUser, &format!(r"{parent}\OptiTest")));
+        let deep = reg::open(Hive::CurrentUser, &format!(r"{off}\Inner"), false).and_then(|k| k.string("Deep"));
+        assert_eq!(deep.as_deref(), Some("kept"));
+
+        // A key of the same name back in place: turning on would overwrite it, so it refuses.
+        reg::create_key(Hive::CurrentUser, &format!(r"{parent}\OptiTest")).expect("same name");
+        assert_eq!(set_enabled(&entry_at(place.clone(), false), true), Err(183));
+        reg::delete_tree(Hive::CurrentUser, &format!(r"{parent}\OptiTest")).expect("clean");
+
+        set_enabled(&entry_at(place, false), true).expect("on");
+        let back = reg::open(Hive::CurrentUser, &format!(r"{parent}\OptiTest"), false).and_then(|k| k.string(""));
+        assert_eq!(back.as_deref(), Some("{class}"));
+        assert!(reg::key_exists(Hive::CurrentUser, &inner));
+        assert!(!reg::key_exists(Hive::CurrentUser, &off));
+    }
+
+    #[test]
+    fn locked_and_shown_entries_are_never_switched() {
+        let root = system_root();
+        let shell = |image: String, enabled: bool| Entry {
+            image,
+            enabled,
+            ..entry_at(
+                Place::Value { hive: Hive::LocalMachine, key: WINLOGON.into(), view32: false, name: "Shell".into() },
+                enabled,
+            )
+        };
+        let windows_shell = shell(format!(r"{root}\explorer.exe"), true);
+        assert!(windows_shell.locked());
+        assert_eq!(set_enabled(&windows_shell, false), Err(ERROR_NOT_SUPPORTED));
+        assert_eq!(windows_shell.risk(Some("Microsoft Windows")), Some(Risk::Boot));
+        // Another shell may be turned off (with a warning).
+        assert!(!shell(r"C:\Shells\other.exe".into(), true).locked());
+        assert_eq!(set_enabled(&entry_at(Place::Shown, true), false), Err(ERROR_NOT_SUPPORTED));
+        assert!(entry_at(Place::Shown, true).locked());
+    }
+
+    #[test]
+    fn ids_name_the_place_not_the_state() {
+        let value =
+            |name: &str| Place::Value { hive: Hive::CurrentUser, key: RUN.into(), view32: false, name: name.into() };
+        assert_eq!(value("A").id(), value("A").id());
+        assert_ne!(value("A").id(), value("B").id());
+        assert_eq!(Place::Service { name: "x".into(), start: 2, early: false }.id(), "service|x");
+        assert_eq!(Place::Service { name: "x".into(), start: 4, early: false }.id(), "service|x");
+    }
 
     #[test]
     fn the_32_bit_view_is_shown_as_regedit_does() {
