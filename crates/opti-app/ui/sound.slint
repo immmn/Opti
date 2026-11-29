@@ -3,6 +3,7 @@
 
 import { Theme, Tr } from "theme.slint";
 import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField } from "widgets.slint";
+import { Keys } from "appearance.slint";
 
 export struct PresetRow {
     id: string,
@@ -22,12 +23,6 @@ export struct FxDeviceRow {
     on: bool,
     changed: bool,
     effects-off: bool,
-}
-
-export struct HotkeyRow {
-    label: string,
-    keys: [string],
-    ok: bool,
 }
 
 // Точка фільтра на кривій: центр у пікселях області графіка.
@@ -91,12 +86,6 @@ export global Sound {
     in property <bool> device-can-pin;
     // Є закріплені пристрої — рушій попереджає про нові пристрої.
     in property <bool> devices-note;
-
-    in property <[HotkeyRow]> hotkeys;
-    in property <bool> hotkeys-enabled;
-    // Номер дії, для якої зараз вводять комбінацію, або −1.
-    in property <int> capturing: -1;
-    in property <string> keys-status;
 
     in property <string> prev-name;
     in property <string> current-name;
@@ -162,7 +151,6 @@ export global Sound {
     callback unpin-device();
     callback filter-changed();
     callback grant-access();
-    callback set-hotkeys-enabled(bool);
     callback chart-resized();
 
     callback edit-start(string);
@@ -181,7 +169,6 @@ export global Sound {
     callback remove-filter();
     callback import();
     callback export(string);
-    callback capture-hotkey(int);
     callback open-order();
     callback close-order();
     // Перетягнули обраний пресет на нове місце.
@@ -870,6 +857,12 @@ component QuickCard inherits Card {
                         text: Tr.t("quick.order");
                         clicked => { Sound.open-order(); }
                     }
+                    // The hotkeys that page through the presets live in one window on "Appearance".
+                    Chip {
+                        compact: true;
+                        text: Tr.t("quick.keys");
+                        clicked => { Keys.show(); }
+                    }
                 }
             }
         }
@@ -990,76 +983,6 @@ component QuickCard inherits Card {
                 background: Theme.text;
                 animate width { duration: 200ms; easing: ease-out; }
             }
-        }
-    }
-}
-
-component HotkeyCard inherits Card {
-    VerticalLayout {
-        padding: 18px;
-        spacing: 2px;
-
-        HorizontalLayout {
-            height: 24px;
-            CardTitle { text: Tr.t("keys.title"); }
-            Rectangle { }
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    checked: Sound.hotkeys-enabled;
-                    toggled(on) => { Sound.set-hotkeys-enabled(on); }
-                }
-            }
-        }
-
-        // Клік по рядку — ввести нову комбінацію.
-        for row[index] in Sound.hotkeys : Rectangle {
-            height: 26px;
-            border-radius: 8px;
-            background: Sound.capturing == index ? Theme.raised : row-touch.has-hover ? Theme.raised : transparent;
-            row-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { Sound.capture-hotkey(index); }
-            }
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 2px;
-                spacing: 4px;
-                Text {
-                    horizontal-stretch: 1;
-                    text: row.label;
-                    color: Sound.hotkeys-enabled ? Theme.text-2 : Theme.text-3;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                if Sound.capturing == index : Text {
-                    text: Tr.t("keys.press");
-                    color: Theme.warn;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                if Sound.capturing != index && Sound.hotkeys-enabled && !row.ok : Text {
-                    text: Tr.t("keys.taken");
-                    color: Theme.bad;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                for key in Sound.capturing == index ? [] : row.keys : VerticalLayout {
-                    alignment: center;
-                    Keycap {
-                        text: key;
-                        dimmed: !Sound.hotkeys-enabled || !row.ok;
-                    }
-                }
-            }
-        }
-
-        Rectangle { vertical-stretch: 1; }
-        Text {
-            text: Sound.keys-status != "" ? Sound.keys-status : Tr.t("keys.hint");
-            color: Sound.keys-status != "" ? Theme.bad : Theme.text-3;
-            font-size: 11px;
-            overflow: elide;
         }
     }
 }
@@ -1750,15 +1673,14 @@ export component SoundPage inherits Rectangle {
         if Sound.tab == "input" && !Sound.mic-apo : MicEmpty { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: Theme.gap;
-            // Висота — під чотири рядки гарячих клавіш із підказкою під ними. На «Ввід» вища, лише
+            // Висота — як була під картку гарячих клавіш (тепер вони на «Вигляді»). На «Ввід» вища, лише
             // коли картці мікрофона з попередженням інакше не вистачає місця (кнопку обрізало б).
             min-height: 188px;
             max-height: Sound.tab == "input" ? 320px : 188px;
             vertical-stretch: 0;
             // У вузькому вікні бічні картки вужчі — інакше ряд не вміщається й сторінку обрізає.
-            // Обрані й гарячі клавіші — для виводу; на «Ввід» замість них картка мікрофона.
+            // Обрані — для виводу; на «Ввід» замість них картка мікрофона.
             if Sound.tab != "input" : QuickCard { horizontal-stretch: 1; }
-            if Sound.tab != "input" : HotkeyCard { width: Theme.window-width < 1060px ? 250px : 280px; }
             if Sound.tab == "input" : MicCard { horizontal-stretch: 1; }
             EngineCard { width: Theme.window-width < 1060px ? 240px : 320px; }
         }

@@ -3,7 +3,6 @@
 //! Під час редагування чернетка звучить одразу (після кожного відпускання точки чи
 //! натискання кнопки), а «Скасувати» повертає те, що грало до редагування.
 
-use crate::keycapture::{self, Captured};
 use crate::state::{self, Action, Outcome};
 use crate::{curve, HandleRow, MainWindow, Sound};
 use opti_core::audio::control::MicMove;
@@ -33,9 +32,6 @@ struct Draft {
 thread_local! {
     static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
     static HANDLES: Rc<VecModel<HandleRow>> = Rc::new(VecModel::default());
-    /// Яку комбінацію зараз вводять (0–2) або `None`.
-    static CAPTURING: RefCell<Option<usize>> = const { RefCell::new(None) };
-    static KEYS_STATUS: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 pub fn active() -> bool {
@@ -467,47 +463,6 @@ pub fn export(id: &str) {
             crate::ui::set_status(&i18n::t(key), ok);
         });
     });
-}
-
-// ---------------------------------------------------------------- гарячі клавіші
-
-pub fn capturing() -> i32 {
-    CAPTURING.with(|c| c.borrow().map_or(-1, |slot| slot as i32))
-}
-
-pub fn keys_status() -> String {
-    KEYS_STATUS.with(|s| s.borrow().clone())
-}
-
-/// Припиняє введення комбінації, якщо воно триває (користувач пішов зі сторінки «Звук»): `finish_capture`
-/// отримає `Cancelled`, а не збережену комбінацію.
-pub fn cancel_capture() {
-    if capturing() >= 0 {
-        opti_win::keys::cancel_capture();
-    }
-}
-
-/// Чекає нову комбінацію для дії `slot` (як — див. `keycapture`).
-pub fn capture_hotkey(slot: i32) {
-    if keycapture::active() {
-        return;
-    }
-    let slot = slot.clamp(0, state::HOTKEYS as i32 - 1) as usize;
-    state::log(&format!("hotkey capture: slot {slot}"));
-    CAPTURING.with(|c| *c.borrow_mut() = Some(slot));
-    KEYS_STATUS.with(|s| s.borrow_mut().clear());
-    keycapture::start(move |captured| finish_capture(slot, captured));
-    crate::ui::refresh();
-}
-
-fn finish_capture(slot: usize, captured: Captured) {
-    let error = match captured {
-        Captured::Cancelled => None,
-        Captured::Combo(combo) => state::app().set_hotkey(slot, &combo).err(),
-        Captured::Invalid(key) => Some(key),
-    };
-    KEYS_STATUS.with(|s| *s.borrow_mut() = error.map(i18n::t).unwrap_or_default());
-    CAPTURING.with(|c| c.borrow_mut().take());
 }
 
 #[cfg(test)]

@@ -463,3 +463,10 @@ export component TabPill inherits Rectangle {
         vertical-alignment: center;
     }
 }
+
+// Dims the page under a popup; a click on it is a click past the popup.
+export component Scrim inherits Rectangle {
+    callback dismiss();
+    background: Theme.bg.with-alpha(0.72);
+    TouchArea { clicked => { root.dismiss(); } }
+}

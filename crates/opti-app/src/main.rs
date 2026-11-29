@@ -32,6 +32,7 @@ mod helper;
 mod helperfile;
 mod home;
 mod keycapture;
+mod keyspage;
 mod models;
 mod pin;
 mod play;

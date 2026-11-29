@@ -829,9 +829,22 @@ impl App {
         }
     }
 
-    /// Whether the combination is taken for scene `scene_id`: a sound action, another scene or "always on top" has it.
-    pub fn scene_hotkey_taken(&self, scene_id: &str, combo: &str) -> bool {
-        combo_taken(&self.settings(), Owner::Scene(scene_id), combo)
+    /// Saves scene `scene_id`'s combination (`None` — none). Returns the translation key of the
+    /// reason when it is refused.
+    pub fn set_scene_hotkey(&self, scene_id: &str, combo: Option<&str>) -> Result<(), &'static str> {
+        let combo = combo.map(str::to_lowercase);
+        if let Some(combo) = &combo {
+            hotkey::parse(combo).map_err(|_| "keys.err.invalid")?;
+            if combo_taken(&self.settings(), Owner::Scene(scene_id), combo) {
+                return Err("keys.err.duplicate");
+            }
+        }
+        self.update_settings(|s| {
+            if let Some(scene) = s.scenes.iter_mut().find(|s| s.id == scene_id) {
+                scene.hotkey = combo;
+            }
+        });
+        Ok(())
     }
 
     /// Saves the "always on top" combination. Returns the translation key of the reason when it is refused.

@@ -1,7 +1,8 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, SearchField } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField } from "widgets.slint";
+import { Keys } from "appearance.slint";
 
 export struct SceneTile {
     id: string,
@@ -70,10 +71,9 @@ export global Play {
     in property <string> edit-power;
     in property <[AppRow]> edit-apps;
     // Комбінація сцени по клавішах ("Ctrl", "Alt", "G"); порожньо — комбінації немає.
+    // Змінюється у вікні «Гарячі клавіші» на «Вигляді».
     in property <[string]> edit-hotkey-keys;
-    // Зараз вводять нову комбінацію.
-    in property <bool> edit-capturing;
-    // Чому комбінацію не прийнято або що вона зайнята; порожньо — усе гаразд.
+    // Що збережена комбінація зайнята іншою програмою; порожньо — усе гаразд.
     in property <string> edit-hotkey-status;
     // Вибір пресета: "" — закрито, "game" або "scene" — для чого.
     in property <string> picker;
@@ -101,10 +101,9 @@ export global Play {
 
     // "Always on top".
     in property <bool> pin-enabled;
-    // The combination key by key ("Ctrl", "Alt", "T").
+    // The combination key by key ("Ctrl", "Alt", "T"); it is changed in the hotkeys window.
     in property <[string]> pin-keys;
-    in property <bool> pin-capturing;
-    // Why the combination was refused or that it is taken; empty — all good.
+    // That the combination is taken by another program; empty — all good.
     in property <string> pin-status;
 
     callback toggle-scene(string);
@@ -117,8 +116,6 @@ export global Play {
     callback edit-power-set(string);
     callback edit-add-app();
     callback edit-remove-app(string);
-    callback edit-capture-hotkey();
-    callback edit-clear-hotkey();
     callback edit-save();
     callback edit-cancel();
     callback edit-reset();
@@ -140,7 +137,6 @@ export global Play {
     callback add-rule(string);
     callback add-rule-file();
     callback set-pin-enabled(bool);
-    callback capture-pin-hotkey();
 }
 
 component SceneIcon inherits Image {
@@ -591,34 +587,24 @@ component PinCard inherits Card {
                 wrap: word-wrap;
             }
         }
-        // Fixed width: "Press a combination…" is cut, it does not widen the row.
+        // The combination is changed in the hotkeys window on "Appearance": a click opens it.
         VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 170px;
                 height: 30px;
                 border-radius: 8px;
-                background: Play.pin-capturing || pin-key-touch.has-hover ? Theme.raised : transparent;
+                background: pin-key-touch.has-hover ? Theme.raised : transparent;
                 pin-key-touch := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { Play.capture-pin-hotkey(); }
+                    clicked => { Keys.show(); }
                 }
                 HorizontalLayout {
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: 4px;
                     alignment: end;
-                    if Play.pin-capturing : Text {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                        text: Tr.t("play.edit.hotkey_press");
-                        color: Theme.warn;
-                        font-size: 11px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    for key in Play.pin-capturing ? [] : Play.pin-keys : VerticalLayout {
+                    for key in Play.pin-keys : VerticalLayout {
                         alignment: center;
                         Keycap { text: key; }
                     }
@@ -636,12 +622,6 @@ component PinCard inherits Card {
 }
 
 // Затемнення під вікном поверх сторінки; клік повз вікно закриває його.
-component Scrim inherits Rectangle {
-    callback dismiss();
-    background: Theme.bg.with-alpha(0.72);
-    TouchArea { clicked => { root.dismiss(); } }
-}
-
 component Picker inherits Card {
     // A popup over the page: opaque even in the glass themes.
     solid: true;
@@ -791,61 +771,39 @@ component SceneEditor inherits Card {
             }
             Rectangle { }
         }
-        // Клік по рядку — ввести нову комбінацію (як на сторінці «Звук»). Ширина діалогу стала:
-        // підпис помилки обрізається, а не розсуває рядок.
+        // The scene's combination, shown only: it is changed in the hotkeys window on "Appearance"
+        // (the user's decision of 29.11.2026). The dialog width is fixed: the note is cut.
         HorizontalLayout {
             height: 30px;
+            padding-left: 6px;
+            padding-right: 4px;
             spacing: 4px;
-            Rectangle {
-                horizontal-stretch: 1;
-                border-radius: 8px;
-                background: Play.edit-capturing || key-touch.has-hover ? Theme.raised : transparent;
-                key-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Play.edit-capture-hotkey(); }
-                }
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 4px;
-                    spacing: 4px;
-                    Text {
-                        text: Tr.t("play.edit.hotkey");
-                        color: Theme.text-2;
-                        font-size: 12px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: Play.edit-capturing ? Tr.t("play.edit.hotkey_press") : Play.edit-hotkey-status;
-                        color: Play.edit-capturing ? Theme.warn : Theme.bad;
-                        font-size: 11px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    if !Play.edit-capturing && Play.edit-hotkey-keys.length == 0 : Text {
-                        text: Tr.t("play.edit.hotkey_none");
-                        color: Theme.text-3;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                    for key in Play.edit-capturing ? [] : Play.edit-hotkey-keys : VerticalLayout {
-                        alignment: center;
-                        Keycap { text: key; }
-                    }
-                }
+            Text {
+                text: Tr.t("play.edit.hotkey");
+                color: Theme.text-2;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
             }
-            if !Play.edit-capturing && Play.edit-hotkey-keys.length > 0 : VerticalLayout {
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
+                color: Play.edit-hotkey-status != "" ? Theme.bad : Theme.text-3;
+                font-size: 11px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if Play.edit-hotkey-keys.length == 0 : Text {
+                text: Tr.t("play.edit.hotkey_none");
+                color: Theme.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            for key in Play.edit-hotkey-keys : VerticalLayout {
                 alignment: center;
-                IconButton {
-                    diameter: 28px;
-                    glyph: 14px;
-                    icon: @image-url("icons/x.svg");
-                    tint: Theme.text-3;
-                    clicked => { Play.edit-clear-hotkey(); }
-                }
+                Keycap { text: key; }
             }
         }
         HorizontalLayout {

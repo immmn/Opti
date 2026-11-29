@@ -2,7 +2,7 @@
 // Every choice applies at once: the whole window is the preview.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, TabPill, Toggle } from "widgets.slint";
+import { Card, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
 
 // One theme on the page: the colours of its mini window in the current mode.
 export struct ThemeTile {
@@ -39,6 +39,44 @@ export global Appearance {
     callback set-lang(string);
     callback set-splash(bool);
     callback set-autostart(bool);
+}
+
+// One global combination in the hotkeys window. `id`: 0–3 the sound actions, 5 "always on top",
+// 100 + n the scene n (the ids the combinations are registered under).
+export struct KeyRow {
+    id: int,
+    label: string,
+    keys: [string],
+    // Registered by another program: this one never fires.
+    taken: bool,
+    // Turned off (sound hotkeys, "always on top"): shown, but greyed.
+    dimmed: bool,
+    // Only scenes may have no combination.
+    can-clear: bool,
+}
+
+// "Hotkeys": every global combination of Opti in one window over the "Appearance" page.
+export global Keys {
+    in property <bool> open;
+    // Row id waiting for a new combination; -1 — none.
+    in property <int> capturing: -1;
+    // Why the last combination was refused; empty — it was not.
+    in property <string> status;
+    // The sound group is there only with the engine (the "Sound" section is hidden without it).
+    in property <bool> sound-available;
+    in property <bool> sound-enabled;
+    in property <[KeyRow]> sound;
+    in property <[KeyRow]> scenes;
+    in property <[KeyRow]> windows;
+    // The card's line: how many combinations there are, or how many are taken.
+    in property <string> summary;
+    in property <bool> summary-bad;
+    // Opens the window, from any page: "Appearance" is opened too.
+    callback show();
+    callback close();
+    callback capture(int);
+    callback clear(int);
+    callback set-sound-enabled(bool);
 }
 
 // Card title and the line under it.
@@ -267,9 +305,193 @@ component ThemeCard inherits Card {
     }
 }
 
+// A row of the hotkeys window: a click waits for a new combination. The clear button keeps its
+// place, so the keys line up whatever the labels.
+component KeyLine inherits HorizontalLayout {
+    in property <KeyRow> line;
+    height: 32px;
+    spacing: 4px;
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: 8px;
+        background: Keys.capturing == root.line.id || touch.has-hover ? Theme.raised : transparent;
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Keys.capture(root.line.id); }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.line.label;
+                color: root.line.dimmed ? Theme.text-3 : Theme.text-2;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if Keys.capturing == root.line.id : Text {
+                text: Tr.t("keys.press");
+                color: Theme.warn;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            if Keys.capturing != root.line.id && root.line.taken : Text {
+                text: Tr.t("keys.taken");
+                color: Theme.bad;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            if Keys.capturing != root.line.id && root.line.keys.length == 0 : Text {
+                text: Tr.t("play.edit.hotkey_none");
+                color: Theme.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            for key in Keys.capturing == root.line.id ? [] : root.line.keys : VerticalLayout {
+                alignment: center;
+                Keycap {
+                    text: key;
+                    dimmed: root.line.dimmed || root.line.taken;
+                }
+            }
+        }
+    }
+    Rectangle {
+        width: 28px;
+        if root.line.can-clear && root.line.keys.length > 0 && Keys.capturing != root.line.id : IconButton {
+            y: (parent.height - self.height) / 2;
+            diameter: 28px;
+            glyph: 14px;
+            icon: @image-url("icons/x.svg");
+            tint: Theme.text-3;
+            clicked => { Keys.clear(root.line.id); }
+        }
+    }
+}
+
+// A group title in the hotkeys window, with an optional switch at its right end.
+component KeyGroup inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> switchable;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: 34px;
+    padding-left: 10px;
+    padding-right: 32px;
+    padding-top: 6px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text-3;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.switchable : VerticalLayout {
+        alignment: center;
+        Toggle {
+            checked: root.checked;
+            toggled(on) => { root.toggled(on); }
+        }
+    }
+}
+
+component KeysEditor inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
+    width: 520px;
+    // As tall as the list, but never past the window (then the list scrolls).
+    height: min(inner.preferred-height, Theme.window-height - 100px);
+    TouchArea { }
+    inner := VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: Tr.t("keys.title");
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                clicked => { Keys.close(); }
+            }
+        }
+        Text {
+            text: Keys.status != "" ? Keys.status : Tr.t("keys.editor_hint");
+            color: Keys.status != "" ? Theme.bad : Theme.text-3;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Flickable {
+            vertical-stretch: 1;
+            preferred-height: list.preferred-height;
+            content-width: self.width;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: 2px;
+                if Keys.sound-available : KeyGroup {
+                    text: Tr.t("keys.group.sound");
+                    switchable: true;
+                    checked: Keys.sound-enabled;
+                    toggled(on) => { Keys.set-sound-enabled(on); }
+                }
+                for row in Keys.sound-available ? Keys.sound : [] : KeyLine { line: row; }
+                if Keys.scenes.length > 0 : KeyGroup { text: Tr.t("keys.group.scenes"); }
+                for row in Keys.scenes : KeyLine { line: row; }
+                KeyGroup { text: Tr.t("keys.group.windows"); }
+                for row in Keys.windows : KeyLine { line: row; }
+            }
+        }
+    }
+}
+
+// "Hotkeys" on the page: how many there are and the button that opens the window.
+component KeysCard inherits Card {
+    HorizontalLayout {
+        padding: 18px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: Tr.t("keys.title");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: Keys.summary;
+                color: Keys.summary-bad ? Theme.bad : Theme.text-3;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: Tr.t("keys.open");
+                clicked => { Keys.show(); }
+            }
+        }
+    }
+}
+
 export component AppearancePage inherits Rectangle {
-    // Two rows under the theme card: "Menu" and "Animations" (choices and a note) take two thirds,
-    // the language and the splash the third beside them.
+    // Under the theme card: "Menu" and "Animations" (choices and a note) take two thirds; the
+    // third beside them holds the language, the hotkeys and the start.
     property <length> column: (self.width - 2 * Theme.gap) / 3;
     VerticalLayout {
         spacing: Theme.gap;
@@ -278,71 +500,101 @@ export component AppearancePage inherits Rectangle {
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: Theme.gap;
-            Section {
-                title: Tr.t("appearance.menu");
-                sub: Tr.t("appearance.menu.sub");
-                note: Appearance.nav-note;
-                for m in ["hover", "hidden", "open"] : TabPill {
-                    text: Tr.t("appearance.menu." + m);
-                    selected: Appearance.nav-mode == m;
-                    clicked => { Appearance.set-nav-mode(m); }
+            VerticalLayout {
+                spacing: Theme.gap;
+                Section {
+                    vertical-stretch: 1;
+                    title: Tr.t("appearance.menu");
+                    sub: Tr.t("appearance.menu.sub");
+                    note: Appearance.nav-note;
+                    for m in ["hover", "hidden", "open"] : TabPill {
+                        text: Tr.t("appearance.menu." + m);
+                        selected: Appearance.nav-mode == m;
+                        clicked => { Appearance.set-nav-mode(m); }
+                    }
+                }
+                Section {
+                    vertical-stretch: 1;
+                    title: Tr.t("appearance.motion");
+                    sub: Tr.t("appearance.motion.sub");
+                    note: Appearance.motion-note;
+                    for m in ["auto", "off", "transitions", "live"] : TabPill {
+                        text: Tr.t("appearance.motion." + m);
+                        selected: Appearance.motion == m;
+                        clicked => { Appearance.set-motion(m); }
+                    }
                 }
             }
-            Section {
+            VerticalLayout {
                 width: root.column;
-                title: Tr.t("appearance.lang");
-                sub: Tr.t("appearance.lang.sub");
-                TabPill {
-                    text: "Українська";
-                    selected: Appearance.lang == "uk";
-                    clicked => { Appearance.set-lang("uk"); }
+                spacing: Theme.gap;
+                // Language: the title and both choices, without the line under the title.
+                Card {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 10px;
+                        Text {
+                            text: Tr.t("appearance.lang");
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 6px;
+                            alignment: start;
+                            TabPill {
+                                text: "Українська";
+                                selected: Appearance.lang == "uk";
+                                clicked => { Appearance.set-lang("uk"); }
+                            }
+                            TabPill {
+                                text: "English";
+                                selected: Appearance.lang == "en";
+                                clicked => { Appearance.set-lang("en"); }
+                            }
+                        }
+                    }
                 }
-                TabPill {
-                    text: "English";
-                    selected: Appearance.lang == "en";
-                    clicked => { Appearance.set-lang("en"); }
+                KeysCard { }
+                // "Start": with Windows (in the tray) and the splash when the window opens.
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: Tr.t("appearance.start");
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            ToggleRow {
+                                text: Tr.t("appearance.autostart");
+                                checked: Appearance.autostart;
+                                toggled(on) => { Appearance.set-autostart(on); }
+                            }
+                            ToggleRow {
+                                text: Tr.t("appearance.splash");
+                                checked: Appearance.splash;
+                                toggled(on) => { Appearance.set-splash(on); }
+                            }
+                        }
+                    }
                 }
             }
         }
-        HorizontalLayout {
-            vertical-stretch: 0;
-            spacing: Theme.gap;
-            Section {
-                title: Tr.t("appearance.motion");
-                sub: Tr.t("appearance.motion.sub");
-                note: Appearance.motion-note;
-                for m in ["auto", "off", "transitions", "live"] : TabPill {
-                    text: Tr.t("appearance.motion." + m);
-                    selected: Appearance.motion == m;
-                    clicked => { Appearance.set-motion(m); }
-                }
-            }
-            // "Start": with Windows (in the tray) and the splash when the window opens.
-            Card {
-                width: root.column;
-                VerticalLayout {
-                    padding: 18px;
-                    spacing: 12px;
-                    alignment: start;
-                    Head {
-                        title: Tr.t("appearance.start");
-                        sub: Tr.t("appearance.start.sub");
-                    }
-                    VerticalLayout {
-                        spacing: 4px;
-                        ToggleRow {
-                            text: Tr.t("appearance.autostart");
-                            checked: Appearance.autostart;
-                            toggled(on) => { Appearance.set-autostart(on); }
-                        }
-                        ToggleRow {
-                            text: Tr.t("appearance.splash");
-                            checked: Appearance.splash;
-                            toggled(on) => { Appearance.set-splash(on); }
-                        }
-                    }
-                }
-            }
+    }
+    if Keys.open : Scrim {
+        dismiss => { Keys.close(); }
+        KeysEditor {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
     }
 }

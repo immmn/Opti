@@ -8,19 +8,19 @@ use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
     apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog,
-    healthpage, home, playpage, tweakpage,
+    healthpage, home, keyspage, playpage, tweakpage,
 };
 use crate::{
-    curve, ApoSetup, Clean, Home, HotkeyRow, MainWindow, Palette, PresetRow, Shell, Sound, Theme, Tr, Tweaks,
+    curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Theme, Tr, Tweaks,
 };
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::settings::{effective_motion, Motion, NavMode, WindowPlace};
-use opti_core::{hotkey, i18n, nav, splash, themes};
+use opti_core::{i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
@@ -194,8 +194,8 @@ pub fn open_page(page: &str) {
     let Some(page) = nav::resolve(page, state::app().sound_available()) else {
         return;
     };
-    if page != "sound" {
-        editor::cancel_capture();
+    if page != "appearance" {
+        keyspage::leave();
     }
     let left = PAGE.with(|p| p.replace(page.to_string()));
     if left == "apps" && page != "apps" {
@@ -226,7 +226,7 @@ fn rewatch() {
 pub fn set_minimized(minimized: bool) {
     if minimized {
         // Комбінацію, натиснуту в іншій програмі, не зберігаємо.
-        editor::cancel_capture();
+        keyspage::leave();
     }
     MINIMIZED.set(minimized);
     rewatch();
@@ -948,7 +948,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_remove_filter(editor::remove);
     sound.on_import(editor::import);
     sound.on_export(|id| editor::export(&id));
-    sound.on_capture_hotkey(editor::capture_hotkey);
     sound.on_toggle_favorite(move |id| {
         app.update_settings(|s| {
             s.sound.toggle_favorite(&id);
@@ -981,11 +980,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
                 request_refresh();
             });
         }
-    });
-    sound.on_set_hotkeys_enabled(move |enabled| {
-        app.update_settings(|s| s.sound.hotkeys_enabled = enabled);
-        app.register_hotkeys();
-        refresh();
     });
 
     ui.global::<ApoSetup>().on_install(apoinstall::start);
@@ -1056,11 +1050,12 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     shell.set_nav_shadow(backdrop::menu_shadow(false));
     shell.set_nav_shadow_dark(backdrop::menu_shadow(true));
     appearancepage::connect(&ui);
+    keyspage::connect(&ui);
 
     ui.window().on_close_requested(|| {
         // Незбережену чернетку відкидаємо й повертаємо звук, що грав до редагування.
         editor::cancel();
-        editor::cancel_capture();
+        keyspage::leave();
         // Вікно «Пристрої» — теж, якщо зміни не виконуються: нове вікно програми почне з «Виводу».
         fxdialog::forget();
         home::watch(false);
@@ -1328,27 +1323,6 @@ fn fill(ui: &MainWindow) {
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
 
-    let ok = app.hotkeys_ok();
-    let combos = [
-        ("keys.next", &settings.sound.hotkey_next, ok[0]),
-        ("keys.prev", &settings.sound.hotkey_prev, ok[1]),
-        ("keys.bypass", &settings.sound.hotkey_bypass, ok[2]),
-        ("keys.compare", &settings.sound.hotkey_compare, ok[3]),
-    ];
-    let hotkeys: Vec<HotkeyRow> = combos
-        .into_iter()
-        .map(|(label, combo, ok)| {
-            let keys: Vec<SharedString> = match hotkey::parse(combo) {
-                Ok(combo) => combo.parts().into_iter().map(SharedString::from).collect(),
-                Err(_) => vec!["?".into()],
-            };
-            HotkeyRow { label: i18n::t(label).into(), keys: ModelRc::new(VecModel::from(keys)), ok }
-        })
-        .collect();
-    sound.set_hotkeys(ModelRc::new(VecModel::from(hotkeys)));
-    sound.set_hotkeys_enabled(settings.sound.hotkeys_enabled);
-    sound.set_capturing(editor::capturing());
-    sound.set_keys_status(editor::keys_status().into());
 
     // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
     editor::sync(ui);
@@ -1360,7 +1334,10 @@ fn fill(ui: &MainWindow) {
         "play" => playpage::fill(ui),
         "health" => healthpage::fill(ui),
         "apps" => appspage::fill(ui),
-        "appearance" => appearancepage::fill(ui),
+        "appearance" => {
+            appearancepage::fill(ui);
+            keyspage::fill(ui);
+        }
         _ => {}
     }
 }
@@ -1495,6 +1472,16 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(id) = std::env::var("OPTI_SCREENSHOT_SCENE") {
         if let Some(ui) = window() {
             ui.global::<crate::Play>().invoke_edit_scene(id.into());
+        }
+    }
+    // OPTI_SCREENSHOT_HOTKEYS=1 — the hotkeys window ("Appearance"); OPTI_SCREENSHOT_RULES=1 — the
+    // per-app sound rules ("Games and scenes").
+    if let Some(ui) = window() {
+        if std::env::var_os("OPTI_SCREENSHOT_HOTKEYS").is_some_and(|v| v == "1") {
+            ui.global::<crate::Keys>().invoke_show();
+        }
+        if std::env::var_os("OPTI_SCREENSHOT_RULES").is_some_and(|v| v == "1") {
+            ui.global::<crate::Play>().invoke_open_rules();
         }
     }
     // OPTI_SCREENSHOT_NAV=<розділ> — підказка бічної панелі, ніби курсор на кнопці цього розділу.
