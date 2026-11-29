@@ -43,7 +43,7 @@ pub struct Settings {
     pub palette: String,
     /// The old menu switch (before `nav_mode`): the expanded menu instead of the icon rail. Read
     /// only to pick the mode of a settings file that has no `nav_mode` yet (see `Settings::nav`).
-    #[serde(deserialize_with = "lenient_nav_expanded")]
+    #[serde(deserialize_with = "lenient_off")]
     pub nav_expanded: bool,
     /// How the section menu shows; `None` — chosen by `nav_expanded` (see `Settings::nav`).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_nav_mode")]
@@ -52,6 +52,9 @@ pub struct Settings {
     /// (`listview::sort_or_default`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "lenient_sorts")]
     pub sorts: BTreeMap<String, String>,
+    /// The "Startup" page was left on its "Advanced" tab: it opens there next time.
+    #[serde(skip_serializing_if = "std::ops::Not::not", deserialize_with = "lenient_off")]
+    pub startup_extended: bool,
     /// Where the window was last time; `None` — Windows places it (the first start).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_window")]
     pub window: Option<WindowPlace>,
@@ -93,7 +96,7 @@ fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D:
 }
 
 /// A broken value is `false`, not an error of the whole settings file.
-fn lenient_nav_expanded<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+fn lenient_off<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(value.as_bool().unwrap_or(false))
 }
@@ -364,6 +367,7 @@ impl Default for Settings {
             nav_expanded: false,
             nav_mode: None,
             sorts: BTreeMap::new(),
+            startup_extended: false,
             window: None,
         }
     }
@@ -530,9 +534,15 @@ mod tests {
     fn appearance_fields_are_lenient() {
         let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("reads");
         assert_eq!((s.palette.as_str(), s.nav_expanded), ("standard", false));
-        let bad = r#"{ "theme": "light", "palette": 5, "nav_expanded": "yes" }"#;
+        let bad = r#"{ "theme": "light", "palette": 5, "nav_expanded": "yes", "startup_extended": 1 }"#;
         let s: Settings = serde_json::from_str(bad).expect("reads");
         assert_eq!((s.palette.as_str(), s.nav_expanded, s.theme.as_str()), ("standard", false, "light"));
+        assert!(!s.startup_extended);
+        // The basic tab is not written at all; the advanced one is.
+        assert!(!serde_json::to_string(&Settings::default()).expect("writes").contains("startup_extended"));
+        let advanced = Settings { startup_extended: true, ..Settings::default() };
+        let json = serde_json::to_string(&advanced).expect("writes");
+        assert!(serde_json::from_str::<Settings>(&json).expect("reads").startup_extended);
         let custom = Settings { palette: "glass".into(), nav_expanded: true, ..Settings::default() };
         let json = serde_json::to_string(&custom).expect("writes");
         assert!(json.contains(r#""palette":"glass""#), "{json}");

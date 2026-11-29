@@ -361,7 +361,7 @@ fn view_builtin(mut rows: Vec<BuiltinRow>, query: &str, sort: &str) -> Vec<Built
 }
 
 /// "Nothing found for «query»", the query cut to a sane length.
-fn not_found(query: &str) -> String {
+pub fn not_found(query: &str) -> String {
     let query = query.trim();
     let shown = match query.char_indices().nth(SHOWN_QUERY) {
         Some((end, _)) => format!("{}…", &query[..end]),

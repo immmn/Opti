@@ -8,10 +8,10 @@ use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::{
     apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog,
-    healthpage, home, keyspage, playpage, tweakpage,
+    healthpage, home, keyspage, playpage, startpage, tweakpage,
 };
 use crate::{
-    curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Theme, Tr, Tweaks,
+    curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks,
 };
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
@@ -201,6 +201,9 @@ pub fn open_page(page: &str) {
     if left == "apps" && page != "apps" {
         appspage::leave();
     }
+    if left == "startup" && page != "startup" {
+        startpage::leave();
+    }
     enter(page);
     rewatch();
     if let Some(ui) = window() {
@@ -237,6 +240,7 @@ fn enter(page: &str) {
     match page {
         "sound" => sync_mic_section(),
         "clean" => cleanpage::open(),
+        "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
         "health" => healthpage::open(),
         "apps" => appspage::open(),
@@ -1014,6 +1018,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     clean.on_select_all(cleanpage::select_all);
     clean.on_clean(cleanpage::start_clean);
     clean.on_rescan(cleanpage::rescan);
+    startpage::connect(&ui.global::<Startup>());
     let tweaks = ui.global::<Tweaks>();
     tweaks.on_toggle(|id, on| tweakpage::toggle(&id, on));
     tweaks.on_profile(|id| tweakpage::use_profile(&id));
@@ -1330,6 +1335,7 @@ fn fill(ui: &MainWindow) {
     match page().as_str() {
         "home" => home::fill(ui),
         "clean" => cleanpage::fill(ui),
+        "startup" => startpage::fill(ui),
         "tweaks" => tweakpage::fill(ui),
         "play" => playpage::fill(ui),
         "health" => healthpage::fill(ui),

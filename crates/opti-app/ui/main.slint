@@ -5,6 +5,7 @@ import { ApoSetup, Card, Keyboard, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
+import { Startup, StartupPage, StartupRow } from "startup.slint";
 import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
@@ -14,12 +15,12 @@ import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
 export { ApoSetup, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
-export { Clean, CleanRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
+export { Clean, CleanRow, Startup, StartupRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 export { Health, Issue, Line }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile, Keys, KeyRow }
 
 export global Shell {
-    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "health", "apps"
+    // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "health", "apps"
     // або "appearance" (the button at the bottom of the rail).
     in-out property <string> page: "home";
     // Чи є рушій: без нього розділу «Звук» немає.
@@ -79,7 +80,7 @@ export global Shell {
 component RailRow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
-    // "Ctrl+1" … "Ctrl+7", as in the window's `key-pressed`.
+    // "Ctrl+1" … "Ctrl+8", as in the window's `key-pressed`.
     in property <string> key;
     in property <bool> active;
     // The rail is wider than the strip (expanded, or on its way there or back).
@@ -301,17 +302,24 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                icon: @image-url("icons/power.svg");
+                page: "startup";
+                key: "Ctrl+6";
+            }
+            NavButton {
+                step: root.step;
+                wide: root.wide;
                 group-start: true;
                 icon: @image-url("icons/heart.svg");
                 page: "health";
-                key: "Ctrl+6";
+                key: "Ctrl+7";
             }
             NavButton {
                 step: root.step;
                 wide: root.wide;
                 icon: @image-url("icons/package.svg");
                 page: "apps";
-                key: "Ctrl+7";
+                key: "Ctrl+8";
             }
 
             Rectangle { vertical-stretch: 1; }
@@ -490,7 +498,7 @@ export component MainWindow inherits Window {
     // A search field is done with the focus (Enter, Esc): see `SearchField` in widgets.slint.
     property <int> search-release: Keyboard.release-tick;
     changed search-release => { keys.focus(); }
-    // Another page drops the old one's search field, and the focus with it (Ctrl+7 typed in the field).
+    // Another page drops the old one's search field, and the focus with it (Ctrl+8 typed in the field).
     property <string> shown-page: Shell.page;
     changed shown-page => { keys.focus(); }
 
@@ -526,7 +534,7 @@ export component MainWindow inherits Window {
                 if (Shell.page == "apps" && Apps.tab == "updates" && Apps.updates-selected > 0) { Apps.clear-select(); return accept; }
                 keys.focus();
             }
-            // Ctrl+1…7 — sections in the order of the rail; the numbering is fixed:
+            // Ctrl+1…8 — sections in the order of the rail; the numbering is fixed:
             // Ctrl+2 without the engine opens nothing.
             if (event.modifiers.control && !event.modifiers.alt) {
                 // Ctrl+F: the search field of the open page (the one bound to `Keyboard.search-tick`).
@@ -540,8 +548,9 @@ export component MainWindow inherits Window {
                 if (event.text == "3") { Shell.open-page("play"); return accept; }
                 if (event.text == "4") { Shell.open-page("clean"); return accept; }
                 if (event.text == "5") { Shell.open-page("tweaks"); return accept; }
-                if (event.text == "6") { Shell.open-page("health"); return accept; }
-                if (event.text == "7") { Shell.open-page("apps"); return accept; }
+                if (event.text == "6") { Shell.open-page("startup"); return accept; }
+                if (event.text == "7") { Shell.open-page("health"); return accept; }
+                if (event.text == "8") { Shell.open-page("apps"); return accept; }
             }
             if (Shell.page != "sound") {
                 return reject;
@@ -575,6 +584,7 @@ export component MainWindow inherits Window {
                     if Shell.page == "play" : PlayPage { width: parent.width; height: parent.height; }
                     if Shell.page == "clean" : CleanPage { width: parent.width; height: parent.height; }
                     if Shell.page == "tweaks" : TweaksPage { width: parent.width; height: parent.height; }
+                    if Shell.page == "startup" : StartupPage { width: parent.width; height: parent.height; }
                     if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
                     if Shell.page == "apps" : AppsPage { width: parent.width; height: parent.height; }
                     if Shell.page == "appearance" : AppearancePage { width: parent.width; height: parent.height; }

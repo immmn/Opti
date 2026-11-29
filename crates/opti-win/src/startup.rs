@@ -32,6 +32,21 @@ impl Source {
             Source::FolderCommon => (Hive::LocalMachine, "StartupFolder"),
         }
     }
+
+    /// Зміна стану записів «для всіх користувачів» потребує прав адміністратора.
+    pub fn needs_admin(self) -> bool {
+        self.approved().0 == Hive::LocalMachine
+    }
+
+    /// Ключ перекладу підпису джерела.
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::RunUser => "startup.src.run_user",
+            Source::RunMachine | Source::RunMachine32 => "startup.src.run_machine",
+            Source::FolderUser => "startup.src.folder_user",
+            Source::FolderCommon => "startup.src.folder_common",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +217,12 @@ fn filetime_now() -> u64 {
     (since_unix.as_secs() + UNIX_TO_FILETIME_SECS) * 10_000_000 + u64::from(since_unix.subsec_nanos() / 100)
 }
 
+/// Вмикає або вимикає запис. `Err` — немає прав (запис для всіх користувачів) або інша помилка реєстру.
+pub fn set_enabled(item: &Item, enabled: bool) -> Result<(), u32> {
+    let (hive, sub) = item.source.approved();
+    reg::set_binary(hive, &format!(r"{APPROVED}\{sub}"), &item.name, &state_bytes(enabled, filetime_now()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +239,14 @@ mod tests {
         assert!(file_exists("rundll32"));
         assert!(file_exists("cmd.exe"));
         assert!(!file_exists(r"C:\definitely\missing.exe"));
+    }
+
+    #[test]
+    fn only_machine_wide_entries_need_admin() {
+        assert!(!Source::RunUser.needs_admin());
+        assert!(!Source::FolderUser.needs_admin());
+        assert!(Source::RunMachine.needs_admin());
+        assert!(Source::FolderCommon.needs_admin());
     }
 
     /// Writes the user's Run key (a value of its own, removed at the end), so it is run by hand:

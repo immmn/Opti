@@ -2,12 +2,13 @@
 
 /// Усі сторінки в порядку бічної панелі. "appearance" is last: it opens from the button at the
 /// bottom of the rail, not from the list of sections, and has no Ctrl shortcut.
-pub const PAGES: [&str; 8] = [
+pub const PAGES: [&str; 9] = [
     "home",
     "sound",
     "play",
     "clean",
     "tweaks",
+    "startup",
     "health",
     "apps",
     "appearance",
@@ -49,10 +50,10 @@ mod tests {
     }
 
     #[test]
-    fn health_and_programs_follow_the_tweaks() {
-        assert_eq!((PAGES[5], PAGES[6]), ("health", "apps"));
+    fn startup_health_and_programs_follow_the_tweaks() {
+        assert_eq!((PAGES[5], PAGES[6], PAGES[7]), ("startup", "health", "apps"));
         // Removed pages: a remembered one is not a page any more.
-        for gone in ["display", "startup", "procs", "disk", "net"] {
+        for gone in ["display", "procs", "disk", "net"] {
             assert_eq!(resolve(gone, false), None, "{gone}");
         }
     }
