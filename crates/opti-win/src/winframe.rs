@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
-use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow};
 
 /// `COLORREF` (0x00BBGGRR) of an RGB colour.
 fn colorref([r, g, b]: [u8; 3]) -> u32 {
@@ -40,6 +40,13 @@ pub fn to_front(hwnd: isize) {
     unsafe {
         SetForegroundWindow(hwnd as _);
     }
+}
+
+/// Whether the window is on screen as a normal window: shown, not maximized or minimized. Asked
+/// of Windows at the moment of the call.
+pub fn is_normal(hwnd: isize) -> bool {
+    // SAFETY: a stale or foreign handle only makes the calls return 0.
+    unsafe { IsWindowVisible(hwnd as _) != 0 && IsZoomed(hwnd as _) == 0 && IsIconic(hwnd as _) == 0 }
 }
 
 /// Whether a window whose frame starts at `(x, y)` (physical pixels of the virtual screen) can be

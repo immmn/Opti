@@ -67,8 +67,12 @@ thread_local! {
     /// Screenshot mode: the window keeps its own size and place and saves neither.
     static SCREENSHOT: Cell<bool> = const { Cell::new(false) };
     /// The window's place while it is a normal window (not maximized or minimized): a maximized
-    /// window returns there, and it is what gets saved (`save_place`).
+    /// window returns there, and it is what gets saved (`save_place`). The height is the one to ask
+    /// winit for: the window's own minus what its title strip took from the system caption.
     static PLACE: Cell<Option<WindowPlace>> = const { Cell::new(None) };
+    /// Logical pixels the title strip added to the window's height (`caption::taken_height`), set
+    /// once the strip is there; 0 before, when the window is as high as winit was asked.
+    static TAKEN: Cell<f32> = const { Cell::new(0.0) };
     /// A new window was placed maximized: it is maximized right after it is shown.
     static MAXIMIZE_ON_SHOW: Cell<bool> = const { Cell::new(false) };
 }
@@ -293,6 +297,8 @@ fn ensure_window() -> Option<MainWindow> {
 /// Puts a new window where it was last time, if that place is still on a monitor; otherwise
 /// Windows places it.
 fn place(ui: &MainWindow) {
+    // A new native window: no title strip yet.
+    TAKEN.set(0.0);
     if SCREENSHOT.get() {
         return;
     }
@@ -306,24 +312,43 @@ fn place(ui: &MainWindow) {
     MAXIMIZE_ON_SHOW.set(saved.maximized);
 }
 
-/// Remembers the place of a normal window (after it moved or changed size).
-fn track_place(ui: &MainWindow) {
-    let normal = ui.window().with_winit_window(|w| !w.is_maximized() && w.is_minimized() != Some(true));
-    if normal != Some(true) || !ui.window().is_visible() {
-        return;
+/// Remembers the place of a normal window after it moved or changed size: the corner from `Moved`
+/// itself, the size once Slint has taken the new one in (this hook runs before Slint sees the
+/// event). Restored from maximized, the window moves before its size changes, so the size read on
+/// `Moved` would still be the maximized one.
+fn track_place(ui: &MainWindow, event: &WindowEvent) {
+    match event {
+        WindowEvent::Moved(p) => {
+            if let Some(mut place) = normal_place(ui) {
+                (place.x, place.y) = (p.x, p.y);
+                PLACE.set(Some(place));
+            }
+        }
+        WindowEvent::Resized(_) => slint::Timer::single_shot(Duration::ZERO, || {
+            if let Some((ui, mut place)) = window().and_then(|ui| normal_place(&ui).map(|p| (ui, p))) {
+                let size = ui.window().size().to_logical(ui.window().scale_factor());
+                if size.width > 0.0 && size.height > 0.0 {
+                    (place.width, place.height) = (size.width, size.height - TAKEN.get());
+                    PLACE.set(Some(place));
+                }
+            }
+        }),
+        _ => {}
     }
-    let (position, size, scale) = (ui.window().position(), ui.window().size(), ui.window().scale_factor());
-    if size.width == 0 || size.height == 0 || scale <= 0.0 {
-        return;
+}
+
+/// The place remembered so far (the window's own at first), if the window is a normal one now.
+/// Windows itself is asked, not winit: winit learns of a maximize only after the move to the
+/// maximized place, which then passed for the normal one.
+fn normal_place(ui: &MainWindow) -> Option<WindowPlace> {
+    if !hwnd(ui).is_some_and(winframe::is_normal) {
+        return None;
     }
-    let logical = size.to_logical(scale);
-    PLACE.set(Some(WindowPlace {
-        x: position.x,
-        y: position.y,
-        width: logical.width,
-        height: logical.height,
-        maximized: false,
-    }));
+    Some(PLACE.get().unwrap_or_else(|| {
+        let (position, size) = (ui.window().position(), ui.window().size().to_logical(ui.window().scale_factor()));
+        let height = size.height - TAKEN.get();
+        WindowPlace { x: position.x, y: position.y, width: size.width, height, maximized: false }
+    }))
 }
 
 /// Saves where the window is, for the next start: its normal place and whether it is maximized.
@@ -446,10 +471,8 @@ fn watch_redraws(ui: &MainWindow) {
                 ui.global::<Shell>().set_maximized(maximized(&ui));
             }
         }
-        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
-            if let Some(ui) = self::window() {
-                track_place(&ui);
-            }
+        if let Some(ui) = self::window() {
+            track_place(&ui, event);
         }
         if matches!(event, WindowEvent::Occluded(_) | WindowEvent::Resized(_)) {
             let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
@@ -556,6 +579,7 @@ const MENU_BUTTON: u32 = 46;
 fn apply_caption(ui: &MainWindow, nav: NavMode) {
     if let Some(hwnd) = hwnd(ui) {
         opti_win::caption::install(hwnd, TITLE_HEIGHT, TITLE_BUTTONS);
+        TAKEN.set(opti_win::caption::taken_height(hwnd) as f32 / ui.window().scale_factor());
         opti_win::caption::set_left(hwnd, if nav == NavMode::Hidden { MENU_BUTTON } else { 0 });
     }
 }

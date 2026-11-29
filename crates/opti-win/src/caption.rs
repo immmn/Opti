@@ -15,7 +15,7 @@ use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GetClientRect, IsZoomed, SetWindowLongPtrW, SetWindowPos, GWLP_WNDPROC, HTCAPTION,
-    HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SWP_FRAMECHANGED,
+    HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
     WNDPROC,
 };
@@ -78,6 +78,16 @@ pub fn set_left(hwnd: isize, left: u32) {
 }
 
 /// Height of the resize border at this DPI, and how far a maximized window reaches past the screen.
+/// How much higher the client area of a normal window `hwnd` is with its own strip (`install`)
+/// than with the system caption, in physical pixels: the caption and the top border. A window
+/// asked to be `h` high inside (winit counts the system caption) is `h + taken_height` high once
+/// it has its strip.
+pub fn taken_height(hwnd: isize) -> i32 {
+    // SAFETY: plain queries; a stale handle gives the system DPI.
+    let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(hwnd as HWND)) };
+    caption + frame(hwnd as HWND)
+}
+
 fn frame(hwnd: HWND) -> i32 {
     // SAFETY: plain queries; a stale handle gives the system DPI or 0.
     unsafe {

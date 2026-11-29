@@ -58,8 +58,9 @@ pub struct Settings {
 }
 
 /// The window's place: the top-left corner of its frame in physical pixels of the virtual screen,
-/// the size in logical pixels (the same window on a monitor with another scale), and whether it
-/// was maximized (then the place is the one it returns to).
+/// the size in logical pixels (the same window on a monitor with another scale) as it is asked of
+/// the window system, with a system caption (Opti's own title strip then takes that caption into
+/// the window), and whether it was maximized (then the place is the one it returns to).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlace {
     pub x: i32,
