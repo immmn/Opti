@@ -11,7 +11,8 @@ use opti_core::listview;
 use opti_core::system::format;
 use opti_win::{appx, system};
 use slint::{ComponentHandle, VecModel};
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -98,6 +99,9 @@ thread_local! {
     static UPDATES: Rc<VecModel<UpdateRow>> = Rc::new(VecModel::default());
     static SKIPPED: Rc<VecModel<UpdateRow>> = Rc::new(VecModel::default());
     static BUILTIN: Rc<VecModel<BuiltinRow>> = Rc::new(VecModel::default());
+    /// Winget ids picked in the "Updates" list (by a click on the row). Never saved; only the UI
+    /// thread touches it.
+    static SELECTED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn refresh_later() {
@@ -143,6 +147,40 @@ pub fn connect(ui: &MainWindow) {
             let skip = state::app().settings().apps_skip.clone();
             let w = work();
             w.checked.as_ref().map(|c| c.pending(&skip).map(|u| u.id.clone()).collect()).unwrap_or_default()
+        };
+        enqueue(ids);
+    });
+    g.on_toggle_select(|id| {
+        let skip = state::app().settings().apps_skip.clone();
+        let state = {
+            let mut w = work();
+            let checked = w.checked.get_or_insert_with(apps::load).clone();
+            checked
+                .items
+                .iter()
+                .find(|u| u.id == id.as_str() && !upgrades::skipped(&skip, &u.id))
+                .map(|u| row_state(u, &w))
+        };
+        if let Some(state) = state {
+            SELECTED.with_borrow_mut(|sel| toggle_selected(sel, id.as_str(), state));
+            crate::ui::refresh();
+        }
+    });
+    g.on_clear_select(|| {
+        SELECTED.with_borrow_mut(HashSet::clear);
+        crate::ui::refresh();
+    });
+    g.on_update_selected(|| {
+        let skip = state::app().settings().apps_skip.clone();
+        let ids = {
+            let mut w = work();
+            if w.checking {
+                return;
+            }
+            let checked = w.checked.get_or_insert_with(apps::load).clone();
+            let rows = list_order(checked.pending(&skip).collect());
+            let states: Vec<(&str, i32)> = rows.iter().map(|u| (u.id.as_str(), row_state(u, &w))).collect();
+            SELECTED.with_borrow_mut(|sel| take_selected(sel, &states))
         };
         enqueue(ids);
     });
@@ -316,18 +354,63 @@ fn not_found(query: &str) -> String {
     i18n::tv("list.not_found", &[("query", &shown)])
 }
 
-fn update_row(u: &Upgrade, w: &Work) -> UpdateRow {
-    let failed = w.failed.get(&u.id);
-    let state = if w.current.as_deref() == Some(u.id.as_str()) {
+/// The order of the "Updates" list: by name (the same sort as `view_updates`).
+fn list_order(mut items: Vec<&Upgrade>) -> Vec<&Upgrade> {
+    items.sort_by(|a, b| listview::cmp_names(&a.name, &b.name));
+    items
+}
+
+/// `UpdateRow.state`: 0 - waits for a click, 1 - queued, 2 - updating, 3 - failed.
+fn row_state(u: &Upgrade, w: &Work) -> i32 {
+    if w.current.as_deref() == Some(u.id.as_str()) {
         2
     } else if w.queue.contains(&u.id) {
         1
-    } else if failed.is_some() {
+    } else if w.failed.contains_key(&u.id) {
         3
     } else {
         0
-    };
+    }
+}
+
+/// Rows in the queue or updating cannot be selected.
+fn selectable(state: i32) -> bool {
+    state == 0 || state == 3
+}
+
+/// A click on a row: selects it or takes the selection off. Rows that cannot be selected stay as they are.
+fn toggle_selected(sel: &mut HashSet<String>, id: &str, state: i32) {
+    if !selectable(state) {
+        return;
+    }
+    if !sel.remove(id) {
+        sel.insert(id.to_string());
+    }
+}
+
+/// Drops ids that left the list (updated, skipped, gone after a check) or went into the queue.
+/// `rows` are (id, state) of all pending rows, so rows hidden by the search keep their mark.
+fn prune_selected(sel: &mut HashSet<String>, rows: &[(&str, i32)]) {
+    sel.retain(|id| rows.iter().any(|(r, state)| r == id && selectable(*state)));
+}
+
+/// "Update selected": the selected ids in the order of `rows` (the list's order); the selection
+/// is cleared. Ids that are no longer selectable are not taken.
+fn take_selected(sel: &mut HashSet<String>, rows: &[(&str, i32)]) -> Vec<String> {
+    let ids = rows
+        .iter()
+        .filter(|(id, state)| selectable(*state) && sel.contains(*id))
+        .map(|(id, _)| id.to_string())
+        .collect();
+    sel.clear();
+    ids
+}
+
+fn update_row(u: &Upgrade, w: &Work, selected: bool) -> UpdateRow {
+    let failed = w.failed.get(&u.id);
+    let state = row_state(u, w);
     UpdateRow {
+        selected,
         id: u.id.as_str().into(),
         name: u.name.as_str().into(),
         letter: letter(&u.name).into(),
@@ -459,8 +542,14 @@ pub fn fill(ui: &MainWindow) {
         let checked = w.checked.get_or_insert_with(apps::load).clone();
         let (pending, skipped): (Vec<&Upgrade>, Vec<&Upgrade>) =
             checked.items.iter().partition(|u| !upgrades::skipped(&skip, &u.id));
-        let rows: Vec<UpdateRow> = pending.iter().map(|u| update_row(u, &w)).collect();
-        let skipped_rows: Vec<UpdateRow> = skipped.iter().map(|u| update_row(u, &w)).collect();
+        let states: Vec<(&str, i32)> = pending.iter().map(|u| (u.id.as_str(), row_state(u, &w))).collect();
+        let marked = SELECTED.with_borrow_mut(|sel| {
+            prune_selected(sel, &states);
+            sel.clone()
+        });
+        g.set_updates_selected(marked.len() as i32);
+        let rows: Vec<UpdateRow> = pending.iter().map(|u| update_row(u, &w, marked.contains(&u.id))).collect();
+        let skipped_rows: Vec<UpdateRow> = skipped.iter().map(|u| update_row(u, &w, false)).collect();
         let (rows, skipped_rows) = (view_updates(rows, &query), view_updates(skipped_rows, &query));
         if searching && g.get_tab() == "updates" && !pending.is_empty() && rows.is_empty() {
             missing_text = not_found(&query);
@@ -496,6 +585,27 @@ pub fn fill(ui: &MainWindow) {
     g.set_builtin_status(r.status.text().into());
     g.set_builtin_ok(r.status.ok);
     g.set_selected_count(r.found.iter().filter(|f| f.checked).count() as i32);
+}
+
+/// Screenshots only. `OPTI_SCREENSHOT_SELECT=<n>` selects the first n rows of the "Updates" list;
+/// `OPTI_SCREENSHOT_CANT=<winget id>` shows that row as one winget cannot update.
+pub fn screenshot_state() {
+    let n: usize = std::env::var("OPTI_SCREENSHOT_SELECT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let cant = std::env::var("OPTI_SCREENSHOT_CANT").ok();
+    if n == 0 && cant.is_none() {
+        return;
+    }
+    let skip = state::app().settings().apps_skip.clone();
+    let mut w = work();
+    let checked = w.checked.get_or_insert_with(apps::load).clone();
+    if let Some(id) = cant {
+        w.failed.insert(id, Outcome::CantUpdate);
+    }
+    let first: Vec<String> =
+        list_order(checked.pending(&skip).collect()).iter().take(n).map(|u| u.id.clone()).collect();
+    drop(w);
+    SELECTED.with_borrow_mut(|sel| sel.extend(first));
+    crate::ui::refresh();
 }
 
 /// For the Home page: updates waiting, if the last check is fresh.
@@ -544,6 +654,64 @@ mod tests {
         assert_eq!(view_updates(updates(), "gram.tele").len(), 1);
         assert_eq!(names(&view_updates(updates(), "БЛОКНОТ"), |r| r.name.as_str()), ["Блокнот++"]);
         assert!(view_updates(updates(), "firefox").is_empty());
+    }
+
+    fn ids(set: &HashSet<String>) -> Vec<&str> {
+        let mut v: Vec<&str> = set.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        v
+    }
+
+    fn set(items: &[&str]) -> HashSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_click_toggles_only_rows_that_wait_or_failed() {
+        let mut sel = HashSet::new();
+        toggle_selected(&mut sel, "a", 0);
+        toggle_selected(&mut sel, "b", 3);
+        assert_eq!(ids(&sel), ["a", "b"]);
+        toggle_selected(&mut sel, "a", 0);
+        assert_eq!(ids(&sel), ["b"]);
+        // Queued and updating rows cannot be selected.
+        toggle_selected(&mut sel, "c", 1);
+        toggle_selected(&mut sel, "d", 2);
+        assert_eq!(ids(&sel), ["b"]);
+    }
+
+    #[test]
+    fn selection_drops_ids_that_left_the_list_or_entered_the_queue() {
+        let mut sel = set(&["a", "b", "c", "gone"]);
+        // "b" is queued now, "c" is updating, "gone" is no longer pending (updated or skipped).
+        prune_selected(&mut sel, &[("a", 0), ("b", 1), ("c", 2), ("d", 0)]);
+        assert_eq!(ids(&sel), ["a"]);
+        prune_selected(&mut sel, &[]);
+        assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn update_selected_takes_the_list_order_and_clears_the_selection() {
+        let mut sel = set(&["z", "a", "m", "gone"]);
+        let rows = [("a", 0), ("b", 0), ("m", 3), ("z", 0)];
+        assert_eq!(take_selected(&mut sel, &rows), ["a", "m", "z"]);
+        assert!(sel.is_empty());
+        // A row queued meanwhile is not taken a second time.
+        let mut sel = set(&["a", "b"]);
+        assert_eq!(take_selected(&mut sel, &[("a", 1), ("b", 0)]), ["b"]);
+    }
+
+    #[test]
+    fn rows_hidden_by_the_search_stay_selected_and_count() {
+        let mut sel = set(&["Google.Chrome", "7zip.7zip"]);
+        let shown = view_updates(updates(), "telegram");
+        assert_eq!(shown.len(), 1);
+        // Prune looks at all pending rows, not at the shown ones.
+        let pending = [("Google.Chrome", 0), ("7zip.7zip", 0), ("Telegram.TelegramDesktop", 0)];
+        prune_selected(&mut sel, &pending);
+        assert_eq!(sel.len(), 2);
+        let all = [("7zip.7zip", 0), ("Google.Chrome", 0), ("Telegram.TelegramDesktop", 0)];
+        assert_eq!(take_selected(&mut sel, &all), ["7zip.7zip", "Google.Chrome"]);
     }
 
     #[test]

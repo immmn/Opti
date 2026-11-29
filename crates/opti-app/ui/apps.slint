@@ -12,6 +12,8 @@ export struct UpdateRow {
     // 0 — waiting for a click, 1 — in the queue, 2 — updating now, 3 — failed (see `note`)
     state: int,
     note: string,
+    // Picked by a click on the row (only rows with state 0 or 3).
+    selected: bool,
 }
 
 export struct BuiltinRow {
@@ -52,6 +54,8 @@ export global Apps {
     in property <string> not-found;
     // Rows of the lists before the search, for the counters.
     in property <int> updates-total;
+    // Rows picked in the updates list, hidden by the search or not.
+    in property <int> updates-selected;
     in property <int> builtin-total;
     callback tab-changed();
     callback filter-changed();
@@ -59,6 +63,9 @@ export global Apps {
     callback check();
     callback update(string);
     callback update-all();
+    callback update-selected();
+    callback toggle-select(string);
+    callback clear-select();
     callback cancel();
     callback skip(string);
     callback unskip(string);
@@ -114,7 +121,16 @@ component UpdateLine inherits Rectangle {
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
-    touch := TouchArea { }
+    touch := TouchArea {
+        // A click outside the row's buttons picks the row (skipped, queued and updating rows can't be picked).
+        property <bool> pickable: !root.skipped && (root.item.state == 0 || root.item.state == 3);
+        mouse-cursor: self.pickable ? pointer : default;
+        clicked => {
+            if (self.pickable) {
+                Apps.toggle-select(root.item.id);
+            }
+        }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -173,6 +189,14 @@ component UpdateLine inherits Rectangle {
                 clicked => { Apps.update(root.item.id); }
             }
         }
+    }
+    // The outline of a picked row: inside the row's own bounds, so nothing moves.
+    if root.item.selected : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.text;
     }
 }
 
@@ -379,11 +403,22 @@ component UpdatesCard inherits Card {
             text: Tr.t("apps.get_installer");
             clicked => { Apps.get-installer(); }
         }
-        if !Apps.missing && !Apps.updating : PillButton {
+        if !Apps.missing && !Apps.updating && Apps.updates-selected == 0 : PillButton {
             primary: true;
             text: Tr.t("apps.update_all");
             enabled: !Apps.checking && Apps.updates-total > 0;
             clicked => { Apps.update-all(); }
+        }
+        // With a selection: the card is a fixed 300 px wide, so the buttons keep their size for any number.
+        if !Apps.missing && !Apps.updating && Apps.updates-selected > 0 : PillButton {
+            primary: true;
+            text: Tr.t("apps.update_selected") + " (" + Apps.updates-selected + ")";
+            enabled: !Apps.checking;
+            clicked => { Apps.update-selected(); }
+        }
+        if !Apps.missing && !Apps.updating && Apps.updates-selected > 0 : PillButton {
+            text: Tr.t("apps.clear_selection");
+            clicked => { Apps.clear-select(); }
         }
         if Apps.updating : PillButton {
             primary: true;

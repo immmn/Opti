@@ -522,6 +522,8 @@ export component MainWindow inherits Window {
                 if (Shell.page == "play" && Play.rules-open) { Play.close-rules(); return accept; }
                 if (Shell.page == "sound" && Sound.order-open) { Sound.close-order(); return accept; }
                 if (Shell.page == "sound" && Sound.fx-open) { Sound.close-devices(); return accept; }
+                // Programs: Esc takes the selection off the updates list (the search field's own Esc comes first).
+                if (Shell.page == "apps" && Apps.tab == "updates" && Apps.updates-selected > 0) { Apps.clear-select(); return accept; }
                 keys.focus();
             }
             // Ctrl+1…7 — sections in the order of the rail; the numbering is fixed:

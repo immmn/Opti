@@ -138,8 +138,17 @@ pub fn next_check_in(last: u64, now: u64) -> u64 {
     (last + EVERY).saturating_sub(now).max(FIRST_DELAY)
 }
 
-/// winget result codes that mean "nothing to do": already up to date or not applicable.
-const UP_TO_DATE: [u32; 3] = [0x8A15_002B, 0x8A15_0061, 0x8A15_010D];
+/// winget result code that truly means "already current": the package is already installed
+/// (`PACKAGE_ALREADY_INSTALLED`).
+const UP_TO_DATE: u32 = 0x8A15_0061;
+
+/// winget result codes of an update attempt that changed nothing although the program is still
+/// listed as outdated: `UPDATE_NOT_APPLICABLE` (0x8A15002B, "No applicable update found": the
+/// only installer in the manifest does not fit this installation, e.g. a per-user Viber against a
+/// machine-wide MSI), `UPGRADE_DIFFERENT_INSTALL_TECHNOLOGY` (0x8A15008E) and
+/// `INSTALL_ALREADY_INSTALLED` (0x8A15010D, "another version is already installed"). Counting them
+/// as done made the row come back after every check.
+const CANT_UPDATE: [u32; 3] = [0x8A15_002B, 0x8A15_008E, 0x8A15_010D];
 
 /// What an update ended with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +164,9 @@ pub enum Outcome {
     Reboot,
     /// The installer was cancelled (for example, UAC was declined).
     Cancelled,
+    /// winget cannot update this installation (see [`CANT_UPDATE`]): the program has to update
+    /// itself, or the user hides it with "Do not update".
+    CantUpdate,
     Other(u32),
 }
 
@@ -163,7 +175,8 @@ impl Outcome {
         let code = code as u32;
         match code {
             0 => Outcome::Done,
-            c if UP_TO_DATE.contains(&c) => Outcome::Done,
+            UP_TO_DATE => Outcome::Done,
+            c if CANT_UPDATE.contains(&c) => Outcome::CantUpdate,
             0x8A15_0101 | 0x8A15_0103 => Outcome::Running,
             0x8A15_0102 => Outcome::Busy,
             0x8A15_000F | 0x8A15_004B | 0x8A15_0011 | 0x8A15_0008 => Outcome::Network,
@@ -183,6 +196,7 @@ impl Outcome {
             Outcome::Network => "apps.res.network",
             Outcome::Reboot => "apps.res.reboot",
             Outcome::Cancelled => "apps.res.cancelled",
+            Outcome::CantUpdate => "apps.res.cant",
             Outcome::Other(_) => "apps.res.other",
         }
     }
@@ -297,9 +311,21 @@ Discord Discord.Discord  1.0.9   1.0.10
     }
 
     #[test]
+    fn codes_where_winget_changed_nothing_are_not_updates() {
+        // Viber (per-user install, machine-wide MSI in the manifest) and Epic Online Services.
+        for code in [0x8A15_002B_u32, 0x8A15_008E, 0x8A15_010D] {
+            let outcome = Outcome::from_code(code as i32);
+            assert_eq!(outcome, Outcome::CantUpdate, "{code:#x}");
+            assert!(!outcome.updated(), "{code:#x}");
+        }
+        assert_eq!(Outcome::CantUpdate.key(), "apps.res.cant");
+        assert!(Outcome::from_code(0x8A15_0061_u32 as i32).updated(), "already installed is current");
+    }
+
+    #[test]
     fn winget_codes_become_short_messages() {
         assert_eq!(Outcome::from_code(0), Outcome::Done);
-        assert_eq!(Outcome::from_code(0x8A15_002B_u32 as i32), Outcome::Done);
+        assert_eq!(Outcome::from_code(0x8A15_0061_u32 as i32), Outcome::Done);
         assert_eq!(Outcome::from_code(0x8A15_0101_u32 as i32), Outcome::Running);
         assert_eq!(Outcome::from_code(0x8A15_010A_u32 as i32), Outcome::Reboot);
         assert!(Outcome::Reboot.updated());

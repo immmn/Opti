@@ -1487,6 +1487,8 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             ui.global::<crate::Apps>().invoke_tab_changed();
         }
     }
+    // OPTI_SCREENSHOT_SELECT=<n>, OPTI_SCREENSHOT_CANT=<id> — selected rows / a "can't update" row of "Programs".
+    appspage::screenshot_state();
     // OPTI_SCREENSHOT_SCENE=<id> — the scene editor of that scene ("Games and scenes").
     if let Ok(id) = std::env::var("OPTI_SCREENSHOT_SCENE") {
         if let Some(ui) = window() {
