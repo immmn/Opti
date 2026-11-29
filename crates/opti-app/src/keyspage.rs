@@ -1,6 +1,7 @@
 //! "Hotkeys" on the Appearance page: every global combination of Opti in one window — the sound
 //! actions, the scenes, "always on top" (the user's decision of 29.11.2026; before, each was set on
-//! its own page). A click on a row waits for a new combination (`keycapture`); only scenes may have none.
+//! its own page). A click on a row waits for a new combination (`keycapture`); × leaves the action
+//! without one (the user's wish of 29.11.2026).
 
 use crate::keycapture::{self, Captured};
 use crate::state::{self, HOTKEYS, HOTKEY_PIN, HOTKEY_SCENE_BASE, MAX_SCENE_HOTKEYS};
@@ -57,13 +58,18 @@ pub fn connect(ui: &MainWindow) {
     });
     keys.on_capture(capture);
     keys.on_clear(|id| {
-        if let Some(Slot::Scene(index)) = slot(id) {
-            let scene = state::app().settings().scenes.get(index).map(|s| s.id.clone());
-            if let Some(scene) = scene {
-                let _ = state::app().set_scene_hotkey(&scene, None);
-                state::app().register_hotkeys();
+        let app = state::app();
+        // An empty combination is never refused.
+        let _ = match slot(id) {
+            Some(Slot::Sound(action)) => app.set_hotkey(action, ""),
+            Some(Slot::Pin) => app.set_pin_hotkey(""),
+            Some(Slot::Scene(index)) => {
+                let scene = app.settings().scenes.get(index).map(|s| s.id.clone());
+                scene.map_or(Ok(()), |scene| app.set_scene_hotkey(&scene, None))
             }
-        }
+            None => Ok(()),
+        };
+        app.register_hotkeys();
         PAGE.with_borrow_mut(|p| p.status.clear());
         crate::ui::refresh();
     });
@@ -126,8 +132,11 @@ fn save(id: i32, combo: &str) -> Result<(), &'static str> {
     }
 }
 
-/// A combination key by key ("Ctrl", "Alt", "T"); a broken one — "?".
-fn parts(combo: &str) -> Vec<SharedString> {
+/// A combination key by key ("Ctrl", "Alt", "T"); none — no keys; a broken one — "?".
+pub fn parts(combo: &str) -> Vec<SharedString> {
+    if combo.is_empty() {
+        return Vec::new();
+    }
     match hotkey::parse(combo) {
         Ok(combo) => combo.parts().into_iter().map(SharedString::from).collect(),
         Err(_) => vec!["?".into()],
@@ -143,13 +152,13 @@ struct Registered {
 
 /// The rows of the three groups: sound, scenes, windows.
 fn rows(settings: &Settings, ok: &Registered) -> (Vec<KeyRow>, Vec<KeyRow>, Vec<KeyRow>) {
-    let row = |id: i32, label: String, keys: Vec<SharedString>, taken: bool, dimmed: bool, can_clear: bool| KeyRow {
+    // A combination that is not there is never taken.
+    let row = |id: i32, label: String, keys: Vec<SharedString>, registered: bool, dimmed: bool| KeyRow {
         id,
         label: label.into(),
+        taken: !keys.is_empty() && !dimmed && !registered,
         keys: ModelRc::new(VecModel::from(keys)),
-        taken,
         dimmed,
-        can_clear,
     };
     let sound_settings = &settings.sound;
     let enabled = sound_settings.hotkeys_enabled;
@@ -161,7 +170,7 @@ fn rows(settings: &Settings, ok: &Registered) -> (Vec<KeyRow>, Vec<KeyRow>, Vec<
     ]
     .into_iter()
     .enumerate()
-    .map(|(i, (label, combo))| row(i as i32, i18n::t(label), parts(combo), enabled && !ok.sound[i], !enabled, false))
+    .map(|(i, (label, combo))| row(i as i32, i18n::t(label), parts(combo), ok.sound[i], !enabled))
     .collect();
     let scenes = settings
         .scenes
@@ -170,13 +179,12 @@ fn rows(settings: &Settings, ok: &Registered) -> (Vec<KeyRow>, Vec<KeyRow>, Vec<
         .enumerate()
         .map(|(i, scene)| {
             let keys = scene.hotkey.as_deref().map(parts).unwrap_or_default();
-            let taken = scene.hotkey.is_some() && !ok.scenes.get(i).copied().unwrap_or(true);
-            row(HOTKEY_SCENE_BASE + i as i32, crate::play::scene_name(scene), keys, taken, false, true)
+            let registered = ok.scenes.get(i).copied().unwrap_or(true);
+            row(HOTKEY_SCENE_BASE + i as i32, crate::play::scene_name(scene), keys, registered, false)
         })
         .collect();
     let pin = &settings.pin;
-    let windows =
-        vec![row(HOTKEY_PIN, i18n::t("pin.title"), parts(&pin.hotkey), pin.enabled && !ok.pin, !pin.enabled, false)];
+    let windows = vec![row(HOTKEY_PIN, i18n::t("pin.title"), parts(&pin.hotkey), ok.pin, !pin.enabled)];
     (sound, scenes, windows)
 }
 
@@ -246,13 +254,12 @@ mod tests {
         let (sound, scenes, windows) = rows(&settings, &all_registered(&settings));
         assert_eq!(sound.len(), HOTKEYS);
         assert_eq!(sound.iter().map(|r| r.id).collect::<Vec<_>>(), [0, 1, 2, 3]);
-        assert!(sound.iter().all(|r| !r.can_clear && !r.dimmed && !r.taken));
+        assert!(sound.iter().all(|r| !r.dimmed && !r.taken));
         assert_eq!(scenes.len(), settings.scenes.len());
         assert_eq!(scenes[0].id, HOTKEY_SCENE_BASE);
         assert_eq!(scenes[0].keys.row_count(), 3);
-        // A scene without a combination: no keys, nothing to clear yet (the button needs keys).
+        // A scene without a combination: no keys (and so no clear button).
         assert_eq!(scenes[1].keys.row_count(), 0);
-        assert!(scenes.iter().all(|r| r.can_clear));
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].id, HOTKEY_PIN);
     }
@@ -265,6 +272,24 @@ mod tests {
         let none = Registered { sound: [false; HOTKEYS], scenes: Vec::new(), pin: false };
         let (sound, _, windows) = rows(&settings, &none);
         assert!(sound.iter().chain(&windows).all(|r| r.dimmed && !r.taken));
+    }
+
+    #[test]
+    fn a_removed_combination_has_no_keys_and_is_never_taken() {
+        let mut settings = Settings::default();
+        settings.sound.hotkey_bypass = String::new();
+        settings.pin.hotkey = String::new();
+        // Registration skips an empty combination, so it is "not registered".
+        let none = Registered { sound: [false; HOTKEYS], scenes: vec![false; settings.scenes.len()], pin: false };
+        let (sound, scenes, windows) = rows(&settings, &none);
+        assert_eq!(sound[2].keys.row_count(), 0);
+        assert!(!sound[2].taken);
+        assert_eq!(windows[0].keys.row_count(), 0);
+        assert!(!windows[0].taken);
+        assert!(scenes.iter().all(|r| !r.taken));
+        // The ones that are set and did not register are taken.
+        assert!(sound[0].taken);
+        assert_eq!(parts(""), Vec::<SharedString>::new());
     }
 
     #[test]

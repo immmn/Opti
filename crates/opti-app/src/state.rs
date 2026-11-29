@@ -847,12 +847,15 @@ impl App {
         Ok(())
     }
 
-    /// Saves the "always on top" combination. Returns the translation key of the reason when it is refused.
+    /// Saves the "always on top" combination; empty — none. Returns the translation key of the
+    /// reason when it is refused.
     pub fn set_pin_hotkey(&self, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
-        hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
-        if combo_taken(&self.settings(), Owner::Pin, &combo) {
-            return Err("keys.err.duplicate");
+        if !combo.is_empty() {
+            hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
+            if combo_taken(&self.settings(), Owner::Pin, &combo) {
+                return Err("keys.err.duplicate");
+            }
         }
         self.update_settings(|s| s.pin.hotkey = combo);
         Ok(())
@@ -878,13 +881,15 @@ impl App {
         results.iter().find(|(id, _)| id == scene_id).is_none_or(|(_, ok)| *ok)
     }
 
-    /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід, 3 — порівняння).
-    /// Повертає ключ перекладу причини, якщо комбінацію не прийнято.
+    /// Зберігає нову комбінацію для дії `slot` (0 — наступний, 1 — попередній, 2 — обхід, 3 — порівняння);
+    /// порожня — комбінації немає. Повертає ключ перекладу причини, якщо комбінацію не прийнято.
     pub fn set_hotkey(&self, slot: usize, combo: &str) -> Result<(), &'static str> {
         let combo = combo.to_lowercase();
-        hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
-        if combo_taken(&self.settings(), Owner::Sound(slot), &combo) {
-            return Err("keys.err.duplicate");
+        if !combo.is_empty() {
+            hotkey::parse(&combo).map_err(|_| "keys.err.invalid")?;
+            if combo_taken(&self.settings(), Owner::Sound(slot), &combo) {
+                return Err("keys.err.duplicate");
+            }
         }
         self.update_settings(|s| match slot {
             0 => s.sound.hotkey_next = combo,

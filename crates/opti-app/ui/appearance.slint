@@ -51,8 +51,6 @@ export struct KeyRow {
     taken: bool,
     // Turned off (sound hotkeys, "always on top"): shown, but greyed.
     dimmed: bool,
-    // Only scenes may have no combination.
-    can-clear: bool,
 }
 
 // "Hotkeys": every global combination of Opti in one window over the "Appearance" page.
@@ -361,7 +359,8 @@ component KeyLine inherits HorizontalLayout {
     }
     Rectangle {
         width: 28px;
-        if root.line.can-clear && root.line.keys.length > 0 && Keys.capturing != root.line.id : IconButton {
+        // Any combination can be removed: the action then has none.
+        if root.line.keys.length > 0 && Keys.capturing != root.line.id : IconButton {
             y: (parent.height - self.height) / 2;
             diameter: 28px;
             glyph: 14px;

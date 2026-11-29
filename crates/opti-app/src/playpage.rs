@@ -542,10 +542,7 @@ pub fn fill(ui: &MainWindow) {
 
     // "Always on top".
     let pin = &settings.pin;
-    let pin_keys: Vec<slint::SharedString> = match hotkey::parse(&pin.hotkey) {
-        Ok(combo) => combo.parts().into_iter().map(Into::into).collect(),
-        Err(_) => vec!["?".into()],
-    };
+    let pin_keys = crate::keyspage::parts(&pin.hotkey);
     play_ui.set_pin_enabled(pin.enabled);
     play_ui.set_pin_keys(slint::ModelRc::new(VecModel::from(pin_keys)));
     // Another program took the saved combination — say so until it is changed.

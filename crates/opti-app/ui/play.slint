@@ -604,6 +604,12 @@ component PinCard inherits Card {
                     padding-right: 6px;
                     spacing: 4px;
                     alignment: end;
+                    if Play.pin-keys.length == 0 : Text {
+                        text: Tr.t("play.edit.hotkey_none");
+                        color: Theme.text-3;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
                     for key in Play.pin-keys : VerticalLayout {
                         alignment: center;
                         Keycap { text: key; }

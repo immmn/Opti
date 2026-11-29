@@ -596,9 +596,21 @@ component InfoCard inherits Card {
     VerticalLayout {
         padding: 18px;
         spacing: 9px;
+        // The resource level on the title line: under the rows it did not fit and touched the edge.
         HorizontalLayout {
             height: 24px;
+            spacing: 8px;
             Title { text: Tr.t("home.system"); }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Home.tier;
+                color: Theme.text-3;
+                font-size: 10px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
         for row in Home.info : HorizontalLayout {
             spacing: 10px;
@@ -618,12 +630,6 @@ component InfoCard inherits Card {
             }
         }
         Rectangle { vertical-stretch: 1; }
-        Text {
-            text: Home.tier;
-            color: Theme.text-3;
-            font-size: 10px;
-            horizontal-alignment: right;
-        }
     }
 }
 
@@ -655,7 +661,9 @@ export component HomePage inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.gap;
                 horizontal-stretch: 1;
-                Stats { height: 104px; }
+                // The label, the number and the line under it with their padding: less and the
+                // layout squeezes the padding, and the line under the number touches the hover fill.
+                Stats { height: 116px; }
                 LoadChart { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: Theme.gap;
