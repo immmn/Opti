@@ -63,8 +63,14 @@ pub fn image_of_command(command: &str) -> String {
         Some(quoted) => quoted.split_once('"').map(|(_, rest)| rest).unwrap_or(""),
         None => trimmed.get(exe.len()..).unwrap_or(""),
     };
-    let dll = rest.trim_start().split(',').next().unwrap_or("").trim().trim_matches('"').trim();
-    if dll.is_empty() {
+    // Switches of rundll32 itself go first: `rundll32.exe /d acproxy.dll,Run`.
+    let mut rest = rest.trim_start();
+    while rest.starts_with(['/', '-']) {
+        rest = rest.split_once(char::is_whitespace).map_or("", |(_, after)| after.trim_start());
+    }
+    let dll = rest.split(',').next().unwrap_or("").trim().trim_matches('"').trim();
+    // `-sta {CLSID}` and the like name no file: then rundll32 itself.
+    if dll.is_empty() || dll.starts_with('{') {
         exe
     } else {
         dll.to_string()
@@ -275,6 +281,12 @@ mod tests {
         );
         assert_eq!(image_of_command(r#""C:\Windows\System32\RUNDLL32.EXE" C:\X\y.dll,Run 1"#), r"C:\X\y.dll");
         assert_eq!(image_of_command("rundll32.exe shell32.dll,Control_RunDLL"), "shell32.dll");
+        // Its own switches are not the DLL (Windows' Autochk task).
+        assert_eq!(
+            image_of_command(r"C:\Windows\system32\rundll32.exe /d acproxy.dll,PerformAutochkOperations"),
+            "acproxy.dll"
+        );
+        assert_eq!(image_of_command("rundll32.exe -sta {0000-1111}"), "rundll32.exe");
         // rundll32 without a DLL: the exe itself.
         assert_eq!(image_of_command("rundll32.exe"), "rundll32.exe");
     }
