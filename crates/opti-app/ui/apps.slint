@@ -1,7 +1,7 @@
 // "Programs" page: updates of installed programs (winget) and removal of built-in Windows programs.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, CheckBox, TabPill } from "widgets.slint";
+import { Card, PillButton, CheckBox, TabPill, Keyboard, SearchField, SortChips } from "widgets.slint";
 
 export struct UpdateRow {
     id: string,
@@ -43,7 +43,19 @@ export global Apps {
     in property <string> builtin-status;
     in property <bool> builtin-ok;
     in property <int> selected-count;
+    // Search of the open tab; the rows in `updates`, `skipped` and `builtin` are already filtered and
+    // sorted by Rust. Not saved, cleared when the tab or the page is left.
+    in-out property <string> query;
+    // Sort of the "Built-in" list: "recommended" or "name".
+    in property <string> sort;
+    // "Nothing found for «…»" while the search hides every row of the open tab, else "".
+    in property <string> not-found;
+    // Rows of the lists before the search, for the counters.
+    in property <int> updates-total;
+    in property <int> builtin-total;
     callback tab-changed();
+    callback filter-changed();
+    callback sort-picked(string);
     callback check();
     callback update(string);
     callback update-all();
@@ -227,6 +239,7 @@ component Tabs inherits HorizontalLayout {
         selected: Apps.tab == item.id;
         clicked => {
             Apps.tab = item.id;
+            Apps.query = "";
             Apps.tab-changed();
         }
     }
@@ -246,6 +259,23 @@ component ListCard inherits Card {
         padding: 14px;
         spacing: 8px;
         Tabs { }
+        HorizontalLayout {
+            spacing: 8px;
+            SearchField {
+                horizontal-stretch: 1;
+                text <=> Apps.query;
+                focus-tick: Keyboard.search-tick;
+                edited => { Apps.filter-changed(); }
+            }
+            if Apps.tab == "builtin" : SortChips {
+                items: [
+                    { id: "recommended", label: Tr.t("apps.sort.recommended") },
+                    { id: "name", label: Tr.t("list.sort.name") },
+                ];
+                selected: Apps.sort;
+                picked(id) => { Apps.sort-picked(id); }
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
             list := Flickable {
@@ -258,9 +288,10 @@ component ListCard inherits Card {
                     if Apps.tab == "updates" && !Apps.missing && Apps.checking && Apps.updates.length == 0 : Message {
                         text: Tr.t("apps.checking");
                     }
-                    if Apps.tab == "updates" && !Apps.missing && !Apps.checking && Apps.updates.length == 0 : Message {
+                    if Apps.tab == "updates" && !Apps.missing && !Apps.checking && Apps.updates.length == 0 && Apps.not-found == "" : Message {
                         text: Tr.t("apps.none");
                     }
+                    if Apps.not-found != "" : Message { text: Apps.not-found; }
                     for row in (Apps.tab == "updates" ? Apps.updates : []) : UpdateLine { item: row; }
                     if Apps.tab == "updates" && Apps.skipped.length > 0 : Rectangle {
                         height: 36px;
@@ -297,7 +328,7 @@ component ListCard inherits Card {
                         skipped: true;
                     }
                     if Apps.tab == "builtin" && Apps.builtin-loading : Message { text: Tr.t("apps.builtin.loading"); }
-                    if Apps.tab == "builtin" && !Apps.builtin-loading && Apps.builtin.length == 0 : Message {
+                    if Apps.tab == "builtin" && !Apps.builtin-loading && Apps.builtin.length == 0 && Apps.not-found == "" : Message {
                         text: Tr.t("apps.builtin.none");
                     }
                     for row in (Apps.tab == "builtin" ? Apps.builtin : []) : BuiltinLine { item: row; }
@@ -325,7 +356,7 @@ component UpdatesCard inherits Card {
             font-size: 12px;
         }
         Text {
-            text: Apps.missing ? "—" : Apps.updates.length;
+            text: Apps.missing ? "—" : Apps.updates-total;
             color: Theme.text;
             font-size: 44px;
             font-weight: 600;
@@ -351,7 +382,7 @@ component UpdatesCard inherits Card {
         if !Apps.missing && !Apps.updating : PillButton {
             primary: true;
             text: Tr.t("apps.update_all");
-            enabled: !Apps.checking && Apps.updates.length > 0;
+            enabled: !Apps.checking && Apps.updates-total > 0;
             clicked => { Apps.update-all(); }
         }
         if Apps.updating : PillButton {
@@ -388,7 +419,7 @@ component BuiltinCard inherits Card {
                 alignment: end;
                 padding-bottom: 9px;
                 Text {
-                    text: "/ " + Apps.builtin.length;
+                    text: "/ " + Apps.builtin-total;
                     color: Theme.text-3;
                     font-size: 16px;
                 }

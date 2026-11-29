@@ -7,6 +7,7 @@ use crate::{adminops, state, Apps, BuiltinRow, MainWindow, UpdateRow};
 use opti_core::apps::builtin::{self, Builtin};
 use opti_core::apps::upgrades::{self, Checked, Outcome, Upgrade};
 use opti_core::i18n;
+use opti_core::listview;
 use opti_core::system::format;
 use opti_win::{appx, system};
 use slint::{ComponentHandle, VecModel};
@@ -16,6 +17,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// App Installer in the Store: it brings winget.
 const APP_INSTALLER: &str = "ms-windows-store://pdp/?productid=9NBLGGH4NNS1";
+
+/// `Settings.sorts` key of the "Built-in" list.
+const SORT_KEY: &str = "apps.builtin";
+/// Sorts of the "Built-in" list, the default first. "Updates" has one sort (by name), no choice.
+const BUILTIN_SORTS: [&str; 2] = ["recommended", "name"];
+/// The "nothing found" line shows at most this many characters of the query.
+const SHOWN_QUERY: usize = 40;
 
 /// Updates: shared with the worker threads.
 #[derive(Default)]
@@ -118,6 +126,15 @@ pub fn connect(ui: &MainWindow) {
             load_builtin();
         }
         crate::ui::refresh();
+    });
+    g.on_filter_changed(crate::ui::refresh);
+    g.on_sort_picked(|id| {
+        if BUILTIN_SORTS.contains(&id.as_str()) {
+            state::app().update_settings(|s| {
+                s.sorts.insert(SORT_KEY.into(), id.to_string());
+            });
+            crate::ui::refresh();
+        }
     });
     g.on_check(check);
     g.on_update(|id| enqueue(vec![id.to_string()]));
@@ -264,6 +281,41 @@ fn letter(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
 
+/// The page is left: the search starts empty next time (the query is never saved).
+pub fn leave() {
+    if let Some(ui) = crate::ui::window() {
+        ui.global::<Apps>().set_query("".into());
+    }
+}
+
+/// Rows of the "Updates" list that match the search (name, winget id), by name.
+fn view_updates(mut rows: Vec<UpdateRow>, query: &str) -> Vec<UpdateRow> {
+    rows.retain(|r| listview::matches(query, &[r.name.as_str(), r.id.as_str()]));
+    rows.sort_by(|a, b| listview::cmp_names(&a.name, &b.name));
+    rows
+}
+
+/// Rows of the "Built-in" list that match the search (name, description), in the order of `sort`:
+/// "recommended" puts the advised ones first (the list's own order inside each group), "name" is alphabetical.
+fn view_builtin(mut rows: Vec<BuiltinRow>, query: &str, sort: &str) -> Vec<BuiltinRow> {
+    rows.retain(|r| listview::matches(query, &[r.name.as_str(), r.desc.as_str()]));
+    match sort {
+        "name" => rows.sort_by(|a, b| listview::cmp_names(&a.name, &b.name)),
+        _ => rows.sort_by_key(|r| !r.recommended),
+    }
+    rows
+}
+
+/// "Nothing found for «query»", the query cut to a sane length.
+fn not_found(query: &str) -> String {
+    let query = query.trim();
+    let shown = match query.char_indices().nth(SHOWN_QUERY) {
+        Some((end, _)) => format!("{}…", &query[..end]),
+        None => query.to_string(),
+    };
+    i18n::tv("list.not_found", &[("query", &shown)])
+}
+
 fn update_row(u: &Upgrade, w: &Work) -> UpdateRow {
     let failed = w.failed.get(&u.id);
     let state = if w.current.as_deref() == Some(u.id.as_str()) {
@@ -310,6 +362,16 @@ fn load_builtin() {
 
 /// The list entries present on this PC: for this user or in the system image.
 fn find_builtin() -> Vec<Found> {
+    // Screenshots only (`OPTI_SCREENSHOT_BUILTIN=1`): the whole list, as if every program were here.
+    if std::env::var_os("OPTI_SCREENSHOT_BUILTIN").is_some_and(|v| v == "1") {
+        let all = |entry: &'static Builtin| Found {
+            entry,
+            names: vec![entry.key.into()],
+            mine: Vec::new(),
+            checked: entry.recommended,
+        };
+        return builtin::LIST.iter().map(all).collect();
+    }
     let mine = appx::user_packages();
     let image = appx::provisioned();
     builtin::LIST
@@ -387,6 +449,11 @@ fn builtin_row(f: &Found) -> BuiltinRow {
 pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Apps>();
     let skip = state::app().settings().apps_skip.clone();
+    let stored = state::app().settings().sorts.get(SORT_KEY).cloned();
+    let sort = listview::sort_or_default(stored.as_deref(), &BUILTIN_SORTS);
+    let query = g.get_query().to_string();
+    let searching = !query.trim().is_empty();
+    let mut missing_text = String::new();
     {
         let mut w = work();
         let checked = w.checked.get_or_insert_with(apps::load).clone();
@@ -394,8 +461,13 @@ pub fn fill(ui: &MainWindow) {
             checked.items.iter().partition(|u| !upgrades::skipped(&skip, &u.id));
         let rows: Vec<UpdateRow> = pending.iter().map(|u| update_row(u, &w)).collect();
         let skipped_rows: Vec<UpdateRow> = skipped.iter().map(|u| update_row(u, &w)).collect();
+        let (rows, skipped_rows) = (view_updates(rows, &query), view_updates(skipped_rows, &query));
+        if searching && g.get_tab() == "updates" && !pending.is_empty() && rows.is_empty() {
+            missing_text = not_found(&query);
+        }
         UPDATES.with(|m| bind(m, rows, || g.get_updates(), |v| g.set_updates(v)));
         SKIPPED.with(|m| bind(m, skipped_rows, || g.get_skipped(), |v| g.set_skipped(v)));
+        g.set_updates_total(pending.len() as i32);
         g.set_checking(w.checking);
         g.set_updating(w.running);
         g.set_missing(w.missing);
@@ -410,6 +482,14 @@ pub fn fill(ui: &MainWindow) {
     }
     let r = removal();
     let rows: Vec<BuiltinRow> = r.found.iter().map(builtin_row).collect();
+    let total = rows.len();
+    let rows = view_builtin(rows, &query, sort);
+    if searching && g.get_tab() == "builtin" && !r.loading && total > 0 && rows.is_empty() {
+        missing_text = not_found(&query);
+    }
+    g.set_builtin_total(total as i32);
+    g.set_sort(sort.into());
+    g.set_not_found(missing_text.into());
     BUILTIN.with(|m| bind(m, rows, || g.get_builtin(), |v| g.set_builtin(v)));
     g.set_builtin_loading(r.loading || !r.loaded);
     g.set_removing(r.removing);
@@ -422,4 +502,96 @@ pub fn fill(ui: &MainWindow) {
 pub fn advice_count() -> Option<u32> {
     let skip = state::app().settings().apps_skip.clone();
     apps::load().advice_count(&skip, crate::play::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(name: &str, id: &str) -> UpdateRow {
+        UpdateRow { name: name.into(), id: id.into(), ..Default::default() }
+    }
+
+    fn builtin(name: &str, desc: &str, recommended: bool) -> BuiltinRow {
+        BuiltinRow { name: name.into(), desc: desc.into(), recommended, ..Default::default() }
+    }
+
+    fn names<T>(rows: &[T], name: impl Fn(&T) -> &str) -> Vec<String> {
+        rows.iter().map(|r| name(r).to_string()).collect()
+    }
+
+    fn updates() -> Vec<UpdateRow> {
+        vec![
+            update("Telegram Desktop", "Telegram.TelegramDesktop"),
+            update("Блокнот++", "Notepad++.Notepad++"),
+            update("7-Zip", "7zip.7zip"),
+            update("Google Chrome", "Google.Chrome"),
+        ]
+    }
+
+    #[test]
+    fn updates_are_sorted_by_name_and_an_empty_query_keeps_all() {
+        let shown = view_updates(updates(), "");
+        assert_eq!(names(&shown, |r| r.name.as_str()), ["7-Zip", "Google Chrome", "Telegram Desktop", "Блокнот++"]);
+        assert_eq!(view_updates(updates(), "   ").len(), 4);
+    }
+
+    #[test]
+    fn updates_match_name_or_winget_id_ignoring_case() {
+        let shown = view_updates(updates(), "CHROME");
+        assert_eq!(names(&shown, |r| r.id.as_str()), ["Google.Chrome"]);
+        // The id alone is enough: the name has no "tegram.t".
+        assert_eq!(view_updates(updates(), "gram.tele").len(), 1);
+        assert_eq!(names(&view_updates(updates(), "БЛОКНОТ"), |r| r.name.as_str()), ["Блокнот++"]);
+        assert!(view_updates(updates(), "firefox").is_empty());
+    }
+
+    #[test]
+    fn equal_names_keep_their_order() {
+        let rows = vec![update("Chrome", "b"), update("chrome", "a"), update("Brave", "c")];
+        assert_eq!(names(&view_updates(rows, ""), |r| r.id.as_str()), ["c", "b", "a"]);
+    }
+
+    fn builtins() -> Vec<BuiltinRow> {
+        vec![
+            builtin("Спотіфай", "Якщо слухаєте музику", false),
+            builtin("Новини Microsoft", "Стрічка новин із рекламою", true),
+            builtin("Погода", "", false),
+            builtin("TikTok", "Ярлик-реклама від Windows", true),
+        ]
+    }
+
+    #[test]
+    fn recommended_first_keeps_the_lists_order_inside_each_group() {
+        let shown = view_builtin(builtins(), "", "recommended");
+        assert_eq!(names(&shown, |r| r.name.as_str()), ["Новини Microsoft", "TikTok", "Спотіфай", "Погода"]);
+        // An unknown sort id is the default one.
+        let shown = view_builtin(builtins(), "", "other");
+        assert_eq!(names(&shown, |r| r.name.as_str()), ["Новини Microsoft", "TikTok", "Спотіфай", "Погода"]);
+    }
+
+    #[test]
+    fn builtin_by_name_puts_latin_before_cyrillic() {
+        let shown = view_builtin(builtins(), "", "name");
+        assert_eq!(names(&shown, |r| r.name.as_str()), ["TikTok", "Новини Microsoft", "Погода", "Спотіфай"]);
+    }
+
+    #[test]
+    fn builtin_search_covers_name_and_description_in_both_sorts() {
+        let by_name = view_builtin(builtins(), "реклам", "name");
+        assert_eq!(names(&by_name, |r| r.name.as_str()), ["TikTok", "Новини Microsoft"]);
+        let by_rec = view_builtin(builtins(), "ПОГОД", "recommended");
+        assert_eq!(names(&by_rec, |r| r.name.as_str()), ["Погода"]);
+        assert!(view_builtin(builtins(), "xbox", "name").is_empty());
+    }
+
+    #[test]
+    fn not_found_cuts_a_long_query_on_a_character() {
+        i18n::set_language("uk");
+        let long = "я".repeat(60);
+        let text = not_found(&format!("  {long}  "));
+        assert!(text.contains(&format!("{}…", "я".repeat(SHOWN_QUERY))), "{text}");
+        assert!(!text.contains(&long));
+        assert!(not_found(" abc ").contains("«abc»"));
+    }
 }

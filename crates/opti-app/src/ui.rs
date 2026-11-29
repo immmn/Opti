@@ -197,7 +197,10 @@ pub fn open_page(page: &str) {
     if page != "sound" {
         editor::cancel_capture();
     }
-    PAGE.with(|p| *p.borrow_mut() = page.to_string());
+    let left = PAGE.with(|p| p.replace(page.to_string()));
+    if left == "apps" && page != "apps" {
+        appspage::leave();
+    }
     enter(page);
     rewatch();
     if let Some(ui) = window() {
