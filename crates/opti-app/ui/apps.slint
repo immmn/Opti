@@ -187,7 +187,7 @@ component UpdateLine inherits Rectangle {
             PillButton {
                 height: 30px;
                 text: Tr.t("apps.update");
-                enabled: !Apps.updating && !Apps.checking;
+                enabled: !Apps.updating;
                 clicked => { Apps.update(root.item.id); }
             }
         }
@@ -408,7 +408,7 @@ component UpdatesCard inherits Card {
         if !Apps.missing && !Apps.updating && Apps.updates-selected == 0 : PillButton {
             primary: true;
             text: Apps.query == "" ? Tr.t("apps.update_all") : Tr.t("apps.update_found");
-            enabled: !Apps.checking && Apps.updates-found > 0;
+            enabled: Apps.updates-found > 0;
             clicked => { Apps.update-all(); }
         }
         // With a selection: the card is a fixed 300 px wide, so the buttons keep their size for any number.
@@ -416,7 +416,6 @@ component UpdatesCard inherits Card {
         if !Apps.missing && Apps.updates-selected > 0 : PillButton {
             primary: !Apps.updating;
             text: Tr.t("apps.update_selected") + " (" + Apps.updates-selected + ")";
-            enabled: !Apps.checking;
             clicked => { Apps.update-selected(); }
         }
         if !Apps.missing && Apps.updates-selected > 0 : PillButton {

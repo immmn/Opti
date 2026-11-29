@@ -180,9 +180,6 @@ pub fn connect(ui: &MainWindow) {
         let skip = state::app().settings().apps_skip.clone();
         let ids = {
             let mut w = work();
-            if w.checking {
-                return;
-            }
             let checked = w.checked.get_or_insert_with(apps::load).clone();
             let rows = list_order(checked.pending(&skip).collect());
             let states: Vec<(&str, i32)> = rows.iter().map(|u| (u.id.as_str(), row_state(u, &w))).collect();
@@ -233,10 +230,18 @@ fn check() {
                     w.missing = false;
                     let old = w.checked.take().unwrap_or_default();
                     w.failed = kept_after_check(std::mem::take(&mut w.failed), &old.items, &checked.items);
+                    // Programs no longer listed leave the queue that waited for this check.
+                    w.queue.retain(|id| checked.items.iter().any(|u| &u.id == id));
                     w.checked = Some(checked);
                 }
-                Err(CheckError::Missing) => w.missing = true,
+                Err(CheckError::Missing) => {
+                    w.missing = true;
+                    w.queue.clear();
+                }
                 Err(CheckError::Failed) => w.status = Status::new("apps.check_failed", 0, false),
+            }
+            if start_queue(&mut w) {
+                std::thread::spawn(run_queue);
             }
         }
         crate::home::mark_stale();
@@ -244,26 +249,30 @@ fn check() {
     });
 }
 
+/// Starts the queue unless it is running or a check is on (then it starts when the check ends,
+/// with the fresh list). `true` — the caller spawns `run_queue`.
+fn start_queue(w: &mut Work) -> bool {
+    let start = !w.running && !w.checking && !w.queue.is_empty();
+    if start {
+        w.running = true;
+        w.cancel = false;
+        w.done = 0;
+        w.status = Status::default();
+    }
+    start
+}
+
 fn enqueue(ids: Vec<String>) {
     let start = {
+        // During a check the programs wait in the queue; it starts when the check ends.
         let mut w = work();
-        if w.checking {
-            return;
-        }
         for id in ids {
             if w.current.as_deref() != Some(id.as_str()) && !w.queue.contains(&id) {
                 w.failed.remove(&id);
                 w.queue.push_back(id);
             }
         }
-        let start = !w.running && !w.queue.is_empty();
-        if start {
-            w.running = true;
-            w.cancel = false;
-            w.done = 0;
-            w.status = Status::default();
-        }
-        start
+        start_queue(&mut w)
     };
     crate::ui::refresh();
     if start {
@@ -700,6 +709,17 @@ mod tests {
         ];
         assert_eq!(found_ids(items.iter().collect(), ""), ["7zip.7zip", "Rakuten.Viber", "N"]);
         assert_eq!(found_ids(items.iter().collect(), "VIB"), ["Rakuten.Viber"]);
+    }
+
+    #[test]
+    fn the_queue_waits_for_a_running_check() {
+        let mut w = Work { checking: true, queue: VecDeque::from(["A".to_string()]), ..Work::default() };
+        assert!(!start_queue(&mut w), "a click during a check queues the program");
+        assert!(!w.running);
+        w.checking = false;
+        assert!(start_queue(&mut w), "the check ended: the queue starts");
+        assert!(w.running);
+        assert!(!start_queue(&mut w), "already running");
     }
 
     #[test]

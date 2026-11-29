@@ -64,8 +64,9 @@ export component PillButton inherits Rectangle {
 
     height: 36px;
     border-radius: self.height / 2;
-    background: root.primary
-        ? (touch.has-hover && root.enabled ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
+    // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
+    background: root.primary && root.enabled
+        ? (touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
         : (touch.has-hover && root.enabled ? Theme.border : Theme.raised);
     animate background { duration: 150ms; }
 
