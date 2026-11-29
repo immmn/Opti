@@ -472,6 +472,7 @@
   "auto.add": "Add app",
   "auto.setup": "Set up",
   "auto.now": "Now:",
+  "auto.over_scenes": "Outranks scenes and game mode",
   "auto.when.front": "In front",
   "auto.when.running": "While running",
   "auto.editor_hint": "In front — the preset applies while the app's window is active. While running — even minimized (background music); with several, the top one wins. Drag a row to reorder.",

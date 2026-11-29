@@ -200,12 +200,21 @@ pub fn effective_motion(setting: Option<Motion>, tier: Tier) -> Motion {
 pub struct AutoSettings {
     pub enabled: bool,
     pub rules: Vec<AppRule>,
+    /// Rules outrank scenes and game mode that have their own sound (see `PlayState::rules_paused`).
+    #[serde(deserialize_with = "lenient_over_scenes")]
+    pub over_scenes: bool,
 }
 
 impl Default for AutoSettings {
     fn default() -> Self {
-        AutoSettings { enabled: true, rules: Vec::new() }
+        AutoSettings { enabled: true, rules: Vec::new(), over_scenes: false }
     }
+}
+
+/// A broken value is `false`, not an error of the whole settings file.
+fn lenient_over_scenes<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(value.as_bool().unwrap_or(false))
 }
 
 /// Ігровий режим: що робити, коли запускається гра.
@@ -545,6 +554,23 @@ mod tests {
         for mode in NavMode::ALL {
             assert_eq!(NavMode::from_id(mode.id()), Some(mode));
         }
+    }
+
+    #[test]
+    fn over_scenes_is_off_by_default_and_loads_leniently() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).expect("reads");
+        assert!(!read(r#"{ "theme": "light" }"#).auto.over_scenes);
+        assert!(!read(r#"{ "auto": { "enabled": false } }"#).auto.over_scenes);
+        let bad = read(
+            r#"{ "theme": "light", "auto": { "enabled": false, "over_scenes": "yes",
+                "rules": [ { "path": "a.exe", "preset": "bass" } ] } }"#,
+        );
+        assert!(!bad.auto.over_scenes);
+        assert_eq!((bad.theme.as_str(), bad.auto.enabled, bad.auto.rules.len()), ("light", false, 1));
+        let on = Settings { auto: AutoSettings { over_scenes: true, ..Default::default() }, ..Settings::default() };
+        let json = serde_json::to_string(&on).expect("writes");
+        assert!(json.contains(r#""over_scenes":true"#), "{json}");
+        assert_eq!(read(&json), on);
     }
 
     #[test]

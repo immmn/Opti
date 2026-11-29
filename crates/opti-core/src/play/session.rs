@@ -150,6 +150,42 @@ impl PlayState {
         }
     }
 
+    /// Rules of «Звук за програмами» wait while a scene or game mode with its own sound is on,
+    /// unless they outrank them (`over_scenes`). A scene or game without its own sound never
+    /// stops them.
+    pub fn rules_paused(&self, over_scenes: bool) -> bool {
+        let own_sound = self.scene.as_ref().is_some_and(|s| s.undo.sound.is_some())
+            || self.game.as_ref().is_some_and(|g| g.undo.sound.is_some());
+        !over_scenes && own_sound
+    }
+
+    /// A scene or game with sound `wanted` starts while a rule holds the sound and outranks it:
+    /// the sound is not switched. The new session goes under the rule: its change starts where the
+    /// rule would have returned, the rule now returns to `wanted`, and the rule is renumbered after
+    /// the new session, so whichever of them ends first hands over correctly (see
+    /// [`Self::hand_over`], [`Self::finish`]). Returns the new session's number and sound change;
+    /// `None` — no rule holds the sound, switch as usual.
+    pub fn under_rule(&mut self, wanted: &str) -> Option<(u64, Change<Option<String>>)> {
+        self.auto.as_ref()?;
+        let seq = self.next_seq();
+        let rule_seq = self.next_seq();
+        let auto = self.auto.as_mut()?;
+        auto.seq = rule_seq;
+        let wanted = Some(wanted.to_string());
+        let before = std::mem::replace(&mut auto.change.before, wanted.clone());
+        Some((seq, Change { before, after: wanted }))
+    }
+
+    /// Session `seq` with changes `ending` ends (it is already removed from the state): hands
+    /// over (see [`Self::hand_over`]) and returns what to undo now. If a rule started after the
+    /// session, the rule holds the sound and the session's sound is left alone: the rule plays on
+    /// and will return where the session would have.
+    pub fn finish(&mut self, seq: u64, ending: &Undo) -> Undo {
+        self.hand_over(seq, ending);
+        let ruled = seq != 0 && self.auto.as_ref().is_some_and(|a| a.seq > seq);
+        Undo { sound: if ruled { None } else { ending.sound.clone() }, power: ending.power.clone() }
+    }
+
     /// Зіпсований файл відкладається поруч (`*.broken-*`), а не затирається.
     pub fn load(path: &Path) -> Self {
         match load_json(path) {
@@ -292,6 +328,234 @@ mod tests {
         let ending = state.scene.take().expect("сцена");
         state.hand_over(ending.seq, &ending.undo);
         assert_eq!(state.game.expect("гра").undo, power("saver", "high"));
+    }
+
+    /// The app's sound decisions (`opti-app/src/play.rs`: `activate_scene`, `start_game`,
+    /// `deactivate_scene_quietly`, `finish_game`, `auto_decide`) over `PlayState`, with the
+    /// current preset in a field instead of Equalizer APO.
+    struct Sim {
+        state: PlayState,
+        sound: Option<String>,
+        over_scenes: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        Scene,
+        Game,
+    }
+
+    const KINDS: [Kind; 2] = [Kind::Scene, Kind::Game];
+
+    impl Sim {
+        fn new(over_scenes: bool) -> Self {
+            Sim { state: PlayState::default(), sound: Some("p0".into()), over_scenes }
+        }
+
+        fn sound(&self) -> Option<&str> {
+            self.sound.as_deref()
+        }
+
+        /// `set_sound`.
+        fn set(&mut self, id: &str) -> Option<Change<Option<String>>> {
+            let before = self.sound.clone();
+            if before.as_deref() == Some(id) {
+                return None;
+            }
+            self.sound = Some(id.into());
+            Some(Change { before, after: self.sound.clone() })
+        }
+
+        /// `undo_sound`.
+        fn undo(&mut self, change: &Change<Option<String>>) {
+            if let Some(back) = change.back(&self.sound) {
+                self.sound = back;
+            }
+        }
+
+        /// `activate_scene` / `start_game`.
+        fn start(&mut self, kind: Kind, sound: Option<&str>) {
+            let under = sound.filter(|_| self.over_scenes).and_then(|id| self.state.under_rule(id));
+            let (seq, change) = match under {
+                Some((seq, change)) => (seq, Some(change)),
+                None => {
+                    let change = sound.and_then(|id| self.set(id));
+                    (self.state.next_seq(), change)
+                }
+            };
+            let undo = Undo { sound: change, power: None };
+            match kind {
+                Kind::Scene => self.state.scene = Some(scene(seq, undo)),
+                Kind::Game => self.state.game = Some(game(seq, undo)),
+            }
+        }
+
+        /// `deactivate_scene_quietly` / `finish_game`.
+        fn end(&mut self, kind: Kind) {
+            let (seq, undo) = match kind {
+                Kind::Scene => self.state.scene.take().map(|s| (s.seq, s.undo)),
+                Kind::Game => self.state.game.take().map(|g| (g.seq, g.undo)),
+            }
+            .expect("session");
+            if let Some(change) = self.state.finish(seq, &undo).sound {
+                self.undo(&change);
+            }
+        }
+
+        /// `auto_decide`: `preset` — the rule that applies now, `None` — none.
+        fn rule(&mut self, preset: Option<&str>) {
+            if self.state.rules_paused(self.over_scenes) {
+                return;
+            }
+            match (self.state.auto.clone(), preset) {
+                (None, None) => {}
+                (Some(s), None) => {
+                    self.state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
+                    self.undo(&s.change);
+                    self.state.auto = None;
+                }
+                (session, Some(preset)) => {
+                    let wanted = Some(preset.to_string());
+                    let base = match &session {
+                        Some(s) if self.sound == s.change.after => s.change.before.clone(),
+                        _ => self.sound.clone(),
+                    };
+                    self.sound = wanted.clone();
+                    let seq = self.state.next_seq();
+                    self.state.auto =
+                        Some(AutoSession { rule: "r.exe".into(), change: Change { before: base, after: wanted }, seq });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn over_scenes_rule_opened_during_a_session_wins_and_hands_back_to_it() {
+        for kind in KINDS {
+            let mut sim = Sim::new(true);
+            sim.start(kind, Some("s"));
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}");
+            // Row 1: a program with rule R opens → R.
+            sim.rule(Some("r"));
+            assert_eq!(sim.sound(), Some("r"), "{kind:?}: row 1");
+            // Row 2: the program closes while the session still runs → S.
+            sim.rule(None);
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: row 2");
+            sim.end(kind);
+            assert_eq!(sim.sound(), Some("p0"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn over_scenes_session_starting_during_a_rule_waits_under_it() {
+        for kind in KINDS {
+            let mut sim = Sim::new(true);
+            sim.rule(Some("r"));
+            // Row 3: a session with S starts → stays R; after the program closes → S.
+            sim.start(kind, Some("s"));
+            assert_eq!(sim.sound(), Some("r"), "{kind:?}: row 3, the rule holds");
+            sim.rule(None);
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: row 3, after the program");
+            sim.end(kind);
+            assert_eq!(sim.sound(), Some("p0"), "{kind:?}: back to the start");
+        }
+    }
+
+    #[test]
+    fn over_scenes_session_ending_during_a_rule_leaves_it_and_returns_to_the_start() {
+        for kind in KINDS {
+            for session_first in [true, false] {
+                let mut sim = Sim::new(true);
+                if session_first {
+                    sim.start(kind, Some("s"));
+                    sim.rule(Some("r"));
+                } else {
+                    sim.rule(Some("r"));
+                    sim.start(kind, Some("s"));
+                }
+                // Row 4: the session ends → stays R; after the program closes → the sound from before.
+                sim.end(kind);
+                assert_eq!(sim.sound(), Some("r"), "{kind:?}, session first {session_first}: row 4, the rule holds");
+                sim.rule(None);
+                assert_eq!(sim.sound(), Some("p0"), "{kind:?}, session first {session_first}: row 4, after");
+            }
+        }
+    }
+
+    #[test]
+    fn over_scenes_session_ending_keeps_a_rule_with_the_same_preset() {
+        // The rule's preset is the session's own: the session ending must not switch it off.
+        for kind in KINDS {
+            let mut sim = Sim::new(true);
+            sim.start(kind, Some("s"));
+            sim.rule(Some("s"));
+            sim.end(kind);
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: the rule holds");
+            sim.rule(None);
+            assert_eq!(sim.sound(), Some("p0"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn over_scenes_two_sessions_under_a_rule_end_in_any_order() {
+        // Game G, then rule R, then scene S under it: G → S → R stacked; either session ends first.
+        for game_first in [true, false] {
+            let mut sim = Sim::new(true);
+            sim.start(Kind::Game, Some("g"));
+            sim.rule(Some("r"));
+            sim.start(Kind::Scene, Some("s"));
+            assert_eq!(sim.sound(), Some("r"));
+            let (first, second) = if game_first { (Kind::Game, Kind::Scene) } else { (Kind::Scene, Kind::Game) };
+            sim.end(first);
+            assert_eq!(sim.sound(), Some("r"), "game first {game_first}");
+            sim.rule(None);
+            let left = if game_first { "s" } else { "g" };
+            assert_eq!(sim.sound(), Some(left), "game first {game_first}");
+            sim.end(second);
+            assert_eq!(sim.sound(), Some("p0"), "game first {game_first}");
+        }
+    }
+
+    #[test]
+    fn session_without_its_own_sound_never_pauses_rules() {
+        for kind in KINDS {
+            for over_scenes in [false, true] {
+                let mut sim = Sim::new(over_scenes);
+                sim.start(kind, None);
+                assert!(!sim.state.rules_paused(over_scenes));
+                sim.rule(Some("r"));
+                assert_eq!(sim.sound(), Some("r"), "{kind:?}, over {over_scenes}");
+                sim.end(kind);
+                assert_eq!(sim.sound(), Some("r"), "{kind:?}, over {over_scenes}: the rule still runs");
+                sim.rule(None);
+                assert_eq!(sim.sound(), Some("p0"), "{kind:?}, over {over_scenes}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_over_scenes_a_session_with_sound_pauses_rules() {
+        for kind in KINDS {
+            // The session first: the rule's program opens and closes, nothing changes.
+            let mut sim = Sim::new(false);
+            sim.start(kind, Some("s"));
+            assert!(sim.state.rules_paused(false));
+            sim.rule(Some("r"));
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: paused");
+            sim.end(kind);
+            assert_eq!(sim.sound(), Some("p0"), "{kind:?}");
+            // The rule first: the session takes the sound and gives it back to the rule when it ends.
+            let mut sim = Sim::new(false);
+            sim.rule(Some("r"));
+            sim.start(kind, Some("s"));
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: the session wins");
+            sim.rule(None);
+            assert_eq!(sim.sound(), Some("s"), "{kind:?}: paused, the rule stays");
+            sim.end(kind);
+            assert_eq!(sim.sound(), Some("r"), "{kind:?}: back to the rule");
+            sim.rule(None);
+            assert_eq!(sim.sound(), Some("p0"), "{kind:?}");
+        }
     }
 
     #[test]

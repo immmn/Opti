@@ -82,8 +82,10 @@ export global Play {
 
     // Звук за програмами.
     in property <bool> auto-enabled;
+    // Rules outrank scenes and game mode that have their own sound.
+    in property <bool> auto-over-scenes;
     in property <[RuleRow]> rules;
-    // Перші три правила — для картки.
+    // The first two rules, for the card (the third row is the «over scenes» toggle).
     in property <[RuleRow]> rules-preview;
     // «Valorant · Кроки» — правило, що діє зараз; порожньо — звичайний пресет.
     in property <string> auto-now;
@@ -119,6 +121,7 @@ export global Play {
     callback forget-game(string);
     callback add-game();
     callback set-auto-enabled(bool);
+    callback set-auto-over-scenes(bool);
     callback open-rules();
     callback close-rules();
     callback rule-toggle-when(string);
@@ -1009,12 +1012,17 @@ component AutoCard inherits Card {
                 vertical-alignment: center;
             }
         }
-        if Play.rules.length > 3 : Text {
-            text: Tr.t("auto.more") + " " + (Play.rules.length - 3);
+        if Play.rules.length > 2 : Text {
+            text: Tr.t("auto.more") + " " + (Play.rules.length - 2);
             color: Theme.text-3;
             font-size: 11px;
         }
         Rectangle { vertical-stretch: 1; }
+        OptionRow {
+            title: Tr.t("auto.over_scenes");
+            checked: Play.auto-over-scenes;
+            toggled(on) => { Play.set-auto-over-scenes(on); }
+        }
         HorizontalLayout {
             spacing: 8px;
             Text {

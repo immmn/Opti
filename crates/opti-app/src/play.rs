@@ -131,14 +131,15 @@ pub fn init() {
     // самий сеанс: без смикання схеми живлення й зі збереженим часом гри. Інакше — повертаємо все.
     let enabled = state::app().settings().game.enabled;
     let leftover = rt().state.game.take();
-    if let Some(session) = leftover {
+    if let Some(mut session) = leftover {
         if enabled && procs::created(session.pid) == Some(session.created) {
             state::log(&format!("play: game session continues: {}", session.title));
             rt().state.game = Some(session);
         } else {
             state::log(&format!("play: restoring after an unfinished game session: {}", session.title));
             // Як і звичайне завершення гри: сесії, що почалися після неї, повертатимуть до її початку.
-            rt().state.hand_over(session.seq, &session.undo);
+            // A rule above the game keeps the sound (see `PlayState::finish`).
+            session.undo = rt().state.finish(session.seq, &session.undo);
             restore_game(&session);
             save(&rt());
         }
@@ -371,9 +372,15 @@ fn start_game(pid: u32, created: u64, path: &str) {
     } else {
         Vec::new()
     };
+    // A rule that outranks game mode keeps the sound; the game's preset waits under it.
+    let over_scenes = state::app().settings().auto.over_scenes;
+    let under = settings.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
     let undo = Undo {
         power: if settings.power { set_power(Power::High) } else { None },
-        sound: settings.sound.as_deref().and_then(set_sound),
+        sound: match &under {
+            Some((_, change)) => Some(change.clone()),
+            None => settings.sound.as_deref().and_then(set_sound),
+        },
     };
     let session = GameSession {
         pid,
@@ -396,7 +403,10 @@ fn start_game(pid: u32, created: u64, path: &str) {
     ));
     {
         let mut guard = rt();
-        let seq = guard.state.next_seq();
+        let seq = match under {
+            Some((seq, _)) => seq,
+            None => guard.state.next_seq(),
+        };
         guard.state.game = Some(GameSession { seq, ..session });
         save(&guard);
     }
@@ -442,8 +452,9 @@ pub fn shutdown() {
 fn finish_game(record: bool, recheck: bool) {
     let session = {
         let mut guard = rt();
-        let Some(session) = guard.state.game.take() else { return };
-        guard.state.hand_over(session.seq, &session.undo);
+        let Some(mut session) = guard.state.game.take() else { return };
+        // A rule above the game keeps the sound (see `PlayState::finish`).
+        session.undo = guard.state.finish(session.seq, &session.undo);
         session
     };
     restore_game(&session);
@@ -518,13 +529,22 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
     if active_scene().is_some() {
         deactivate_scene_quietly();
     }
+    // A rule that outranks scenes keeps the sound; the scene's preset waits under it.
+    let over_scenes = state::app().settings().auto.over_scenes;
+    let under = scene.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
     let undo = Undo {
-        sound: scene.sound.as_deref().and_then(set_sound),
+        sound: match &under {
+            Some((_, change)) => Some(change.clone()),
+            None => scene.sound.as_deref().and_then(set_sound),
+        },
         power: set_power(scene.power),
     };
     {
         let mut guard = rt();
-        let seq = guard.state.next_seq();
+        let seq = match under {
+            Some((seq, _)) => seq,
+            None => guard.state.next_seq(),
+        };
         guard.state.scene = Some(SceneSession { id: id.to_string(), by_app, undo, seq });
         save(&guard);
     }
@@ -538,13 +558,14 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
 }
 
 fn deactivate_scene_quietly() -> Option<String> {
-    let session = {
+    let (session, now) = {
         let mut guard = rt();
         let session = guard.state.scene.take()?;
-        guard.state.hand_over(session.seq, &session.undo);
-        session
+        // A rule above the scene keeps the sound (see `PlayState::finish`).
+        let now = guard.state.finish(session.seq, &session.undo);
+        (session, now)
     };
-    undo(&session.undo);
+    undo(&now);
     save(&rt());
     state::log(&format!("play: scene off: {}", session.id));
     Some(session.id)
@@ -600,10 +621,8 @@ pub fn auto_decide(front: Option<&str>) {
     }
     let settings = state::app().settings().auto.clone();
     // Сцена чи ігровий режим зі своїм звуком важливіші — поки вони діють, правила не чіпаємо.
-    let paused = {
-        let guard = rt();
-        guard.state.scene.is_some() || guard.state.game.as_ref().is_some_and(|g| g.undo.sound.is_some())
-    };
+    // Unless the rules outrank them (`over_scenes`); a scene without its own sound never pauses them.
+    let paused = rt().state.rules_paused(settings.over_scenes);
     if paused {
         return;
     }
@@ -742,7 +761,8 @@ mod tests {
         // Своя тимчасова тека даних: справжні налаштування й play.json не чіпаємо.
         state::use_test_data_dir();
         state::app().update_settings(|s| {
-            s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "cinema", Power::High)]
+            s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "cinema", Power::High)];
+            s.auto.over_scenes = false;
         });
         rt().state = PlayState::default();
         *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("flat".into());
@@ -781,6 +801,30 @@ mod tests {
         on_event(Event::Exited { pid: 4242, created: 7 });
         assert!(rt().state.scene.is_none());
         assert!(rt().watcher.is_none(), "після останньої сесії стеження не потрібне");
+    }
+
+    #[test]
+    fn scene_waits_under_a_rule_that_outranks_it() {
+        let _serial = setup();
+        state::app().update_settings(|s| s.auto.over_scenes = true);
+        // The rule holds the sound: «flat» → «bass».
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("bass".into());
+        let seq = rt().state.next_seq();
+        rt().state.auto = Some(AutoSession {
+            rule: "x.exe".into(),
+            change: Change { before: Some("flat".into()), after: Some("bass".into()) },
+            seq,
+        });
+        toggle_scene("work");
+        let auto = rt().state.auto.clone().expect("rule");
+        let scene = rt().state.scene.clone().expect("scene");
+        assert_eq!(current_sound().as_deref(), Some("bass"), "the rule keeps the sound");
+        assert_eq!(auto.change.before.as_deref(), Some("voice"), "the rule returns to the scene's sound");
+        assert!(auto.seq > scene.seq, "the rule stays on top");
+        // The scene ends first: the sound stays, the rule now returns to where it started.
+        toggle_scene("work");
+        assert_eq!(current_sound().as_deref(), Some("bass"));
+        assert_eq!(rt().state.auto.clone().expect("rule").change.before.as_deref(), Some("flat"));
     }
 
     #[test]

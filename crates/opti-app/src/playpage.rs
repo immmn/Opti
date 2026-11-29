@@ -368,6 +368,12 @@ pub fn connect(ui: &MainWindow) {
         play::auto_changed();
         crate::ui::refresh();
     });
+    play_ui.on_set_auto_over_scenes(|on| {
+        state::app().update_settings(|s| s.auto.over_scenes = on);
+        // Turned on during a scene or game: the rule of the current window applies right away.
+        play::auto_changed();
+        crate::ui::refresh();
+    });
     play_ui.on_open_rules(|| {
         with(|p| p.rules_open = true);
         crate::ui::refresh();
@@ -673,10 +679,11 @@ pub fn fill(ui: &MainWindow) {
             }
         })
         .collect();
-    let preview: Vec<RuleRow> = rules.iter().take(3).cloned().collect();
+    let preview: Vec<RuleRow> = rules.iter().take(2).cloned().collect();
     RULES.with(|m| bind(m, rules, || play_ui.get_rules(), |v| play_ui.set_rules(v)));
     RULES_PREVIEW.with(|m| bind(m, preview, || play_ui.get_rules_preview(), |v| play_ui.set_rules_preview(v)));
     play_ui.set_auto_enabled(settings.auto.enabled);
+    play_ui.set_auto_over_scenes(settings.auto.over_scenes);
     play_ui.set_auto_now(
         now_rule
             .map(|(path, preset)| format!("{} {} · {}", i18n::t("auto.now"), app_name(&path), state::app().name_of(&preset)))
