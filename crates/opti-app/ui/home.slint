@@ -29,6 +29,8 @@ export struct AdviceRow {
 
 export struct DriveRow {
     name: string,
+    // Disk activity now ("активність 3%"); empty — unknown.
+    activity: string,
     used: float,
     detail: string,
     system: bool,
@@ -431,12 +433,21 @@ component DrivesCard inherits Card {
         for drive in Home.drives : VerticalLayout {
             spacing: 6px;
             HorizontalLayout {
+                spacing: 10px;
                 Text {
                     text: drive.name;
                     color: Theme.text;
                     font-size: 12px;
                     font-weight: drive.system ? 600 : 400;
                     overflow: elide;
+                }
+                // A fixed width: the free-space text on the right never moves as the number changes.
+                Text {
+                    width: 110px;
+                    text: drive.activity;
+                    color: Theme.text-3;
+                    font-size: 11px;
+                    vertical-alignment: center;
                 }
                 Rectangle { }
                 Text {

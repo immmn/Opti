@@ -15,7 +15,7 @@ use opti_core::system::score::{self, PartId, Verdict};
 use opti_core::system::tier::Tier;
 use opti_core::system::{Drive, Snapshot};
 use opti_win::metrics::{self, CpuMeter, Memory};
-use opti_win::{info, system};
+use opti_win::{gputemp, info, system};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
@@ -43,6 +43,10 @@ struct Live {
     memory: Option<Memory>,
     drives: Vec<Drive>,
     drives_at: Option<Instant>,
+    /// Activity of each lettered drive, %, from the metrics helper.
+    volumes: Vec<(char, f64)>,
+    /// The graphics card's temperature, °C (when its driver reports it).
+    gpu_temp: Option<f32>,
 }
 
 impl Live {
@@ -50,7 +54,18 @@ impl Live {
         let total = metrics::memory().map_or(0, |m| m.total);
         let tier = Tier::detect(total, info::threads());
         let h = || History::new(tier.history_len());
-        Live { tier, cpu: h(), ram: h(), gpu: h(), disk: h(), memory: None, drives: Vec::new(), drives_at: None }
+        Live {
+            tier,
+            cpu: h(),
+            ram: h(),
+            gpu: h(),
+            disk: h(),
+            memory: None,
+            drives: Vec::new(),
+            drives_at: None,
+            volumes: Vec::new(),
+            gpu_temp: None,
+        }
     }
 }
 
@@ -130,7 +145,9 @@ fn sampler() {
         load_slow_if_stale();
         while watched() {
             std::thread::sleep(interval);
-            let (gpu, disk) = helper.as_ref().map_or((None, None), Helper::latest);
+            let sample = helper.as_ref().map(Helper::latest).unwrap_or_default();
+            // Only where the card reports its load: no display driver data, no temperature either.
+            let gpu_temp = sample.gpu.and_then(|_| gputemp::hottest());
             let memory = metrics::memory();
             {
                 let mut l = live();
@@ -141,12 +158,14 @@ fn sampler() {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
                 }
-                if let Some(v) = gpu {
+                if let Some(v) = sample.gpu {
                     l.gpu.push(v);
                 }
-                if let Some(v) = disk {
+                if let Some(v) = sample.disk {
                     l.disk.push(v);
                 }
+                l.volumes = sample.volumes;
+                l.gpu_temp = gpu_temp;
                 if l.drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY) {
                     l.drives = metrics::fixed_drives();
                     l.drives_at = Some(Instant::now());
@@ -342,7 +361,7 @@ pub fn fill(ui: &MainWindow) {
     home.set_subtitle(slow_data.as_ref().map(|s| s.windows.clone()).unwrap_or_default().into());
     home.set_tier(format!("{}: {}", i18n::t("home.tier"), i18n::t(l.tier.key())).into());
 
-    // Чотири картки вгорі.
+    // Load cards at the top: processor, memory, graphics card. Drives have their own card below.
     let cpu_now = l.cpu.last();
     let mem = l.memory;
     let system_drive = s.system_drive().cloned();
@@ -360,7 +379,7 @@ pub fn fill(ui: &MainWindow) {
             metric: METRIC_CPU,
         },
         StatCard {
-            label: i18n::t("home.ram").into(),
+            label: i18n::t("home.ram.card").into(),
             value: mem.map(|m| pct(m.used_pct)).unwrap_or_else(|| "—".into()).into(),
             sub: mem
                 .map(|m| {
@@ -372,17 +391,26 @@ pub fn fill(ui: &MainWindow) {
             metric: METRIC_RAM,
         },
     ];
-    if let Some(d) = &system_drive {
+    // Graphics card load (from the metrics helper), in the chart tabs' order: before the disk.
+    if let Some(gpu_now) = l.gpu.last() {
+        // With the temperature the line gets a shorter average, so it fits a narrow window.
+        let avg = l.gpu.average(l.tier.history_len() / 2);
+        let sub = match (l.gpu_temp, avg) {
+            (Some(t), Some(a)) => i18n::tv("home.gpu.temp_avg", &[("temp", &format!("{t:.0}")), ("value", &pct(a))]),
+            (Some(t), None) => format!("{t:.0} °C"),
+            (None, a) => a.map(|a| i18n::tv("home.cpu.avg", &[("value", &pct(a))])).unwrap_or_default(),
+        };
         stats.push(StatCard {
-            label: i18n::tv("home.disk", &[("letter", &d.letter.to_string())]).into(),
-            value: pct(100.0 - d.free_ratio() * 100.0).into(),
-            sub: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
-            level: level_of(100.0 - d.free_ratio() * 100.0, 80.0, 90.0),
-            metric: METRIC_DISK,
+            label: i18n::t("home.gpu").into(),
+            value: pct(gpu_now).into(),
+            sub: sub.into(),
+            level: level_of(gpu_now, 80.0, 95.0),
+            metric: METRIC_GPU,
         });
     }
     MODELS.with(|m| bind(&m.stats, stats, || home.get_stats(), |v| home.set_stats(v)));
     home.set_gpu_available(!l.gpu.is_empty());
+    let volumes = l.volumes.clone();
     drop(l);
     fill_chart(&home);
 
@@ -450,7 +478,9 @@ pub fn fill(ui: &MainWindow) {
         .iter()
         .map(|d| {
             let name = if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{}: {}", d.letter, d.label) };
+            let activity = volumes.iter().find(|(letter, _)| *letter == d.letter).map(|(_, v)| *v);
             DriveRow {
+                activity: activity.map(|v| i18n::tv("home.disk.activity", &[("value", &pct(v))])).unwrap_or_default().into(),
                 name: name.into(),
                 used: (1.0 - d.free_ratio()) as f32,
                 detail: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
