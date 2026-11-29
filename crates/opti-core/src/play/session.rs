@@ -159,6 +159,15 @@ impl PlayState {
         !over_scenes && own_sound
     }
 
+    /// A rule holds the sound on top of a scene or game with its own sound (it outranked them
+    /// when that session started).
+    pub fn rule_over_session(&self) -> bool {
+        let Some(auto) = &self.auto else { return false };
+        let below = |seq: u64, own: bool| own && seq < auto.seq;
+        self.scene.as_ref().is_some_and(|s| below(s.seq, s.undo.sound.is_some()))
+            || self.game.as_ref().is_some_and(|g| below(g.seq, g.undo.sound.is_some()))
+    }
+
     /// A scene or game with sound `wanted` starts while a rule holds the sound and outranks it:
     /// the sound is not switched. The new session goes under the rule: its change starts where the
     /// rule would have returned, the rule now returns to `wanted`, and the rule is renumbered after
@@ -514,6 +523,21 @@ mod tests {
             sim.end(second);
             assert_eq!(sim.sound(), Some("p0"), "game first {game_first}");
         }
+    }
+
+    #[test]
+    fn rule_over_session_only_when_the_rule_sits_above_a_session_with_sound() {
+        let sound = Undo { sound: Some(Change { before: None, after: Some("s".into()) }), power: None };
+        let auto = |seq| AutoSession { rule: "x.exe".into(), change: Change { before: None, after: None }, seq };
+        let scene = |seq, undo: &Undo| SceneSession { id: "work".into(), by_app: None, undo: undo.clone(), seq };
+        let mut state = PlayState { auto: Some(auto(3)), scene: Some(scene(2, &sound)), ..PlayState::default() };
+        assert!(state.rule_over_session());
+        state.scene = Some(scene(4, &sound));
+        assert!(!state.rule_over_session(), "the scene is on top");
+        state.scene = Some(scene(2, &Undo::default()));
+        assert!(!state.rule_over_session(), "a scene without its own sound");
+        state.auto = None;
+        assert!(!state.rule_over_session());
     }
 
     #[test]

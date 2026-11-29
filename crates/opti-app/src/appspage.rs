@@ -14,7 +14,11 @@ use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// Screenshots only: list every built-in program (see `screenshot_builtin`).
+static ALL_BUILTIN: AtomicBool = AtomicBool::new(false);
 
 /// App Installer in the Store: it brings winget.
 const APP_INSTALLER: &str = "ms-windows-store://pdp/?productid=9NBLGGH4NNS1";
@@ -143,10 +147,12 @@ pub fn connect(ui: &MainWindow) {
     g.on_check(check);
     g.on_update(|id| enqueue(vec![id.to_string()]));
     g.on_update_all(|| {
+        // While searching, "Update found" takes only the rows the search shows; in the list's order.
+        let query = crate::ui::window().map(|ui| ui.global::<Apps>().get_query().to_string()).unwrap_or_default();
         let ids: Vec<String> = {
             let skip = state::app().settings().apps_skip.clone();
             let w = work();
-            w.checked.as_ref().map(|c| c.pending(&skip).map(|u| u.id.clone()).collect()).unwrap_or_default()
+            w.checked.as_ref().map(|c| found_ids(c.pending(&skip).collect(), &query)).unwrap_or_default()
         };
         enqueue(ids);
     });
@@ -225,7 +231,8 @@ fn check() {
             match result {
                 Ok(checked) => {
                     w.missing = false;
-                    w.failed.clear();
+                    let old = w.checked.take().unwrap_or_default();
+                    w.failed = kept_after_check(std::mem::take(&mut w.failed), &old.items, &checked.items);
                     w.checked = Some(checked);
                 }
                 Err(CheckError::Missing) => w.missing = true,
@@ -360,6 +367,27 @@ fn list_order(mut items: Vec<&Upgrade>) -> Vec<&Upgrade> {
     items
 }
 
+/// Ids of the rows the search shows, in the list's order ("Update all" / "Update found").
+fn found_ids(items: Vec<&Upgrade>, query: &str) -> Vec<String> {
+    list_order(items)
+        .into_iter()
+        .filter(|u| listview::matches(query, &[u.name.as_str(), u.id.as_str()]))
+        .map(|u| u.id.clone())
+        .collect()
+}
+
+/// Results that outlive a new check: "winget can't update" stays while the program is still
+/// listed with the same versions (otherwise the row looked like an ordinary update again and
+/// failed the same way). Everything else starts afresh.
+fn kept_after_check(failed: HashMap<String, Outcome>, old: &[Upgrade], new: &[Upgrade]) -> HashMap<String, Outcome> {
+    let same = |id: &str| {
+        let pair =
+            |items: &[Upgrade]| items.iter().find(|u| u.id == id).map(|u| (u.version.clone(), u.available.clone()));
+        pair(old).is_some_and(|p| Some(p) == pair(new))
+    };
+    failed.into_iter().filter(|(id, o)| *o == Outcome::CantUpdate && same(id)).collect()
+}
+
 /// `UpdateRow.state`: 0 - waits for a click, 1 - queued, 2 - updating, 3 - failed.
 fn row_state(u: &Upgrade, w: &Work) -> i32 {
     if w.current.as_deref() == Some(u.id.as_str()) {
@@ -445,8 +473,9 @@ fn load_builtin() {
 
 /// The list entries present on this PC: for this user or in the system image.
 fn find_builtin() -> Vec<Found> {
-    // Screenshots only (`OPTI_SCREENSHOT_BUILTIN=1`): the whole list, as if every program were here.
-    if std::env::var_os("OPTI_SCREENSHOT_BUILTIN").is_some_and(|v| v == "1") {
+    // Screenshots only (`OPTI_SCREENSHOT_BUILTIN=1`, see `screenshot_builtin`): the whole list,
+    // as if every program were here.
+    if ALL_BUILTIN.load(Ordering::Relaxed) {
         let all = |entry: &'static Builtin| Found {
             entry,
             names: vec![entry.key.into()],
@@ -471,12 +500,14 @@ fn find_builtin() -> Vec<Found> {
 }
 
 fn remove() {
+    // While searching, only the marked rows the search shows (the card counts the same rows).
+    let query = crate::ui::window().map(|ui| ui.global::<Apps>().get_query().to_string()).unwrap_or_default();
     let chosen: Vec<Found> = {
         let mut r = removal();
         if r.removing {
             return;
         }
-        let chosen: Vec<Found> = r.found.iter().filter(|f| f.checked).cloned().collect();
+        let chosen: Vec<Found> = r.found.iter().filter(|f| f.checked && builtin_shown(f, &query)).cloned().collect();
         if chosen.is_empty() {
             return;
         }
@@ -515,6 +546,12 @@ fn remove() {
     });
 }
 
+/// Whether the search shows this built-in program (the same fields as `view_builtin`).
+fn builtin_shown(f: &Found, query: &str) -> bool {
+    let row = builtin_row(f);
+    listview::matches(query, &[row.name.as_str(), row.desc.as_str()])
+}
+
 fn builtin_row(f: &Found) -> BuiltinRow {
     let name = i18n::t(&format!("appx.{}", f.entry.key));
     BuiltinRow {
@@ -551,12 +588,15 @@ pub fn fill(ui: &MainWindow) {
         let rows: Vec<UpdateRow> = pending.iter().map(|u| update_row(u, &w, marked.contains(&u.id))).collect();
         let skipped_rows: Vec<UpdateRow> = skipped.iter().map(|u| update_row(u, &w, false)).collect();
         let (rows, skipped_rows) = (view_updates(rows, &query), view_updates(skipped_rows, &query));
-        if searching && g.get_tab() == "updates" && !pending.is_empty() && rows.is_empty() {
+        let listed = !pending.is_empty() || !skipped.is_empty();
+        if searching && g.get_tab() == "updates" && !w.checking && listed && rows.is_empty() && skipped_rows.is_empty()
+        {
             missing_text = not_found(&query);
         }
         UPDATES.with(|m| bind(m, rows, || g.get_updates(), |v| g.set_updates(v)));
         SKIPPED.with(|m| bind(m, skipped_rows, || g.get_skipped(), |v| g.set_skipped(v)));
         g.set_updates_total(pending.len() as i32);
+        g.set_updates_found(found_ids(pending.clone(), &query).len() as i32);
         g.set_checking(w.checking);
         g.set_updating(w.running);
         g.set_missing(w.missing);
@@ -576,7 +616,9 @@ pub fn fill(ui: &MainWindow) {
     if searching && g.get_tab() == "builtin" && !r.loading && total > 0 && rows.is_empty() {
         missing_text = not_found(&query);
     }
-    g.set_builtin_total(total as i32);
+    // While searching, the card counts the rows the search shows: "Remove" takes exactly those.
+    let shown: Vec<&Found> = r.found.iter().filter(|f| builtin_shown(f, &query)).collect();
+    g.set_builtin_total(shown.len() as i32);
     g.set_sort(sort.into());
     g.set_not_found(missing_text.into());
     BUILTIN.with(|m| bind(m, rows, || g.get_builtin(), |v| g.set_builtin(v)));
@@ -584,7 +626,13 @@ pub fn fill(ui: &MainWindow) {
     g.set_removing(r.removing);
     g.set_builtin_status(r.status.text().into());
     g.set_builtin_ok(r.status.ok);
-    g.set_selected_count(r.found.iter().filter(|f| f.checked).count() as i32);
+    g.set_selected_count(shown.iter().filter(|f| f.checked).count() as i32);
+}
+
+/// Screenshot mode only (set before the page opens): `OPTI_SCREENSHOT_BUILTIN=1` lists every
+/// built-in program, as if all were on this PC. A normal run never reads the variable.
+pub fn screenshot_builtin() {
+    ALL_BUILTIN.store(std::env::var_os("OPTI_SCREENSHOT_BUILTIN").is_some_and(|v| v == "1"), Ordering::Relaxed);
 }
 
 /// Screenshots only. `OPTI_SCREENSHOT_SELECT=<n>` selects the first n rows of the "Updates" list;
@@ -637,6 +685,37 @@ mod tests {
             update("7-Zip", "7zip.7zip"),
             update("Google Chrome", "Google.Chrome"),
         ]
+    }
+
+    fn upgrade(name: &str, id: &str, available: &str) -> Upgrade {
+        Upgrade { name: name.into(), id: id.into(), version: "1.0".into(), available: available.into() }
+    }
+
+    #[test]
+    fn update_all_takes_the_found_rows_in_the_list_order() {
+        let items = [
+            upgrade("Viber", "Rakuten.Viber", "2"),
+            upgrade("7-Zip", "7zip.7zip", "2"),
+            upgrade("Блокнот++", "N", "2"),
+        ];
+        assert_eq!(found_ids(items.iter().collect(), ""), ["7zip.7zip", "Rakuten.Viber", "N"]);
+        assert_eq!(found_ids(items.iter().collect(), "VIB"), ["Rakuten.Viber"]);
+    }
+
+    #[test]
+    fn cant_update_outlives_a_check_while_the_versions_stay() {
+        let old = [upgrade("Viber", "Rakuten.Viber", "29.7"), upgrade("Epic", "Epic", "2")];
+        let failed =
+            HashMap::from([("Rakuten.Viber".to_string(), Outcome::CantUpdate), ("Epic".to_string(), Outcome::Network)]);
+        let kept = kept_after_check(failed.clone(), &old, &old);
+        assert_eq!(
+            kept,
+            HashMap::from([("Rakuten.Viber".to_string(), Outcome::CantUpdate)]),
+            "other results start afresh"
+        );
+        let newer = [upgrade("Viber", "Rakuten.Viber", "29.8")];
+        assert!(kept_after_check(failed.clone(), &old, &newer).is_empty(), "a new version gets a new try");
+        assert!(kept_after_check(failed, &old, &[]).is_empty(), "gone from the list");
     }
 
     #[test]

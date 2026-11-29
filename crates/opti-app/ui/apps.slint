@@ -54,6 +54,8 @@ export global Apps {
     in property <string> not-found;
     // Rows of the lists before the search, for the counters.
     in property <int> updates-total;
+    // Pending updates the search shows: "Update all" becomes "Update found" while searching.
+    in property <int> updates-found;
     // Rows picked in the updates list, hidden by the search or not.
     in property <int> updates-selected;
     in property <int> builtin-total;
@@ -405,18 +407,19 @@ component UpdatesCard inherits Card {
         }
         if !Apps.missing && !Apps.updating && Apps.updates-selected == 0 : PillButton {
             primary: true;
-            text: Tr.t("apps.update_all");
-            enabled: !Apps.checking && Apps.updates-total > 0;
+            text: Apps.query == "" ? Tr.t("apps.update_all") : Tr.t("apps.update_found");
+            enabled: !Apps.checking && Apps.updates-found > 0;
             clicked => { Apps.update-all(); }
         }
         // With a selection: the card is a fixed 300 px wide, so the buttons keep their size for any number.
-        if !Apps.missing && !Apps.updating && Apps.updates-selected > 0 : PillButton {
-            primary: true;
+        // While updates run, the selection joins the queue.
+        if !Apps.missing && Apps.updates-selected > 0 : PillButton {
+            primary: !Apps.updating;
             text: Tr.t("apps.update_selected") + " (" + Apps.updates-selected + ")";
             enabled: !Apps.checking;
             clicked => { Apps.update-selected(); }
         }
-        if !Apps.missing && !Apps.updating && Apps.updates-selected > 0 : PillButton {
+        if !Apps.missing && Apps.updates-selected > 0 : PillButton {
             text: Tr.t("apps.clear_selection");
             clicked => { Apps.clear-select(); }
         }

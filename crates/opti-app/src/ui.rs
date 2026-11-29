@@ -1414,6 +1414,8 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
 /// (`new` — новий пресет), щоб перевіряти вигляд редактора.
 pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     SCREENSHOT.set(true);
+    // OPTI_SCREENSHOT_BUILTIN=1 — every built-in program on "Programs" (read before the page opens).
+    appspage::screenshot_builtin();
     // «Стан ПК» — з даними одразу, без фонового збору (див. `healthpage::screenshot_load`).
     if page() == "health" {
         healthpage::screenshot_load();

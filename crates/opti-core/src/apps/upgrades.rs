@@ -145,7 +145,7 @@ const UP_TO_DATE: u32 = 0x8A15_0061;
 /// winget result codes of an update attempt that changed nothing although the program is still
 /// listed as outdated: `UPDATE_NOT_APPLICABLE` (0x8A15002B, "No applicable update found": the
 /// only installer in the manifest does not fit this installation, e.g. a per-user Viber against a
-/// machine-wide MSI), `UPGRADE_DIFFERENT_INSTALL_TECHNOLOGY` (0x8A15008E) and
+/// machine-wide MSI), `UPDATE_INSTALL_TECHNOLOGY_MISMATCH` (0x8A15008E) and
 /// `INSTALL_ALREADY_INSTALLED` (0x8A15010D, "another version is already installed"). Counting them
 /// as done made the row come back after every check.
 const CANT_UPDATE: [u32; 3] = [0x8A15_002B, 0x8A15_008E, 0x8A15_010D];
@@ -162,6 +162,8 @@ pub enum Outcome {
     Network,
     /// A restart finishes the update.
     Reboot,
+    /// The installation failed and asks for a restart before another try.
+    RestartFirst,
     /// The installer was cancelled (for example, UAC was declined).
     Cancelled,
     /// winget cannot update this installation (see [`CANT_UPDATE`]): the program has to update
@@ -179,10 +181,15 @@ impl Outcome {
             c if CANT_UPDATE.contains(&c) => Outcome::CantUpdate,
             0x8A15_0101 | 0x8A15_0103 => Outcome::Running,
             0x8A15_0102 => Outcome::Busy,
-            0x8A15_000F | 0x8A15_004B | 0x8A15_0011 | 0x8A15_0008 => Outcome::Network,
-            0x8A15_0109 | 0x8A15_010A => Outcome::Reboot,
-            // The installer's own "cancelled by user" (MSI 1602, ERROR_CANCELLED 1223).
-            0x8A15_0104 | 1602 | 1223 => Outcome::Cancelled,
+            // Source data missing, sources not opened, download failed, no network.
+            0x8A15_000F | 0x8A15_004B | 0x8A15_0008 | 0x8A15_0107 => Outcome::Network,
+            // Restart to finish the installation; the PC restarts by itself.
+            0x8A15_0109 | 0x8A15_010B => Outcome::Reboot,
+            // "Installation failed. Restart your PC then try again."
+            0x8A15_010A => Outcome::RestartFirst,
+            // Cancelled by the user: winget's own code and the installer's (MSI 1602,
+            // ERROR_CANCELLED 1223).
+            0x8A15_010C | 1602 | 1223 => Outcome::Cancelled,
             other => Outcome::Other(other),
         }
     }
@@ -195,6 +202,7 @@ impl Outcome {
             Outcome::Busy => "apps.res.busy",
             Outcome::Network => "apps.res.network",
             Outcome::Reboot => "apps.res.reboot",
+            Outcome::RestartFirst => "apps.res.restart_first",
             Outcome::Cancelled => "apps.res.cancelled",
             Outcome::CantUpdate => "apps.res.cant",
             Outcome::Other(_) => "apps.res.other",
@@ -327,8 +335,15 @@ Discord Discord.Discord  1.0.9   1.0.10
         assert_eq!(Outcome::from_code(0), Outcome::Done);
         assert_eq!(Outcome::from_code(0x8A15_0061_u32 as i32), Outcome::Done);
         assert_eq!(Outcome::from_code(0x8A15_0101_u32 as i32), Outcome::Running);
-        assert_eq!(Outcome::from_code(0x8A15_010A_u32 as i32), Outcome::Reboot);
+        assert_eq!(Outcome::from_code(0x8A15_0109_u32 as i32), Outcome::Reboot);
         assert!(Outcome::Reboot.updated());
+        // Codes checked with `winget error` (29.11.2026).
+        assert_eq!(Outcome::from_code(0x8A15_010A_u32 as i32), Outcome::RestartFirst, "failed, restart first");
+        assert!(!Outcome::RestartFirst.updated());
+        assert_eq!(Outcome::from_code(0x8A15_010C_u32 as i32), Outcome::Cancelled);
+        assert_eq!(Outcome::from_code(0x8A15_0104_u32 as i32), Outcome::Other(0x8A15_0104), "missing dependency");
+        assert_eq!(Outcome::from_code(0x8A15_0011_u32 as i32), Outcome::Other(0x8A15_0011), "installer hash");
+        assert_eq!(Outcome::from_code(0x8A15_0107_u32 as i32), Outcome::Network);
         assert_eq!(Outcome::from_code(-1), Outcome::Other(u32::MAX));
         assert_eq!(Outcome::Other(5).key(), "apps.res.other");
     }

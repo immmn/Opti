@@ -624,6 +624,21 @@ pub fn auto_decide(front: Option<&str>) {
     // Unless the rules outrank them (`over_scenes`); a scene without its own sound never pauses them.
     let paused = rt().state.rules_paused(settings.over_scenes);
     if paused {
+        // A rule left on top of a scene or game (it outranked them until the toggle went off)
+        // gives the sound back to them now.
+        let above = {
+            let guard = rt();
+            guard.state.auto.clone().filter(|_| guard.state.rule_over_session())
+        };
+        if let Some(s) = above {
+            undo_sound(&s.change);
+            state::log("play: auto sound -> None (a scene or game outranks the rules again)");
+            let mut guard = rt();
+            guard.state.auto = None;
+            save(&guard);
+            drop(guard);
+            crate::ui::request_fill();
+        }
         return;
     }
     let target = if settings.enabled {
@@ -655,12 +670,13 @@ pub fn auto_decide(front: Option<&str>) {
             if same && current == wanted {
                 return;
             }
-            if current != wanted {
-                let outcome = state::app().perform(Action::ApplyGeneral(rule.preset.clone()));
-                state::app().announce(&outcome, false);
-                if outcome.is_err() {
-                    return;
-                }
+            if current != wanted && switch_sound(Action::ApplyGeneral(rule.preset.clone())).is_none() {
+                return;
+            }
+            // The replaced rule session ends here: a scene or game above it now returns where
+            // it would have (otherwise they would return to its preset and stay there).
+            if let Some(s) = &session {
+                rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
             }
             // Стежимо, коли програма закриється, — для обох режимів: після закриття на
             // передньому плані може опинитися вікно, яке нової події не дасть (сама Opti).
@@ -801,6 +817,72 @@ mod tests {
         on_event(Event::Exited { pid: 4242, created: 7 });
         assert!(rt().state.scene.is_none());
         assert!(rt().watcher.is_none(), "після останньої сесії стеження не потрібне");
+    }
+
+    /// A rule «x.exe» → «bass» (while its window is in front) and the given `over_scenes`.
+    fn rule_for_x(over_scenes: bool) {
+        state::app().update_settings(|s| {
+            s.auto.enabled = true;
+            s.auto.over_scenes = over_scenes;
+            s.auto.rules = vec![opti_core::play::rules::AppRule {
+                path: "x.exe".into(),
+                preset: "bass".into(),
+                when: opti_core::play::rules::When::Front,
+            }];
+        });
+    }
+
+    #[test]
+    fn rule_opened_during_a_scene_wins_and_hands_back_to_it() {
+        let _serial = setup();
+        rule_for_x(true);
+        toggle_scene("movie");
+        auto_decide(Some("x.exe"));
+        assert_eq!(current_sound().as_deref(), Some("bass"), "the rule outranks the scene");
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("cinema"), "back to the scene");
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
+
+    #[test]
+    fn toggle_turned_on_mid_scene_keeps_the_way_back() {
+        for program_closes_first in [true, false] {
+            let _serial = setup();
+            rule_for_x(false);
+            auto_decide(Some("x.exe"));
+            toggle_scene("movie");
+            assert_eq!(current_sound().as_deref(), Some("cinema"), "without the toggle the scene wins");
+            rule_for_x(true);
+            auto_decide(Some("x.exe"));
+            assert_eq!(current_sound().as_deref(), Some("bass"), "with it the rule takes the sound back");
+            if program_closes_first {
+                auto_decide(None);
+                assert_eq!(current_sound().as_deref(), Some("cinema"));
+                toggle_scene("movie");
+            } else {
+                toggle_scene("movie");
+                assert_eq!(current_sound().as_deref(), Some("bass"), "the rule still holds the sound");
+                auto_decide(None);
+            }
+            assert_eq!(current_sound().as_deref(), Some("flat"), "program closes first: {program_closes_first}");
+            assert!(rt().state.auto.is_none() && rt().state.scene.is_none());
+        }
+    }
+
+    #[test]
+    fn toggle_turned_off_gives_the_sound_back_to_the_scene() {
+        let _serial = setup();
+        rule_for_x(true);
+        auto_decide(Some("x.exe"));
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("bass"), "the scene waits under the rule");
+        rule_for_x(false);
+        auto_decide(Some("x.exe"));
+        assert_eq!(current_sound().as_deref(), Some("cinema"), "the scene outranks the rule again");
+        assert!(rt().state.auto.is_none());
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("flat"));
     }
 
     #[test]
