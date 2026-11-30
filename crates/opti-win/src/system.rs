@@ -72,6 +72,42 @@ pub fn restrict_dll_search() {
     }
 }
 
+/// The 64-bit Windows a 32-bit Opti runs on through WOW64 (`x64`, `ARM64`), or `None`. There
+/// Windows shows it SysWOW64 in place of System32 and a separate part of the registry, so Opti
+/// would read and change the wrong files and keys.
+#[cfg(target_pointer_width = "32")]
+pub fn wow64_host() -> Option<&'static str> {
+    use windows_sys::Win32::System::SystemInformation::{IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_UNKNOWN};
+    let (mut process, mut native) = (0, 0);
+    // SAFETY: the current process's pseudo handle and two variables for the answer.
+    let ok = unsafe {
+        windows_sys::Win32::System::Threading::IsWow64Process2(GetCurrentProcess(), &mut process, &mut native)
+    };
+    if ok == 0 || process == IMAGE_FILE_MACHINE_UNKNOWN {
+        return None;
+    }
+    Some(if native == IMAGE_FILE_MACHINE_ARM64 { "ARM64" } else { "x64" })
+}
+
+#[cfg(target_pointer_width = "64")]
+pub fn wow64_host() -> Option<&'static str> {
+    None
+}
+
+/// A plain message box with an OK button, for when there is no window yet.
+pub fn message_box(title: &str, text: &str) {
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: two terminated strings that outlive the call.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+        );
+    }
+}
+
 /// Віддає системі пам'ять, якою процес зараз не користується. Викликається, коли
 /// вікно вивантажено й програма лишається в треї: сторінки повернуться самі, щойно
 /// знадобляться.

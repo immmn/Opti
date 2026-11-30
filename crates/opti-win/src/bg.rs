@@ -411,8 +411,11 @@ fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = ctx.icon.get();
         let tip = wide(&ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).tip);
-        let len = tip.len().min(data.szTip.len() - 1);
-        data.szTip[..len].copy_from_slice(&tip[..len]);
+        // Through a copy: on x86 the structure is packed, and its fields cannot be borrowed.
+        let mut text = data.szTip;
+        let len = tip.len().min(text.len() - 1);
+        text[..len].copy_from_slice(&tip[..len]);
+        data.szTip = text;
         Shell_NotifyIconW(action, &data);
     }
 }

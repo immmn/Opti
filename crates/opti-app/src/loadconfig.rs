@@ -3,32 +3,43 @@
 //! the like) is never loaded. Those load before `main`, where `SetDefaultDllDirectories` comes too
 //! late. Windows 10 1607 and newer read the flag.
 //!
-//! GNU ld has no `/DEPENDENTLOADFLAG`, but it points the PE header at a symbol with the name below.
+//! GNU ld has no `/DEPENDENTLOADFLAG`, but it (and lld, for the x86 and ARM64 builds) points the PE
+//! header at a symbol with the name below. On x86 the C name gets a leading `_`, which is the name
+//! the linkers look for there.
 
-/// `IMAGE_LOAD_CONFIG_DIRECTORY64`: zero in every other field means "not set".
-#[cfg(target_pointer_width = "64")]
+/// `IMAGE_LOAD_CONFIG_DIRECTORY64` (x64, ARM64) or `IMAGE_LOAD_CONFIG_DIRECTORY32` (x86), up to
+/// `GuardMemcpyFunctionPointer`: zero in every other field means "not set". On x86 that leaves no
+/// SafeSEH table, and without one every handler stays valid.
 #[repr(C, align(8))]
 struct LoadConfig {
     size: u32,
-    before: [u8; 74],
+    before: [u8; BEFORE],
     dependent_load_flags: u16,
-    after: [u8; 240],
+    after: [u8; AFTER],
 }
 
 #[cfg(target_pointer_width = "64")]
+const BEFORE: usize = 74;
+#[cfg(target_pointer_width = "64")]
+const AFTER: usize = 240;
+#[cfg(target_pointer_width = "32")]
+const BEFORE: usize = 50;
+#[cfg(target_pointer_width = "32")]
+const AFTER: usize = 136;
+
 #[used]
 #[export_name = "_load_config_used"]
 static LOAD_CONFIG: LoadConfig = LoadConfig {
     // The full structure: Windows ignores the flag in a short one (seen on Windows 11: 112 bytes
     // ignored, 148 honoured).
     size: std::mem::size_of::<LoadConfig>() as u32,
-    before: [0; 74],
+    before: [0; BEFORE],
     // LOAD_LIBRARY_SEARCH_SYSTEM32
     dependent_load_flags: 0x800,
-    after: [0; 240],
+    after: [0; AFTER],
 };
 
-#[cfg(all(test, target_pointer_width = "64"))]
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::process::Command;

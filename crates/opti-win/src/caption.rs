@@ -50,7 +50,9 @@ pub fn install(hwnd: isize, height: u32, buttons: u32) {
     // SAFETY: `strip_proc` is a window procedure that lives as long as the program; the old one is
     // kept and every message it does not handle goes on to it.
     unsafe {
-        let old = SetWindowLongPtrW(window, GWLP_WNDPROC, strip_proc as *const () as isize);
+        // On x86 `SetWindowLongPtrW` is `SetWindowLongW`, which takes and returns an i32.
+        #[allow(clippy::unnecessary_cast)]
+        let old = SetWindowLongPtrW(window, GWLP_WNDPROC, strip_proc as *const () as _) as isize;
         if old == 0 {
             return;
         }

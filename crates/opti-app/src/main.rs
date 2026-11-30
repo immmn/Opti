@@ -65,6 +65,16 @@ const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     system::restrict_dll_search();
+    if let Some(host) = system::wow64_host() {
+        system::message_box(
+            "Opti",
+            &format!(
+                "Це Opti для 32-бітної Windows, а на цьому комп'ютері 64-бітна ({host}). Завантажте Opti для {host}.\n\n\
+                 This is Opti for 32-bit Windows, and this PC runs 64-bit Windows ({host}). Download Opti for {host}."
+            ),
+        );
+        return Ok(());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
 

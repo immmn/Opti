@@ -18,8 +18,14 @@ fn embed_exe_icon() {
         println!("cargo:rerun-if-changed=assets/{name}");
         std::fs::copy(format!("assets/{name}"), out.join(name)).expect("файл ресурсу має копіюватися в OUT_DIR");
     }
+    // x86 and ARM64 are built with llvm-mingw, whose windres writes an object for its own target.
+    let tools: &[&str] = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86") => &["i686-w64-mingw32-windres"],
+        Ok("aarch64") => &["aarch64-w64-mingw32-windres"],
+        _ => &["windres", "x86_64-w64-mingw32-windres"],
+    };
     let (mut found, mut failure) = (false, None);
-    for tool in ["windres", "x86_64-w64-mingw32-windres"] {
+    for &tool in tools {
         let run = Command::new(tool)
             .current_dir(&out)
             .args(["--input", "opti.rc", "--output", "opti-res.o", "--output-format=coff"])
@@ -34,7 +40,7 @@ fn embed_exe_icon() {
         }
     }
     if !found {
-        panic!("windres не знайдено: потрібен windres з MSYS2 (C:\\msys64\\ucrt64\\bin) у PATH");
+        panic!("windres не знайдено ({tools:?}): для x64 — з MSYS2 (C:\\msys64\\ucrt64\\bin), для x86 і ARM64 — з llvm-mingw у PATH");
     }
     if let Some(reason) = failure {
         panic!("windres завершився з помилкою: {reason}");
