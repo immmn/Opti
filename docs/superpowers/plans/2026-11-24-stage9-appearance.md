@@ -1,5 +1,7 @@
 # Етап 9 «Вигляд і теми» — Implementation Plan
 
+> **Note (30.11.2026):** the "sample" shape (`shape`) and the `DotMeter` indicators (`color`) were removed after implementation. For what is in the program, see `docs/rewrite-plan.md`, section 14, "Етап 9".
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Six themes (standard, olive, beige, pastel, glass, islands) × light/dark as data; two shape variants for comparison; rail ↔ expanded menu; dot meters instead of fill bars; an «Вигляд» page (theme, mode, reset, shape, menu, motion, language, splash) opened from the bottom of the rail instead of «UA/EN».

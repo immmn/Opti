@@ -23,8 +23,36 @@ struct Dialog {
     /// Позначені пристрої (`guid`): «Застосувати» перемкне їх на протилежний стан.
     marked: BTreeSet<String>,
     busy: bool,
-    /// Підсумок останньої дії: (текст, чи все вдалося).
-    status: Option<(String, bool)>,
+    /// The line under the list.
+    status: Option<Note>,
+}
+
+/// What the dialog says under the list: kept as data and translated when the window is filled,
+/// so it follows a language switch.
+enum Note {
+    Working,
+    /// DeviceSelector is not in the Equalizer APO folder.
+    NoSelector,
+    /// How the last "Apply" went.
+    Applied(Outcome),
+    /// The same right after Equalizer APO got installed.
+    Installed(Outcome),
+}
+
+impl Note {
+    /// (the text, whether all went well)
+    fn text_in(&self, lang: &str, devices: &[FlowDevice]) -> (String, bool) {
+        match self {
+            Note::Working => (i18n::tl(lang, "fx.working"), true),
+            Note::NoSelector => (i18n::tl(lang, "fx.err.selector"), false),
+            Note::Applied(outcome) => summary_in(lang, outcome, devices),
+            Note::Installed(outcome) => {
+                let (text, ok) = summary_in(lang, outcome, devices);
+                let done = i18n::tl(lang, "apo.done");
+                (if ok { done } else { format!("{done}\n{text}") }, ok)
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -52,14 +80,11 @@ pub fn open(flow: Flow) {
 
 /// Opens the output-device window after Equalizer APO got installed: the status says how turning
 /// it on for the default device went, and the user can add other devices right there.
-pub fn open_installed(outcome: &Outcome) {
+pub fn open_installed(outcome: Outcome) {
     open(Flow::Render);
     with(|d| {
         if !d.busy {
-            let (text, ok) = summary(outcome, &d.devices);
-            let done = i18n::t("apo.done");
-            d.status = Some((if ok { done } else { format!("{done}
-{text}") }, ok));
+            d.status = Some(Note::Installed(outcome));
         }
     });
     crate::ui::refresh();
@@ -120,7 +145,7 @@ pub fn apply() {
             return None;
         }
         d.busy = true;
-        d.status = Some((i18n::t("fx.working"), true));
+        d.status = Some(Note::Working);
         Some((flow, Task::Devices(list)))
     }) else {
         return;
@@ -133,7 +158,7 @@ pub fn apply() {
             let changed = !outcome.done.is_empty();
             with(|d| {
                 d.busy = false;
-                d.status = Some(summary(&outcome, &devices));
+                d.status = Some(Note::Applied(outcome));
                 // Стан — заново з реєстру, позначки знято: вікно показує, як є насправді.
                 d.devices = devices;
                 d.marked.clear();
@@ -157,7 +182,7 @@ pub fn open_selector() {
             system::open_in(&dir.join("DeviceSelector.exe").to_string_lossy(), &dir.to_string_lossy());
         }
         None => {
-            with(|d| d.status = Some((i18n::t("fx.err.selector"), false)));
+            with(|d| d.status = Some(Note::NoSelector));
             crate::ui::refresh();
         }
     }
@@ -187,7 +212,7 @@ pub fn screenshot_state(kind: &str) {
                 .map(|(dev, key)| (dev.guid.clone(), key.into()))
                 .collect();
         }
-        d.status = Some(summary(&outcome, &d.devices));
+        d.status = Some(Note::Applied(outcome));
     });
     crate::ui::refresh();
 }
@@ -211,7 +236,7 @@ pub fn fill(sound: &Sound) {
         sound.set_fx_busy(d.busy);
         sound.set_fx_changed(!d.marked.is_empty());
         sound.set_fx_mic_effects(warns_mic_effects(flow, &d.devices, &d.marked));
-        let (text, ok) = d.status.clone().unwrap_or_default();
+        let (text, ok) = d.status.as_ref().map(|n| n.text_in(i18n::language(), &d.devices)).unwrap_or_default();
         sound.set_fx_status(text.into());
         sound.set_fx_status_ok(ok);
     });
@@ -255,20 +280,20 @@ fn warns_mic_effects(flow: Flow, devices: &[FlowDevice], marked: &BTreeSet<Strin
 
 /// Підсумок для вікна: (текст, чи все вдалося). Помилки — кожна окремим рядком, з назвою пристрою;
 /// аудіослужбу не перезапущено — окремим рядком наприкінці.
-fn summary(outcome: &Outcome, devices: &[FlowDevice]) -> (String, bool) {
+fn summary_in(lang: &str, outcome: &Outcome, devices: &[FlowDevice]) -> (String, bool) {
     if outcome.cancelled {
-        return (i18n::t("fx.cancelled"), false);
+        return (i18n::tl(lang, "fx.cancelled"), false);
     }
     if outcome.errors.is_empty() && !outcome.restart_failed {
-        return (i18n::t("fx.done"), true);
+        return (i18n::tl(lang, "fx.done"), true);
     }
     let name = |guid: &str| {
         devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid)).map_or_else(|| guid.to_string(), |d| d.name.clone())
     };
     let mut lines: Vec<String> =
-        outcome.errors.iter().map(|(guid, key)| i18n::tv(key, &[("name", &name(guid))])).collect();
+        outcome.errors.iter().map(|(guid, key)| i18n::tl(lang, key).replace("{name}", &name(guid))).collect();
     if outcome.restart_failed {
-        lines.push(i18n::t("fx.done.norestart"));
+        lines.push(i18n::tl(lang, "fx.done.norestart"));
     }
     (lines.join("\n"), false)
 }
@@ -354,16 +379,36 @@ mod tests {
         assert!(!warns_mic_effects(Flow::Render, &mics(), &set(&["{a}"])));
     }
 
+    /// The dialog stays open (or reopens) after the language was switched: its line follows.
+    #[test]
+    fn the_note_is_translated_when_shown() {
+        let failed = || Outcome { errors: vec![("{b}".into(), ERR_LEGACY.into())], ..Default::default() };
+        let error = |lang| i18n::tl(lang, ERR_LEGACY).replace("{name}", "Гарнітура");
+        for lang in i18n::LANGUAGES {
+            assert_eq!(Note::Working.text_in(lang, &mics()), (i18n::tl(lang, "fx.working"), true));
+            assert_eq!(Note::NoSelector.text_in(lang, &mics()), (i18n::tl(lang, "fx.err.selector"), false));
+            assert_eq!(Note::Applied(failed()).text_in(lang, &mics()), (error(lang), false));
+            // Right after the installation: first that it went well, then what did not.
+            let installed = format!("{}\n{}", i18n::tl(lang, "apo.done"), error(lang));
+            assert_eq!(Note::Installed(failed()).text_in(lang, &mics()), (installed, false));
+            let all_well = Note::Installed(Outcome::default()).text_in(lang, &mics());
+            assert_eq!(all_well, (i18n::tl(lang, "apo.done"), true));
+        }
+        assert_ne!(Note::Working.text_in("uk", &mics()), Note::Working.text_in("en", &mics()));
+    }
+
     #[test]
     fn summary_names_failed_devices_and_says_when_nothing_changed() {
         for key in ["fx.done", "fx.cancelled"] {
             assert_ne!(i18n::t(key), key, "немає перекладу");
         }
+        let summary = |outcome: &Outcome, devices: &[FlowDevice]| summary_in("uk", outcome, devices);
+        let t = |key| i18n::tl("uk", key);
         let done = Outcome { done: vec!["{a}".into()], restarted: true, ..Default::default() };
-        assert_eq!(summary(&done, &mics()), (i18n::t("fx.done"), true));
+        assert_eq!(summary(&done, &mics()), (t("fx.done"), true));
 
         let cancelled = Outcome { cancelled: true, ..Default::default() };
-        assert_eq!(summary(&cancelled, &mics()), (i18n::t("fx.cancelled"), false));
+        assert_eq!(summary(&cancelled, &mics()), (t("fx.cancelled"), false));
 
         // Помилка називає пристрій; невідомий — його `guid`, щоб було що шукати в DeviceSelector.
         let failed = Outcome {
@@ -375,11 +420,7 @@ mod tests {
         assert!(!ok);
         assert_eq!(
             text,
-            format!(
-                "{}\n{}",
-                i18n::t(ERR_LEGACY).replace("{name}", "Гарнітура"),
-                i18n::t(ERR_WRITE).replace("{name}", "{x}")
-            )
+            format!("{}\n{}", t(ERR_LEGACY).replace("{name}", "Гарнітура"), t(ERR_WRITE).replace("{name}", "{x}"))
         );
         assert!(!text.contains("fx."), "ключі перекладено: {text}");
     }
@@ -387,15 +428,17 @@ mod tests {
     #[test]
     fn summary_says_when_the_audio_service_was_not_restarted() {
         assert_ne!(i18n::t("fx.done.norestart"), "fx.done.norestart", "немає перекладу");
+        let summary = |outcome: &Outcome, devices: &[FlowDevice]| summary_in("uk", outcome, devices);
+        let t = |key| i18n::tl("uk", key);
         // Справжні пристрої змінено, а Audiosrv не перезапустився — потрібне перезавантаження.
         let stuck = Outcome { done: vec!["{a}".into()], restart_failed: true, ..Default::default() };
-        assert_eq!(summary(&stuck, &mics()), (i18n::t("fx.done.norestart"), false));
+        assert_eq!(summary(&stuck, &mics()), (t("fx.done.norestart"), false));
         // Разом з помилками — останнім рядком.
         let both = Outcome { errors: vec![("{b}".into(), ERR_LEGACY.into())], ..stuck };
         let (text, ok) = summary(&both, &mics());
-        assert!(!ok && text.ends_with(&format!("\n{}", i18n::t("fx.done.norestart"))), "{text}");
+        assert!(!ok && text.ends_with(&format!("\n{}", t("fx.done.norestart"))), "{text}");
         // Пісочниця службу не чіпає — це не збій.
         let sandbox = Outcome { done: vec!["{a}".into()], ..Default::default() };
-        assert_eq!(summary(&sandbox, &mics()), (i18n::t("fx.done"), true));
+        assert_eq!(summary(&sandbox, &mics()), (t("fx.done"), true));
     }
 }

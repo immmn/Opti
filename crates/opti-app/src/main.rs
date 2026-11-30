@@ -34,6 +34,7 @@ mod helperfile;
 mod home;
 mod keycapture;
 mod keyspage;
+mod loadconfig;
 mod models;
 mod pin;
 mod play;

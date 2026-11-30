@@ -47,8 +47,9 @@ fn convert(captured: keys::Captured) -> Captured {
 pub fn start(on_done: impl FnOnce(Captured) + Send + 'static) {
     ACTIVE.store(true, Ordering::SeqCst);
     state::app().unregister_hotkeys();
+    let ticket = keys::ticket();
     std::thread::spawn(move || {
-        let captured = keys::capture(10_000);
+        let captured = keys::capture(ticket, 10_000);
         let _ = slint::invoke_from_event_loop(move || {
             let result = convert(captured);
             state::log(&format!("hotkey capture: {captured:?} -> {result:?}"));

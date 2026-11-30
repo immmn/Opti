@@ -107,11 +107,6 @@ static BASIC_ALIVE: AtomicBool = AtomicBool::new(false);
 /// Детальний збір (з правами) ще триває: другий не запускається, а основний оновлюється вільно.
 static DETAILS_ALIVE: AtomicBool = AtomicBool::new(false);
 
-/// Чи можна запускати новий збір.
-fn may_start() -> bool {
-    !BASIC_ALIVE.load(Ordering::SeqCst)
-}
-
 /// Скидає свій прапорець, коли етап збору завершується, навіть паніці.
 struct AliveGuard(&'static AtomicBool);
 
@@ -121,19 +116,20 @@ impl Drop for AliveGuard {
     }
 }
 
+/// Marks a stage as running for as long as the guard lives; `None` — it already runs.
+fn claim(flag: &'static AtomicBool) -> Option<AliveGuard> {
+    (!flag.swap(true, Ordering::SeqCst)).then(|| AliveGuard(flag))
+}
+
 /// Збір основного у фоновому потоці, а з правами адміністратора — ще й детального (без UAC), окремим
 /// оновленням: основне видно одразу. Детальне вже є — «Оновити» його не збирає знову.
 fn collect() {
-    if !may_start() {
-        return;
-    }
-    let want_details =
-        system::is_admin() && with_page(|p| p.details.is_none()) && !DETAILS_ALIVE.swap(true, Ordering::SeqCst);
+    let Some(basic) = claim(&BASIC_ALIVE) else { return };
+    let wanted = system::is_admin() && with_page(|p| p.details.is_none());
+    let details_stage = if wanted { claim(&DETAILS_ALIVE) } else { None };
     with_page(|p| p.collecting = true);
-    BASIC_ALIVE.store(true, Ordering::SeqCst);
+    // A thread that does not start drops the closure, and with it both guards.
     let spawned = std::thread::Builder::new().name("opti-health".into()).spawn(move || {
-        let basic = AliveGuard(&BASIC_ALIVE);
-        let _details = want_details.then(|| AliveGuard(&DETAILS_ALIVE));
         let snapshot = health::collect();
         drop(basic);
         let _ = slint::invoke_from_event_loop(move || {
@@ -144,7 +140,7 @@ fn collect() {
             });
             crate::ui::refresh_health();
         });
-        if want_details {
+        if let Some(_running) = details_stage {
             let details = health::details();
             let _ = slint::invoke_from_event_loop(move || {
                 with_page(|p| {
@@ -155,10 +151,6 @@ fn collect() {
         }
     });
     if spawned.is_err() {
-        BASIC_ALIVE.store(false, Ordering::SeqCst);
-        if want_details {
-            DETAILS_ALIVE.store(false, Ordering::SeqCst);
-        }
         with_page(|p| p.collecting = false);
     }
     crate::ui::refresh_health();
@@ -615,6 +607,7 @@ fn problem_text(p: &model::Problem) -> String {
     format!("{name} — {}", i18n::tv(model::problem_key(p.code), &[("code", &code)]))
 }
 
+/// The card and its driver. A broken card is reported once, by the list of problem devices above.
 fn gpu_line(gpu: &model::Gpu) -> Line {
     let text = match (gpu.version.is_empty(), gpu.date) {
         (true, _) => String::new(),
@@ -623,14 +616,7 @@ fn gpu_line(gpu: &model::Gpu) -> Line {
         }
         (false, None) => i18n::tv("health.gpu_v", &[("version", &gpu.version)]),
     };
-    let title = i18n::tv("health.gpu_t", &[("name", &gpu.name)]);
-    if !gpu.problem {
-        return info(title, text);
-    }
-    let problem = i18n::t("health.device_problem");
-    let text = if text.is_empty() { problem } else { format!("{problem}
-{text}") };
-    Line { level: "warn".into(), text: text.into(), ..info(title, String::new()) }
+    info(i18n::tv("health.gpu_t", &[("name", &gpu.name)]), text)
 }
 
 /// Секунди з однією цифрою після коми: 14 230 мс → «14.2».
@@ -647,23 +633,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn collect_refuses_while_previous_alive() {
-        BASIC_ALIVE.store(true, Ordering::SeqCst);
-        let refused = !may_start();
-        BASIC_ALIVE.store(false, Ordering::SeqCst);
-        assert!(refused);
-        assert!(may_start());
-    }
-
-    #[test]
-    fn a_device_with_a_problem_is_a_warning_row() {
-        let gpu = |problem| model::Gpu { name: "GPU".into(), version: "1.0".into(), date: None, problem };
-        let bad = gpu_line(&gpu(true));
-        assert_eq!(bad.level.as_str(), "warn");
-        assert!(bad.text.contains(&i18n::t("health.device_problem")));
-        let fine = gpu_line(&gpu(false));
-        assert_eq!(fine.level.as_str(), "info");
-        assert!(!fine.text.contains(&i18n::t("health.device_problem")));
+    fn a_stage_is_not_started_while_it_runs() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let first = claim(&FLAG).expect("free");
+        assert!(claim(&FLAG).is_none(), "taken");
+        assert!(claim(&FLAG).is_none(), "a refused claim must not free it");
+        drop(first);
+        assert!(claim(&FLAG).is_some(), "free again once the stage ended");
     }
 
     #[test]

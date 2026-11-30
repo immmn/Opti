@@ -6,6 +6,7 @@
 
 use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
+use crate::status::Status;
 use crate::{
     apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog,
     healthpage, home, keyspage, playpage, startpage, tweakpage,
@@ -56,8 +57,8 @@ thread_local! {
     /// Усі обрані — для вікна «Порядок обраних».
     static ALL_FAVORITE_ROWS: Rc<VecModel<PresetRow>> = Rc::new(VecModel::default());
     static ORDER_OPEN: RefCell<bool> = const { RefCell::new(false) };
-    /// Повідомлення під кривою: (текст, чи це успіх). Порожній текст — нічого не показувати.
-    static STATUS: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+    /// Повідомлення під кривою (тон — чи це успіх); `None` — нічого не показувати.
+    static STATUS: RefCell<Option<Status<bool>>> = const { RefCell::new(None) };
     /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
     static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Таймер заставки: живе лише поки йде заставка, після неї його звільнено.
@@ -147,7 +148,7 @@ fn hwnd(ui: &MainWindow) -> Option<isize> {
 pub fn request_refresh() {
     let _ = slint::invoke_from_event_loop(|| {
         VIEWED.with(|v| v.borrow_mut().take());
-        STATUS.with(|s| s.borrow_mut().0.clear());
+        STATUS.with(|s| s.borrow_mut().take());
         refresh();
     });
 }
@@ -221,7 +222,7 @@ pub fn open_page(page: &str) {
 /// Вмикає виміри лише відкритого розділу, і лише поки вікно є й не згорнуте.
 fn rewatch() {
     let (current, shown) = (page(), window().is_some() && !MINIMIZED.get());
-    home::watch(nav::watched(&current, "home", shown));
+    home::watch(current == "home" && shown);
 }
 
 /// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
@@ -266,9 +267,9 @@ pub fn refresh_health() {
     }
 }
 
-/// Показати повідомлення під кривою (у потоці інтерфейсу).
-pub fn set_status(text: &str, ok: bool) {
-    STATUS.with(|s| *s.borrow_mut() = (text.to_string(), ok));
+/// Показати повідомлення під кривою (у потоці інтерфейсу): ключ перекладу.
+pub fn set_status(key: &'static str, ok: bool) {
+    STATUS.with(|s| *s.borrow_mut() = Some(Status::new(key, ok)));
     refresh();
 }
 
@@ -713,8 +714,7 @@ fn act_mic(action: MicMove) {
     let outcome = state::app().perform_mic(action);
     if outcome == Err(Failure::NoFavorites) {
         // Обхід мікрофона, а повертатися нема до чого: загальний текст говорить про обрані виводу.
-        STATUS.with(|s| *s.borrow_mut() = (i18n::t("mic.err.nolast"), false));
-        refresh();
+        set_status("mic.err.nolast", false);
     } else {
         show_result(&outcome, viewed);
     }
@@ -789,12 +789,8 @@ fn finish_with(outcome: Outcome, viewed: Option<String>) {
 
 fn show_result(outcome: &Outcome, viewed: Option<String>) {
     VIEWED.with(|v| *v.borrow_mut() = viewed);
-    STATUS.with(|s| {
-        *s.borrow_mut() = match outcome {
-            Ok(_) => (String::new(), false),
-            Err(failure) => (i18n::t(failure.message_key()), false),
-        }
-    });
+    let status = outcome.as_ref().err().map(|failure| Status::new(failure.message_key(), false));
+    STATUS.with(|s| *s.borrow_mut() = status);
     refresh();
 }
 
@@ -823,7 +819,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     let weak = ui.as_weak();
     sound.on_tab_changed(move || {
         VIEWED.with(|v| v.borrow_mut().take());
-        STATUS.with(|s| s.borrow_mut().0.clear());
+        STATUS.with(|s| s.borrow_mut().take());
         // Підсумок завантаження плагіна — теж, якщо воно вже скінчилось.
         DENOISE.with(|d| {
             let mut d = d.borrow_mut();
@@ -1248,9 +1244,9 @@ fn fill(ui: &MainWindow) {
     sound.set_preamp(format!("{}  {} {}", i18n::t("sound.preamp"), signed(viewed.preamp()), i18n::t("unit.db")).into());
     sound.set_view_gain(gain_label(viewed.gain).into());
     sound.set_filters_label(format!("{}  {}", i18n::t("sound.filters"), viewed.filters.len()).into());
-    let (status, status_ok) = STATUS.with(|s| s.borrow().clone());
-    sound.set_status(status.into());
-    sound.set_status_ok(status_ok);
+    let status = STATUS.with(|s| s.borrow().clone());
+    sound.set_status(status.as_ref().map(Status::text).unwrap_or_default().into());
+    sound.set_status_ok(status.is_some_and(|s| s.tone));
 
     // Список із фільтром за категорією та пошуком.
     let category = sound.get_category().to_string();

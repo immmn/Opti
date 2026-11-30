@@ -60,8 +60,9 @@ pub fn has_update_region(hwnd: isize) -> bool {
     unsafe { windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd as _, null_mut(), 0) != 0 }
 }
 
-/// Бібліотеки відтепер шукаються лише в System32 (захист від підміни DLL поруч з exe). Збірка GNU не
-/// має `/DEPENDENTLOADFLAG`, тож це робиться під час запуску. Збій ігнорується: без цього програма працює.
+/// Бібліотеки відтепер шукаються лише в System32 (захист від підміни DLL поруч з exe): це про ті, що
+/// вантажаться після запуску. Імпортовані самим exe захищає його load configuration
+/// (`opti-app/src/loadconfig.rs`). Збій ігнорується: без цього програма працює.
 pub fn restrict_dll_search() {
     // SAFETY: виклик без вказівників; змінює лише пошук наступних завантажень DLL.
     unsafe {

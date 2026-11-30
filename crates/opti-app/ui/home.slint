@@ -29,8 +29,6 @@ export struct AdviceRow {
 
 export struct DriveRow {
     name: string,
-    // Disk activity now ("активність 3%"); empty — unknown.
-    activity: string,
     used: float,
     detail: string,
     system: bool,
@@ -194,14 +192,12 @@ component LoadChart inherits Card {
     property <[{ id: int, key: string }]> tabs: [
         { id: 0, key: "home.cpu" },
         { id: 1, key: "home.ram" },
-        { id: 3, key: "home.gpu" },
-        { id: 4, key: "home.diskio" }
+        { id: 3, key: "home.gpu" }
     ];
     // Без лічильника відеокарти (віртуальна машина, старий драйвер) вкладки «Відеокарта» немає.
     property <[{ id: int, key: string }]> tabs-no-gpu: [
         { id: 0, key: "home.cpu" },
-        { id: 1, key: "home.ram" },
-        { id: 4, key: "home.diskio" }
+        { id: 1, key: "home.ram" }
     ];
 
     VerticalLayout {
@@ -440,14 +436,6 @@ component DrivesCard inherits Card {
                     font-size: 12px;
                     font-weight: drive.system ? 600 : 400;
                     overflow: elide;
-                }
-                // A fixed width: the free-space text on the right never moves as the number changes.
-                Text {
-                    width: 110px;
-                    text: drive.activity;
-                    color: Theme.text-3;
-                    font-size: 11px;
-                    vertical-alignment: center;
                 }
                 Rectangle { }
                 Text {

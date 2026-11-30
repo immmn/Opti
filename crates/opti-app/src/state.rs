@@ -316,9 +316,21 @@ pub fn data_dir() -> PathBuf {
 #[cfg(test)]
 pub fn use_test_data_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
+    // A static is never dropped, so the C runtime removes the folder when the test run ends,
+    // passed or failed.
+    extern "C" fn remove() {
+        if let Some(dir) = DIR.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+    }
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("opti-app-test-{}", std::process::id()));
         std::env::set_var("OPTI_DATA_DIR", &dir);
+        // SAFETY: `remove` is a plain function with the C calling convention that never unwinds.
+        unsafe { atexit(remove) };
         dir
     })
     .clone()

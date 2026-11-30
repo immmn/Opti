@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
@@ -72,10 +73,13 @@ fn set_aside(path: &Path) {
 /// Пише JSON цілком або ніяк: у тимчасовий файл поруч, потім перейменування.
 /// Обрив посеред запису не лишає напівзаписаного файлу.
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    // One writer at a time: two threads saving the same file would share its temporary file.
+    static WRITING: Mutex<()> = Mutex::new(());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = path.with_extension("json.tmp");
     // Посилання, підкладене на місце tmp, не має отримати запис: файл видаляємо й створюємо наново.
     match fs::remove_file(&tmp) {
@@ -164,6 +168,21 @@ mod tests {
         write_json(&state, &1).expect("запис");
         assert_eq!(fs::read_to_string(&victim).expect("жертва"), "keep");
         assert_eq!(fs::read_to_string(&state).expect("стан"), "1");
+    }
+
+    #[test]
+    fn two_writers_of_one_file_do_not_break_each_other() {
+        let dir = crate::testutil::TempDir::new("opti-write-json-two");
+        let file = dir.path().join("games.json");
+        let value = vec!["game".to_string(); 200];
+        std::thread::scope(|s| {
+            let writers: Vec<_> =
+                (0..4).map(|_| s.spawn(|| (0..50).try_for_each(|_| write_json(&file, &value)))).collect();
+            for writer in writers {
+                writer.join().expect("потік").expect("запис");
+            }
+        });
+        assert_eq!(read_json::<Vec<String>>(&file), Some(value));
     }
 
     #[test]

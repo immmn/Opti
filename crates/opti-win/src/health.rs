@@ -12,7 +12,7 @@ use opti_core::system::health::{
 };
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_Status, DN_HAS_PROBLEM, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
+    CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
     SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW, SetupDiGetDevicePropertyW,
     SetupDiGetDeviceRegistryPropertyW, CR_SUCCESS, DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
     GUID_DEVCLASS_DISPLAY, HDEVINFO, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVICE_INTERFACE_DATA,
@@ -357,14 +357,6 @@ impl DeviceSet {
             buffer
         })
     }
-
-    /// Чи в пристрою є справжня проблема: прапор `DN_HAS_PROBLEM` і код, що не є «вимкнено»/«немає».
-    fn has_problem(info: &SP_DEVINFO_DATA) -> bool {
-        let (mut status, mut problem) = (0u32, 0u32);
-        // SAFETY: вказівники на локальні змінні.
-        let result = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) };
-        result == CR_SUCCESS && status & DN_HAS_PROBLEM != 0 && is_problem(problem)
-    }
 }
 
 impl Drop for DeviceSet {
@@ -405,7 +397,6 @@ fn gpus() -> Vec<Gpu> {
                 .map(|b| reg::utf16_string(&b))
                 .unwrap_or_default(),
             date: set.property(&info, &DEVPKEY_Device_DriverDate).and_then(|b| filetime_date(&b)),
-            problem: DeviceSet::has_problem(&info),
         })
         .collect()
 }

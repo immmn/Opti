@@ -151,7 +151,7 @@ fn play(back: Back) -> Outcome {
 /// Показує під кривою, чому звук не ввімкнено.
 fn report(outcome: &Outcome) {
     if let Err(failure) = outcome {
-        crate::ui::set_status(&i18n::t(failure.message_key()), false);
+        crate::ui::set_status(failure.message_key(), false);
     }
 }
 
@@ -175,7 +175,7 @@ pub fn save(name: &str) {
     let name = name.trim();
     preset.name = Some(if name.is_empty() { app.preset_name(&preset) } else { name.to_string() });
     if let Err(failure) = app.save_preset(preset.clone(), flow == Flow::Render) {
-        crate::ui::set_status(&i18n::t(failure.message_key()), false);
+        crate::ui::set_status(failure.message_key(), false);
         return;
     }
     DRAFT.with(|d| d.borrow_mut().take());
@@ -184,7 +184,7 @@ pub fn save(name: &str) {
     crate::ui::view(&preset.id);
     // Збережено, але не ввімкнено — кажемо чому, а не «Збережено».
     match &outcome {
-        Ok(_) => crate::ui::set_status(&i18n::t("edit.saved"), true),
+        Ok(_) => crate::ui::set_status("edit.saved", true),
         Err(_) => report(&outcome),
     }
 }
@@ -193,7 +193,7 @@ pub fn delete() {
     let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
     if !draft.is_new {
         if let Err(failure) = state::app().delete_preset(&draft.preset.id) {
-            crate::ui::set_status(&i18n::t(failure.message_key()), false);
+            crate::ui::set_status(failure.message_key(), false);
         }
     }
     if draft.previewed {
@@ -299,7 +299,7 @@ pub fn add(sound: &Sound, at: Option<(f32, f32)>) {
         false
     });
     if full == Some(true) {
-        crate::ui::set_status(&i18n::t("edit.max"), false);
+        crate::ui::set_status("edit.max", false);
         return;
     }
     preview();
@@ -425,11 +425,11 @@ pub fn import() {
 fn finish_import(name: &str, text: Option<String>) {
     let app = state::app();
     let Some(text) = text else {
-        crate::ui::set_status(&i18n::t("edit.import_failed"), false);
+        crate::ui::set_status("edit.import_failed", false);
         return;
     };
     let Some(preset) = library::import(&app.new_custom_id(), name, &text) else {
-        crate::ui::set_status(&i18n::t("edit.import_empty"), false);
+        crate::ui::set_status("edit.import_empty", false);
         return;
     };
     let id = preset.id.clone();
@@ -438,9 +438,9 @@ fn finish_import(name: &str, text: Option<String>) {
         Ok(()) => {
             state::log(&format!("preset imported: {id} from {name}"));
             crate::ui::view(&id);
-            crate::ui::set_status(&i18n::t("edit.imported"), true);
+            crate::ui::set_status("edit.imported", true);
         }
-        Err(failure) => crate::ui::set_status(&i18n::t(failure.message_key()), false),
+        Err(failure) => crate::ui::set_status(failure.message_key(), false),
     }
 }
 
@@ -460,7 +460,7 @@ pub fn export(id: &str) {
         let ok = text.is_some_and(|text| std::fs::write(&path, text).is_ok());
         let _ = slint::invoke_from_event_loop(move || {
             let key = if ok { "edit.exported" } else { "edit.export_failed" };
-            crate::ui::set_status(&i18n::t(key), ok);
+            crate::ui::set_status(key, ok);
         });
     });
 }

@@ -32,19 +32,15 @@ const MIN_SPAN: Duration = Duration::from_secs(20);
 pub const METRIC_CPU: i32 = 0;
 pub const METRIC_RAM: i32 = 1;
 pub const METRIC_GPU: i32 = 3;
-pub const METRIC_DISK: i32 = 4;
 
 struct Live {
     tier: Tier,
     cpu: History,
     ram: History,
     gpu: History,
-    disk: History,
     memory: Option<Memory>,
     drives: Vec<Drive>,
     drives_at: Option<Instant>,
-    /// Activity of each lettered drive, %, from the metrics helper.
-    volumes: Vec<(char, f64)>,
     /// The graphics card's temperature, °C (when its driver reports it).
     gpu_temp: Option<f32>,
 }
@@ -54,18 +50,7 @@ impl Live {
         let total = metrics::memory().map_or(0, |m| m.total);
         let tier = Tier::detect(total, info::threads());
         let h = || History::new(tier.history_len());
-        Live {
-            tier,
-            cpu: h(),
-            ram: h(),
-            gpu: h(),
-            disk: h(),
-            memory: None,
-            drives: Vec::new(),
-            drives_at: None,
-            volumes: Vec::new(),
-            gpu_temp: None,
-        }
+        Live { tier, cpu: h(), ram: h(), gpu: h(), memory: None, drives: Vec::new(), drives_at: None, gpu_temp: None }
     }
 }
 
@@ -138,16 +123,16 @@ fn sampler() {
     loop {
         wait_until_watched();
         // Після паузи лічильники починаються наново: інакше перший вимір усереднив би весь час сну.
-        // Лічильники відеокарти й диска — в окремому процесі, що живе лише поки Головну видно.
+        // Лічильник відеокарти — в окремому процесі, що живе лише поки Головну видно.
         let interval = live().tier.interval();
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
         while watched() {
             std::thread::sleep(interval);
-            let sample = helper.as_ref().map(Helper::latest).unwrap_or_default();
+            let gpu = helper.as_ref().and_then(Helper::latest);
             // Only where the card reports its load: no display driver data, no temperature either.
-            let gpu_temp = sample.gpu.and_then(|_| gputemp::hottest());
+            let gpu_temp = gpu.and_then(|_| gputemp::hottest());
             let memory = metrics::memory();
             {
                 let mut l = live();
@@ -158,13 +143,9 @@ fn sampler() {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
                 }
-                if let Some(v) = sample.gpu {
+                if let Some(v) = gpu {
                     l.gpu.push(v);
                 }
-                if let Some(v) = sample.disk {
-                    l.disk.push(v);
-                }
-                l.volumes = sample.volumes;
                 l.gpu_temp = gpu_temp;
                 if l.drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY) {
                     l.drives = metrics::fixed_drives();
@@ -287,7 +268,6 @@ fn metric_history(l: &Live, metric: i32) -> &History {
     match metric {
         METRIC_RAM => &l.ram,
         METRIC_GPU => &l.gpu,
-        METRIC_DISK => &l.disk,
         _ => &l.cpu,
     }
 }
@@ -296,7 +276,6 @@ fn metric_name(metric: i32) -> String {
     i18n::t(match metric {
         METRIC_RAM => "home.ram",
         METRIC_GPU => "home.gpu",
-        METRIC_DISK => "home.diskio",
         _ => "home.cpu",
     })
 }
@@ -391,7 +370,7 @@ pub fn fill(ui: &MainWindow) {
             metric: METRIC_RAM,
         },
     ];
-    // Graphics card load (from the metrics helper), in the chart tabs' order: before the disk.
+    // Graphics card load (from the metrics helper).
     if let Some(gpu_now) = l.gpu.last() {
         // With the temperature the line gets a shorter average, so it fits a narrow window.
         let avg = l.gpu.average(l.tier.history_len() / 2);
@@ -410,7 +389,6 @@ pub fn fill(ui: &MainWindow) {
     }
     MODELS.with(|m| bind(&m.stats, stats, || home.get_stats(), |v| home.set_stats(v)));
     home.set_gpu_available(!l.gpu.is_empty());
-    let volumes = l.volumes.clone();
     drop(l);
     fill_chart(&home);
 
@@ -478,9 +456,7 @@ pub fn fill(ui: &MainWindow) {
         .iter()
         .map(|d| {
             let name = if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{}: {}", d.letter, d.label) };
-            let activity = volumes.iter().find(|(letter, _)| *letter == d.letter).map(|(_, v)| *v);
             DriveRow {
-                activity: activity.map(|v| i18n::tv("home.disk.activity", &[("value", &pct(v))])).unwrap_or_default().into(),
                 name: name.into(),
                 used: (1.0 - d.free_ratio()) as f32,
                 detail: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),

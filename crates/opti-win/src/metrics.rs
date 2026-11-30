@@ -1,5 +1,5 @@
-//! Живі показники для Головної. Кожен вимір — мікросекунди, крім лічильників PDH
-//! (відеокарта, диск) — кілька мілісекунд; тому все це викликається з фонового потоку
+//! Живі показники для Головної. Кожен вимір — мікросекунди, крім лічильника PDH
+//! (відеокарта) — кілька мілісекунд; тому все це викликається з фонового потоку
 //! і лише поки вікно відкрите.
 
 use crate::wide;
@@ -12,9 +12,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 use windows_sys::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhGetFormattedCounterValue, PdhOpenQueryW, PdhRemoveCounter, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
-    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    PdhRemoveCounter, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
 };
 use windows_sys::Win32::System::Power::PowerGetActiveScheme;
 use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -126,38 +125,22 @@ pub fn fixed_drives() -> Vec<Drive> {
     drives
 }
 
-/// Лічильники Windows (PDH): завантаження відеокарти й активність дисків.
+/// Лічильник Windows (PDH): завантаження відеокарти.
 ///
-/// Імена — англійські (`PdhAddEnglishCounterW`): локалізовані назви лічильників на
+/// Ім'я — англійське (`PdhAddEnglishCounterW`): локалізовані назви лічильників на
 /// українській Windows інші. Екземпляри «GPU Engine» з'являються й зникають разом із
 /// процесами, а шаблон `*` розкривається лише під час додавання — тому лічильник
-/// відеокарти періодично перестворюється.
+/// періодично перестворюється.
 pub struct Pdh {
     query: PDH_HQUERY,
     gpu: PDH_HCOUNTER,
-    disk: PDH_HCOUNTER,
-    /// Activity of each lettered volume.
-    volumes: PDH_HCOUNTER,
     gpu_added: Instant,
-}
-
-/// One sample of the helper's counters.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Sample {
-    /// Graphics card load, %.
-    pub gpu: Option<f64>,
-    /// Activity of all physical disks, %.
-    pub disk: Option<f64>,
-    /// Activity of each lettered volume (letter, %), in letter order.
-    pub volumes: Vec<(char, f64)>,
 }
 
 // SAFETY: дескриптори PDH не прив'язані до потоку; Pdh використовується з одного потоку за раз.
 unsafe impl Send for Pdh {}
 
 const GPU_PATH: &str = r"\GPU Engine(*engtype_3D)\Utilization Percentage";
-const DISK_PATH: &str = r"\PhysicalDisk(_Total)\% Idle Time";
-const VOLUMES_PATH: &str = r"\LogicalDisk(*)\% Idle Time";
 const GPU_REFRESH: Duration = Duration::from_secs(15);
 
 impl Pdh {
@@ -167,10 +150,7 @@ impl Pdh {
         if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
             return None;
         }
-        let mut pdh =
-            Pdh { query, gpu: null_mut(), disk: null_mut(), volumes: null_mut(), gpu_added: Instant::now() };
-        pdh.disk = pdh.add(DISK_PATH).unwrap_or(null_mut());
-        pdh.volumes = pdh.add(VOLUMES_PATH).unwrap_or(null_mut());
+        let mut pdh = Pdh { query, gpu: null_mut(), gpu_added: Instant::now() };
         pdh.gpu = pdh.add(GPU_PATH).unwrap_or(null_mut());
         // Відносні лічильники дають значення лише з другого збору.
         // SAFETY: запит чинний.
@@ -185,9 +165,8 @@ impl Pdh {
         (unsafe { PdhAddEnglishCounterW(self.query, path.as_ptr(), 0, &mut counter) } == 0).then_some(counter)
     }
 
-    /// Graphics card load, disk activity in all and per volume. `None` — no such counter (old
-    /// Windows, a virtual machine).
-    pub fn sample(&mut self) -> Sample {
+    /// Graphics card load, %. `None` — no such counter (old Windows, a virtual machine).
+    pub fn sample(&mut self) -> Option<f64> {
         if !self.gpu.is_null() && self.gpu_added.elapsed() >= GPU_REFRESH {
             // SAFETY: лічильник належить цьому запиту.
             unsafe { PdhRemoveCounter(self.gpu) };
@@ -196,34 +175,13 @@ impl Pdh {
         }
         // SAFETY: запит чинний.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return Sample::default();
-        }
-        let disk = self.single(self.disk).map(|idle| (100.0 - idle).clamp(0.0, 100.0));
-        let gpu = self.items(self.gpu).map(|items| items.iter().map(|(_, v)| v).sum::<f64>().clamp(0.0, 100.0));
-        let mut volumes: Vec<(char, f64)> = self
-            .items(self.volumes)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, idle)| Some((volume_letter(&name)?, (100.0 - idle).clamp(0.0, 100.0))))
-            .collect();
-        volumes.sort_by_key(|(letter, _)| *letter);
-        Sample { gpu, disk, volumes }
-    }
-
-    fn single(&self, counter: PDH_HCOUNTER) -> Option<f64> {
-        if counter.is_null() {
             return None;
         }
-        // SAFETY: значення пишеться в локальну структуру.
-        unsafe {
-            let mut value: PDH_FMT_COUNTERVALUE = zeroed();
-            let status = PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut value);
-            (status == 0 && value.CStatus == 0).then_some(value.Anonymous.doubleValue)
-        }
+        self.values(self.gpu).map(|values| values.iter().sum::<f64>().clamp(0.0, 100.0))
     }
 
-    /// Values of all instances (instance name, value): 3D engines of all processes, volumes.
-    fn items(&self, counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+    /// Values of all instances: the 3D engines of all processes.
+    fn values(&self, counter: PDH_HCOUNTER) -> Option<Vec<f64>> {
         if counter.is_null() {
             return None;
         }
@@ -242,21 +200,7 @@ impl Pdh {
                 return None;
             }
             buffer.set_len(count as usize);
-            let name = |i: &PDH_FMT_COUNTERVALUE_ITEM_W| {
-                if i.szName.is_null() {
-                    String::new()
-                } else {
-                    let len = (0..).take_while(|&k| *i.szName.add(k) != 0).count();
-                    String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, len))
-                }
-            };
-            Some(
-                buffer
-                    .iter()
-                    .filter(|i| i.FmtValue.CStatus == 0)
-                    .map(|i| (name(i), i.FmtValue.Anonymous.doubleValue))
-                    .collect(),
-            )
+            Some(buffer.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| i.FmtValue.Anonymous.doubleValue).collect())
         }
     }
 }
@@ -266,14 +210,6 @@ impl Drop for Pdh {
         // SAFETY: запит закривається один раз; лічильники закриваються разом із ним.
         unsafe { PdhCloseQuery(self.query) };
     }
-}
-
-/// The drive letter of a `LogicalDisk` instance ("C:"); `None` for "_Total" and volumes
-/// without a letter ("HarddiskVolume3").
-fn volume_letter(name: &str) -> Option<char> {
-    let mut chars = name.chars();
-    let letter = chars.next()?.to_ascii_uppercase();
-    (letter.is_ascii_uppercase() && chars.next() == Some(':') && chars.next().is_none()).then_some(letter)
 }
 
 /// Чи увімкнено схему живлення «Економія енергії».
@@ -326,19 +262,8 @@ mod tests {
     fn pdh_values_stay_in_range() {
         let Some(mut pdh) = Pdh::open() else { return };
         std::thread::sleep(Duration::from_millis(200));
-        let s = pdh.sample();
-        for v in [s.gpu, s.disk].into_iter().flatten().chain(s.volumes.iter().map(|(_, v)| *v)) {
+        if let Some(v) = pdh.sample() {
             assert!((0.0..=100.0).contains(&v), "{v}");
         }
-        assert!(s.volumes.windows(2).all(|w| w[0].0 < w[1].0), "{:?}", s.volumes);
-    }
-
-    #[test]
-    fn only_lettered_volumes_count() {
-        assert_eq!(volume_letter("C:"), Some('C'));
-        assert_eq!(volume_letter("d:"), Some('D'));
-        assert_eq!(volume_letter("_Total"), None);
-        assert_eq!(volume_letter("HarddiskVolume3"), None);
-        assert_eq!(volume_letter(r"C:\mnt"), None);
     }
 }

@@ -11,7 +11,7 @@
 //! в інших програмах.
 
 use opti_core::hotkey::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON,
@@ -28,12 +28,22 @@ pub enum Captured {
 
 const POLL: Duration = Duration::from_millis(20);
 
-/// Просять припинити поточне [`capture`] (користувач пішов зі сторінки).
-static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Counts [`cancel_capture`] calls (the user left the page).
+static CANCELS: AtomicU32 = AtomicU32::new(0);
+
+/// A capture's place in time: it ends once [`cancel_capture`] is called after the ticket was taken.
+#[derive(Debug, Clone, Copy)]
+pub struct Ticket(u32);
+
+/// Take it before starting the capture thread: a cancel that comes before the thread runs
+/// still counts.
+pub fn ticket() -> Ticket {
+    Ticket(CANCELS.load(Ordering::SeqCst))
+}
 
 /// Припиняє поточне [`capture`]: воно повертає `Cancelled` за один крок опитування.
 pub fn cancel_capture() {
-    CANCEL.store(true, Ordering::SeqCst);
+    CANCELS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Клавіші, які самі не утворюють комбінацію: модифікатори й кнопки миші.
@@ -107,8 +117,7 @@ fn scan() -> (Vec<u16>, Vec<u16>) {
 
 /// Чекає, поки користувач натисне комбінацію, але не довше `timeout_ms`.
 /// Блокує потік, тож викликати — з окремого.
-pub fn capture(timeout_ms: u32) -> Captured {
-    CANCEL.store(false, Ordering::SeqCst);
+pub fn capture(ticket: Ticket, timeout_ms: u32) -> Captured {
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     // Клавіша, затиснута ще до початку (наприклад, Enter, яким натиснули кнопку), не рахується,
     // доки її не відпустять і не натиснуть знову.
@@ -117,7 +126,7 @@ pub fn capture(timeout_ms: u32) -> Captured {
     modifiers_now();
     while Instant::now() < deadline {
         std::thread::sleep(POLL);
-        if CANCEL.load(Ordering::SeqCst) {
+        if CANCELS.load(Ordering::SeqCst) != ticket.0 {
             return Captured::Cancelled;
         }
         // Модифікатори читаємо щоразу (це ще й скидає позначки «натискалася»): у комбінацію йдуть
@@ -141,15 +150,25 @@ mod tests {
 
     #[test]
     fn cancel_ends_a_capture_early() {
+        let ticket = ticket();
         let cancel = std::thread::spawn(|| {
-            // `capture` скидає прапорець на початку, тож чекаємо, поки вона стартує.
             std::thread::sleep(Duration::from_millis(200));
             cancel_capture();
         });
         let started = Instant::now();
-        let result = capture(5_000);
+        let result = capture(ticket, 5_000);
         cancel.join().expect("потік");
         assert_eq!(result, Captured::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_cancel_before_the_capture_starts_still_ends_it() {
+        // The page can be left between the click and the start of the capture thread.
+        let ticket = ticket();
+        cancel_capture();
+        let started = Instant::now();
+        assert_eq!(capture(ticket, 5_000), Captured::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 }

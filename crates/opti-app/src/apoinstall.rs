@@ -105,7 +105,7 @@ pub fn start() {
         match result {
             Ok(outcome) => {
                 set(Stage::Idle);
-                let _ = slint::invoke_from_event_loop(move || installed(&outcome));
+                let _ = slint::invoke_from_event_loop(move || installed(outcome));
             }
             Err(key) => {
                 state::log(&format!("apo: not installed: {key}"));
@@ -117,7 +117,7 @@ pub fn start() {
 
 /// Equalizer APO is in: Opti picks up the engine and opens "Sound" with the device window,
 /// which says how the default device went and lets the user add others.
-fn installed(outcome: &Outcome) {
+fn installed(outcome: Outcome) {
     state::app().sound_available();
     ui::open_page("sound");
     fxdialog::open_installed(outcome);

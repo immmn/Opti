@@ -35,12 +35,10 @@ fn progress(elapsed: u32, start: u32, len: u32) -> f32 {
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
 
 fn ease_in_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
     if t < 0.5 {
         4.0 * t * t * t
     } else {
@@ -51,7 +49,7 @@ fn ease_in_out_cubic(t: f32) -> f32 {
 /// Кадр на `elapsed_ms` від показу заставки. `ready_at_ms` — коли вікно стало готовим;
 /// `None` — ще ні: смужка стоїть на 0,9, а око не летить.
 pub fn frame(elapsed_ms: u32, ready_at_ms: Option<u32>) -> Frame {
-    let open = ease_out_cubic(progress(elapsed_ms, LID_FROM, LID_MS)).clamp(0.0, 1.0);
+    let open = ease_out_cubic(progress(elapsed_ms, LID_FROM, LID_MS));
     let mut bar = progress(elapsed_ms, 0, BAR_MS);
     if ready_at_ms.is_none_or(|ready| elapsed_ms < ready) {
         bar = bar.min(0.9);
