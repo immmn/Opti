@@ -1,7 +1,7 @@
 // Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, IconButton, Keycap, CheckBox } from "widgets.slint";
+import { Card, PillButton, IconButton, Keycap, CheckBox, FocusRing } from "widgets.slint";
 
 export struct CleanRow {
     key: string,
@@ -47,6 +47,14 @@ component Row inherits Rectangle {
     in property <bool> locked;
     callback toggle();
 
+    // For screen readers the whole row is the checkbox, named by its category.
+    accessible-role: checkbox;
+    accessible-label: root.item.name;
+    accessible-description: root.item.size;
+    accessible-checkable: true;
+    accessible-checked: root.item.checked;
+    accessible-enabled: !root.locked && !root.item.disabled;
+    accessible-action-default => { if (!root.locked && !root.item.disabled) { root.toggle(); } }
     height: 62px;
     border-radius: 14px;
     background: touch.has-hover && !root.locked ? Theme.raised : transparent;
@@ -54,7 +62,10 @@ component Row inherits Rectangle {
     touch := TouchArea {
         enabled: !root.locked && !root.item.disabled;
         mouse-cursor: pointer;
-        clicked => { root.toggle(); }
+        clicked => {
+            kb.take();
+            root.toggle();
+        }
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -93,7 +104,7 @@ component Row inherits Rectangle {
             }
             Text {
                 text: root.item.note != "" ? root.item.note : root.item.desc;
-                color: root.item.note != "" ? (root.item.state == 3 ? Theme.ok : Theme.warn) : Theme.text-3;
+                color: root.item.note != "" ? (root.item.state == 3 ? Theme.ok-text : Theme.warn-text) : Theme.text-3;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -121,6 +132,11 @@ component Row inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
+    }
+    kb := FocusRing {
+        enabled: !root.locked && !root.item.disabled;
+        radius: root.border-radius;
+        activate => { root.toggle(); }
     }
 }
 
@@ -157,6 +173,7 @@ component ListCard inherits Card {
                     diameter: 30px;
                     glyph: 15px;
                     icon: @image-url("icons/refresh.svg");
+                    label: Tr.t("a11y.refresh");
                     enabled: !Clean.busy;
                     clicked => { Clean.rescan(); }
                 }
@@ -201,7 +218,7 @@ component SummaryCard inherits Card {
         Text {
             text: Clean.total;
             color: Theme.text;
-            font-size: 40px;
+            font-size: 44px;
             font-weight: 600;
         }
         Text {
@@ -226,7 +243,7 @@ component SummaryCard inherits Card {
         }
         if Clean.result != "" : Text {
             text: Clean.result;
-            color: Clean.result-ok ? Theme.ok : Theme.warn;
+            color: Clean.result-ok ? Theme.ok-text : Theme.warn-text;
             font-size: 12px;
             wrap: word-wrap;
         }

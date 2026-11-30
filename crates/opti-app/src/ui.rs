@@ -1511,7 +1511,7 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     // OPTI_SCREENSHOT_KEYS=<keys> — keys pressed in the window before the snapshot (Slint events
     // sent to this window only, not desktop input), comma-separated: `ctrl+<key>`, `esc`, `enter`,
-    // or text typed as is. `ctrl+f,chrome` — the search of the page with "chrome" in it.
+    // `tab`, `space`, or text typed as is. `ctrl+f,chrome` — the search of the page with "chrome" in it.
     if let Ok(keys) = std::env::var("OPTI_SCREENSHOT_KEYS") {
         slint::Timer::single_shot(Duration::from_millis(300), move || {
             if let Some(ui) = window() {
@@ -1545,6 +1545,8 @@ fn press_keys(window: &slint::Window, keys: &str) {
         match (token, token.strip_prefix("ctrl+")) {
             ("esc", _) => press(Key::Escape.into()),
             ("enter", _) => press(Key::Return.into()),
+            ("tab", _) => press(Key::Tab.into()),
+            ("space", _) => press(" ".into()),
             (_, Some(key)) => {
                 window.dispatch_event(Event::KeyPressed { text: Key::Control.into() });
                 press(key.into());

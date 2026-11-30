@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, Keyboard, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, Card, FocusRing, Keyboard, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -91,6 +91,11 @@ component RailRow inherits Rectangle {
     out property <bool> hovered: touch.has-hover;
     callback clicked();
 
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
     border-radius: 12px;
     // Collapsed: a light plate under the active icon; expanded: the accent "pill".
     background: root.active ? (root.wide ? Theme.rail-pill : Theme.rail-active)
@@ -102,7 +107,10 @@ component RailRow inherits Rectangle {
         y: -4px;
         height: parent.height + 8px;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
     }
     if root.group-start : Rectangle {
         // Under the icon strip it keeps a little further from the button edges.
@@ -146,6 +154,15 @@ component RailRow inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        color: Theme.rail-text;
+        activate => { root.clicked(); }
     }
 }
 
@@ -349,6 +366,10 @@ component CaptionButton inherits Rectangle {
     in property <int> kind;
     callback clicked();
     property <bool> close: root.kind == 3;
+    accessible-role: button;
+    accessible-label: root.kind == 0 ? Tr.t("a11y.minimize") : root.kind == 1 ? Tr.t("a11y.maximize")
+        : root.kind == 2 ? Tr.t("a11y.restore") : root.kind == 3 ? Tr.t("a11y.close") : Tr.t("nav.menu.expand");
+    accessible-action-default => { root.clicked(); }
     property <color> glyph: root.close && (touch.has-hover || touch.pressed) ? #ffffff : Theme.bg-text;
     width: 46px;
     height: Theme.title-h;
@@ -518,6 +539,8 @@ export component MainWindow inherits Window {
     }
 
     keys := FocusScope {
+        // Tab goes from element to element; the window's own handler is not one of them.
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             // Esc закриває відкритий діалог так само, як клік повз нього: лише верхній.
             // Порядок перевірки — від верхнього до нижнього, як їх малює play.slint (пізніший — зверху).

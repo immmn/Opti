@@ -1,7 +1,7 @@
 // Сторінка «Оптимізація»: зміни Windows із відкатом, профілі, застосування однією кнопкою.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Keycap, Chip } from "widgets.slint";
+import { Card, PillButton, Toggle, Keycap, Chip, FocusRing } from "widgets.slint";
 
 export struct TweakRow {
     // заголовок категорії замість рядка зміни
@@ -143,7 +143,7 @@ component ItemRow inherits Rectangle {
             }
             if root.item.note != "" : WrapText {
                 text: root.item.note;
-                tint: root.item.blocked ? Theme.warn : Theme.text-2;
+                tint: root.item.blocked ? Theme.warn-text : Theme.text-2;
                 font-size: 10px;
             }
         }
@@ -151,6 +151,7 @@ component ItemRow inherits Rectangle {
             alignment: center;
             Toggle {
                 checked: root.item.on;
+                label: root.item.title;
                 enabled: !root.item.blocked && !Tweaks.busy;
                 toggled(on) => { root.toggled(on); }
             }
@@ -241,12 +242,12 @@ component SummaryCard inherits Card {
             Text {
                 text: Tweaks.applied;
                 color: Theme.text;
-                font-size: 40px;
+                font-size: 44px;
                 font-weight: 600;
             }
             VerticalLayout {
                 alignment: end;
-                padding-bottom: 8px;
+                padding-bottom: 9px;
                 Text {
                     text: "/ " + Tweaks.recommended + " " + Tr.t("tweaks.of_rec");
                     color: Theme.text-3;
@@ -289,6 +290,7 @@ component SummaryCard inherits Card {
                 alignment: center;
                 Toggle {
                     checked: Tweaks.restore-point;
+                    label: Tr.t("tweaks.restore");
                     enabled: !Tweaks.busy;
                     toggled(on) => { Tweaks.set-restore-point(on); }
                 }
@@ -304,7 +306,7 @@ component SummaryCard inherits Card {
         }
         if Tweaks.result != "" : Text {
             text: Tweaks.result;
-            color: Tweaks.result-ok ? Theme.ok : Theme.warn;
+            color: Tweaks.result-ok ? Theme.ok-text : Theme.warn-text;
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -330,6 +332,11 @@ component SummaryCard inherits Card {
 
 component ProfileButton inherits Rectangle {
     in property <string> id;
+    accessible-role: button;
+    accessible-label: Tr.t("profile." + root.id + ".name");
+    accessible-description: Tr.t("profile." + root.id + ".desc");
+    accessible-enabled: !Tweaks.busy && !Tweaks.loading;
+    accessible-action-default => { if (!Tweaks.busy && !Tweaks.loading) { Tweaks.profile(root.id); } }
     height: 52px;
     border-radius: 14px;
     background: touch.has-hover && !Tweaks.busy && !Tweaks.loading ? Theme.hover : Theme.raised;
@@ -337,7 +344,19 @@ component ProfileButton inherits Rectangle {
     touch := TouchArea {
         enabled: !Tweaks.busy && !Tweaks.loading;
         mouse-cursor: pointer;
-        clicked => { Tweaks.profile(root.id); }
+        clicked => {
+            kb.take();
+            Tweaks.profile(root.id);
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: !Tweaks.busy && !Tweaks.loading;
+        radius: root.border-radius + 3px;
+        activate => { Tweaks.profile(root.id); }
     }
     VerticalLayout {
         padding-left: 14px;

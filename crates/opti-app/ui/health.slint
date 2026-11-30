@@ -2,7 +2,7 @@
 // точки відновлення, завантаження, система. Тексти й рівні готує Rust (healthpage.rs).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Dot } from "widgets.slint";
+import { Card, PillButton, Dot, FocusRing } from "widgets.slint";
 
 // Пункт зведення.
 export struct Issue {
@@ -91,7 +91,7 @@ component TopCard inherits Card {
             Text {
                 text: Health.status != "" ? Health.status : Tr.t("health.subtitle");
                 color: Health.status == "" ? Theme.text-3 : Health.status-neutral ? Theme.text-2
-                    : Health.status-ok ? Theme.ok : Theme.warn;
+                    : Health.status-ok ? Theme.ok-text : Theme.warn-text;
                 font-size: 12px;
                 overflow: elide;
             }
@@ -129,13 +129,27 @@ component TopCard inherits Card {
 component IssueChip inherits Rectangle {
     in property <Issue> issue;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.issue.title;
+    accessible-action-default => { root.clicked(); }
 
     border-radius: self.height / 2;
     background: touch.has-hover ? Theme.hover : Theme.raised;
     animate background { duration: 150ms; }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
     }
     HorizontalLayout {
         padding-left: 12px;

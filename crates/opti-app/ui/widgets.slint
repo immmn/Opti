@@ -13,6 +13,46 @@ export global ApoSetup {
     callback install();
 }
 
+// Keyboard focus of a clickable element: Tab reaches it, Space and Enter press it, other keys go on
+// to the window (Ctrl+1…8, Esc). The ring shows only when the focus came from Tab; a click takes the
+// focus without a ring (`take`), so a ring left from Tab goes away. Lies over the element and lets
+// the mouse through to it. The ring is the scope's own outline: a filled element puts the scope
+// 3 px around itself (a gap between them), a row of a list takes its own bounds. A list scrolls to
+// the scope that gets the focus (Slint does it), so the whole ring comes into view.
+export component FocusRing inherits FocusScope {
+    in property <length> radius;
+    in property <color> color: Theme.text;
+    callback activate();
+    property <bool> ring;
+    focus-on-click: false;
+    // A switch to another window and back keeps the ring as it was.
+    focus-gained(reason) => {
+        if (reason != FocusReason.window-activation) {
+            root.ring = reason == FocusReason.tab-navigation;
+        }
+    }
+    focus-lost(reason) => {
+        if (reason != FocusReason.window-activation) {
+            root.ring = false;
+        }
+    }
+    key-pressed(event) => {
+        if (!event.modifiers.control && !event.modifiers.alt && (event.text == " " || event.text == Key.Return)) {
+            root.activate();
+            return accept;
+        }
+        reject
+    }
+    public function take() {
+        self.focus();
+    }
+    if root.ring : Rectangle {
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: root.color;
+    }
+}
+
 export component Card inherits Rectangle {
     // Popups over the page: an opaque card, so the page does not show through a translucent one.
     in property <bool> solid;
@@ -31,8 +71,19 @@ export component IconButton inherits Rectangle {
     in property <bool> outlined;
     // Вимкнена кнопка приглушена кольором і не реагує на клік.
     in property <bool> enabled: true;
+    // What the button does, for screen readers (the icon alone says nothing to them).
+    in property <string> label;
+    // An on/off button (the star): screen readers read its state too.
+    in property <bool> checkable;
+    in property <bool> checked;
     callback clicked();
 
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     width: root.diameter;
     height: root.diameter;
     border-radius: root.diameter / 2;
@@ -45,13 +96,25 @@ export component IconButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
     }
     Image {
         source: root.icon;
         width: root.glyph;
         height: root.glyph;
         colorize: root.enabled ? root.tint : Theme.disabled-fill;
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
     }
 }
 
@@ -62,6 +125,10 @@ export component PillButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     height: 36px;
     border-radius: self.height / 2;
     // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
@@ -73,7 +140,10 @@ export component PillButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
     }
     HorizontalLayout {
         padding-left: 16px;
@@ -88,6 +158,15 @@ export component PillButton inherits Rectangle {
             overflow: elide;
         }
     }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
+    }
 }
 
 export component Chip inherits Rectangle {
@@ -96,6 +175,11 @@ export component Chip inherits Rectangle {
     in property <bool> compact;
     callback clicked();
 
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
     height: 28px;
     // Назва пресета буває будь-якої довжини: чип не ширшає далі цього, текст обрізається.
     max-width: 200px;
@@ -106,7 +190,10 @@ export component Chip inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
     }
     HorizontalLayout {
         padding-left: root.compact ? 8px : 10px;
@@ -120,6 +207,14 @@ export component Chip inherits Rectangle {
             horizontal-alignment: center;
             overflow: elide;
         }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
     }
 }
 
@@ -164,6 +259,7 @@ export component SearchField inherits Rectangle {
             }
         }
         input := TextInput {
+            accessible-label: root.placeholder;
             text <=> root.text;
             color: Theme.text;
             font-size: 13px;
@@ -217,8 +313,16 @@ export component Toggle inherits Rectangle {
     in property <bool> checked;
     // Недоступний перемикач показує стан, але не перемикається.
     in property <bool> enabled: true;
+    // The setting it switches, for screen readers (the text beside it is a separate element).
+    in property <string> label;
     callback toggled(bool);
 
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
     width: 40px;
     height: 22px;
     border-radius: 11px;
@@ -239,7 +343,19 @@ export component Toggle inherits Rectangle {
     TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.toggled(!root.checked); }
+        clicked => {
+            kb.take();
+            root.toggled(!root.checked);
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: root.border-radius + 3px;
+        activate => { root.toggled(!root.checked); }
     }
 }
 
@@ -412,7 +528,7 @@ export component ApoButton inherits PillButton {
 // Status line of the Equalizer APO setup. Place it with `if ApoSetup.status != ""`.
 export component ApoStatus inherits Text {
     text: ApoSetup.status;
-    color: ApoSetup.failed ? Theme.bad : Theme.text-2;
+    color: ApoSetup.failed ? Theme.bad-text : Theme.text-2;
     font-size: 12px;
     wrap: word-wrap;
 }
@@ -442,6 +558,12 @@ export component TabPill inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled && !root.selected) { root.clicked(); } }
     width: 104px;
     height: 32px;
     border-radius: 16px;
@@ -452,7 +574,10 @@ export component TabPill inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled && !root.selected;
         mouse-cursor: root.enabled && !root.selected ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
     }
     Text {
         text: root.text;
@@ -461,6 +586,15 @@ export component TabPill inherits Rectangle {
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: root.border-radius + 3px;
+        activate => { if (!root.selected) { root.clicked(); } }
     }
 }
 

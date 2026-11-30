@@ -2,7 +2,7 @@
 // Every choice applies at once: the whole window is the preview.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
+import { Card, FocusRing, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
 
 // One theme on the page: the colours of its mini window in the current mode.
 export struct ThemeTile {
@@ -144,6 +144,7 @@ component ToggleRow inherits HorizontalLayout {
         alignment: center;
         Toggle {
             checked: root.checked;
+            label: root.text;
             toggled(on) => { root.toggled(on); }
         }
     }
@@ -157,6 +158,11 @@ component Tile inherits Rectangle {
     in property <length> mini-height;
     callback clicked();
 
+    accessible-role: button;
+    accessible-label: root.tile.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
     border-radius: 14px;
     border-width: 2px;
     border-color: root.selected ? Theme.text : touch.has-hover ? Theme.outline : transparent;
@@ -164,7 +170,18 @@ component Tile inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
     }
     VerticalLayout {
         padding: 5px;
@@ -332,13 +349,13 @@ component KeyLine inherits HorizontalLayout {
             }
             if Keys.capturing == root.line.id : Text {
                 text: Tr.t("keys.press");
-                color: Theme.warn;
+                color: Theme.warn-text;
                 font-size: 11px;
                 vertical-alignment: center;
             }
             if Keys.capturing != root.line.id && root.line.taken : Text {
                 text: Tr.t("keys.taken");
-                color: Theme.bad;
+                color: Theme.bad-text;
                 font-size: 11px;
                 vertical-alignment: center;
             }
@@ -365,6 +382,7 @@ component KeyLine inherits HorizontalLayout {
             diameter: 28px;
             glyph: 14px;
             icon: @image-url("icons/x.svg");
+            label: Tr.t("a11y.remove");
             tint: Theme.text-3;
             clicked => { Keys.clear(root.line.id); }
         }
@@ -393,6 +411,7 @@ component KeyGroup inherits HorizontalLayout {
         alignment: center;
         Toggle {
             checked: root.checked;
+            label: root.text;
             toggled(on) => { root.toggled(on); }
         }
     }
@@ -421,12 +440,13 @@ component KeysEditor inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 clicked => { Keys.close(); }
             }
         }
         Text {
             text: Keys.status != "" ? Keys.status : Tr.t("keys.editor_hint");
-            color: Keys.status != "" ? Theme.bad : Theme.text-3;
+            color: Keys.status != "" ? Theme.bad-text : Theme.text-3;
             font-size: 11px;
             wrap: word-wrap;
         }
@@ -473,7 +493,7 @@ component KeysCard inherits Card {
             }
             Text {
                 text: Keys.summary;
-                color: Keys.summary-bad ? Theme.bad : Theme.text-3;
+                color: Keys.summary-bad ? Theme.bad-text : Theme.text-3;
                 font-size: 12px;
                 overflow: elide;
             }

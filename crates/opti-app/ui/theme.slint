@@ -139,6 +139,13 @@ export global Theme {
     out property <color> ok: p.ok;
     out property <color> bad: p.bad;
     out property <color> warn: p.warn;
+    // Text in a status colour: the colour pulled towards the text colour, so small text keeps at least
+    // 4.5:1 on the card in every theme (plain green and amber on a light card were 2.4–3.8:1).
+    // Dots, bars and icons keep the plain colours above. Light cards (dark text) need more of it.
+    property <float> status-mix: p.text.to-hsv().value > 0.5 ? 0.7 : 0.6;
+    out property <color> ok-text: p.ok.mix(p.text, status-mix);
+    out property <color> bad-text: p.bad.mix(p.text, status-mix);
+    out property <color> warn-text: p.warn.mix(p.text, status-mix);
 
     // The side rail: equal to the card and its text in most themes, a dark capsule in "glass".
     out property <color> rail: p.rail;

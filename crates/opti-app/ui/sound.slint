@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField, Scrim } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField, Scrim, FocusRing } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 export struct PresetRow {
@@ -215,6 +215,7 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/minus.svg");
+                label: Tr.t("a11y.decrease");
                 enabled: root.enabled;
                 clicked => { root.step(-1); }
             }
@@ -234,6 +235,7 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/plus.svg");
+                label: Tr.t("a11y.increase");
                 enabled: root.enabled;
                 clicked => { root.step(1); }
             }
@@ -314,6 +316,7 @@ component Hero inherits Card {
                     diameter: 28px;
                     glyph: 14px;
                     icon: @image-url("icons/plus.svg");
+                    label: Tr.t("a11y.filter_add");
                     clicked => { Sound.add-filter(); }
                 }
             }
@@ -324,6 +327,7 @@ component Hero inherits Card {
                     diameter: 28px;
                     glyph: 14px;
                     icon: @image-url("icons/minus.svg");
+                    label: Tr.t("a11y.filter_remove");
                     clicked => { Sound.remove-filter(); }
                 }
             }
@@ -520,6 +524,7 @@ component Hero inherits Card {
                     diameter: 32px;
                     glyph: 15px;
                     icon: @image-url("icons/plus.svg");
+                    label: Tr.t("a11y.filter_add");
                     clicked => { Sound.add-filter(); }
                 }
             }
@@ -530,6 +535,7 @@ component Hero inherits Card {
                     diameter: 32px;
                     glyph: 15px;
                     icon: @image-url("icons/minus.svg");
+                    label: Tr.t("a11y.filter_remove");
                     clicked => { Sound.remove-filter(); }
                 }
             }
@@ -546,7 +552,7 @@ component Hero inherits Card {
             Keycap { text: Sound.filters-label; }
             if Sound.status != "" : Text {
                 text: Sound.status;
-                color: Sound.status-ok ? Theme.ok : Theme.warn;
+                color: Sound.status-ok ? Theme.ok-text : Theme.warn-text;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -559,6 +565,7 @@ component Hero inherits Card {
                 IconButton {
                     outlined: true;
                     icon: @image-url("icons/export.svg");
+                    label: Tr.t("a11y.export");
                     clicked => { Sound.export(Sound.view-id); }
                 }
             }
@@ -581,6 +588,7 @@ component Hero inherits Card {
                 IconButton {
                     outlined: true;
                     icon: @image-url("icons/trash.svg");
+                    label: Tr.t("a11y.delete");
                     tint: Theme.bad;
                     clicked => { Sound.edit-delete(); }
                 }
@@ -610,6 +618,14 @@ component PresetItem inherits Rectangle {
     callback activate();
     callback star();
 
+    // For screen readers: a button named by the preset; "selected" is the preset that plays.
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-description: root.item.desc;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.item.active;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.activate(); } }
     height: 54px;
     border-radius: 14px;
     // Поки редагують пресет, список недоступний: приглушені кольори (не прозорість — див. Theme.disabled-fill).
@@ -624,7 +640,16 @@ component PresetItem inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.activate(); }
+        clicked => {
+            kb.take();
+            root.activate();
+        }
+    }
+    kb := FocusRing {
+        enabled: root.enabled;
+        radius: root.border-radius;
+        color: root.lit ? Theme.invert-text : Theme.text;
+        activate => { root.activate(); }
     }
     HorizontalLayout {
         padding-left: 10px;
@@ -667,9 +692,12 @@ component PresetItem inherits Rectangle {
         if root.starrable : VerticalLayout {
             alignment: center;
             IconButton {
+                checkable: true;
+                checked: root.item.favorite;
                 diameter: 32px;
                 glyph: 15px;
                 icon: root.item.favorite ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
+                label: Tr.t("a11y.favorite");
                 tint: root.lit ? Theme.invert-text : root.item.favorite && root.enabled ? Theme.text : Theme.text-3;
                 clicked => { if (root.enabled) { root.star(); } }
             }
@@ -738,6 +766,7 @@ component PresetList inherits Card {
                 diameter: 28px;
                 glyph: 15px;
                 icon: @image-url("icons/import.svg");
+                label: Tr.t("a11y.import");
                 enabled: !Sound.mic-locked && !Sound.editing;
                 clicked => { Sound.import(); }
             }
@@ -745,6 +774,7 @@ component PresetList inherits Card {
                 diameter: 28px;
                 glyph: 16px;
                 icon: @image-url("icons/plus.svg");
+                label: Tr.t("a11y.preset_new");
                 enabled: !Sound.mic-locked && !Sound.editing;
                 clicked => { Sound.edit-new(); }
             }
@@ -911,6 +941,7 @@ component QuickCard inherits Card {
                     outlined: true;
                     diameter: 40px;
                     icon: @image-url("icons/chevron-left.svg");
+                    label: Tr.t("a11y.prev");
                     clicked => { Sound.step(-1); }
                 }
             }
@@ -968,6 +999,7 @@ component QuickCard inherits Card {
                     outlined: true;
                     diameter: 40px;
                     icon: @image-url("icons/chevron-right.svg");
+                    label: Tr.t("a11y.next");
                     clicked => { Sound.step(1); }
                 }
             }
@@ -1075,6 +1107,7 @@ component FavoritesOrder inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 clicked => { Sound.close-order(); }
             }
         }
@@ -1141,9 +1174,12 @@ component FavoritesOrder inherits Card {
                                 VerticalLayout {
                                     alignment: center;
                                     IconButton {
+                                        checkable: true;
+                                        checked: true;
                                         diameter: 28px;
                                         glyph: 14px;
                                         icon: @image-url("icons/star-fill.svg");
+                                        label: Tr.t("a11y.favorite");
                                         tint: Theme.text-2;
                                         clicked => { Sound.toggle-favorite(p.id); }
                                     }
@@ -1232,6 +1268,10 @@ component LinkText inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
     horizontal-stretch: 0;
     min-width: label.preferred-width;
@@ -1239,7 +1279,19 @@ component LinkText inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: 4px + 3px;
+        activate => { root.clicked(); }
     }
     label := Text {
         text: root.text;
@@ -1281,6 +1333,7 @@ component DevicesDialog inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 enabled: !Sound.fx-busy;
                 clicked => { Sound.close-devices(); }
             }
@@ -1345,6 +1398,7 @@ component DevicesDialog inherits Card {
                                 alignment: center;
                                 Toggle {
                                     checked: device.on;
+                                    label: device.name;
                                     enabled: !Sound.fx-busy;
                                     toggled(on) => { Sound.toggle-device(device.guid); }
                                 }

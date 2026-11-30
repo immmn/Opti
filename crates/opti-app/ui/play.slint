@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 export struct SceneTile {
@@ -173,6 +173,11 @@ component TileLine inherits HorizontalLayout {
 
 component SceneCard inherits Rectangle {
     in property <SceneTile> item;
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-checkable: true;
+    accessible-checked: root.item.active;
+    accessible-action-default => { Play.toggle-scene(root.item.id); }
     property <color> fg: root.item.active ? Theme.invert-text : Theme.text;
     property <color> fg-2: root.item.active ? Theme.invert-text.mix(Theme.invert, 0.7) : Theme.text-2;
 
@@ -182,7 +187,18 @@ component SceneCard inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Play.toggle-scene(root.item.id); }
+        clicked => {
+            kb.take();
+            Play.toggle-scene(root.item.id);
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        activate => { Play.toggle-scene(root.item.id); }
     }
     VerticalLayout {
         padding: 14px;
@@ -206,6 +222,7 @@ component SceneCard inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/edit.svg");
+                label: Tr.t("a11y.edit");
                 tint: root.fg-2;
                 clicked => { Play.edit-scene(root.item.id); }
             }
@@ -342,6 +359,7 @@ component GameLine inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.remove");
                 tint: Theme.text-3;
                 clicked => { Play.forget-game(root.item.path); }
             }
@@ -453,6 +471,7 @@ component OptionRow inherits HorizontalLayout {
         alignment: center;
         Toggle {
             checked: root.checked;
+            label: root.title;
             enabled: root.enabled;
             toggled(on) => { root.toggled(on); }
         }
@@ -477,6 +496,7 @@ component GameModeCard inherits Card {
                 alignment: center;
                 Toggle {
                     checked: Play.enabled;
+                    label: Tr.t("play.mode");
                     toggled(on) => { Play.set-enabled(on); }
                 }
             }
@@ -582,7 +602,7 @@ component PinCard inherits Card {
             }
             Text {
                 text: Play.pin-status != "" ? Play.pin-status : Tr.t("pin.desc");
-                color: Play.pin-status != "" ? Theme.bad : Theme.text-3;
+                color: Play.pin-status != "" ? Theme.bad-text : Theme.text-3;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -621,6 +641,7 @@ component PinCard inherits Card {
             alignment: center;
             Toggle {
                 checked: Play.pin-enabled;
+                label: Tr.t("pin.title");
                 toggled(on) => { Play.set-pin-enabled(on); }
             }
         }
@@ -650,6 +671,7 @@ component Picker inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 clicked => { Play.close-picker(); }
             }
         }
@@ -673,12 +695,24 @@ component Picker inherits Card {
             choices := VerticalLayout {
                 alignment: start;
                 for c in Play.choices : Rectangle {
+                    accessible-role: button;
+                    accessible-label: c.name;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: c.selected;
+                    accessible-action-default => { Play.pick(c.id); }
                     height: 38px;
                     border-radius: 10px;
                     background: c.selected ? Theme.raised : ct.has-hover ? Theme.raised.with-alpha(0.6) : transparent;
                     ct := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { Play.pick(c.id); }
+                        clicked => {
+                            kb.take();
+                            Play.pick(c.id);
+                        }
+                    }
+                    kb := FocusRing {
+                        radius: 10px;
+                        activate => { Play.pick(c.id); }
                     }
                     HorizontalLayout {
                         padding-left: 12px;
@@ -778,12 +812,12 @@ component SceneEditor inherits Card {
             Rectangle { }
         }
         // The scene's combination, shown only: it is changed in the hotkeys window on "Appearance"
-        // (the user's decision of 29.11.2026). The dialog width is fixed: the note is cut.
+        // (the user's decision of 29.11.2026). A section like "Sound" and "Power": the label, the
+        // combination (or "None") right after it, and where to change it on the right. The dialog
+        // width is fixed: the note is cut.
         HorizontalLayout {
-            height: 30px;
-            padding-left: 6px;
-            padding-right: 4px;
-            spacing: 4px;
+            height: 26px;
+            spacing: 8px;
             Text {
                 text: Tr.t("play.edit.hotkey");
                 color: Theme.text-2;
@@ -791,25 +825,28 @@ component SceneEditor inherits Card {
                 font-weight: 600;
                 vertical-alignment: center;
             }
+            HorizontalLayout {
+                spacing: 4px;
+                if Play.edit-hotkey-keys.length == 0 : Text {
+                    text: Tr.t("play.edit.hotkey_none");
+                    color: Theme.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                for key in Play.edit-hotkey-keys : VerticalLayout {
+                    alignment: center;
+                    Keycap { text: key; }
+                }
+            }
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
-                color: Play.edit-hotkey-status != "" ? Theme.bad : Theme.text-3;
+                color: Play.edit-hotkey-status != "" ? Theme.bad-text : Theme.text-3;
                 font-size: 11px;
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 overflow: elide;
-            }
-            if Play.edit-hotkey-keys.length == 0 : Text {
-                text: Tr.t("play.edit.hotkey_none");
-                color: Theme.text-3;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            for key in Play.edit-hotkey-keys : VerticalLayout {
-                alignment: center;
-                Keycap { text: key; }
             }
         }
         HorizontalLayout {
@@ -876,6 +913,7 @@ component SceneEditor inherits Card {
                                 diameter: 28px;
                                 glyph: 14px;
                                 icon: @image-url("icons/x.svg");
+                                label: Tr.t("a11y.remove");
                                 tint: Theme.text-3;
                                 clicked => { Play.edit-remove-app(a.path); }
                             }
@@ -951,6 +989,7 @@ component AutoCard inherits Card {
                 alignment: center;
                 Toggle {
                     checked: Play.auto-enabled;
+                    label: Tr.t("auto.title");
                     toggled(on) => { Play.set-auto-enabled(on); }
                 }
             }
@@ -1091,6 +1130,7 @@ component RuleLine inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.remove");
                 tint: Theme.text-3;
                 clicked => { Play.rule-remove(root.item.path); }
             }
@@ -1124,6 +1164,7 @@ component RulesEditor inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 clicked => { Play.close-rules(); }
             }
         }
@@ -1229,6 +1270,7 @@ component RunningChooser inherits Card {
                 diameter: 30px;
                 glyph: 14px;
                 icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
                 clicked => { Play.close-running(); }
             }
         }
@@ -1239,12 +1281,23 @@ component RunningChooser inherits Card {
             apps := VerticalLayout {
                 alignment: start;
                 for a in Play.running-apps : Rectangle {
+                    accessible-role: button;
+                    accessible-label: a.name;
+                    accessible-description: a.path;
+                    accessible-action-default => { Play.add-rule(a.path); }
                     height: 48px;
                     border-radius: 10px;
                     background: at.has-hover ? Theme.raised : transparent;
                     at := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { Play.add-rule(a.path); }
+                        clicked => {
+                            kb.take();
+                            Play.add-rule(a.path);
+                        }
+                    }
+                    kb := FocusRing {
+                        radius: 10px;
+                        activate => { Play.add-rule(a.path); }
                     }
                     HorizontalLayout {
                         padding-left: 12px;

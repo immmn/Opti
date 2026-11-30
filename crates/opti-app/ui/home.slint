@@ -440,7 +440,7 @@ component DrivesCard inherits Card {
                 Rectangle { }
                 Text {
                     text: drive.detail;
-                    color: drive.low ? Theme.bad : Theme.text-3;
+                    color: drive.low ? Theme.bad-text : Theme.text-3;
                     font-size: 11px;
                 }
             }
@@ -475,7 +475,8 @@ component ScoreCard inherits Card {
     property <bool> compact: root.space < 476px;
     property <length> gap: root.compact ? 6px : 10px;
     property <length> rest: 36px + 24px + 18px + 6 * 22px + 9 * root.gap;
-    property <length> gauge: max(96px, min(176px, root.space - root.rest));
+    // Up to 220 px: in a tall window the circle takes the height instead of leaving it empty under the rows.
+    property <length> gauge: max(96px, min(220px, root.space - root.rest));
     property <float> k: root.gauge / 176px;
 
     VerticalLayout {

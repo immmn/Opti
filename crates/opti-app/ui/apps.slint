@@ -1,7 +1,7 @@
 // "Programs" page: updates of installed programs (winget) and removal of built-in Windows programs.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, CheckBox, TabPill, Keyboard, SearchField, SortChips } from "widgets.slint";
+import { Card, PillButton, CheckBox, TabPill, Keyboard, SearchField, SortChips, FocusRing } from "widgets.slint";
 
 export struct UpdateRow {
     id: string,
@@ -97,6 +97,10 @@ component LinkButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     height: 30px;
     border-radius: 15px;
     background: touch.has-hover && root.enabled ? Theme.raised : transparent;
@@ -104,7 +108,19 @@ component LinkButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.enabled;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
     }
     HorizontalLayout {
         padding-left: 10px;
@@ -159,7 +175,7 @@ component UpdateLine inherits Rectangle {
             }
             Text {
                 text: root.item.state == 3 ? root.item.note : root.item.versions;
-                color: root.item.state == 3 ? Theme.warn : Theme.text-3;
+                color: root.item.state == 3 ? Theme.warn-text : Theme.text-3;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -209,6 +225,13 @@ component UpdateLine inherits Rectangle {
 
 component BuiltinLine inherits Rectangle {
     in property <BuiltinRow> item;
+    // For screen readers the whole row is the checkbox, named by the program.
+    accessible-role: checkbox;
+    accessible-label: root.item.name;
+    accessible-checkable: true;
+    accessible-checked: root.item.checked;
+    accessible-enabled: !Apps.removing;
+    accessible-action-default => { if (!Apps.removing) { Apps.toggle(root.item.key); } }
     height: 58px;
     border-radius: 14px;
     background: touch.has-hover && !Apps.removing ? Theme.raised : transparent;
@@ -216,7 +239,15 @@ component BuiltinLine inherits Rectangle {
     touch := TouchArea {
         enabled: !Apps.removing;
         mouse-cursor: pointer;
-        clicked => { Apps.toggle(root.item.key); }
+        clicked => {
+            kb.take();
+            Apps.toggle(root.item.key);
+        }
+    }
+    kb := FocusRing {
+        enabled: !Apps.removing;
+        radius: root.border-radius;
+        activate => { Apps.toggle(root.item.key); }
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -405,7 +436,7 @@ component UpdatesCard inherits Card {
         Rectangle { vertical-stretch: 1; }
         if Apps.status != "" : Text {
             text: Apps.status;
-            color: Apps.status-ok ? Theme.ok : Theme.warn;
+            color: Apps.status-ok ? Theme.ok-text : Theme.warn-text;
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -481,7 +512,7 @@ component BuiltinCard inherits Card {
         Rectangle { vertical-stretch: 1; }
         if Apps.builtin-status != "" : Text {
             text: Apps.builtin-status;
-            color: Apps.builtin-ok ? Theme.ok : Theme.warn;
+            color: Apps.builtin-ok ? Theme.ok-text : Theme.warn-text;
             font-size: 12px;
             wrap: word-wrap;
         }

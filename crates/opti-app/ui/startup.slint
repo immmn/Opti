@@ -1,7 +1,7 @@
 // Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox, PillButton, Scrim } from "widgets.slint";
+import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox, PillButton, Scrim, FocusRing } from "widgets.slint";
 
 export struct StartupRow {
     id: int,
@@ -156,6 +156,7 @@ component Row inherits Rectangle {
             alignment: center;
             Toggle {
                 checked: root.item.enabled;
+                label: root.item.title;
                 enabled: !Startup.busy;
                 toggled(on) => { root.toggled(on); }
             }
@@ -229,7 +230,7 @@ component ExtLine inherits Rectangle {
                 text: root.item.sign == 1 ? root.item.publisher
                     : root.item.sign == 2 ? Tr.t("autoruns.unsigned")
                     : root.item.sign == 0 ? Tr.t("autoruns.checking") : "";
-                color: root.item.sign == 2 ? Theme.warn : root.item.sign == 1 ? Theme.text-2 : Theme.text-3;
+                color: root.item.sign == 2 ? Theme.warn-text : root.item.sign == 1 ? Theme.text-2 : Theme.text-3;
                 font-size: 11px;
                 horizontal-alignment: right;
                 overflow: elide;
@@ -240,6 +241,7 @@ component ExtLine inherits Rectangle {
             width: 40px;
             if !root.item.shown-only : Toggle {
                 checked: root.item.enabled;
+                label: root.item.name;
                 enabled: !root.item.locked && !Startup.ext-busy;
                 toggled(on) => { Startup.ext-toggle(root.item.id, on); }
             }
@@ -271,10 +273,30 @@ component Categories inherits HorizontalLayout {
 }
 
 component MicrosoftSwitch inherits Rectangle {
+    accessible-role: checkbox;
+    accessible-label: Tr.t("autoruns.microsoft");
+    accessible-checkable: true;
+    accessible-checked: Startup.show-microsoft;
+    accessible-action-default => {
+        Startup.show-microsoft = !Startup.show-microsoft;
+        Startup.filter-changed();
+    }
     height: 32px;
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            kb.take();
+            Startup.show-microsoft = !Startup.show-microsoft;
+            Startup.filter-changed();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: 8px + 3px;
+        activate => {
             Startup.show-microsoft = !Startup.show-microsoft;
             Startup.filter-changed();
         }
@@ -328,7 +350,7 @@ component ListCard inherits Card {
             Tabs { }
             Text {
                 text: Startup.status;
-                color: Theme.warn;
+                color: Theme.warn-text;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -573,7 +595,7 @@ component WarnDialog inherits Card {
         }
         Text {
             text: Startup.warn-text;
-            color: Theme.warn;
+            color: Theme.warn-text;
             font-size: 13px;
             wrap: word-wrap;
         }

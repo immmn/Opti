@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 opti-core = { path = "../opti-core" }
 opti-win = { path = "../opti-win" }
-slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030", "accessibility"] }
 # Правка Opti (vendor/): `request_full_present`. Той самий крейт, що тягне slint, — через [patch].
 i-slint-renderer-software = "1.18.1"
 png = "0.17"
