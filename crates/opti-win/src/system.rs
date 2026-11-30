@@ -174,6 +174,16 @@ pub fn open(target: &str) -> bool {
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
 }
 
+/// Відкриває Провідник на теці файлу з виділеним самим файлом.
+pub fn reveal(file: &str) -> bool {
+    let (verb, explorer, params) = (wide("open"), wide("explorer.exe"), wide(&format!("/select,\"{file}\"")));
+    // SAFETY: рядки живі до завершення виклику.
+    unsafe {
+        ShellExecuteW(null_mut(), verb.as_ptr(), explorer.as_ptr(), params.as_ptr(), null(), SW_SHOWNORMAL) as usize
+            > 32
+    }
+}
+
 /// Як [`open`], але програма стартує з робочою текою `dir`: DeviceSelector шукає плагіни Qt
 /// відносно неї й без цього падає з «no Qt platform plugin could be initialized».
 pub fn open_in(target: &str, dir: &str) -> bool {

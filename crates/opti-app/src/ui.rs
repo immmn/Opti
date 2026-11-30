@@ -1512,12 +1512,33 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // OPTI_SCREENSHOT_KEYS=<keys> — keys pressed in the window before the snapshot (Slint events
     // sent to this window only, not desktop input), comma-separated: `ctrl+<key>`, `esc`, `enter`,
     // `tab`, `space`, or text typed as is. `ctrl+f,chrome` — the search of the page with "chrome" in it.
+    // OPTI_SCREENSHOT_KEYS_AFTER=<мс> — натиснути їх пізніше (типово 300), коли список уже прочитано.
     if let Ok(keys) = std::env::var("OPTI_SCREENSHOT_KEYS") {
-        slint::Timer::single_shot(Duration::from_millis(300), move || {
+        let after = std::env::var("OPTI_SCREENSHOT_KEYS_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+        slint::Timer::single_shot(Duration::from_millis(after), move || {
             if let Some(ui) = window() {
                 press_keys(ui.window(), &keys);
             }
         });
+    }
+    // OPTI_SCREENSHOT_CLICK=<x>,<y>[,<мс>][;…] — клік лівою кнопкою в цю точку вікна (логічні
+    // пікселі) через <мс> після показу (типово 300); кілька кліків — через `;`. Події Slint лише
+    // цьому вікну, не курсор робочого столу.
+    for click in std::env::var("OPTI_SCREENSHOT_CLICK").unwrap_or_default().split(';') {
+        let parts: Vec<f32> = click.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if let &[x, y, ref rest @ ..] = parts.as_slice() {
+            let after = rest.first().map_or(300, |ms| *ms as u64);
+            slint::Timer::single_shot(Duration::from_millis(after), move || {
+                if let Some(ui) = window() {
+                    use slint::platform::{PointerEventButton, WindowEvent as Event};
+                    let position = slint::LogicalPosition::new(x, y);
+                    let button = PointerEventButton::Left;
+                    ui.window().dispatch_event(Event::PointerMoved { position });
+                    ui.window().dispatch_event(Event::PointerPressed { position, button });
+                    ui.window().dispatch_event(Event::PointerReleased { position, button });
+                }
+            });
+        }
     }
     let path = path.to_string();
     // OPTI_SCREENSHOT_DELAY=<мс> — почекати довше, щоб Головна встигла накопичити графік.

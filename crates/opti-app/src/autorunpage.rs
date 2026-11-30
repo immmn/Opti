@@ -295,6 +295,57 @@ fn signature<'a>(entry: &Entry, signers: &'a HashMap<String, Option<String>>) ->
     }
 }
 
+/// "Open folder" in a row's menu: Explorer with the file selected, or its folder when the file is
+/// gone.
+pub fn open_folder(id: i32) {
+    let Some(entry) = ENTRIES.with(|e| e.borrow().get(id.max(0) as usize).cloned()) else { return };
+    match reveal_of(&entry.image) {
+        Some(Reveal::File(file)) => system::reveal(&file),
+        Some(Reveal::Folder(dir)) => system::open(&dir),
+        None => false,
+    };
+}
+
+/// "Copy path" in a row's menu: the path the row shows.
+pub fn copy_path(id: i32) {
+    let Some(entry) = ENTRIES.with(|e| e.borrow().get(id.max(0) as usize).cloned()) else { return };
+    if !opti_win::clipboard::set_text(shown_path(&entry)) {
+        STATUS.with(|s| *s.borrow_mut() = i18n::t("autoruns.err.clipboard"));
+        crate::ui::refresh();
+    }
+}
+
+/// The file a row shows, or the command when the entry names no file.
+fn shown_path(entry: &Entry) -> &str {
+    if entry.image.is_empty() {
+        &entry.command
+    } else {
+        &entry.image
+    }
+}
+
+/// What "Open folder" of a row's menu shows.
+#[derive(Debug, PartialEq)]
+enum Reveal {
+    /// The file, selected in its folder.
+    File(String),
+    /// The folder of a file that is gone.
+    Folder(String),
+}
+
+/// `None` — the entry names no folder on disk (a class id, a folder that is gone): the menu item
+/// is greyed out.
+fn reveal_of(image: &str) -> Option<Reveal> {
+    let path = std::path::Path::new(image);
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.is_file() {
+        return Some(Reveal::File(image.to_string()));
+    }
+    path.parent().filter(|dir| dir.is_dir()).map(|dir| Reveal::Folder(dir.to_string_lossy().into_owned()))
+}
+
 fn letter(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
@@ -334,7 +385,10 @@ pub fn fill(ui: &MainWindow) {
                     name: entry.name.clone().into(),
                     publisher: publisher.into(),
                     sign,
-                    path: if entry.image.is_empty() { entry.command.clone() } else { entry.image.clone() }.into(),
+                    path: shown_path(entry).into(),
+                    // Without touching the disk on every refresh: a folder that is gone greys
+                    // nothing out, the click just opens nothing.
+                    can_open: std::path::Path::new(&entry.image).is_absolute(),
                     place: format!("{} · {}", i18n::t(entry.category.key()), entry.location).into(),
                     enabled: entry.enabled,
                     shown_only: entry.place == Place::Shown,
@@ -387,6 +441,24 @@ mod tests {
         assert_eq!(signature(&entry(r"C:\c.exe", true), &signers), (SIGN_CHECKING, ""));
         // A missing file is never "checking": there is nothing to check.
         assert_eq!(signature(&entry(r"C:\c.exe", false), &signers), (SIGN_MISSING, ""));
+    }
+
+    #[test]
+    fn open_folder_selects_the_file_or_opens_what_is_left() {
+        let dir = std::env::temp_dir().join(format!("opti-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let file = dir.join("app.exe");
+        std::fs::write(&file, b"x").expect("file");
+        let (file, dir_text) = (file.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned());
+        assert_eq!(reveal_of(&file), Some(Reveal::File(file.clone())));
+        // The file is gone, its folder is there.
+        let gone = dir.join("gone.exe").to_string_lossy().into_owned();
+        assert_eq!(reveal_of(&gone), Some(Reveal::Folder(dir_text)));
+        // No folder on disk, or no file named at all (a class id, say).
+        assert_eq!(reveal_of(r"Z:\no\such\folder\x.exe"), None);
+        assert_eq!(reveal_of(""), None);
+        assert_eq!(reveal_of("{89B4C1CD-B018}"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

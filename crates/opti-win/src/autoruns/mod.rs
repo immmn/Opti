@@ -16,6 +16,7 @@ use std::path::Path;
 pub const DISABLED: &str = "AutorunsDisabled";
 
 const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const RUN_ONCE_EX: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnceEx";
 const POLICY_RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -379,6 +380,9 @@ fn logon(out: &mut Vec<Entry>) {
     for (hive, view32) in [(Hive::CurrentUser, false), (Hive::LocalMachine, false), (Hive::LocalMachine, true)] {
         values(out, Category::Logon, hive, RUN_ONCE, view32, &[]);
     }
+    for view32 in [false, true] {
+        run_once_ex(out, Hive::LocalMachine, RUN_ONCE_EX, view32);
+    }
     for hive in [Hive::CurrentUser, Hive::LocalMachine] {
         values(out, Category::Logon, hive, POLICY_RUN, false, &[]);
     }
@@ -391,6 +395,31 @@ fn logon(out: &mut Vec<Entry>) {
             let (image, _) = file(&command);
             Some((name, command, image))
         });
+    }
+}
+
+/// RunOnceEx: each subkey is a section run once at the next sign-in. Its default value is the
+/// title, its named string values are the commands — a command line or `dll|function|arguments`.
+/// A command is turned off within its section (`<section>\AutorunsDisabled`), so RunOnceEx never
+/// takes it for a section of its own; when the section runs, Windows removes it with the rest.
+fn run_once_ex(out: &mut Vec<Entry>, hive: Hive, root: &str, view32: bool) {
+    let Some(open) = reg::open(hive, root, view32) else { return };
+    for section in open.subkeys() {
+        if section.eq_ignore_ascii_case(DISABLED) {
+            continue;
+        }
+        let key = format!(r"{root}\{section}");
+        let title = reg::open(hive, &key, view32).and_then(|k| k.string("")).filter(|t| !t.trim().is_empty());
+        let mut found = Vec::new();
+        values(&mut found, Category::Logon, hive, &key, view32, &[]);
+        out.extend(found.into_iter().map(|e| {
+            let (image, exists) = match e.command.split('|').map(str::trim).find(|part| !part.is_empty()) {
+                Some(first) if e.command.contains('|') => file(first),
+                _ => (e.image.clone(), e.exists),
+            };
+            let name = title.as_ref().map_or_else(|| e.name.clone(), |title| format!("{title} ({})", e.name));
+            Entry { name, image, exists, ..e }
+        }));
     }
 }
 
@@ -582,6 +611,37 @@ mod tests {
         set_enabled(&entry_at(place, false), true).expect("on");
         assert_eq!(read(&key).as_deref(), Some(r"C:\x\opti-test.exe /a"));
         assert_eq!(read(&off), None);
+    }
+
+    #[test]
+    fn run_once_ex_sections_give_one_entry_per_command() {
+        let sandbox = Sandbox::new("once-ex");
+        let root = format!(r"{}\RunOnceEx", sandbox.0);
+        let section = format!(r"{root}\0001");
+        // Settings of RunOnceEx itself are not entries.
+        reg::set_value(Hive::CurrentUser, &root, "Title", 1, &sz("Setup")).expect("title");
+        reg::set_value(Hive::CurrentUser, &section, "", 1, &sz("Driver pack")).expect("section title");
+        reg::set_value(Hive::CurrentUser, &section, "1", 1, &sz(r"C:\x\pack.dll|Install|/q")).expect("dll");
+        reg::set_value(Hive::CurrentUser, &section, "2", 1, &sz(r"C:\x\setup.exe /s")).expect("exe");
+
+        let mut found = Vec::new();
+        run_once_ex(&mut found, Hive::CurrentUser, &root, false);
+        let shown: Vec<(&str, &str, bool)> =
+            found.iter().map(|e| (e.name.as_str(), e.image.as_str(), e.enabled)).collect();
+        assert_eq!(shown, [("Driver pack (1)", r"C:\x\pack.dll", true), ("Driver pack (2)", r"C:\x\setup.exe", true)]);
+        assert!(found.iter().all(|e| e.category == Category::Logon));
+
+        // Off and on like any value: within the section, so RunOnceEx never takes it for a section.
+        set_enabled(&found[0], false).expect("off");
+        let mut again = Vec::new();
+        run_once_ex(&mut again, Hive::CurrentUser, &root, false);
+        assert_eq!(again.len(), 2);
+        let off = again.iter().find(|e| e.name == "Driver pack (1)").expect("still listed");
+        assert!(!off.enabled);
+        assert_eq!(off.place, found[0].place);
+        set_enabled(off, true).expect("on");
+        let back = reg::open(Hive::CurrentUser, &section, false).and_then(|k| k.string("1"));
+        assert_eq!(back.as_deref(), Some(r"C:\x\pack.dll|Install|/q"));
     }
 
     #[test]

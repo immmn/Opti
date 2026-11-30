@@ -53,6 +53,8 @@ pub fn connect(g: &Startup) {
     g.on_filter_changed(crate::ui::refresh);
     g.on_ext_toggle(crate::autorunpage::toggle);
     g.on_warn_answer(crate::autorunpage::answer);
+    g.on_ext_open_folder(crate::autorunpage::open_folder);
+    g.on_ext_copy_path(crate::autorunpage::copy_path);
 }
 
 /// The page is left: the search starts empty next time (the query is never saved).

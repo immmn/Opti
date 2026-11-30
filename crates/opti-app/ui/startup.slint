@@ -33,6 +33,8 @@ export struct ExtRow {
     shown-only: bool,
     // Windows' own Winlogon programs: shown on, never turned off.
     locked: bool,
+    // The entry names a file by its full path: "Open folder" in the row's menu works.
+    can-open: bool,
 }
 
 export global Startup {
@@ -73,6 +75,9 @@ export global Startup {
     callback ext-toggle(int, bool);
     // 0 — cancel, 1 — turn off without a restore point, 2 — with one.
     callback warn-answer(int);
+    // The row's menu.
+    callback ext-open-folder(int);
+    callback ext-copy-path(int);
     callback toggle(int, bool);
     callback tab-changed();
     callback filter-changed();
@@ -164,14 +169,96 @@ component Row inherits Rectangle {
     }
 }
 
+// An item of a row's menu.
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    height: 32px;
+    border-radius: 7px;
+    background: touch.has-hover && root.enabled ? Theme.raised : transparent;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.text-3;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    FocusRing {
+        enabled: root.enabled;
+        radius: root.border-radius;
+        activate => { root.clicked(); }
+    }
+}
+
 component ExtLine inherits Rectangle {
     in property <ExtRow> item;
+    // Where the menu opens: at the click, or under the letter when opened from the keyboard.
+    property <length> menu-x;
+    property <length> menu-y;
+    property <length> menu-width: 200px;
 
+    function open-menu(x: length, y: length) {
+        root.menu-x = min(x, root.width - root.menu-width);
+        root.menu-y = y;
+        menu.show();
+    }
+
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-description: Tr.t("autoruns.menu.label");
+    accessible-action-default => { root.open-menu(10px, root.height - 6px); }
     height: 64px;
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
-    touch := TouchArea { }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open-menu(self.mouse-x, self.mouse-y); }
+    }
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: root.menu-width;
+        Card {
+            solid: true;
+            border-radius: 10px;
+            // A clear edge: the card is the colour of the page under it.
+            border-color: Theme.track;
+            VerticalLayout {
+                padding: 4px;
+                MenuItem {
+                    text: Tr.t("autoruns.menu.open");
+                    enabled: root.item.can-open;
+                    clicked => {
+                        menu.close();
+                        Startup.ext-open-folder(root.item.id);
+                    }
+                }
+                MenuItem {
+                    text: Tr.t("autoruns.menu.copy");
+                    enabled: root.item.path != "";
+                    clicked => {
+                        menu.close();
+                        Startup.ext-copy-path(root.item.id);
+                    }
+                }
+            }
+        }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 14px;
@@ -246,6 +333,10 @@ component ExtLine inherits Rectangle {
                 toggled(on) => { Startup.ext-toggle(root.item.id, on); }
             }
         }
+    }
+    FocusRing {
+        radius: root.border-radius;
+        activate => { root.open-menu(10px, root.height - 6px); }
     }
 }
 
