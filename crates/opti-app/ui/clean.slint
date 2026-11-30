@@ -157,7 +157,8 @@ component ListCard inherits Card {
                     diameter: 30px;
                     glyph: 15px;
                     icon: @image-url("icons/refresh.svg");
-                    clicked => { if (!Clean.busy) { Clean.rescan(); } }
+                    enabled: !Clean.busy;
+                    clicked => { Clean.rescan(); }
                 }
             }
         }
@@ -231,9 +232,10 @@ component SummaryCard inherits Card {
         }
         PillButton {
             height: 44px;
-            primary: Clean.can-clean;
+            primary: true;
+            enabled: Clean.can-clean;
             text: Clean.busy ? Tr.t("clean.cleaning") : Clean.scanning ? Tr.t("clean.scanning") : Tr.t("clean.go");
-            clicked => { if (Clean.can-clean) { Clean.clean(); } }
+            clicked => { Clean.clean(); }
         }
     }
 }

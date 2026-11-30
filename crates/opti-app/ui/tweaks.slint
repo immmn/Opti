@@ -319,9 +319,10 @@ component SummaryCard inherits Card {
             }
             PillButton {
                 height: 44px;
-                primary: Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy;
+                primary: true;
+                enabled: Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy;
                 text: Tweaks.busy ? Tr.t("tweaks.applying") : Tr.t("tweaks.apply");
-                clicked => { if (Tweaks.pending-on + Tweaks.pending-off > 0 && !Tweaks.busy) { Tweaks.apply(); } }
+                clicked => { Tweaks.apply(); }
             }
         }
     }

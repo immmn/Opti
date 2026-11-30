@@ -293,7 +293,7 @@ component GameLine inherits Rectangle {
                 width: 32px;
                 height: 32px;
                 border-radius: 16px;
-                background: Theme.raised;
+                background: touch.has-hover ? Theme.hover : Theme.raised;
                 Text {
                     text: root.item.letter;
                     color: Theme.text-2;
@@ -368,7 +368,7 @@ component GamesCard inherits Card {
         padding: 14px;
         spacing: 4px;
         HorizontalLayout {
-            padding-left: 6px;
+            padding-left: 4px;
             height: 36px;
             spacing: 8px;
             Text {
@@ -919,10 +919,12 @@ component SceneEditor inherits Card {
 component Letter inherits Rectangle {
     in property <string> text;
     in property <bool> strong;
+    // The row under the cursor is filled with `raised`: the circle steps to `hover` to stay visible.
+    in property <bool> hovered;
     width: 32px;
     height: 32px;
     border-radius: 16px;
-    background: root.strong ? Theme.invert : Theme.raised;
+    background: root.strong ? Theme.invert : root.hovered ? Theme.hover : Theme.raised;
     Text {
         text: root.text;
         color: root.strong ? Theme.invert-text : Theme.text-2;
@@ -1040,7 +1042,11 @@ component RuleLine inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Letter { text: root.item.letter; strong: root.item.active; }
+            Letter {
+                text: root.item.letter;
+                strong: root.item.active;
+                hovered: root.hover && !root.lifted;
+            }
         }
         VerticalLayout {
             alignment: center;

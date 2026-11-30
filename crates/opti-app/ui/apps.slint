@@ -78,10 +78,12 @@ export global Apps {
 
 component Letter inherits Rectangle {
     in property <string> text;
+    // The row under the cursor is filled with `raised`: the circle steps to `hover` to stay visible.
+    in property <bool> hovered;
     width: 36px;
     height: 36px;
     border-radius: 18px;
-    background: Theme.raised;
+    background: root.hovered ? Theme.hover : Theme.raised;
     Text {
         text: root.text;
         color: Theme.text-2;
@@ -139,7 +141,10 @@ component UpdateLine inherits Rectangle {
         spacing: 12px;
         VerticalLayout {
             alignment: center;
-            Letter { text: root.item.letter; }
+            Letter {
+                text: root.item.letter;
+                hovered: touch.has-hover;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -226,7 +231,10 @@ component BuiltinLine inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Letter { text: root.item.letter; }
+            Letter {
+                text: root.item.letter;
+                hovered: touch.has-hover && !Apps.removing;
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -382,7 +390,8 @@ component UpdatesCard inherits Card {
             font-size: 12px;
         }
         Text {
-            text: Apps.missing ? "—" : Apps.updates-total;
+            // The first check is still running: no number yet, rather than a "0" that reads as "none".
+            text: Apps.missing ? "—" : Apps.checking && Apps.updates-total == 0 ? "…" : Apps.updates-total;
             color: Theme.text;
             font-size: 44px;
             font-weight: 600;

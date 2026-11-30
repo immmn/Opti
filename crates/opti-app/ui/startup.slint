@@ -97,7 +97,7 @@ component Row inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                background: Theme.raised;
+                background: touch.has-hover ? Theme.hover : Theme.raised;
                 Text {
                     text: root.item.letter;
                     color: root.item.enabled ? Theme.text-2 : Theme.text-3;
@@ -141,9 +141,11 @@ component Row inherits Rectangle {
                 horizontal-alignment: right;
             }
         }
-        if root.item.locked : VerticalLayout {
+        // The lock's place is kept in every row: the source labels line up whether it is there or not.
+        VerticalLayout {
             alignment: center;
-            Image {
+            width: 13px;
+            if root.item.locked : Image {
                 source: @image-url("icons/lock.svg");
                 width: 13px;
                 height: 13px;
@@ -179,7 +181,7 @@ component ExtLine inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 border-radius: 18px;
-                background: Theme.raised;
+                background: touch.has-hover ? Theme.hover : Theme.raised;
                 Text {
                     text: root.item.letter;
                     color: root.item.enabled ? Theme.text-2 : Theme.text-3;

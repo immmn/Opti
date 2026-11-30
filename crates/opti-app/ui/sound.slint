@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField, Scrim } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 export struct PresetRow {
@@ -215,8 +215,8 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/minus.svg");
-                tint: root.enabled ? Theme.text-2 : Theme.disabled-fill;
-                clicked => { if (root.enabled) { root.step(-1); } }
+                enabled: root.enabled;
+                clicked => { root.step(-1); }
             }
         }
         Text {
@@ -234,8 +234,8 @@ component Stepper inherits Rectangle {
                 diameter: 28px;
                 glyph: 14px;
                 icon: @image-url("icons/plus.svg");
-                tint: root.enabled ? Theme.text-2 : Theme.disabled-fill;
-                clicked => { if (root.enabled) { root.step(1); } }
+                enabled: root.enabled;
+                clicked => { root.step(1); }
             }
         }
     }
@@ -617,6 +617,9 @@ component PresetItem inherits Rectangle {
         : root.item.viewed ? Theme.hover : touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
     property <bool> lit: root.item.active && root.enabled;
+    // The row is filled with `raised` (under the cursor, or active while the list waits): the
+    // letter circle steps to `hover` so it does not vanish into it.
+    property <bool> on-raised: root.item.active ? !root.enabled : !root.item.viewed && touch.has-hover;
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -633,7 +636,7 @@ component PresetItem inherits Rectangle {
                 width: 34px;
                 height: 34px;
                 border-radius: 17px;
-                background: root.lit ? Theme.invert-text.with-alpha(0.1) : Theme.raised;
+                background: root.lit ? Theme.invert-text.with-alpha(0.1) : root.on-raised ? Theme.hover : Theme.raised;
                 Text {
                     text: root.item.letter;
                     color: root.lit ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
@@ -735,15 +738,15 @@ component PresetList inherits Card {
                 diameter: 28px;
                 glyph: 15px;
                 icon: @image-url("icons/import.svg");
-                enabled: !Sound.mic-locked;
-                clicked => { if (!Sound.editing) { Sound.import(); } }
+                enabled: !Sound.mic-locked && !Sound.editing;
+                clicked => { Sound.import(); }
             }
             IconButton {
                 diameter: 28px;
                 glyph: 16px;
                 icon: @image-url("icons/plus.svg");
-                enabled: !Sound.mic-locked;
-                clicked => { if (!Sound.editing) { Sound.edit-new(); } }
+                enabled: !Sound.mic-locked && !Sound.editing;
+                clicked => { Sound.edit-new(); }
             }
         }
 
@@ -1686,18 +1689,16 @@ export component SoundPage inherits Rectangle {
         }
     }
     // Затемнення під вікном порядку; клік повз вікно закриває його.
-    if Sound.order-open : Rectangle {
-        background: Theme.bg.with-alpha(0.72);
-        TouchArea { clicked => { Sound.close-order(); } }
+    if Sound.order-open : Scrim {
+        dismiss => { Sound.close-order(); }
         FavoritesOrder {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
         }
     }
     // Вікно «Пристрої» з тим самим затемненням; поки зміни виконуються, не закривається.
-    if Sound.fx-open : Rectangle {
-        background: Theme.bg.with-alpha(0.72);
-        TouchArea { clicked => { Sound.close-devices(); } }
+    if Sound.fx-open : Scrim {
+        dismiss => { Sound.close-devices(); }
         DevicesDialog {
             x: (parent.width - self.width) / 2;
             y: max(0px, (parent.height - self.height) / 2);
