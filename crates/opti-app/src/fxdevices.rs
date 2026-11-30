@@ -1,11 +1,11 @@
 //! Equalizer APO на пристроях і плагін шумоприглушення — зміни, яким потрібні права адміністратора.
 //!
-//! Їх виконує окремий процес — той самий `Opti.exe --fx-devices <запит.json>`, запущений через UAC,
-//! як і виконавець оптимізацій (`tweakstate`). У запиті — лише що змінити; план змін у реєстрі
-//! виконавець складає сам зі знімка пристрою, тож підставлений файл запиту не продиктує йому записи.
+//! Їх виконує окремий процес — той самий `Opti.exe --fx-devices <файл результату> <запит>`,
+//! запущений через UAC, як і виконавець оптимізацій (`tweakstate`). У запиті — лише що змінити;
+//! план змін у реєстрі виконавець складає сам зі знімка пристрою, тож запит не продиктує йому записи.
 //! У пісочниці (`OPTI_FX_SANDBOX=1`) усе виконується тут-таки, без UAC і без перезапуску служби.
 
-use crate::{apoinstall, denoiseplugin, state, tweakstate};
+use crate::{apoinstall, denoiseplugin, helperfile, state, tweakstate};
 use opti_core::audio::denoise;
 use opti_core::audio::fx::{self, Flow, Refusal};
 use opti_win::fxreg::{self, Root};
@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "--fx-devices";
-const REQUEST_FILE: &str = "fx-request.json";
 const RESULT_FILE: &str = "fx-result.json";
 
 pub const ERR_LEGACY: &str = "fx.err.legacy";
@@ -97,17 +96,15 @@ pub fn run(task: Task) -> Outcome {
     }
 }
 
-/// Тіло виконавця (`Opti.exe --fx-devices <запит.json>`), запущеного з правами адміністратора.
-pub fn run_helper(request_file: &str) {
-    let Some((dir, result)) = helper_paths(Path::new(request_file), &state::data_dir()) else {
-        state::log(&format!("fx: helper refused a request outside the data folder: {request_file}"));
+/// Тіло виконавця (`Opti.exe --fx-devices <файл результату> <запит>`), запущеного з правами
+/// адміністратора. Запит — у командному рядку (див. [`helperfile::encode`]).
+pub fn run_helper(result_file: &str, request: &str) {
+    let Some((dir, result)) = helper_paths(Path::new(result_file), &state::data_dir()) else {
+        state::log(&format!("fx: helper refused a result file outside the data folder: {result_file}"));
         return;
     };
-    let Some(task) = std::fs::read_to_string(request_file).ok().and_then(|t| serde_json::from_str::<Task>(&t).ok())
-    else {
-        return;
-    };
-    // Тека даних — тека запиту: у виконавця з іншим обліковим записом `state::data_dir()` інша.
+    let Some(task) = helperfile::decode::<Task>(request) else { return };
+    // Тека даних — тека файлу результату: у виконавця з іншим обліковим записом `state::data_dir()` інша.
     // Теку Equalizer APO — лише з реєстру: `OPTI_APO_DIR` виконавцеві з правами не указ.
     let outcome = run_at(&Root::current(), &dir, apo::registered_install_dir().as_deref(), &task);
     if let Ok(text) = serde_json::to_string(&outcome) {
@@ -115,9 +112,9 @@ pub fn run_helper(request_file: &str) {
     }
 }
 
-/// Тека даних і файл результату для виконавця: лише поруч із запитом (див. [`tweakstate::request_dir`]).
-fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let dir = tweakstate::request_dir(request_file, REQUEST_FILE, data_dir)?;
+/// Тека даних і файл результату для виконавця: лише в теці даних (див. [`tweakstate::helper_dir`]).
+fn helper_paths(result_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dir = tweakstate::helper_dir(result_file, RESULT_FILE, data_dir)?;
     let result = dir.join(RESULT_FILE);
     Some((dir, result))
 }
@@ -134,20 +131,18 @@ fn needs_uac(task: &Task, root: &Root, apo_override: bool, admin: bool) -> bool 
     real && !admin
 }
 
-/// Через виконавця з UAC: запит і результат — у теці даних (див. [`helper_paths`]).
+/// Через виконавця з UAC: запит — у командному рядку, результат — у теці даних (див. [`helper_paths`]).
 fn run_elevated(task: Task) -> Outcome {
     let dir = state::data_dir();
-    let (request_file, result_file) = (dir.join(REQUEST_FILE), dir.join(RESULT_FILE));
+    let result_file = dir.join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
     let asked = match &task {
         Task::Devices(changes) => changes.clone(),
         Task::InstallPlugin { .. } | Task::InstallApo { .. } => Vec::new(),
     };
-    let written = serde_json::to_string(&task)
-        .is_ok_and(|text| std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&request_file, text).is_ok());
-    let code = if written {
+    let code = if let Some(arg) = helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let params = format!("{FLAG} \"{}\"", request_file.to_string_lossy());
+        let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
         state::log(&format!("fx: elevated {task:?}"));
         // Без обмеження, як у виконавця оптимізацій: інакше інтерфейс сказав би про результат,
         // поки виконавець ще працює.
@@ -157,7 +152,6 @@ fn run_elevated(task: Task) -> Outcome {
         Some(1)
     };
     let result = std::fs::read_to_string(&result_file).ok();
-    let _ = std::fs::remove_file(&request_file);
     let _ = std::fs::remove_file(&result_file);
     let mut outcome = outcome_from(code, result.as_deref(), &asked);
     if let Task::InstallPlugin { from } = &task {
@@ -526,19 +520,19 @@ mod tests {
         let temp = TempDir::new("fx-helper-paths");
         let data = temp.folder(r"u\AppData\Local\Opti\v3");
         let real = data.canonicalize().expect("справжній шлях");
-        let paths = helper_paths(&data.join(REQUEST_FILE), &data).expect("тека даних");
+        let paths = helper_paths(&data.join(RESULT_FILE), &data).expect("тека даних");
         assert_eq!(paths, (real.clone(), real.join(RESULT_FILE)));
         // Тека даних іншого облікового запису (UAC з іншим адміністратором).
         let other = temp.folder(r"admin\AppData\Local\Opti\v3");
-        assert_eq!(helper_paths(&other.join(REQUEST_FILE), &data).map(|p| p.0), other.canonicalize().ok());
+        assert_eq!(helper_paths(&other.join(RESULT_FILE), &data).map(|p| p.0), other.canonicalize().ok());
         assert!(helper_paths(&data.join("evil.json"), &data).is_none());
-        // Запит виконавця оптимізацій — не цьому виконавцю.
-        assert!(helper_paths(&data.join("tweak-request.json"), &data).is_none());
-        assert!(helper_paths(Path::new(r"C:\Windows\System32\fx-request.json"), &data).is_none());
-        // З'єднання замість теки даних (див. `tweakstate::request_dir`).
+        // Файл результату виконавця оптимізацій — не цьому виконавцю.
+        assert!(helper_paths(&data.join("tweak-result.json"), &data).is_none());
+        assert!(helper_paths(Path::new(r"C:\Windows\System32\fx-result.json"), &data).is_none());
+        // З'єднання замість теки даних (див. `tweakstate::helper_dir`).
         let link = temp.junction(r"evil\AppData\Local\Opti\v3", &temp.folder("target"));
-        assert!(helper_paths(&link.join(REQUEST_FILE), &data).is_none());
-        assert!(helper_paths(&link.join(REQUEST_FILE), &link).is_none());
+        assert!(helper_paths(&link.join(RESULT_FILE), &data).is_none());
+        assert!(helper_paths(&link.join(RESULT_FILE), &link).is_none());
     }
 
     #[test]

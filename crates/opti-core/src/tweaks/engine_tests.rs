@@ -34,6 +34,23 @@ fn registry_tweak_round_trip_restores_the_exact_previous_state() {
 }
 
 #[test]
+fn revert_writes_only_the_values_of_the_tweak_itself() {
+    // Журнал лежить у теці користувача: будь-яка його програма може дописати туди чужий ключ,
+    // а відкат іде з правами адміністратора.
+    let run = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+    let mut sys = FakeSys::new();
+    sys.set(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay", RegValue::sz("250"));
+    let mut j = Journal::default();
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("застосовано");
+    let mut saved = j.get("menu_delay").and_then(Value::as_array).cloned().expect("збережено");
+    saved.push(json!({ "hive": "HKLM", "key": run, "name": "Evil", "value": RegValue::sz(r"C:\evil.exe") }));
+    j.set("menu_delay", Value::Array(saved));
+    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert!(sys.get(Hive::LocalMachine, run, "Evil").is_none(), "чужий ключ із журналу не записано");
+    assert_eq!(sys.get(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay"), Some(&RegValue::sz("250")));
+}
+
+#[test]
 fn missing_values_are_deleted_again_on_revert() {
     let mut sys = FakeSys::new();
     let mut j = Journal::default();

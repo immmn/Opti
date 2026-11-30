@@ -1,6 +1,7 @@
 //! Тимчасові файли процесів з правами (`--health-elevated`, `--net-elevated`) у %TEMP%:
 //! назва `<префікс><pid>-<n>.json`, свій файл для кожного запуску й кожної копії Opti (ruling 10
 //! «Стану ПК»). Префікс розділяє процеси: файл одного ніколи не приймає й не прибирає інший.
+//! Тут же — запис запиту для командного рядка виконавців з правами ([`encode`], [`decode`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,6 +27,24 @@ fn temp_pid<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
 pub fn helper_file_ok(path: &Path, prefix: &str) -> bool {
     let name = path.file_name().and_then(|n| n.to_str());
     path.is_absolute() && name.and_then(|n| temp_pid(n, prefix)).is_some()
+}
+
+/// Запит до процесу з правами — у його командному рядку, а не у файлі: файл у теці користувача
+/// будь-яка його програма могла б підмінити, поки на екрані запит UAC, а командний рядок після
+/// запуску не змінити. JSON записано шістнадцятково, щоб лапки й `\` не зламали розбір рядка.
+pub fn encode<T: serde::Serialize>(request: &T) -> Option<String> {
+    let json = serde_json::to_vec(request).ok()?;
+    Some(json.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Запит із командного рядка (див. [`encode`]); `None` — не шістнадцятковий запис чи не той JSON.
+pub fn decode<T: serde::de::DeserializeOwned>(arg: &str) -> Option<T> {
+    if arg.len() % 2 != 0 || !arg.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> =
+        (0..arg.len()).step_by(2).map(|i| u8::from_str_radix(&arg[i..i + 2], 16).ok()).collect();
+    serde_json::from_slice(&bytes?).ok()
 }
 
 /// Залишок процесу з правами: файл цієї копії Opti (процес пережив тайм-аут) або будь-якої,
@@ -90,6 +109,17 @@ mod tests {
         for name in ["opti-health-42-1.json.tmp", "opti-health-42-.json", "other-42-1.json", "opti-health-x-1.json"] {
             assert!(!is_stale_file(name, HEALTH, 42, old), "{name}");
         }
+    }
+
+    #[test]
+    fn requests_travel_in_the_command_line_without_quotes() {
+        let request = vec![(r#"a "quoted" \ path"#.to_string(), true)];
+        let arg = encode(&request).expect("encoded");
+        assert!(arg.bytes().all(|b| b.is_ascii_hexdigit()), "{arg}");
+        assert_eq!(decode::<Vec<(String, bool)>>(&arg), Some(request));
+        assert_eq!(decode::<Vec<(String, bool)>>("5b5"), None, "odd length");
+        assert_eq!(decode::<Vec<(String, bool)>>("zz"), None, "not hex");
+        assert_eq!(decode::<Vec<(String, bool)>>("7b7d"), None, "hex of JSON of another shape");
     }
 
     #[test]

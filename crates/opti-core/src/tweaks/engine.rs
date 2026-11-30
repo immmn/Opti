@@ -191,6 +191,14 @@ fn saved_entry(v: &V, sys: &dyn Sys) -> Value {
     }
 }
 
+/// Чи це запис самої оптимізації: той самий вулик, ключ і значення, що в каталозі. Журнал лежить
+/// у теці користувача, а відкат іде й з правами адміністратора — чужий ключ із підміненого
+/// журналу не записуємо.
+fn own_entry(vals: &[V], e: &Value) -> bool {
+    let hive = serde_json::from_value::<Hive>(e["hive"].clone()).ok();
+    vals.iter().any(|v| hive == Some(v.hive) && e["key"] == v.key && e["name"] == v.name)
+}
+
 fn restore_entry(sys: &mut dyn Sys, e: &Value, via_secedit: bool) -> std::result::Result<(), SysError> {
     let hive: Hive = serde_json::from_value(e["hive"].clone()).map_err(|x| SysError::Other(x.to_string()))?;
     let key = e["key"].as_str().unwrap_or_default();
@@ -240,7 +248,7 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
 
 fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut Journal, via_secedit: bool) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
-    for entry in &saved {
+    for entry in saved.iter().filter(|e| own_entry(vals, e)) {
         restore_entry(sys, entry, via_secedit).map_err(err)?;
     }
     // Журналу немає, або він уже містив «оптимізовані» значення — ставимо стандарт Windows.

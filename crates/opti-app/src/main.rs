@@ -83,24 +83,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         helper::run(args.get(1).map_or("1000", String::as_str));
         return Ok(());
     }
+    // Виконавці з правами (через UAC) працюють лише на запит самої Opti: їх батько — цей самий exe.
+    // Інакше будь-яка програма користувача могла б запустити виконавця зі своїм запитом.
+    let elevated = [tweakstate::FLAG, adminops::FLAG, fxdevices::FLAG, healthpage::FLAG];
+    if let Some(flag) = args.first().filter(|a| elevated.contains(&a.as_str())) {
+        if !opti_win::procs::started_by_same_exe() {
+            state::log(&format!("{flag}: refused, not started by Opti"));
+            return Ok(());
+        }
+    }
     // Виконавець оптимізацій, запущений через UAC: застосовує запит і завершується.
     if args.first().map(String::as_str) == Some(tweakstate::FLAG) {
-        if let Some(request) = args.get(1) {
-            tweakstate::run_helper(request);
+        if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
+            tweakstate::run_helper(result, request);
         }
         return Ok(());
     }
     // Cleanup and startup changes that need administrator rights, started through UAC.
     if args.first().map(String::as_str) == Some(adminops::FLAG) {
-        if let Some(request) = args.get(1) {
-            adminops::run_helper(request);
+        if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
+            adminops::run_helper(result, request);
         }
         return Ok(());
     }
     // Виконавець змін Equalizer APO на пристроях, запущений через UAC.
     if args.first().map(String::as_str) == Some(fxdevices::FLAG) {
-        if let Some(request) = args.get(1) {
-            fxdevices::run_helper(request);
+        if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
+            fxdevices::run_helper(result, request);
         }
         return Ok(());
     }

@@ -1,13 +1,14 @@
 //! Cleanup and startup changes that need administrator rights: categories with a lock, startup
 //! entries "for all users" and entries of the advanced startup list (with a restore point).
 //!
-//! They run in `Opti.exe --admin-ops <request.json>`, started through UAC like the other helpers
-//! (`tweakstate`, `fxdevices`). The request names only what to do — category keys, or a startup
+//! They run in `Opti.exe --admin-ops <result file> <request>`, started through UAC like the other
+//! helpers (`tweakstate`, `fxdevices`). The request travels in the command line
+//! (`helperfile::encode`), so nothing can swap it while UAC asks. It names only what to do — category keys, or a startup
 //! entry by its source and name. The helper finds the folders and the entry itself, so a forged
 //! request cannot point it anywhere else, and it deletes only by handle within each category
 //! folder (`opti_win::fsdelete`): a junction swapped in after the walk leads nowhere.
 
-use crate::{state, tweakstate};
+use crate::{helperfile, state, tweakstate};
 use opti_core::apps::builtin;
 use opti_core::clean::{self, Env, Kind};
 use opti_win::startup::{self, Item};
@@ -18,7 +19,6 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub const FLAG: &str = "--admin-ops";
-const REQUEST_FILE: &str = "admin-request.json";
 const RESULT_FILE: &str = "admin-result.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -74,24 +74,22 @@ pub fn run(task: Task) -> Outcome {
     if system::is_admin() {
         return run_at(&helper_env(), &task, SystemTime::now());
     }
-    // One helper at a time: the cleanup and a startup switch share the request and result files.
+    // One helper at a time: the cleanup and a startup switch share the result file.
     static RUNNING: Mutex<()> = Mutex::new(());
     let _turn = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = state::data_dir();
-    let (request_file, result_file) = (dir.join(REQUEST_FILE), dir.join(RESULT_FILE));
+    let result_file = dir.join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
-    let written = serde_json::to_string(&task)
-        .is_ok_and(|text| std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&request_file, text).is_ok());
-    let code = if written {
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let params = format!("{FLAG} \"{}\"", request_file.to_string_lossy());
-        state::log(&format!("admin: elevated {task:?}"));
-        system::run_elevated(&exe, &params, system::WAIT_FOREVER)
-    } else {
-        Some(1)
+    let code = match helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
+        Some(arg) => {
+            let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
+            state::log(&format!("admin: elevated {task:?}"));
+            system::run_elevated(&exe, &params, system::WAIT_FOREVER)
+        }
+        None => Some(1),
     };
     let result = std::fs::read_to_string(&result_file).ok();
-    let _ = std::fs::remove_file(&request_file);
     let _ = std::fs::remove_file(&result_file);
     outcome_from(code, result.as_deref())
 }
@@ -107,16 +105,14 @@ fn outcome_from(code: Option<u32>, result: Option<&str>) -> Outcome {
         .unwrap_or(Outcome { failed: true, ..Default::default() })
 }
 
-/// Body of the helper (`Opti.exe --admin-ops <request.json>`) started with administrator rights.
-pub fn run_helper(request_file: &str) {
-    let Some(dir) = tweakstate::request_dir(Path::new(request_file), REQUEST_FILE, &state::data_dir()) else {
-        state::log(&format!("admin: helper refused a request outside the data folder: {request_file}"));
+/// Body of the helper (`Opti.exe --admin-ops <result file> <request>`) started with administrator
+/// rights.
+pub fn run_helper(result_file: &str, request: &str) {
+    let Some(dir) = tweakstate::helper_dir(Path::new(result_file), RESULT_FILE, &state::data_dir()) else {
+        state::log(&format!("admin: helper refused a result file outside the data folder: {result_file}"));
         return;
     };
-    let Some(task) = std::fs::read_to_string(request_file).ok().and_then(|t| serde_json::from_str::<Task>(&t).ok())
-    else {
-        return;
-    };
+    let Some(task) = helperfile::decode::<Task>(request) else { return };
     let outcome = run_at(&helper_env(), &task, SystemTime::now());
     if let Ok(text) = serde_json::to_string(&outcome) {
         let _ = tweakstate::write_new(&dir.join(RESULT_FILE), &text);

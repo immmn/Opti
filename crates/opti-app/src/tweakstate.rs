@@ -1,10 +1,10 @@
 //! Стан оптимізацій і їх застосування — спільне для сторінки «Оптимізація» й Головної.
 //!
 //! Зміни, яким потрібні права адміністратора, виконує окремий процес — той самий
-//! `Opti.exe --apply-tweaks <запит.json>`, запущений через UAC. Одним запитом на всю пачку,
-//! і лише на час застосування: сама програма працює без прав.
+//! `Opti.exe --apply-tweaks <файл результату> <запит>`, запущений через UAC. Одним запитом на всю
+//! пачку, і лише на час застосування: сама програма працює без прав.
 
-use crate::state;
+use crate::{helperfile, state};
 use opti_core::tweaks::catalog::Tweak;
 use opti_core::tweaks::engine::{self, is_recommended};
 use opti_core::tweaks::{Env, Journal, Reason, TWEAKS};
@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FLAG: &str = "--apply-tweaks";
-const REQUEST_FILE: &str = "tweak-request.json";
 const RESULT_FILE: &str = "tweak-result.json";
 
 #[derive(Debug, Clone)]
@@ -73,8 +72,8 @@ impl Outcome {
     }
 }
 
-/// Запит до виконавця. Шляхів у ньому навмисно немає: файл лежить у теці користувача, і будь-яка
-/// його програма могла б підставити шлях, куди виконавець з правами адміністратора щось запише.
+/// Запит до виконавця — у його командному рядку (див. [`helperfile::encode`]). Шляхів у ньому
+/// навмисно немає: виконавець з правами адміністратора пише лише в теку даних.
 #[derive(Debug, Serialize, Deserialize)]
 struct Request {
     changes: Vec<(String, bool)>,
@@ -87,7 +86,7 @@ const REPARSE_POINT: u32 = 0x400;
 /// і сам профіль — усе, що користувач може підмінити без прав адміністратора.
 const CHECKED_LEVELS: usize = 5;
 
-/// Тека запиту до виконавця з правами — спільна перевірка для всіх виконавців: файл зветься
+/// Тека файлу результату виконавця з правами — спільна перевірка для всіх виконавців: файл зветься
 /// `name` і лежить у теці даних Opti (`data_dir` або будь-яка `…\Opti\v3` — у виконавця
 /// з іншим обліковим записом тека інша). Повертає справжній шлях теки, інакше `None`.
 ///
@@ -95,9 +94,9 @@ const CHECKED_LEVELS: usize = 5;
 /// (наприклад, на `\RPC Control`), і виконавець записав би результат і резервні копії
 /// куди завгодно. Тому жодна з останніх тек шляху не може бути посиланням, а справжній шлях
 /// після розкриття — так само тека даних.
-pub(crate) fn request_dir(request_file: &Path, name: &str, data_dir: &Path) -> Option<PathBuf> {
-    let name_ok = request_file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let dir = request_file.parent()?;
+pub(crate) fn helper_dir(file: &Path, name: &str, data_dir: &Path) -> Option<PathBuf> {
+    let name_ok = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let dir = file.parent()?;
     if !name_ok || dir.ancestors().take(CHECKED_LEVELS).any(is_reparse_point) {
         return None;
     }
@@ -125,9 +124,9 @@ pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(text.as_bytes())
 }
 
-/// Журнал і файл результату для виконавця: лише поруч із запитом (див. [`request_dir`]).
-fn helper_paths(request_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let dir = request_dir(request_file, REQUEST_FILE, data_dir)?;
+/// Журнал і файл результату для виконавця: лише в теці даних (див. [`helper_dir`]).
+fn helper_paths(result_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dir = helper_dir(result_file, RESULT_FILE, data_dir)?;
     let journal_name = journal_path().file_name()?.to_os_string();
     Some((dir.join(journal_name), dir.join(RESULT_FILE)))
 }
@@ -189,11 +188,9 @@ pub fn apply(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
     outcome
 }
 
-/// Виконавець сам бере журнал поруч із запитом (див. [`helper_paths`]), тобто `journal_path()`.
+/// Виконавець сам бере журнал поруч із файлом результату (див. [`helper_paths`]), тобто `journal_path()`.
 fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
-    let dir = state::data_dir();
-    let request_file = dir.join(REQUEST_FILE);
-    let result_file = dir.join(RESULT_FILE);
+    let result_file = state::data_dir().join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
     let ids: Vec<(String, bool)> = changes.clone();
     let request = Request { changes, restore_point };
@@ -201,18 +198,13 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
         errors: ids.iter().map(|(id, _)| (id.clone(), text.to_string())).collect(),
         ..Default::default()
     };
-    let Ok(text) = serde_json::to_string(&request) else { return failed("request") };
-    if std::fs::write(&request_file, text).is_err() {
-        return failed("request");
-    }
+    let Some(arg) = helperfile::encode(&request) else { return failed("request") };
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let params = format!("{FLAG} \"{}\"", request_file.to_string_lossy());
+    let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
     state::log(&format!("tweaks: elevated {:?}", ids));
     // Без обмеження: інакше після тайм-ауту виконавець ще працював би, а інтерфейс уже вважав би все завершеним.
     // Викликається з фонового потоку (`tweakpage::apply`), тож інтерфейс не блокується.
-    let code = system::run_elevated(&exe, &params, system::WAIT_FOREVER);
-    let _ = std::fs::remove_file(&request_file);
-    match code {
+    match system::run_elevated(&exe, &params, system::WAIT_FOREVER) {
         None => Outcome { cancelled: true, ..Default::default() },
         Some(_) => {
             let outcome = std::fs::read_to_string(&result_file)
@@ -225,17 +217,14 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     }
 }
 
-/// Тіло виконавця (`Opti.exe --apply-tweaks <запит.json>`), запущеного з правами адміністратора.
-pub fn run_helper(request_file: &str) {
-    let Some((journal, result)) = helper_paths(Path::new(request_file), &state::data_dir()) else {
-        state::log(&format!("tweaks: helper refused a request outside the data folder: {request_file}"));
+/// Тіло виконавця (`Opti.exe --apply-tweaks <файл результату> <запит>`), запущеного з правами
+/// адміністратора.
+pub fn run_helper(result_file: &str, request: &str) {
+    let Some((journal, result)) = helper_paths(Path::new(result_file), &state::data_dir()) else {
+        state::log(&format!("tweaks: helper refused a result file outside the data folder: {result_file}"));
         return;
     };
-    let Some(request) =
-        std::fs::read_to_string(request_file).ok().and_then(|t| serde_json::from_str::<Request>(&t).ok())
-    else {
-        return;
-    };
+    let Some(request) = helperfile::decode::<Request>(request) else { return };
     let outcome = apply_here(&request.changes, request.restore_point, &journal);
     if let Ok(text) = serde_json::to_string(&outcome) {
         let _ = write_new(&result, &text);
@@ -293,32 +282,32 @@ pub(crate) mod tests {
         let data = temp.folder(r"u\AppData\Local\Opti\v3");
         let real = data.canonicalize().expect("справжній шлях");
         let journal = journal_path().file_name().expect("ім'я").to_os_string();
-        let paths = helper_paths(&data.join(REQUEST_FILE), &data).expect("тека даних");
+        let paths = helper_paths(&data.join(RESULT_FILE), &data).expect("тека даних");
         assert_eq!(paths, (real.join(&journal), real.join(RESULT_FILE)));
         // Тека даних іншого облікового запису (UAC з іншим адміністратором).
         let other = temp.folder(r"admin\AppData\Local\Opti\v3");
-        assert!(helper_paths(&other.join(REQUEST_FILE), &data).is_some());
+        assert!(helper_paths(&other.join(RESULT_FILE), &data).is_some());
         assert!(helper_paths(&data.join("evil.json"), &data).is_none());
-        assert!(helper_paths(Path::new(r"C:\Windows\System32\tweak-request.json"), &data).is_none());
+        assert!(helper_paths(Path::new(r"C:\Windows\System32\tweak-result.json"), &data).is_none());
         // Теки немає.
-        assert!(helper_paths(&temp.0.join(r"x\Opti\v3").join(REQUEST_FILE), &data).is_none());
+        assert!(helper_paths(&temp.0.join(r"x\Opti\v3").join(RESULT_FILE), &data).is_none());
     }
 
     #[test]
-    fn request_dir_rejects_reparse_points() {
+    fn helper_dir_rejects_reparse_points() {
         let temp = TempDir::new("tweak-reparse");
         let target = temp.folder("target");
         // Звичайна тека з довільним ім'ям проходить, лише коли це сама тека даних.
-        assert_eq!(request_dir(&target.join(REQUEST_FILE), REQUEST_FILE, &target), target.canonicalize().ok());
+        assert_eq!(helper_dir(&target.join(RESULT_FILE), RESULT_FILE, &target), target.canonicalize().ok());
         let other = temp.folder("other");
-        assert!(request_dir(&target.join(REQUEST_FILE), REQUEST_FILE, &other).is_none());
+        assert!(helper_dir(&target.join(RESULT_FILE), RESULT_FILE, &other).is_none());
         // З'єднання замість `v3`, замість `Opti` (тоді `v3` — звичайна тека за ним) і замість самої теки даних.
         for (link, below) in [(r"a\Opti\v3", ""), (r"b\Opti", "v3"), ("c", "")] {
             let link = temp.junction(link, &target);
             let dir = if below.is_empty() { link } else { link.join(below) };
             std::fs::create_dir_all(&dir).expect("тека за посиланням");
             for data in [&dir, &target] {
-                assert!(request_dir(&dir.join(REQUEST_FILE), REQUEST_FILE, data).is_none(), "{dir:?} / {data:?}");
+                assert!(helper_dir(&dir.join(RESULT_FILE), RESULT_FILE, data).is_none(), "{dir:?} / {data:?}");
             }
         }
     }

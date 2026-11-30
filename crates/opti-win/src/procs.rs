@@ -2,7 +2,7 @@
 
 use crate::wide;
 use std::mem::{size_of, zeroed};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND,
@@ -173,25 +173,88 @@ pub fn created(pid: u32) -> Option<u64> {
     created_of(&open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
 }
 
-/// Усі процеси: (pid, назва exe в нижньому регістрі).
-pub fn list() -> Vec<(u32, String)> {
-    let mut out = Vec::new();
+/// Чи запустив цей процес той самий exe: батько ще живий, створений раніше за нас і запущений
+/// з того самого файлу. Так процес з правами (через UAC його батьком лишається той, хто просив)
+/// відрізняє запит самої Opti від запуску будь-якою іншою програмою.
+pub fn started_by_same_exe() -> bool {
+    let me = std::process::id();
+    let Some(parent) = parent_of(me) else { return false };
+    let Some(own) = open(me, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+    // Батька з іншого облікового запису (UAC з паролем іншого адміністратора) адміністратор
+    // відкриває лише з правом налагодження.
+    let Some(theirs) = open(parent, PROCESS_QUERY_LIMITED_INFORMATION)
+        .or_else(|| enable_debug_privilege().then(|| open(parent, PROCESS_QUERY_LIMITED_INFORMATION)).flatten())
+    else {
+        return false;
+    };
+    // Номер батька міг дістатися новому процесу: той створено вже після нас.
+    let older = matches!((created_of(&theirs), created_of(&own)), (Some(p), Some(c)) if p < c);
+    let file = |h: &Handle| exe_of(h).and_then(|p| std::fs::canonicalize(p).ok());
+    older && file(&own).is_some_and(|own| file(&theirs) == Some(own))
+}
+
+/// Номер батьківського процесу.
+fn parent_of(pid: u32) -> Option<u32> {
+    let mut parent = None;
+    each_process(|e| {
+        if e.th32ProcessID == pid {
+            parent = Some(e.th32ParentProcessID);
+        }
+    });
+    parent
+}
+
+/// Вмикає право налагодження (`SeDebugPrivilege`), якщо воно є в маркері процесу.
+fn enable_debug_privilege() -> bool {
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let name = wide("SeDebugPrivilege");
+    // SAFETY: маркер закривається через Handle; структура й рядок живі до кінця викликів.
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let mut state: TOKEN_PRIVILEGES = zeroed();
+        state.PrivilegeCount = 1;
+        state.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if LookupPrivilegeValueW(null(), name.as_ptr(), &mut state.Privileges[0].Luid) == 0 {
+            return false;
+        }
+        // Успіх виклику ще не означає, що право ввімкнено: тоді GetLastError — ERROR_NOT_ALL_ASSIGNED.
+        AdjustTokenPrivileges(token.0, 0, &state, 0, null_mut(), null_mut()) != 0 && GetLastError() == 0
+    }
+}
+
+/// Обходить усі процеси знімком системи.
+fn each_process(mut f: impl FnMut(&PROCESSENTRY32W)) {
     // SAFETY: знімок закривається через Handle; структура ініціалізована з правильним dwSize.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return out;
+            return;
         }
         let snap = Handle(snap);
         let mut e: PROCESSENTRY32W = zeroed();
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap.0, &mut e) != 0;
         while more {
-            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            out.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase()));
+            f(&e);
             more = Process32NextW(snap.0, &mut e) != 0;
         }
     }
+}
+
+/// Усі процеси: (pid, назва exe в нижньому регістрі).
+pub fn list() -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    each_process(|e| {
+        let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        out.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase()));
+    });
     out
 }
 
@@ -328,6 +391,26 @@ fn version_text(path: &str, fields: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Цей тест, запущений тестом-батьком у дочірньому процесі.
+    const CHILD: &str = "OPTI_TEST_PARENT_CHILD";
+
+    #[test]
+    fn only_a_parent_running_the_same_exe_counts() {
+        // Свій код виходу: нуль означав би й «тест не знайдено за назвою».
+        const SAW_PARENT: i32 = 42;
+        if std::env::var_os(CHILD).is_some() {
+            std::process::exit(if started_by_same_exe() { SAW_PARENT } else { 1 });
+        }
+        assert!(!started_by_same_exe(), "the tests are started by cargo, not by themselves");
+        let exe = std::env::current_exe().expect("exe");
+        let status = std::process::Command::new(exe)
+            .args(["--exact", "procs::tests::only_a_parent_running_the_same_exe_counts", "--quiet"])
+            .env(CHILD, "1")
+            .status()
+            .expect("child");
+        assert_eq!(status.code(), Some(SAW_PARENT), "the child saw no parent running the same exe");
+    }
 
     #[test]
     fn windows_dir_prefix_respects_component_boundary() {
