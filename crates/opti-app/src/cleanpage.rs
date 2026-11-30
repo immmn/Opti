@@ -8,7 +8,7 @@ use crate::models::bind;
 use crate::{adminops, state, Clean, CleanRow, MainWindow};
 use opti_core::clean::{self, Category, Cleaned, Env, Found, Kind, CATEGORIES};
 use opti_core::i18n;
-use opti_core::system::format::{bytes, count};
+use opti_core::system::format::{bytes, bytes_in, count};
 use opti_win::{info, metrics, system};
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
@@ -44,7 +44,8 @@ struct Page {
     scanned_at: Option<Instant>,
     busy: bool,
     progress: f32,
-    result: Option<(String, bool)>,
+    /// What the last cleaning freed; its text is made when shown, in the language of that moment.
+    result: Option<Cleaned>,
 }
 
 thread_local! {
@@ -239,19 +240,25 @@ pub fn start_clean() {
         }
         state::log(&format!("clean: done {sum:?}"));
         let _ = slint::invoke_from_event_loop(move || {
-            let text = if sum.skipped > 0 {
-                i18n::tv("clean.result_skipped", &[("size", &bytes(sum.freed)), ("n", &count(sum.skipped))])
-            } else {
-                i18n::tv("clean.result", &[("size", &bytes(sum.freed))])
-            };
             with_page(|p| {
                 p.busy = false;
-                p.result = Some((text, sum.skipped == 0 || sum.freed > 0));
+                p.result = Some(sum);
             });
             crate::home::mark_stale();
             crate::ui::refresh();
         });
     });
+}
+
+/// The line after a cleaning in `lang`: (the text, whether it went well).
+fn result_in(lang: &str, sum: &Cleaned) -> (String, bool) {
+    let size = bytes_in(sum.freed, lang);
+    let text = if sum.skipped > 0 {
+        i18n::tl(lang, "clean.result_skipped").replace("{size}", &size).replace("{n}", &count(sum.skipped))
+    } else {
+        i18n::tl(lang, "clean.result").replace("{size}", &size)
+    };
+    (text, sum.skipped == 0 || sum.freed > 0)
 }
 
 /// A category finished: its row says what was freed (from any thread).
@@ -349,7 +356,7 @@ pub fn fill(ui: &MainWindow) {
         let worth = selected_bytes > 0 || chosen.iter().any(|e| partial(e));
         g.set_can_clean(!p.busy && !scanning && !chosen.is_empty() && worth);
         g.set_progress(p.progress);
-        let (result, ok) = p.result.clone().unwrap_or_default();
+        let (result, ok) = p.result.as_ref().map(|sum| result_in(i18n::language(), sum)).unwrap_or_default();
         g.set_result(result.into());
         g.set_result_ok(ok);
         g.set_admin(admin);
@@ -380,4 +387,24 @@ fn screenshot_drive() -> Option<(f32, f32)> {
     let value = std::env::var("OPTI_SCREENSHOT_CLEAN_DRIVE").ok()?;
     let (used, after) = value.split_once(',')?;
     Some((used.trim().parse().ok()?, after.trim().parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_result_is_translated_when_shown() {
+        let skipped = Cleaned { freed: 2048, deleted: 3, skipped: 2 };
+        for lang in i18n::LANGUAGES {
+            let size = bytes_in(2048, lang);
+            let all = i18n::tl(lang, "clean.result").replace("{size}", &size);
+            assert_eq!(result_in(lang, &Cleaned { freed: 2048, deleted: 3, skipped: 0 }), (all, true));
+            let some = i18n::tl(lang, "clean.result_skipped").replace("{size}", &size).replace("{n}", "2");
+            assert_eq!(result_in(lang, &skipped), (some, true));
+        }
+        assert_ne!(result_in("uk", &skipped), result_in("en", &skipped));
+        // Nothing freed and something skipped did not go well.
+        assert!(!result_in("uk", &Cleaned { freed: 0, deleted: 0, skipped: 1 }).1);
+    }
 }

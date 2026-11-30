@@ -23,7 +23,8 @@ struct Page {
     loading: bool,
     loaded_at: Option<Instant>,
     busy: bool,
-    result: Option<(String, bool)>,
+    /// What the last apply did; its text is made when shown, in the language of that moment.
+    result: Option<Outcome>,
     restore_point: bool,
     only_recommended: bool,
 }
@@ -142,13 +143,12 @@ pub fn apply() {
     std::thread::spawn(move || {
         let outcome = tweakstate::apply(changes, restore);
         let _ = slint::invoke_from_event_loop(move || {
-            let text = summary(&outcome);
             with(|p| {
                 p.busy = false;
                 for (id, _) in &outcome.done {
                     p.pending.retain(|k, _| k != id);
                 }
-                p.result = Some(text);
+                p.result = Some(outcome);
             });
             crate::home::mark_stale();
             reload();
@@ -157,24 +157,26 @@ pub fn apply() {
     });
 }
 
-fn summary(o: &Outcome) -> (String, bool) {
+/// The line under the list in `lang`: (the text, whether all went well).
+fn summary_in(lang: &str, o: &Outcome) -> (String, bool) {
+    let t = |key: &str| i18n::tl(lang, key);
     if o.cancelled && o.done.is_empty() {
-        return (i18n::t("tweaks.cancelled"), false);
+        return (t("tweaks.cancelled"), false);
     }
-    let mut text = i18n::tv("tweaks.done", &[("n", &o.done.len().to_string())]);
+    let mut text = t("tweaks.done").replace("{n}", &o.done.len().to_string());
     if !o.errors.is_empty() {
         let names: Vec<String> = o
             .errors
             .iter()
-            .filter_map(|(id, _)| opti_core::tweaks::catalog::tweak(id).map(|t| i18n::t(&t.name_key())))
+            .filter_map(|(id, _)| opti_core::tweaks::catalog::tweak(id).map(|w| t(&w.name_key())))
             .collect();
-        text.push_str(&format!(". {}: {}", i18n::t("tweaks.failed"), names.join(", ")));
+        text.push_str(&format!(". {}: {}", t("tweaks.failed"), names.join(", ")));
     }
     if o.cancelled {
-        text.push_str(&format!(". {}", i18n::t("tweaks.cancelled")));
+        text.push_str(&format!(". {}", t("tweaks.cancelled")));
     }
     if o.restore_error.is_some() {
-        text.push_str(&format!(". {}", i18n::t("tweaks.no_restore")));
+        text.push_str(&format!(". {}", t("tweaks.no_restore")));
     }
     (text, o.errors.is_empty() && !o.cancelled)
 }
@@ -231,8 +233,36 @@ pub fn fill(ui: &MainWindow) {
         g.set_restore_point(p.restore_point);
         g.set_only_recommended(p.only_recommended);
         g.set_sandbox(opti_win::tweaksys::sandbox());
-        let (text, ok) = p.result.clone().unwrap_or_default();
+        let (text, ok) = p.result.as_ref().map(|o| summary_in(i18n::language(), o)).unwrap_or_default();
         g.set_result(text.into());
         g.set_result_ok(ok);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_is_translated_when_shown() {
+        let outcome = Outcome {
+            done: vec![("a".into(), true), ("b".into(), false)],
+            restore_error: Some("off".into()),
+            cancelled: true,
+            ..Default::default()
+        };
+        for lang in i18n::LANGUAGES {
+            let t = |key| i18n::tl(lang, key);
+            let text = format!(
+                "{}. {}. {}",
+                t("tweaks.done").replace("{n}", "2"),
+                t("tweaks.cancelled"),
+                t("tweaks.no_restore")
+            );
+            assert_eq!(summary_in(lang, &outcome), (text, false));
+            let cancelled = Outcome { cancelled: true, ..Default::default() };
+            assert_eq!(summary_in(lang, &cancelled), (t("tweaks.cancelled"), false));
+        }
+        assert_ne!(summary_in("uk", &outcome), summary_in("en", &outcome));
+    }
 }
