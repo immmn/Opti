@@ -6,9 +6,9 @@
 
 pub mod catalog;
 pub mod engine;
-pub mod journal;
 #[cfg(test)]
 pub mod fake;
+pub mod journal;
 
 use serde::{Deserialize, Serialize};
 

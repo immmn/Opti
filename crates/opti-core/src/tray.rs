@@ -132,7 +132,8 @@ pub fn pinned(count: usize) -> Vec<Entry> {
     }
     let item = |command| Entry { command: Some(command), checked: false };
     let mut entries = vec![item(Command::PinnedTitle)];
-    entries.extend((0..count.min(MAX_PINNED)).map(|index| Entry { command: Some(Command::Unpin(index)), checked: true }));
+    entries
+        .extend((0..count.min(MAX_PINNED)).map(|index| Entry { command: Some(Command::Unpin(index)), checked: true }));
     entries.push(Entry { command: None, checked: false });
     entries
 }
@@ -209,13 +210,19 @@ mod tests {
     #[test]
     fn without_favorites_there_is_nothing_to_step_through() {
         let entries = menu(&[], None, &[], None, false, true, false);
-        assert_eq!(commands(&entries), vec![Some(Command::Bypass), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
+        assert_eq!(
+            commands(&entries),
+            vec![Some(Command::Bypass), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]
+        );
     }
 
     #[test]
     fn without_sound_engine_only_scenes_open_and_quit_remain() {
         let e = menu(&ids(&["a", "b"]), Some("a"), &ids(&["game"]), None, true, false, false);
-        assert_eq!(commands(&e), vec![Some(Command::Scene(0)), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]);
+        assert_eq!(
+            commands(&e),
+            vec![Some(Command::Scene(0)), None, Some(Command::Splash), Some(Command::Open), Some(Command::Quit)]
+        );
     }
 
     #[test]
@@ -288,10 +295,19 @@ mod tests {
         let last = Command::Unpin(MAX_PINNED - 1).id();
         assert!(last < Command::Scene(0).id());
         assert_eq!(Command::from_id(last + 1), None);
-        let ids: Vec<u32> = [Command::Open, Command::Quit, Command::Next, Command::Prev, Command::Bypass, Command::Compare, Command::Splash, Command::PinnedTitle]
-            .iter()
-            .map(|c| c.id())
-            .collect();
+        let ids: Vec<u32> = [
+            Command::Open,
+            Command::Quit,
+            Command::Next,
+            Command::Prev,
+            Command::Bypass,
+            Command::Compare,
+            Command::Splash,
+            Command::PinnedTitle,
+        ]
+        .iter()
+        .map(|c| c.id())
+        .collect();
         assert!(ids.iter().all(|id| *id < Command::Unpin(0).id()));
     }
 

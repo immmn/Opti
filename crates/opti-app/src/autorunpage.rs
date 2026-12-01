@@ -346,6 +346,16 @@ fn reveal_of(image: &str) -> Option<Reveal> {
     path.parent().filter(|dir| dir.is_dir()).map(|dir| Reveal::Folder(dir.to_string_lossy().into_owned()))
 }
 
+/// The row is left out: Microsoft's own entries unless asked for, and even then Microsoft's tasks
+/// that do not start at sign-in or with Windows (maintenance, not startup). An entry whose
+/// signature is still being checked stays.
+fn hidden(entry: &Entry, sign: i32, publisher: &str, show_microsoft: bool) -> bool {
+    if sign != SIGN_SIGNED || !is_microsoft(publisher) {
+        return false;
+    }
+    !show_microsoft || matches!(entry.place, Place::Task { at_start: false, .. })
+}
+
 fn letter(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
@@ -365,8 +375,7 @@ pub fn fill(ui: &MainWindow) {
                 if sign == SIGN_CHECKING {
                     checking += 1;
                 }
-                // Microsoft's own entries are hidden unless asked for; unchecked ones stay.
-                if sign == SIGN_SIGNED && is_microsoft(publisher) && !show_microsoft {
+                if hidden(entry, sign, publisher, show_microsoft) {
                     continue;
                 }
                 total += 1;
@@ -459,6 +468,26 @@ mod tests {
         assert_eq!(reveal_of(""), None);
         assert_eq!(reveal_of("{89B4C1CD-B018}"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn microsofts_tasks_show_only_when_they_start_with_windows() {
+        let task = |at_start| Entry {
+            category: Category::Tasks,
+            place: Place::Task { path: r"\Microsoft\x".into(), at_start },
+            ..entry(r"C:\x.exe", true)
+        };
+        let ms = "Microsoft Windows";
+        // "Microsoft entries" off: none of Microsoft's.
+        assert!(hidden(&task(true), SIGN_SIGNED, ms, false));
+        // On: those that start at sign-in or boot, not the maintenance ones.
+        assert!(!hidden(&task(true), SIGN_SIGNED, ms, true));
+        assert!(hidden(&task(false), SIGN_SIGNED, ms, true));
+        // Anyone else's task shows whatever starts it; so does one still being checked.
+        assert!(!hidden(&task(false), SIGN_SIGNED, "Valve Corp.", false));
+        assert!(!hidden(&task(false), SIGN_CHECKING, "", true));
+        // Other Microsoft entries are not about triggers.
+        assert!(!hidden(&entry(r"C:\x.exe", true), SIGN_SIGNED, ms, true));
     }
 
     #[test]

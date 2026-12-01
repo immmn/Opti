@@ -297,7 +297,9 @@ fn point_status(created: Option<Created>) -> Status<Tone> {
         // Не «створено» і не помилка: Windows прийняла запит, але точки ми не побачили.
         Some(Created::Unconfirmed) => Status::new("health.point_unconfirmed", Tone::Neutral),
         Some(Created::Skipped) => Status::new("health.point_skipped", Tone::Ok),
-        Some(Created::Failed(code)) => Status::new("health.point_failed", Tone::Warn).with("code", Arg::Text(code.to_string())),
+        Some(Created::Failed(code)) => {
+            Status::new("health.point_failed", Tone::Warn).with("code", Arg::Text(code.to_string()))
+        }
         None => Status::new("health.more_failed", Tone::Warn),
     }
 }

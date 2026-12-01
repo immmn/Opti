@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, EnumThreadWindows, GetSystemMetrics, GetWindowTextLengthW, SendMessageW, ICON_BIG,
-    ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    DestroyIcon, EnumThreadWindows, GetSystemMetrics, GetWindowTextLengthW, SendMessageW, ICON_BIG, ICON_SMALL,
+    SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
 /// Значки, які ми самі поставили на вікна (`HICON` як число) — їх треба звільнити при заміні.

@@ -110,7 +110,12 @@ impl Sys for FakeSys {
             }
             ("powercfg", ["/hibernate", state]) => {
                 let on = u32::from(*state == "on");
-                self.set(Hive::LocalMachine, r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", RegValue::dword(on));
+                self.set(
+                    Hive::LocalMachine,
+                    r"SYSTEM\CurrentControlSet\Control\Power",
+                    "HibernateEnabled",
+                    RegValue::dword(on),
+                );
                 (0, String::new())
             }
             ("sc", ["config", name, "start=", mode]) => {

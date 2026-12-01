@@ -168,7 +168,8 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
             }
             let new: Vec<(u32, u64)> = std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()));
             for (pid, created) in new {
-                let known = waits.iter().any(|(_, p, c)| (*p, *c) == (pid, created)) || polled.contains(&(pid, created));
+                let known =
+                    waits.iter().any(|(_, p, c)| (*p, *c) == (pid, created)) || polled.contains(&(pid, created));
                 if known {
                     continue;
                 }
@@ -211,7 +212,8 @@ mod tests {
             }
         })
         .expect("потік стеження");
-        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 >nul"]).spawn().expect("cmd");
+        let mut child =
+            std::process::Command::new("cmd").args(["/c", "ping -n 2 127.0.0.1 >nul"]).spawn().expect("cmd");
         let pid = child.id();
         let created = procs::created(pid).expect("час створення");
         watcher.watch_exit(pid, created);

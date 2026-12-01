@@ -4,8 +4,8 @@
 //! Повноекранна програма поза бібліотеками стає лише «схожою на гру»: користувач
 //! підтверджує її одним кліком, а не Opti вгадує за нього.
 
-use serde::{Deserialize, Serialize};
 use crate::fsutil::{read_json, write_json};
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 
@@ -25,28 +25,101 @@ const LIBRARIES: &[&str] = &[
 
 /// Допоміжні програми поруч з іграми — самі не гра (частина назви файлу).
 const NOT_GAME: &[&str] = &[
-    "launcher", "client", "crash", "helper", "update", "setup", "install", "anticheat", "easyanticheat", "battleye",
-    "redist", "dxsetup", "uninst", "unins000", "webhelper", "overlay", "report", "bootstrap", "service",
+    "launcher",
+    "client",
+    "crash",
+    "helper",
+    "update",
+    "setup",
+    "install",
+    "anticheat",
+    "easyanticheat",
+    "battleye",
+    "redist",
+    "dxsetup",
+    "uninst",
+    "unins000",
+    "webhelper",
+    "overlay",
+    "report",
+    "bootstrap",
+    "service",
     // працюють постійно, хоч і лежать у бібліотеці Steam
-    "wallpaper", "lossless", "vrserver", "vrmonitor", "vrcompositor", "soundpad",
+    "wallpaper",
+    "lossless",
+    "vrserver",
+    "vrmonitor",
+    "vrcompositor",
+    "soundpad",
 ];
 
 /// Програми, які часто розгортаються на весь екран, але точно не гра.
 const NEVER_GAME: &[&str] = &[
-    "explorer.exe", "applicationframehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "lockapp.exe",
-    "shellexperiencehost.exe", "textinputhost.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
-    "brave.exe", "vivaldi.exe", "yandex.exe", "vlc.exe", "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe",
-    "potplayermini64.exe", "potplayer.exe", "wmplayer.exe", "video.ui.exe", "mpv.exe", "powerpnt.exe",
-    "winword.exe", "excel.exe", "acrobat.exe", "acrord32.exe", "obs64.exe", "discord.exe", "telegram.exe",
-    "spotify.exe", "code.exe", "devenv.exe", "opti.exe", "opti3.exe", "mstsc.exe", "vmware.exe",
-    "virtualboxvm.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "taskmgr.exe",
+    "explorer.exe",
+    "applicationframehost.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "lockapp.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "yandex.exe",
+    "vlc.exe",
+    "mpc-hc64.exe",
+    "mpc-hc.exe",
+    "mpc-be64.exe",
+    "potplayermini64.exe",
+    "potplayer.exe",
+    "wmplayer.exe",
+    "video.ui.exe",
+    "mpv.exe",
+    "powerpnt.exe",
+    "winword.exe",
+    "excel.exe",
+    "acrobat.exe",
+    "acrord32.exe",
+    "obs64.exe",
+    "discord.exe",
+    "telegram.exe",
+    "spotify.exe",
+    "code.exe",
+    "devenv.exe",
+    "opti.exe",
+    "opti3.exe",
+    "mstsc.exe",
+    "vmware.exe",
+    "virtualboxvm.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "epicgameslauncher.exe",
+    "taskmgr.exe",
 ];
 
 /// Фонові програми, яким на час гри знижуємо пріоритет (не закриваємо!).
 pub const BACKGROUND: &[&str] = &[
-    "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe", "onedrive.exe",
-    "googledrivefs.exe", "dropbox.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
-    "battle.net.exe", "eadesktop.exe", "ms-teams.exe", "teams.exe", "searchindexer.exe", "msedgewebview2.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "onedrive.exe",
+    "googledrivefs.exe",
+    "dropbox.exe",
+    "steamwebhelper.exe",
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "battle.net.exe",
+    "eadesktop.exe",
+    "ms-teams.exe",
+    "teams.exe",
+    "searchindexer.exe",
+    "msedgewebview2.exe",
 ];
 
 /// Шлях у вигляді для порівнянь: нижній регістр, зворотні скісні.
@@ -114,10 +187,8 @@ pub fn library_title(path: &str) -> Option<String> {
     }
     origin.push(original.len());
     // Найдовший збіг: «\gog galaxy\games\» точніший за «\games\».
-    let (start, lib) = LIBRARIES
-        .iter()
-        .filter_map(|lib| low.find(lib).map(|i| (origin[i], *lib)))
-        .max_by_key(|(_, lib)| lib.len())?;
+    let (start, lib) =
+        LIBRARIES.iter().filter_map(|lib| low.find(lib).map(|i| (origin[i], *lib))).max_by_key(|(_, lib)| lib.len())?;
     // Бібліотеки — ASCII, тож довжина збігу в оригіналі така сама.
     let rest = &original[start + lib.len()..];
     let folder = rest.split('\\').next()?;

@@ -59,7 +59,9 @@ pub fn provisioned() -> Vec<Package> {
 }
 
 /// Waits for a deployment operation: `Ok` or the Windows error code.
-fn wait(op: windows::core::Result<IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>>) -> Result<(), i32> {
+fn wait(
+    op: windows::core::Result<IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>>,
+) -> Result<(), i32> {
     let op = op.map_err(|e| e.code().0)?;
     let result = op.join().map_err(|e| e.code().0);
     match op.Status() {
@@ -98,7 +100,9 @@ mod tests {
     fn this_user_has_packages_with_names() {
         let list = user_packages();
         assert!(!list.is_empty());
-        assert!(list.iter().all(|p| !p.name.is_empty() && p.family.starts_with(&p.name) && p.full.starts_with(&p.name)));
+        assert!(list
+            .iter()
+            .all(|p| !p.name.is_empty() && p.family.starts_with(&p.name) && p.full.starts_with(&p.name)));
         // The Store's installer is there on every supported Windows and is never a framework.
         assert!(list.iter().any(|p| p.name == "Microsoft.DesktopAppInstaller"), "{list:?}");
     }

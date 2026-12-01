@@ -128,7 +128,10 @@ pub fn windowed() -> Vec<String> {
         // SAFETY: прості запити до вікна.
         unsafe {
             let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
-            if IsWindowVisible(hwnd) != 0 && !tool && GetWindow(hwnd, GW_OWNER).is_null() && GetWindowTextLengthW(hwnd) > 0
+            if IsWindowVisible(hwnd) != 0
+                && !tool
+                && GetWindow(hwnd, GW_OWNER).is_null()
+                && GetWindowTextLengthW(hwnd) > 0
             {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, &mut pid);

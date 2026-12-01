@@ -517,8 +517,7 @@ pub fn fill(ui: &MainWindow) {
     match &snap.game {
         Some(session) => {
             let played = now.saturating_sub(session.started);
-            let mut parts =
-                vec![if played < 60 { i18n::t("ago.now") } else { format::duration(played) }];
+            let mut parts = vec![if played < 60 { i18n::t("ago.now") } else { format::duration(played) }];
             if session.raised.is_some() {
                 parts.push(i18n::t("play.did.priority"));
             }
@@ -546,11 +545,8 @@ pub fn fill(ui: &MainWindow) {
     play_ui.set_pin_enabled(pin.enabled);
     play_ui.set_pin_keys(slint::ModelRc::new(VecModel::from(pin_keys)));
     // Another program took the saved combination — say so until it is changed.
-    let pin_status = if pin.enabled && !state::app().pin_hotkey_ok() {
-        i18n::t("play.edit.hotkey_busy")
-    } else {
-        String::new()
-    };
+    let pin_status =
+        if pin.enabled && !state::app().pin_hotkey_ok() { i18n::t("play.edit.hotkey_busy") } else { String::new() };
     play_ui.set_pin_status(pin_status.into());
 
     let (mut draft, picker) = page;
@@ -578,11 +574,8 @@ pub fn fill(ui: &MainWindow) {
                 String::new()
             };
             play_ui.set_edit_hotkey_status(status.into());
-            let apps: Vec<AppRow> = d
-                .apps
-                .iter()
-                .map(|a| AppRow { path: a.as_str().into(), name: play::title_of(a).into() })
-                .collect();
+            let apps: Vec<AppRow> =
+                d.apps.iter().map(|a| AppRow { path: a.as_str().into(), name: play::title_of(a).into() }).collect();
             APPS.with(|m| bind(m, apps, || play_ui.get_edit_apps(), |v| play_ui.set_edit_apps(v)));
         }
         None => {
@@ -624,7 +617,9 @@ pub fn fill(ui: &MainWindow) {
     play_ui.set_auto_over_scenes(settings.auto.over_scenes);
     play_ui.set_auto_now(
         now_rule
-            .map(|(path, preset)| format!("{} {} · {}", i18n::t("auto.now"), app_name(&path), state::app().name_of(&preset)))
+            .map(|(path, preset)| {
+                format!("{} {} · {}", i18n::t("auto.now"), app_name(&path), state::app().name_of(&preset))
+            })
             .unwrap_or_default()
             .into(),
     );

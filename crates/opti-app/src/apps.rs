@@ -63,7 +63,10 @@ pub fn check() -> Result<Checked, CheckError> {
     let (code, text) = tweaksys::run_limited_in(&exe.to_string_lossy(), &args, None, CHECK_LIMIT);
     let items = upgrades::parse(&text);
     if code != 0 && items.is_empty() && !NOTHING_FOUND.contains(&(code as u32)) {
-        state::log(&format!("apps: winget upgrade exited with {code:#x}: {}", text.trim().lines().last().unwrap_or("")));
+        state::log(&format!(
+            "apps: winget upgrade exited with {code:#x}: {}",
+            text.trim().lines().last().unwrap_or("")
+        ));
         return Err(CheckError::Failed);
     }
     let checked = Checked { at: crate::play::now(), items };

@@ -499,7 +499,8 @@ fn find_builtin() -> Vec<Found> {
         .iter()
         .filter_map(|entry| {
             let fits = |name: &str| builtin::find(name).is_some_and(|b| b.key == entry.key);
-            let mut names: Vec<String> = mine.iter().chain(&image).filter(|p| fits(&p.name)).map(|p| p.name.clone()).collect();
+            let mut names: Vec<String> =
+                mine.iter().chain(&image).filter(|p| fits(&p.name)).map(|p| p.name.clone()).collect();
             names.sort();
             names.dedup();
             let own: Vec<String> = mine.iter().filter(|p| fits(&p.name)).map(|p| p.full.clone()).collect();

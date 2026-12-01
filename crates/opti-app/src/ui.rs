@@ -8,12 +8,10 @@ use crate::models::bind;
 use crate::state::{self, Action, Failure, Outcome, TAB_INPUT, TAB_OUTPUT};
 use crate::status::Status;
 use crate::{
-    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog,
-    healthpage, home, keyspage, playpage, startpage, tweakpage,
+    apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog, healthpage,
+    home, keyspage, playpage, startpage, tweakpage,
 };
-use crate::{
-    curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks,
-};
+use crate::{curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
@@ -21,10 +19,10 @@ use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
 use opti_core::settings::{effective_motion, Motion, NavMode, WindowPlace};
 use opti_core::{i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
-use slint::{ComponentHandle, SharedString, VecModel};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{ComponentHandle, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -1324,7 +1322,6 @@ fn fill(ui: &MainWindow) {
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
 
-
     // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
     editor::sync(ui);
 
@@ -1419,6 +1416,7 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // OPTI_SCREENSHOT_TAB=input — вкладка «Ввід»; OPTI_SCREENSHOT_DEVICES=output|input — ще й
     // відкрите вікно «Пристрої» для пристроїв цієї вкладки; OPTI_SCREENSHOT_MIC=1 — вкладка «Ввід»
     // зі списком пресетів, навіть коли справжній мікрофон не має Equalizer APO (лише показ).
+    // Поки мікрофон вимкнено (`state::MIC`), вкладки «Ввід» немає: усі три показують «Вивід».
     SCREENSHOT_MIC.with(|m| m.set(std::env::var_os("OPTI_SCREENSHOT_MIC").is_some_and(|v| v == "1")));
     // OPTI_SCREENSHOT_APO=busy|error — Equalizer APO install buttons mid-download or after a failure.
     if let Ok(kind) = std::env::var("OPTI_SCREENSHOT_APO") {

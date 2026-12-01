@@ -139,7 +139,8 @@ mod tests {
     #[test]
     fn old_scenes_with_screen_choices_still_read() {
         // Scenes used to set the refresh rate and HDR; Opti no longer changes the screen.
-        let s: Scene = serde_json::from_str(r#"{"id":"movie","sound":null,"refresh":"max","hdr":"on"}"#).expect("old scene");
+        let s: Scene =
+            serde_json::from_str(r#"{"id":"movie","sound":null,"refresh":"max","hdr":"on"}"#).expect("old scene");
         assert!(s.is_empty());
         let text = serde_json::to_string(&s).expect("json");
         assert!(!text.contains("refresh") && !text.contains("hdr"), "{text}");

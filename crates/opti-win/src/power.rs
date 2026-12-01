@@ -89,7 +89,10 @@ mod tests {
         let text = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
         let g = parse_guid(text).expect("розбір");
         assert_eq!(format_guid(&g), text);
-        assert_eq!(parse_guid("{8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C}").map(|g| format_guid(&g)).as_deref(), Some(text));
+        assert_eq!(
+            parse_guid("{8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C}").map(|g| format_guid(&g)).as_deref(),
+            Some(text)
+        );
         assert!(parse_guid("nope").is_none());
     }
 

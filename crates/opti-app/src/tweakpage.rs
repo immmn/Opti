@@ -188,11 +188,8 @@ pub fn fill(ui: &MainWindow) {
         let admin = p.env.is_some_and(|e| e.admin);
         let mut rows = Vec::new();
         for cat in Category::ORDER {
-            let items: Vec<&TweakState> = p
-                .states
-                .iter()
-                .filter(|s| s.tweak.category == cat && (!p.only_recommended || s.recommended))
-                .collect();
+            let items: Vec<&TweakState> =
+                p.states.iter().filter(|s| s.tweak.category == cat && (!p.only_recommended || s.recommended)).collect();
             if items.is_empty() {
                 continue;
             }
@@ -227,7 +224,9 @@ pub fn fill(ui: &MainWindow) {
         let (on, off) = p.pending.values().fold((0, 0), |(a, b), v| if *v { (a + 1, b) } else { (a, b + 1) });
         g.set_pending_on(on);
         g.set_pending_off(off);
-        g.set_pending_admin(p.pending.keys().any(|id| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin)) && !admin);
+        g.set_pending_admin(
+            p.pending.keys().any(|id| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin)) && !admin,
+        );
         g.set_loading(p.loading && p.states.is_empty());
         g.set_busy(p.busy);
         g.set_restore_point(p.restore_point);

@@ -6,9 +6,9 @@ use opti_core::display::{self as logic, Mode};
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use windows_sys::Win32::Devices::Display::{
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    QDC_ONLY_ACTIVE_PATHS,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
 
@@ -135,10 +135,7 @@ mod tests {
         assert!(all.iter().filter(|m| m.primary).count() <= 1);
         for m in &all {
             assert!(m.device.starts_with(r"\\.\DISPLAY"), "{}", m.device);
-            assert!(
-                m.modes.iter().any(|x| (x.width, x.height) == (m.current.width, m.current.height)),
-                "{m:?}"
-            );
+            assert!(m.modes.iter().any(|x| (x.width, x.height) == (m.current.width, m.current.height)), "{m:?}");
         }
     }
 }

@@ -55,7 +55,9 @@ fn missing_values_are_deleted_again_on_revert() {
     let mut sys = FakeSys::new();
     let mut j = Journal::default();
     apply(t("web_search"), &mut sys, &env(), &mut j).expect("застосовано");
-    assert!(sys.get(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled").is_some());
+    assert!(sys
+        .get(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled")
+        .is_some());
     revert(t("web_search"), &mut sys, &env(), &mut j).expect("відкочено");
     assert!(sys.snapshot().is_empty(), "{:?}", sys.snapshot());
 }
@@ -158,7 +160,12 @@ fn services_return_to_their_previous_start_mode() {
     let mut sys = FakeSys::new();
     sys.service("Fax", 3);
     sys.service("MapsBroker", 2);
-    sys.set(Hive::LocalMachine, r"SYSTEM\CurrentControlSet\Services\MapsBroker", "DelayedAutostart", RegValue::dword(1));
+    sys.set(
+        Hive::LocalMachine,
+        r"SYSTEM\CurrentControlSet\Services\MapsBroker",
+        "DelayedAutostart",
+        RegValue::dword(1),
+    );
     sys.service("TrkWks", 4); // вимкнули ще до Opti
     let mut j = Journal::default();
     let tw = t("svc_rare");
@@ -166,7 +173,8 @@ fn services_return_to_their_previous_start_mode() {
     assert!(is_applied(tw, &sys, &env()));
     revert(tw, &mut sys, &env(), &mut j).expect("відкочено");
     let start = |s: &str| {
-        sys.read(Hive::LocalMachine, &format!(r"SYSTEM\CurrentControlSet\Services\{s}"), "Start").and_then(|v| v.as_dword())
+        sys.read(Hive::LocalMachine, &format!(r"SYSTEM\CurrentControlSet\Services\{s}"), "Start")
+            .and_then(|v| v.as_dword())
     };
     assert_eq!((start("Fax"), start("MapsBroker"), start("TrkWks")), (Some(3), Some(2), Some(4)));
     assert!(sys.commands.iter().any(|c| c == "sc config MapsBroker start= delayed-auto"), "{:?}", sys.commands);

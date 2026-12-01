@@ -231,8 +231,10 @@ fn real_printer() -> bool {
 }
 
 pub fn hardware() -> Hardware {
-    const BLUETOOTH: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0xe0cbf06c_cd8b_4647_bb8a_263b43f0f974);
-    const BIOMETRIC: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x53d29ef7_377c_4d14_864b_eb3a85769359);
+    const BLUETOOTH: windows_sys::core::GUID =
+        windows_sys::core::GUID::from_u128(0xe0cbf06c_cd8b_4647_bb8a_263b43f0f974);
+    const BIOMETRIC: windows_sys::core::GUID =
+        windows_sys::core::GUID::from_u128(0x53d29ef7_377c_4d14_864b_eb3a85769359);
     Hardware { printer: real_printer(), bluetooth: device_present(&BLUETOOTH), biometric: device_present(&BIOMETRIC) }
 }
 
@@ -336,7 +338,9 @@ mod tests {
         assert_eq!(sys.run("powercfg", &["/list"]).0, 1, "команди не виконуються");
         reg::delete_tree(reg::Hive::CurrentUser, &format!(r"{SANDBOX_ROOT}\HKLM\{key}")).expect("прибирання");
         // Порожніх батьків теж прибираємо (як `Drop` для `Sandbox` у fxreg.rs); непорожні лишаються.
-        for parent in [format!(r"{SANDBOX_ROOT}\HKLM\Software"), format!(r"{SANDBOX_ROOT}\HKLM"), SANDBOX_ROOT.to_string()] {
+        for parent in
+            [format!(r"{SANDBOX_ROOT}\HKLM\Software"), format!(r"{SANDBOX_ROOT}\HKLM"), SANDBOX_ROOT.to_string()]
+        {
             let _ = reg::delete_key(reg::Hive::CurrentUser, &parent);
         }
     }

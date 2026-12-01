@@ -41,7 +41,11 @@ fn one_decimal_plain(value: f64) -> String {
 
 /// Десяткова крапка в числовому тексті → роздільник мови: українською кома.
 pub fn decimal_in(text: &str, lang: &str) -> String {
-    if lang == "uk" { text.replace('.', ",") } else { text.to_string() }
+    if lang == "uk" {
+        text.replace('.', ",")
+    } else {
+        text.to_string()
+    }
 }
 
 /// Ціле число з розділювачем розрядів: «46 983». Розділювач — вузький нерозривний пробіл,

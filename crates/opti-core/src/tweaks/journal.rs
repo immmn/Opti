@@ -7,8 +7,8 @@
 use crate::fsutil::Load;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::io;
+use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Journal {

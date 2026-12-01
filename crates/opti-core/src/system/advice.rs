@@ -14,19 +14,39 @@ pub enum Level {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Advice {
-    LowDisk { letter: char, free: u64 },
-    RamFull { pct: f64 },
+    LowDisk {
+        letter: char,
+        free: u64,
+    },
+    RamFull {
+        pct: f64,
+    },
     PowerSaver,
-    Uptime { secs: u64 },
-    Startup { count: u32 },
-    Junk { bytes: u64 },
-    SmallRam { total: u64 },
-    Tweaks { pending: u32 },
+    Uptime {
+        secs: u64,
+    },
+    Startup {
+        count: u32,
+    },
+    Junk {
+        bytes: u64,
+    },
+    SmallRam {
+        total: u64,
+    },
+    Tweaks {
+        pending: u32,
+    },
     NoSoundEngine,
     /// A monitor runs at a lower refresh rate than it can (`hz` now, `max` possible).
-    LowRefresh { hz: u32, max: u32 },
+    LowRefresh {
+        hz: u32,
+        max: u32,
+    },
     /// Updates wait for installed programs.
-    Updates { count: u32 },
+    Updates {
+        count: u32,
+    },
     AllGood,
 }
 
@@ -43,9 +63,7 @@ impl Advice {
             | Advice::SmallRam { .. }
             | Advice::Tweaks { .. }
             | Advice::Updates { .. }
-            | Advice::NoSoundEngine => {
-                Level::Info
-            }
+            | Advice::NoSoundEngine => Level::Info,
             Advice::AllGood => Level::Ok,
         }
     }

@@ -118,7 +118,8 @@ component RailRow inherits Rectangle {
         y: -4px;
         width: parent.width - 2 * self.x;
         height: 1px;
-        background: Theme.rail-text.with-alpha(0.08);
+        // On the dark capsule of "glass" 8 % of white is almost the rail itself.
+        background: Theme.rail-text.with-alpha(Theme.rail-capsule ? 0.18 : 0.08);
     }
     Image {
         x: (Theme.rail-tile-size - self.width) / 2;

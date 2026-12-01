@@ -660,9 +660,9 @@ pub fn auto_decide(front: Option<&str>) {
                 Some(s) if current == s.change.after => s.change.before.clone(),
                 _ => current.clone(),
             };
-            let same = session.as_ref().is_some_and(|s| {
-                games::normalize(&s.rule) == games::normalize(&rule.path) && s.change.after == wanted
-            });
+            let same = session
+                .as_ref()
+                .is_some_and(|s| games::normalize(&s.rule) == games::normalize(&rule.path) && s.change.after == wanted);
             if same && current == wanted {
                 return;
             }
@@ -766,14 +766,7 @@ mod tests {
     }
 
     fn scene(id: &str, sound: &str, power: Power) -> Scene {
-        Scene {
-            id: id.into(),
-            name: None,
-            sound: Some(sound.into()),
-            power,
-            apps: Vec::new(),
-            hotkey: None,
-        }
+        Scene { id: id.into(), name: None, sound: Some(sound.into()), power, apps: Vec::new(), hotkey: None }
     }
 
     /// Дві сцени, звук «flat», живлення «Збалансована», жодної сесії.

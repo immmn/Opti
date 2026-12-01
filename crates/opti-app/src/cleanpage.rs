@@ -109,8 +109,7 @@ pub fn rescan() {
             return None;
         }
         p.generation += 1;
-        p.entries =
-            CATEGORIES
+        p.entries = CATEGORIES
             .iter()
             .map(|cat| Entry { cat, found: None, phase: Phase::Scanning, cleaned: None, elevated: false })
             .collect();

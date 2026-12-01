@@ -168,13 +168,24 @@ const fn build(mut tw: Tweak, b: u32) -> Tweak {
 pub const TWEAKS: &[Tweak] = &[
     // powercfg -duplicatescheme створює нову схему — це потребує прав адміністратора.
     Tweak { rec: Rec::NotOnBattery, ..admin(t("power_plan", Category::Perf, Kind::PowerPlan)) },
-    rec(t("startup_delay", Category::Perf, Kind::Reg(&[cu(
-        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
-        "StartupDelayInMSec",
-        D(0),
-        None,
-    )]))),
-    note(rec(t("menu_delay", Category::Perf, Kind::Reg(&[cu(r"Control Panel\Desktop", "MenuShowDelay", S("100"), Some(S("400")))]))), Note::Logoff),
+    rec(t(
+        "startup_delay",
+        Category::Perf,
+        Kind::Reg(&[cu(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
+            "StartupDelayInMSec",
+            D(0),
+            None,
+        )]),
+    )),
+    note(
+        rec(t(
+            "menu_delay",
+            Category::Perf,
+            Kind::Reg(&[cu(r"Control Panel\Desktop", "MenuShowDelay", S("100"), Some(S("400")))]),
+        )),
+        Note::Logoff,
+    ),
     note(
         rec(t(
             "web_search",
@@ -192,7 +203,12 @@ pub const TWEAKS: &[Tweak] = &[
             Category::Perf,
             Kind::Reg(&[
                 cu(r"Control Panel\Desktop\WindowMetrics", "MinAnimate", S("0"), Some(S("1"))),
-                cu(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarAnimations", D(0), Some(D(1))),
+                cu(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                    "TaskbarAnimations",
+                    D(0),
+                    Some(D(1)),
+                ),
             ]),
         ),
         Note::Logoff,
@@ -206,7 +222,11 @@ pub const TWEAKS: &[Tweak] = &[
             cu(r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", D(0), None),
         ]),
     )),
-    rec(t("game_mode", Category::Games, Kind::Reg(&[cu(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", D(1), None)]))),
+    rec(t(
+        "game_mode",
+        Category::Games,
+        Kind::Reg(&[cu(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", D(1), None)]),
+    )),
     note(
         t(
             "mouse_accel",
@@ -241,24 +261,73 @@ pub const TWEAKS: &[Tweak] = &[
             cu(CDM, "SubscribedContent-338389Enabled", D(0), Some(D(1))),
             cu(CDM, "SubscribedContent-353694Enabled", D(0), Some(D(1))),
             cu(CDM, "SubscribedContent-353696Enabled", D(0), Some(D(1))),
-            cu(r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", D(0), None),
+            cu(
+                r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
+                "ScoobeSystemSettingEnabled",
+                D(0),
+                None,
+            ),
         ]),
     )),
-    rec(t("ad_id", Category::Clean, Kind::Reg(&[cu(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", D(0), Some(D(1)))]))),
+    rec(t(
+        "ad_id",
+        Category::Clean,
+        Kind::Reg(&[cu(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", D(0), Some(D(1)))]),
+    )),
     note(
-        rec(t("copilot", Category::Clean, Kind::Reg(&[cu(r"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", D(1), None)]))),
+        rec(t(
+            "copilot",
+            Category::Clean,
+            Kind::Reg(&[cu(
+                r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+                "TurnOffWindowsCopilot",
+                D(1),
+                None,
+            )]),
+        )),
         Note::Explorer,
     ),
-    build(rec(t("recall", Category::Clean, Kind::Reg(&[cu(r"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", D(1), None)]))), 26_100),
     build(
-        note(admin(t("widgets", Category::Clean, Kind::Ucpd(&[lm(r"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", D(0), None)]))), Note::Explorer),
+        rec(t(
+            "recall",
+            Category::Clean,
+            Kind::Reg(&[cu(r"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", D(1), None)]),
+        )),
+        26_100,
+    ),
+    build(
+        note(
+            admin(t(
+                "widgets",
+                Category::Clean,
+                Kind::Ucpd(&[lm(r"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", D(0), None)]),
+            )),
+            Note::Explorer,
+        ),
         WIN11,
     ),
     build(rec(t("windowed_opt", Category::Av, Kind::DxSetting("SwapEffectUpgradeEnable"))), WIN11),
-    rec(t("no_ducking", Category::Av, Kind::Reg(&[cu(r"Software\Microsoft\Multimedia\Audio", "UserDuckingPreference", D(3), None)]))),
-    rec(admin(t("wu_no_reboot", Category::Updates, Kind::Reg(&[lm(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoRebootWithLoggedOnUsers", D(1), None)])))),
+    rec(t(
+        "no_ducking",
+        Category::Av,
+        Kind::Reg(&[cu(r"Software\Microsoft\Multimedia\Audio", "UserDuckingPreference", D(3), None)]),
+    )),
+    rec(admin(t(
+        "wu_no_reboot",
+        Category::Updates,
+        Kind::Reg(&[lm(
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+            "NoAutoRebootWithLoggedOnUsers",
+            D(1),
+            None,
+        )]),
+    ))),
     admin(t("wu_no_drivers", Category::Updates, Kind::Reg(&[lm(WU, "ExcludeWUDriversInQualityUpdate", D(1), None)]))),
-    admin(t("delivery_opt", Category::Clean, Kind::Reg(&[lm(r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", D(0), None)]))),
+    admin(t(
+        "delivery_opt",
+        Category::Clean,
+        Kind::Reg(&[lm(r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", D(0), None)]),
+    )),
     rec(admin(t("diagtrack", Category::Services, Kind::Services(&[("DiagTrack", StartMode::Auto)], None)))),
     rec(admin(t(
         "svc_rare",
@@ -280,12 +349,20 @@ pub const TWEAKS: &[Tweak] = &[
         Category::Services,
         Kind::Services(&[("bthserv", StartMode::Demand), ("BTAGService", StartMode::Demand)], Some(Needs::Bluetooth)),
     )),
-    admin(t("svc_biometric", Category::Services, Kind::Services(&[("WbioSrvc", StartMode::Demand)], Some(Needs::Biometric)))),
+    admin(t(
+        "svc_biometric",
+        Category::Services,
+        Kind::Services(&[("WbioSrvc", StartMode::Demand)], Some(Needs::Biometric)),
+    )),
     admin(t(
         "svc_xbox",
         Category::Services,
         Kind::Services(
-            &[("XblAuthManager", StartMode::Demand), ("XblGameSave", StartMode::Demand), ("XboxNetApiSvc", StartMode::Demand)],
+            &[
+                ("XblAuthManager", StartMode::Demand),
+                ("XblGameSave", StartMode::Demand),
+                ("XboxNetApiSvc", StartMode::Demand),
+            ],
             None,
         ),
     )),
@@ -304,10 +381,25 @@ pub const TWEAKS: &[Tweak] = &[
     t(
         "dark_mode",
         Category::Conv,
-        Kind::Reg(&[cu(PERSONALIZE, "AppsUseLightTheme", D(0), Some(D(1))), cu(PERSONALIZE, "SystemUsesLightTheme", D(0), Some(D(1)))]),
+        Kind::Reg(&[
+            cu(PERSONALIZE, "AppsUseLightTheme", D(0), Some(D(1))),
+            cu(PERSONALIZE, "SystemUsesLightTheme", D(0), Some(D(1))),
+        ]),
     ),
     build(note(t("classic_menu", Category::Conv, Kind::ClassicMenu), Note::Explorer), WIN11),
-    note(rec(t("show_ext", Category::Conv, Kind::Reg(&[cu(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideFileExt", D(0), Some(D(1)))]))), Note::Explorer),
+    note(
+        rec(t(
+            "show_ext",
+            Category::Conv,
+            Kind::Reg(&[cu(
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "HideFileExt",
+                D(0),
+                Some(D(1)),
+            )]),
+        )),
+        Note::Explorer,
+    ),
     admin(t("hibernation", Category::Disk, Kind::Hibernate)),
 ];
 
@@ -372,11 +464,45 @@ pub fn profile(id: &str) -> Option<&'static Profile> {
 /// Ці служби Opti не змінює ніколи: без них ламаються Windows, оновлення, безпека, звук,
 /// мережа чи введення тексту. Перевіряє тест.
 pub const PROTECTED_SERVICES: &[&str] = &[
-    "wuauserv", "usosvc", "bits", "cryptsvc", "trustedinstaller", "windefend", "wdnissvc", "mpssvc",
-    "securityhealthservice", "sppsvc", "rpcss", "dcomlaunch", "rpceptmapper", "eventlog", "schedule", "winmgmt",
-    "profsvc", "samss", "plugplay", "power", "gpsvc", "audiosrv", "audioendpointbuilder", "themes", "wsearch",
-    "sysmain", "textinputmanagementservice", "tabletinputservice", "dhcp", "dnscache", "nsi", "netprofm", "wlansvc",
-    "bfe", "lanmanworkstation", "appxsvc", "clipsvc", "installservice", "staterepository",
+    "wuauserv",
+    "usosvc",
+    "bits",
+    "cryptsvc",
+    "trustedinstaller",
+    "windefend",
+    "wdnissvc",
+    "mpssvc",
+    "securityhealthservice",
+    "sppsvc",
+    "rpcss",
+    "dcomlaunch",
+    "rpceptmapper",
+    "eventlog",
+    "schedule",
+    "winmgmt",
+    "profsvc",
+    "samss",
+    "plugplay",
+    "power",
+    "gpsvc",
+    "audiosrv",
+    "audioendpointbuilder",
+    "themes",
+    "wsearch",
+    "sysmain",
+    "textinputmanagementservice",
+    "tabletinputservice",
+    "dhcp",
+    "dnscache",
+    "nsi",
+    "netprofm",
+    "wlansvc",
+    "bfe",
+    "lanmanworkstation",
+    "appxsvc",
+    "clipsvc",
+    "installservice",
+    "staterepository",
 ];
 
 #[cfg(test)]

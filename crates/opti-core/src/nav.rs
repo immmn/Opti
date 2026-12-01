@@ -2,17 +2,7 @@
 
 /// Усі сторінки в порядку бічної панелі. "appearance" is last: it opens from the button at the
 /// bottom of the rail, not from the list of sections, and has no Ctrl shortcut.
-pub const PAGES: [&str; 9] = [
-    "home",
-    "sound",
-    "play",
-    "clean",
-    "tweaks",
-    "startup",
-    "health",
-    "apps",
-    "appearance",
-];
+pub const PAGES: [&str; 9] = ["home", "sound", "play", "clean", "tweaks", "startup", "health", "apps", "appearance"];
 
 /// Яка сторінка відкриється на запит `requested`. `sound` — чи встановлено
 /// звуковий рушій: без нього сторінки «Звук» немає, і запит веде на головну.

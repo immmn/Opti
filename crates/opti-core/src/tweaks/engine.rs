@@ -178,7 +178,10 @@ fn run_ok(sys: &mut dyn Sys, program: &str, args: &[&str]) -> Result<String> {
     if code == 0 {
         Ok(out)
     } else {
-        Err(format!("{program}: {}", if out.trim().is_empty() { format!("код {code}") } else { out.trim().to_string() }))
+        Err(format!(
+            "{program}: {}",
+            if out.trim().is_empty() { format!("код {code}") } else { out.trim().to_string() }
+        ))
     }
 }
 
@@ -246,7 +249,14 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
     Ok(())
 }
 
-fn reg_revert(t: &Tweak, vals: &[V], sys: &mut dyn Sys, env: &Env, journal: &mut Journal, via_secedit: bool) -> Result<()> {
+fn reg_revert(
+    t: &Tweak,
+    vals: &[V],
+    sys: &mut dyn Sys,
+    env: &Env,
+    journal: &mut Journal,
+    via_secedit: bool,
+) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
     for entry in saved.iter().filter(|e| own_entry(vals, e)) {
         restore_entry(sys, entry, via_secedit).map_err(err)?;
@@ -281,7 +291,13 @@ fn secedit_dir() -> std::path::PathBuf {
 /// блокує прямий запис деяких значень (наприклад, віджетів) навіть адміністратору, а
 /// підписаний Microsoft secedit у його списку заборонених процесів немає.
 /// Шаблон `.inf` пишеться в %TEMP% з підвищеного процесу — той самий прийнятий ризик, що й файл завдання DNS.
-fn secedit_write(sys: &mut dyn Sys, hive: Hive, key: &str, name: &str, value: &RegValue) -> std::result::Result<(), SysError> {
+fn secedit_write(
+    sys: &mut dyn Sys,
+    hive: Hive,
+    key: &str,
+    name: &str,
+    value: &RegValue,
+) -> std::result::Result<(), SysError> {
     if hive != Hive::LocalMachine {
         return Err(SysError::Denied);
     }
@@ -435,7 +451,12 @@ fn present_services(list: &[(&'static str, StartMode)], sys: &dyn Sys) -> Vec<&'
     list.iter().map(|(s, _)| *s).filter(|s| service_start(sys, s).is_some()).collect()
 }
 
-fn services_apply(t: &Tweak, list: &[(&'static str, StartMode)], sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
+fn services_apply(
+    t: &Tweak,
+    list: &[(&'static str, StartMode)],
+    sys: &mut dyn Sys,
+    journal: &mut Journal,
+) -> Result<()> {
     let present = present_services(list, sys);
     let mut saved = journal.get(t.id).cloned().unwrap_or_else(|| json!({}));
     for s in &present {
@@ -463,7 +484,12 @@ fn services_apply(t: &Tweak, list: &[(&'static str, StartMode)], sys: &mut dyn S
     }
 }
 
-fn services_revert(t: &Tweak, list: &[(&'static str, StartMode)], sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
+fn services_revert(
+    t: &Tweak,
+    list: &[(&'static str, StartMode)],
+    sys: &mut dyn Sys,
+    journal: &mut Journal,
+) -> Result<()> {
     let saved = journal.get(t.id).cloned().unwrap_or_else(|| json!({}));
     let mut errors = Vec::new();
     for (s, default) in list {

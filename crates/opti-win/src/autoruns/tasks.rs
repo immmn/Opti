@@ -6,8 +6,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC, TASK_ACTION_TYPE,
-    TASK_ENUM_HIDDEN,
+    IExecAction, IRegisteredTask, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC,
+    TASK_ACTION_TYPE, TASK_ENUM_HIDDEN, TASK_TRIGGER_BOOT, TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2,
 };
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 
@@ -23,6 +23,8 @@ pub struct Task {
     pub exe: String,
     pub arguments: String,
     pub enabled: bool,
+    /// Starts at sign-in or with Windows (a trigger of that kind), not only on a schedule or event.
+    pub at_start: bool,
 }
 
 /// Every task with a "start a program" action. Empty when the Task Scheduler cannot be reached.
@@ -115,7 +117,8 @@ fn walk(folder: &ITaskFolder, out: &mut Vec<Task>) {
 fn read(task: &IRegisteredTask) -> Option<Task> {
     // SAFETY: calls on live COM interfaces of this thread.
     unsafe {
-        let actions = task.Definition().ok()?.Actions().ok()?;
+        let definition = task.Definition().ok()?;
+        let actions = definition.Actions().ok()?;
         let mut count = 0;
         actions.Count(&mut count).ok()?;
         for i in 1..=count {
@@ -134,9 +137,27 @@ fn read(task: &IRegisteredTask) -> Option<Task> {
                 exe: exe.to_string().trim().trim_matches('"').to_string(),
                 arguments: arguments.to_string(),
                 enabled: task.Enabled().ok()?.0 != 0,
+                at_start: at_start(&definition),
             });
         }
         None
+    }
+}
+
+/// The task has a trigger "at sign-in" or "at startup".
+fn at_start(definition: &ITaskDefinition) -> bool {
+    // SAFETY: calls on live COM interfaces of this thread.
+    unsafe {
+        let Ok(triggers) = definition.Triggers() else { return false };
+        let mut count = 0;
+        if triggers.Count(&mut count).is_err() {
+            return false;
+        }
+        (1..=count).any(|i| {
+            let mut kind = TASK_TRIGGER_TYPE2::default();
+            triggers.get_Item(i).is_ok_and(|t| t.Type(&mut kind).is_ok())
+                && (kind == TASK_TRIGGER_LOGON || kind == TASK_TRIGGER_BOOT)
+        })
     }
 }
 
@@ -150,6 +171,9 @@ mod tests {
         let tasks = list();
         assert!(!tasks.is_empty());
         assert!(tasks.iter().all(|t| t.path.starts_with('\\') && !t.exe.is_empty()));
+        // Some start at sign-in or with Windows, most on a schedule or an event.
+        assert!(tasks.iter().any(|t| t.at_start), "a task that starts at sign-in or boot");
+        assert!(tasks.iter().any(|t| !t.at_start), "a task on a schedule");
     }
 
     #[test]

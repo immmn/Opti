@@ -39,28 +39,16 @@ pub enum Place {
     /// basic tab.
     Approved(Item),
     /// The value `name` of `key`; a turned-off one sits in `key\AutorunsDisabled`.
-    Value {
-        hive: Hive,
-        key: String,
-        view32: bool,
-        name: String,
-    },
+    Value { hive: Hive, key: String, view32: bool, name: String },
     /// The subkey `name` of `parent`; a turned-off one sits in `parent\AutorunsDisabled`.
-    Key {
-        hive: Hive,
-        parent: String,
-        view32: bool,
-        name: String,
-    },
+    Key { hive: Hive, parent: String, view32: bool, name: String },
     Task {
         path: String,
+        /// Starts at sign-in or with Windows; Microsoft's other tasks are maintenance, not startup.
+        at_start: bool,
     },
     /// `start` — the start type now; `early` — boot or system start.
-    Service {
-        name: String,
-        start: u32,
-        early: bool,
-    },
+    Service { name: String, start: u32, early: bool },
     /// Shown only: Winsock providers are changed by `netsh winsock`, not in the registry, and a
     /// mistake there leaves the PC without network.
     Shown,
@@ -91,7 +79,7 @@ impl Place {
             Place::Approved(item) => format!("approved|{:?}|{}", item.source, item.name),
             Place::Value { hive, key, view32, name } => format!("value|{hive:?}|{view32}|{key}|{name}"),
             Place::Key { hive, parent, view32, name } => format!("key|{hive:?}|{view32}|{parent}|{name}"),
-            Place::Task { path } => format!("task|{path}"),
+            Place::Task { path, .. } => format!("task|{path}"),
             Place::Service { name, .. } => format!("service|{name}"),
             Place::Shown => "shown".into(),
         }
@@ -194,7 +182,7 @@ pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
             let (from, to) = if on { (off.as_str(), parent.as_str()) } else { (parent.as_str(), off.as_str()) };
             reg::move_key(*hive, from, to, name, *view32)
         }
-        Place::Task { path } => tasks::set_enabled(path, on),
+        Place::Task { path, .. } => tasks::set_enabled(path, on),
         Place::Service { name, start, .. } => services::set_enabled(name, *start, on),
         Place::Shown => Err(ERROR_NOT_SUPPORTED),
     }
@@ -222,7 +210,7 @@ pub fn list() -> Vec<Entry> {
             image,
             exists,
             enabled: task.enabled,
-            place: Place::Task { path: task.path },
+            place: Place::Task { path: task.path, at_start: task.at_start },
         });
     }
     for service in services::list() {

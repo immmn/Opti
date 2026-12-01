@@ -502,14 +502,14 @@ impl App {
         let mut settings = self.settings();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
         let switched =
-            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(
-                |failure| match failure {
+            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(|failure| {
+                match failure {
                     control::Failure::NoFavorites => Failure::NoFavorites,
                     control::Failure::NoCompare => Failure::NoCompare,
                     control::Failure::Unknown => Failure::Unknown,
                     control::Failure::Io(error) => Failure::from_io(error),
-                },
-            )?;
+                }
+            })?;
         // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
         let _ = settings.save(&self.settings_path);
         Ok(Some(switched.preset))
@@ -967,8 +967,15 @@ impl App {
                 .disabled(command == Command::PinnedTitle),
             None => MenuItem::separator(),
         };
-        let entries =
-            tray::menu(&favorites, current.as_deref(), &scene_ids, active.as_deref(), compare.is_some(), sound_on, splash);
+        let entries = tray::menu(
+            &favorites,
+            current.as_deref(),
+            &scene_ids,
+            active.as_deref(),
+            compare.is_some(),
+            sound_on,
+            splash,
+        );
         // Pinned windows go first: they depend on neither sound nor scenes.
         let pinned_items = tray::pinned(pinned.len()).into_iter().map(item);
         pinned_items.chain(header.into_iter().flatten()).chain(entries.into_iter().map(item)).collect()
