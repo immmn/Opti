@@ -454,6 +454,10 @@ fn watch_redraws(ui: &MainWindow) {
             if FOCUSED.get() && !focused {
                 FOCUS_LOST.set(Some(Instant::now()));
             }
+            if !FOCUSED.get() && *focused {
+                // After this event: the window is still handling it.
+                slint::Timer::single_shot(Duration::ZERO, recheck_engine);
+            }
             FOCUSED.set(*focused);
         }
         let lost = match event {
@@ -687,6 +691,16 @@ pub(crate) fn set_language(lang: &str) {
 pub fn refresh() {
     if let Some(ui) = window() {
         fill(&ui);
+    }
+}
+
+/// Equalizer APO installed or removed outside Opti (its own installer, say): the window catches up
+/// when the user comes back to it, not only after it is hidden and shown again. One registry read.
+fn recheck_engine() {
+    let app = state::app();
+    if app.engine().is_some() != app.engine_seen() {
+        state::log("engine: changed outside Opti");
+        refresh();
     }
 }
 

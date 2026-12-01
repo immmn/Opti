@@ -28,6 +28,9 @@ const DRIVES_EVERY: Duration = Duration::from_secs(5);
 /// Найкоротший проміжок, який показує графік: щойно відкритий він уже займає всю ширину,
 /// а далі поступово «віддаляється» до повних двох хвилин.
 const MIN_SPAN: Duration = Duration::from_secs(20);
+/// Перший вимір після відкриття Головної — швидше за звичайний, щоб картки не стояли з «—».
+/// Процесор рахується за проміжок між двома вимірами, тож зовсім без паузи не можна.
+const FIRST_SAMPLE: Duration = Duration::from_millis(250);
 
 pub const METRIC_CPU: i32 = 0;
 pub const METRIC_RAM: i32 = 1;
@@ -54,22 +57,26 @@ impl Live {
     }
 }
 
-#[derive(Clone)]
+/// Повільні дані збираються в три кроки, і кожен видно, щойно він готовий: відомості з реєстру —
+/// миттєво, стан системи — за частку секунди, сміття — до кількох секунд (`junk::Limits`).
+/// При повторному зборі старі значення лишаються, доки їх не замінять нові.
+#[derive(Clone, Default)]
 struct Slow {
     windows: String,
     cpu: String,
     gpus: Vec<String>,
-    startup: u32,
-    junk: u64,
-    junk_partial: bool,
+    startup: Option<u32>,
     power_saver: bool,
     /// Оптимізації: (застосовано рекомендованих, усього).
-    tweaks: (u32, u32),
+    tweaks: Option<(u32, u32)>,
     /// A monitor below its best refresh rate: (rate now, best rate).
     low_refresh: Option<(u32, u32)>,
     /// Program updates from the last fresh check.
     updates: Option<u32>,
-    at: Instant,
+    junk: Option<u64>,
+    junk_partial: bool,
+    /// Коли почався останній збір (`None` — ще жодного).
+    at: Option<Instant>,
 }
 
 struct Watch {
@@ -128,8 +135,10 @@ fn sampler() {
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
+        let mut wait = FIRST_SAMPLE.min(interval);
         while watched() {
-            std::thread::sleep(interval);
+            std::thread::sleep(wait);
+            wait = interval;
             let gpu = helper.as_ref().and_then(Helper::latest);
             // Only where the card reports its load: no display driver data, no temperature either.
             let gpu_temp = gpu.and_then(|_| gputemp::hottest());
@@ -162,14 +171,14 @@ fn sampler() {
 /// при наступному вимірі, а не через 10 хвилин.
 pub fn mark_stale() {
     if let Some(s) = slow().as_mut() {
-        s.at = Instant::now() - SLOW_EVERY;
+        s.at = None;
     }
 }
 
 /// Повільні дані — в окремому потоці, щоб не затримувати живі графіки.
 fn load_slow_if_stale() {
     static LOADING: Mutex<bool> = Mutex::new(false);
-    if slow().as_ref().is_some_and(|s| s.at.elapsed() < SLOW_EVERY) {
+    if slow().as_ref().and_then(|s| s.at).is_some_and(|at| at.elapsed() < SLOW_EVERY) {
         return;
     }
     {
@@ -180,24 +189,32 @@ fn load_slow_if_stale() {
         *loading = true;
     }
     std::thread::spawn(|| {
+        let (windows, cpu, gpus) =
+            (info::windows_name(), opti_core::system::format::short_cpu(&info::cpu_name()), info::gpu_names());
+        publish(|s| {
+            (s.windows, s.cpu, s.gpus) = (windows, cpu, gpus);
+            s.at = Some(Instant::now());
+        });
+        let startup = info::startup_enabled_count();
+        let power_saver = metrics::power_saver();
+        let tweaks = crate::tweakstate::recommended_progress(&crate::tweakstate::scan().1);
+        let refresh = low_refresh();
+        let updates = crate::appspage::advice_count();
+        publish(|s| {
+            (s.startup, s.power_saver, s.tweaks) = (Some(startup), power_saver, Some(tweaks));
+            (s.low_refresh, s.updates) = (refresh, updates);
+        });
         let estimate = junk::estimate(&junk::default_roots(), &junk::Limits::default());
-        let loaded = Slow {
-            windows: info::windows_name(),
-            cpu: opti_core::system::format::short_cpu(&info::cpu_name()),
-            gpus: info::gpu_names(),
-            startup: info::startup_enabled_count(),
-            junk: estimate.bytes + info::recycle_bin_bytes(),
-            junk_partial: estimate.partial,
-            power_saver: metrics::power_saver(),
-            tweaks: crate::tweakstate::recommended_progress(&crate::tweakstate::scan().1),
-            low_refresh: low_refresh(),
-            updates: crate::appspage::advice_count(),
-            at: Instant::now(),
-        };
-        *slow() = Some(loaded);
+        let junk = estimate.bytes + info::recycle_bin_bytes();
+        publish(|s| (s.junk, s.junk_partial) = (Some(junk), estimate.partial));
         *LOADING.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        let _ = slint::invoke_from_event_loop(crate::ui::refresh_home);
     });
+}
+
+/// Записує готовий крок повільних даних і одразу показує його.
+fn publish(step: impl FnOnce(&mut Slow)) {
+    step(slow().get_or_insert_with(Slow::default));
+    let _ = slint::invoke_from_event_loop(crate::ui::refresh_home);
 }
 
 // ---------------------------------------------------------------- показ
@@ -238,11 +255,11 @@ fn snapshot(l: &Live, s: Option<&Slow>, engine: bool) -> Snapshot {
         ram_used_pct: l.memory.map_or(0.0, |m| m.used_pct),
         uptime_secs: metrics::uptime_secs(),
         drives: l.drives.clone(),
-        startup_enabled: s.map(|s| s.startup),
-        junk_bytes: s.map(|s| s.junk),
+        startup_enabled: s.and_then(|s| s.startup),
+        junk_bytes: s.and_then(|s| s.junk),
         power_saver: s.is_some_and(|s| s.power_saver),
         sound_engine: engine,
-        tweaks: s.map(|s| s.tweaks),
+        tweaks: s.and_then(|s| s.tweaks),
         low_refresh: s.and_then(|s| s.low_refresh),
         updates: s.and_then(|s| s.updates),
     }
