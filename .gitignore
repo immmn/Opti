@@ -5,3 +5,8 @@ __pycache__/
 
 # Rust
 target/
+
+# Сторонні навички AI-інструментів
+.agents/
+.claude/
+skills-lock.json
