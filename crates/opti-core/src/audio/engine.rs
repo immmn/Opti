@@ -157,9 +157,26 @@ fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     let tmp = path.with_extension("opti-tmp");
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
+    replace(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
+}
+
+/// Ставить `tmp` на місце `path`. Після кожної зміни Equalizer APO перечитує конфіг і на ці
+/// мілісекунди тримає файли відкритими — Windows тоді відмовляє в заміні. Чекаємо, поки відпустить.
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    const ATTEMPTS: u32 = 20;
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+    let mut attempt = 1;
+    loop {
+        match fs::rename(tmp, path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(PAUSE);
+            }
+            result => return result,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +500,29 @@ mod tests {
             .map(|e| e.expect("запис").file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names.len(), 3, "{names:?}");
+    }
+
+    /// Equalizer APO перечитує конфіг після кожної зміни й тримає файли відкритими без дозволу
+    /// на заміну. Якщо Opti саме тоді пише новий пресет, Windows відмовляє в доступі.
+    #[test]
+    fn file_briefly_held_by_a_reader_is_still_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        for name in [PRESET_FILE, CONFIG_FILE] {
+            let held =
+                fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(dir.0.join(name)).expect(name);
+            let reader = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                drop(held);
+            });
+            let result = dir.engine().apply(lib.get("voice").expect("є"));
+            reader.join().expect("читач");
+            result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(dir.engine().current().as_deref(), Some("voice"), "{name}");
+            dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
+        }
     }
 
     #[test]
