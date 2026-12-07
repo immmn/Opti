@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
 };
 
 /// Дескриптор, який закривається сам.
@@ -86,11 +86,13 @@ pub struct Foreground {
 }
 
 /// Хто зараз на передньому плані. `hwnd` — вікно з події; `None` — запитати систему.
+/// Згорнуте вікно — `None`: повноекранна гра, згорнута через Alt+Tab, забирає собі фокус,
+/// а на екрані лишається інше вікно.
 pub fn foreground(hwnd: Option<HWND>) -> Option<Foreground> {
     // SAFETY: прості виклики з локальними структурами; недійсне вікно дає нульові результати.
     unsafe {
         let hwnd = hwnd.unwrap_or_else(|| GetForegroundWindow());
-        if hwnd.is_null() {
+        if hwnd.is_null() || IsIconic(hwnd) != 0 {
             return None;
         }
         let mut pid = 0u32;
@@ -397,6 +399,55 @@ mod tests {
 
     /// Цей тест, запущений тестом-батьком у дочірньому процесі.
     const CHILD: &str = "OPTI_TEST_PARENT_CHILD";
+
+    /// Відкриває на робочому столі «Таблицю символів», тому лише вручну: `--ignored`.
+    #[test]
+    #[ignore]
+    fn minimized_window_is_not_the_front() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
+        unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: lparam — (pid, знайдене вікно), живе на час EnumWindows.
+            let (pid, found) = unsafe { &mut *(lparam as *mut (u32, HWND)) };
+            let mut owner = 0u32;
+            // SAFETY: прості запити до вікна.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                if owner == *pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                    *found = hwnd;
+                    return 0;
+                }
+            }
+            1
+        }
+        let mut child =
+            std::process::Command::new("cmd").args(["/c", "start", "/min", "/wait", "charmap"]).spawn().expect("cmd");
+        let mut window: (u32, HWND) = (0, null_mut());
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            window.0 = list().into_iter().find(|(_, n)| n == "charmap.exe").map(|(p, _)| p).unwrap_or_default();
+            // SAFETY: зворотний виклик отримує вказівник на локальну пару.
+            unsafe { EnumWindows(Some(find), &mut window as *mut (u32, HWND) as LPARAM) };
+            // «start /min» згортає вікно вже після появи — чекаємо, поки згорнеться.
+            // SAFETY: простий запит до вікна; нульове вікно дає нуль.
+            if !window.1.is_null() && unsafe { IsIconic(window.1) } != 0 {
+                break;
+            }
+        }
+        let (pid, hwnd) = window;
+        assert!(!hwnd.is_null(), "вікно charmap");
+        let minimized = foreground(Some(hwnd));
+        // SAFETY: вікно іншого процесу, лише розгортаємо.
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let restored = foreground(Some(hwnd));
+        if let Some(h) = open(pid, PROCESS_TERMINATE) {
+            // SAFETY: власний тестовий процес charmap.
+            unsafe { TerminateProcess(h.0, 0) };
+        }
+        let _ = child.wait();
+        assert_eq!(minimized, None, "згорнуте вікно не на передньому плані");
+        assert!(restored.as_ref().is_some_and(|f| f.path.to_lowercase().ends_with("charmap.exe")), "{restored:?}");
+    }
 
     #[test]
     fn only_a_parent_running_the_same_exe_counts() {

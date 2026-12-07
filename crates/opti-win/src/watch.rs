@@ -12,8 +12,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentThreadId, PROCESS_SYNCHRON
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, TranslateMessage,
-    EVENT_SYSTEM_FOREGROUND, MSG, PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_QUIT,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT,
 };
 
 const WM_WATCH: u32 = WM_APP + 1;
@@ -45,7 +45,7 @@ fn emit(event: Event) {
 
 unsafe extern "system" fn on_win_event(
     _hook: HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     hwnd: HWND,
     id_object: i32,
     _id_child: i32,
@@ -55,8 +55,27 @@ unsafe extern "system" fn on_win_event(
     if id_object != 0 {
         return; // подія не про саме вікно
     }
-    if let Some(fg) = procs::foreground(Some(hwnd)) {
+    // Згорнуте вікно фокус уже могло отримати, поки було згорнутим (його тоді пропустили):
+    // після розгортання питаємо систему, хто попереду.
+    let hwnd = if event == EVENT_SYSTEM_MINIMIZEEND { None } else { Some(hwnd) };
+    if let Some(fg) = procs::foreground(hwnd) {
         emit(Event::Foreground(fg));
+    }
+}
+
+/// Хук однієї події WinEvent для цього потоку; нульовий — не вдалося.
+fn hook(event: u32) -> HWINEVENTHOOK {
+    // SAFETY: функція зворотного виклику — 'static; хук знімається перед виходом з потоку.
+    unsafe {
+        SetWinEventHook(
+            event,
+            event,
+            null_mut(),
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
     }
 }
 
@@ -82,28 +101,24 @@ impl Watcher {
                     GetCurrentThreadId()
                 };
                 CALLBACK.with(|c| *c.borrow_mut() = Some(Box::new(on_event)));
-                // SAFETY: функція зворотного виклику — 'static; хук знімається перед виходом з потоку.
-                let hook = unsafe {
-                    SetWinEventHook(
-                        EVENT_SYSTEM_FOREGROUND,
-                        EVENT_SYSTEM_FOREGROUND,
-                        null_mut(),
-                        Some(on_win_event),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
-                };
-                let _ = tx.send((id, !hook.is_null()));
-                if hook.is_null() {
+                let front = hook(EVENT_SYSTEM_FOREGROUND);
+                let _ = tx.send((id, !front.is_null()));
+                if front.is_null() {
                     return;
                 }
+                // Без нього гра, розгорнута з панелі завдань, могла б лишитися непоміченою.
+                let restored = hook(EVENT_SYSTEM_MINIMIZEEND);
                 if let Some(fg) = procs::foreground(None) {
                     emit(Event::Foreground(fg));
                 }
                 run(&thread_queue);
-                // SAFETY: хук встановлено цим потоком.
-                unsafe { UnhookWinEvent(hook) };
+                // SAFETY: хуки встановлено цим потоком.
+                unsafe {
+                    UnhookWinEvent(front);
+                    if !restored.is_null() {
+                        UnhookWinEvent(restored);
+                    }
+                }
             })
             .ok()?;
         let (thread_id, ok) = rx.recv().ok()?;
