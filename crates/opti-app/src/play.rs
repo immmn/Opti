@@ -619,6 +619,9 @@ pub fn auto_decide(front: Option<&str>) {
     if CLOSING.load(Ordering::SeqCst) {
         return;
     }
+    // Which window the rules see: a game can grab the front for a moment while another window stays on screen.
+    let name = front.map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p));
+    state::log(&format!("play: auto front = {}", name.unwrap_or("-")));
     let settings = state::app().settings().auto.clone();
     // Сцена чи ігровий режим зі своїм звуком важливіші — поки вони діють, правила не чіпаємо.
     // Unless the rules outrank them (`over_scenes`); a scene without its own sound never pauses them.
