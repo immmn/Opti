@@ -11,6 +11,7 @@
 use super::apo::{self, Layout, LAYOUT_MARKER, MARKER};
 use super::library::{canonical_id, Preset};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
 pub const PRESET_FILE: &str = "opti-preset.txt";
@@ -162,6 +163,14 @@ fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     })
 }
 
+/// Скільки разів заміну довелося повторити з останнього [`take_retries`].
+static RETRIES: AtomicU32 = AtomicU32::new(0);
+
+/// Повтори заміни файлів з минулого виклику — для журналу: чи справді APO заважав записові.
+pub fn take_retries() -> u32 {
+    RETRIES.swap(0, Ordering::Relaxed)
+}
+
 /// Ставить `tmp` на місце `path`. Після кожної зміни Equalizer APO перечитує конфіг і на ці
 /// мілісекунди тримає файли відкритими — Windows тоді відмовляє в заміні. Чекаємо, поки відпустить.
 fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
@@ -172,6 +181,7 @@ fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
         match fs::rename(tmp, path) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
                 attempt += 1;
+                RETRIES.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(PAUSE);
             }
             result => return result,
@@ -183,7 +193,6 @@ fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::audio::Library;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -520,6 +529,7 @@ mod tests {
             let result = dir.engine().apply(lib.get("voice").expect("є"));
             reader.join().expect("читач");
             result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(take_retries() > 0, "{name}: повтори мають потрапити в журнал");
             assert_eq!(dir.engine().current().as_deref(), Some("voice"), "{name}");
             dir.engine().apply(lib.get("bass").expect("є")).expect("запис");
         }

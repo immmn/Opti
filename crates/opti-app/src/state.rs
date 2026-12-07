@@ -5,7 +5,7 @@ use opti_core::audio::control::{self, Devices, MicMove, Move};
 use opti_core::audio::denoise::{self, Level};
 use opti_core::audio::fx::Flow;
 use opti_core::audio::library::{delete_custom, save_custom, Category};
-use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
+use opti_core::audio::{engine, switch, Engine, Library, Preset, FLAT};
 use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
@@ -479,8 +479,13 @@ impl App {
     }
 
     pub fn perform(&self, action: Action) -> Outcome {
+        engine::take_retries(); // лишки від записів поза цим перемиканням
         let outcome = self.run(action.clone());
-        log(&format!("{action:?} -> {outcome:?}"));
+        let retried = match engine::take_retries() {
+            0 => String::new(),
+            n => format!(" (file busy, retried {n} times)"),
+        };
+        log(&format!("{action:?} -> {outcome:?}{retried}"));
         outcome
     }
 
