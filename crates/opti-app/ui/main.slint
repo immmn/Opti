@@ -524,9 +524,26 @@ export component MainWindow inherits Window {
     // Another page drops the old one's search field, and the focus with it (Ctrl+8 typed in the field).
     property <string> shown-page: Shell.page;
     changed shown-page => { keys.focus(); }
-    // The startup warning: Esc cancels it even when the search field had the focus.
-    property <bool> startup-warning: Startup.warn-open;
-    changed startup-warning => { keys.focus(); }
+    // How many dialogs (`Scrim`) are open, in the order Esc closes them. A dialog takes the focus when
+    // it opens (even from a search field: Esc closes it); while one is open Tab stays in it and the
+    // shortcuts of the page and the sections below do nothing. When one closes, the focus comes back here.
+    property <int> dialogs: (Shell.page == "appearance" && Keys.open ? 1 : 0)
+        + (Shell.page == "startup" && Startup.warn-open ? 1 : 0)
+        + (Shell.page == "play" && Play.picker != "" ? 1 : 0)
+        + (Shell.page == "play" && Play.edit-id != "" ? 1 : 0)
+        + (Shell.page == "play" && Play.running-open ? 1 : 0)
+        + (Shell.page == "play" && Play.rules-open ? 1 : 0)
+        + (Shell.page == "sound" && Sound.order-open ? 1 : 0)
+        + (Shell.page == "sound" && Sound.fx-open ? 1 : 0);
+    property <bool> dialog-open: root.dialogs > 0;
+    // The rules dialog is the top one: Ctrl+F finds in its own list (the search field it holds).
+    property <bool> rules-on-top: Shell.page == "play" && Play.rules-open && !Play.running-open
+        && Play.edit-id == "" && Play.picker == "";
+    property <int> dialogs-before;
+    changed dialogs => {
+        if (root.dialogs < root.dialogs-before) { keys.focus(); }
+        root.dialogs-before = root.dialogs;
+    }
 
     // Backdrop of the themes from the samples: a linear gradient `bg → bg-2` and up to three spots of
     // light, one image drawn by Rust at the window's physical size (`backdrop.rs`), so a partial
@@ -562,6 +579,15 @@ export component MainWindow inherits Window {
                 if (Shell.page == "apps" && Apps.tab == "updates" && Apps.updates-selected > 0) { Apps.clear-select(); return accept; }
                 keys.focus();
             }
+            // A dialog keeps the keys. The focus on the window itself (a dialog above another just closed)
+            // does not leave by Tab for the page below; Ctrl+F and Ctrl+1…9 would act on the page below.
+            if (root.dialog-open) {
+                if (keys.has-focus && (event.text == Key.Tab || event.text == Key.Backtab)) { return accept; }
+                if (event.modifiers.control && !event.modifiers.alt && (event.text.is-float()
+                    || (!root.rules-on-top && (event.text == "f" || event.text == "F" || event.text == "а" || event.text == "А")))) {
+                    return accept;
+                }
+            }
             // Ctrl+1…8 — sections in the order of the rail; the numbering is fixed:
             // Ctrl+2 without the engine opens nothing.
             if (event.modifiers.control && !event.modifiers.alt) {
@@ -580,7 +606,7 @@ export component MainWindow inherits Window {
                 if (event.text == "7") { Shell.open-page("health"); return accept; }
                 if (event.text == "8") { Shell.open-page("apps"); return accept; }
             }
-            if (Shell.page != "sound") {
+            if (Shell.page != "sound" || root.dialog-open) {
                 return reject;
             }
             // Цифри 1–9 вмикають обраний пресет за номером, 0 — обхід.

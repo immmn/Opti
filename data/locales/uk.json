@@ -152,6 +152,7 @@
   "edit.max": "Не більше 20 фільтрів в одному пресеті",
   "edit.saved": "Збережено",
   "edit.imported": "Імпортовано",
+  "edit.imported_skipped": "Імпортовано. Пропущено фільтрів: {count}",
   "edit.import_empty": "У файлі немає фільтрів, які розуміє Opti",
   "edit.import_limit": "Opti підтримує до 20 фільтрів у пресеті",
   "edit.import_failed": "Не вдалося прочитати файл",

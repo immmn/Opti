@@ -598,9 +598,45 @@ export component TabPill inherits Rectangle {
     }
 }
 
-// Dims the page under a popup; a click on it is a click past the popup.
+// Dims the page under a popup; a click on it is a click past the popup. The keyboard focus stays in
+// the popup too: `start` and `end` are invisible stops at its two ends. The focus comes to `start`
+// when the popup opens; Tab past the last control lands on `end` and goes back to `start`, Shift+Tab
+// before the first control does the opposite. The window's own shortcuts are held back while a popup
+// is open (main.slint).
 export component Scrim inherits Rectangle {
     callback dismiss();
     background: Theme.bg.with-alpha(0.72);
     TouchArea { clicked => { root.dismiss(); } }
+    start := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        init => { self.focus(); }
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) { end.focus(); }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                end.focus();
+                return accept;
+            }
+            reject
+        }
+    }
+    @children
+    end := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) { start.focus(); }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Tab && !event.modifiers.shift) {
+                start.focus();
+                return accept;
+            }
+            reject
+        }
+    }
 }

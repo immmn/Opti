@@ -139,19 +139,38 @@ component LinkButton inherits Rectangle {
 component UpdateLine inherits Rectangle {
     in property <UpdateRow> item;
     in property <bool> skipped;
+    // A row outside its buttons is picked (skipped, queued and updating rows can't be picked).
+    property <bool> pickable: !root.skipped && (root.item.state == 0 || root.item.state == 3);
+    // For screen readers the row is an item of the list that can be picked.
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-description: root.item.state == 3 ? root.item.note : root.item.versions;
+    accessible-item-selectable: root.pickable;
+    accessible-item-selected: root.item.selected;
+    accessible-action-default => { if (root.pickable) { Apps.toggle-select(root.item.id); } }
     height: 58px;
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
     animate background { duration: 120ms; }
     touch := TouchArea {
-        // A click outside the row's buttons picks the row (skipped, queued and updating rows can't be picked).
-        property <bool> pickable: !root.skipped && (root.item.state == 0 || root.item.state == 3);
-        mouse-cursor: self.pickable ? pointer : default;
+        mouse-cursor: root.pickable ? pointer : default;
         clicked => {
-            if (self.pickable) {
+            if (root.pickable) {
+                kb.take();
                 Apps.toggle-select(root.item.id);
             }
         }
+    }
+    // Under the row's buttons: Tab reaches them after it. Inside the row's bounds, a little in from
+    // the outline of a picked row, so the two can be told apart.
+    kb := FocusRing {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        enabled: root.pickable;
+        radius: root.border-radius - 3px;
+        activate => { Apps.toggle-select(root.item.id); }
     }
     HorizontalLayout {
         padding-left: 10px;

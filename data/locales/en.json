@@ -152,6 +152,7 @@
   "edit.max": "No more than 20 filters per preset",
   "edit.saved": "Saved",
   "edit.imported": "Imported",
+  "edit.imported_skipped": "Imported. Filters skipped: {count}",
   "edit.import_empty": "The file has no filters Opti understands",
   "edit.import_limit": "Opti supports up to 20 filters per preset",
   "edit.import_failed": "Could not read the file",

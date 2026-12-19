@@ -33,8 +33,10 @@ pub fn estimate(roots: &[PathBuf], limits: &Limits) -> Estimate {
     let started = Instant::now();
     let mut result = Estimate { bytes: 0, files: 0, partial: false };
     let mut stack: Vec<PathBuf> = roots.iter().filter(|p| p.is_dir()).cloned().collect();
-    while let Some(dir) = stack.pop() {
-        if result.files >= limits.max_files || started.elapsed() >= limits.max_time {
+    // Ліміти діють і всередині теки: одна тека може мати сотні тисяч файлів.
+    let exhausted = |files: u64| files >= limits.max_files || started.elapsed() >= limits.max_time;
+    'walk: while let Some(dir) = stack.pop() {
+        if exhausted(result.files) {
             result.partial = true;
             break;
         }
@@ -50,6 +52,10 @@ pub fn estimate(roots: &[PathBuf], limits: &Limits) -> Estimate {
                     stack.push(entry.path());
                 }
             } else {
+                if exhausted(result.files) {
+                    result.partial = true;
+                    break 'walk;
+                }
                 result.bytes += meta.len();
                 result.files += 1;
             }
@@ -99,6 +105,29 @@ mod tests {
         let e = estimate(std::slice::from_ref(&dir), &Limits { max_files: 1, max_time: Duration::from_secs(5) });
         assert!(e.partial);
         assert!(e.files >= 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_file_limit_also_works_inside_one_folder() {
+        let dir = std::env::temp_dir().join(format!("opti-junk-{}-flat", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("тека");
+        for i in 0..10 {
+            fs::write(dir.join(format!("{i}.tmp")), [0u8; 10]).expect("файл");
+        }
+        let e = estimate(std::slice::from_ref(&dir), &Limits { max_files: 3, max_time: Duration::from_secs(5) });
+        assert_eq!(e, Estimate { bytes: 30, files: 3, partial: true });
+        let all = estimate(std::slice::from_ref(&dir), &Limits { max_files: 10, max_time: Duration::from_secs(5) });
+        assert_eq!(all, Estimate { bytes: 100, files: 10, partial: false });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_expired_time_limit_stops_before_counting() {
+        let dir = temp_tree("time");
+        let e = estimate(std::slice::from_ref(&dir), &Limits { max_files: 1000, max_time: Duration::ZERO });
+        assert_eq!(e, Estimate { bytes: 0, files: 0, partial: true });
         let _ = fs::remove_dir_all(dir);
     }
 

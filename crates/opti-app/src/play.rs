@@ -15,9 +15,9 @@ use opti_win::procs;
 use opti_win::watch::{Event, Watcher};
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // У тестах звук і живлення фальшиві: справжню схему живлення й Equalizer APO не чіпаємо.
 #[cfg(not(test))]
 use opti_win::power;
@@ -328,13 +328,14 @@ fn undo_sound(change: &Change<Option<String>>) -> bool {
     true
 }
 
-fn available_schemes() -> Vec<String> {
+/// Схеми живлення системи: один запит на оновлення сторінки, далі `power_available`.
+pub fn available_schemes() -> Vec<String> {
     power::schemes().into_iter().map(|(guid, _)| guid).collect()
 }
 
-/// Чи є в системі схема для цього вибору.
-pub fn power_available(p: Power) -> bool {
-    p == Power::Keep || p.scheme(&available_schemes()).is_some()
+/// Чи є серед `schemes` (`available_schemes`) схема для цього вибору.
+pub fn power_available(p: Power, schemes: &[String]) -> bool {
+    p == Power::Keep || p.scheme(schemes).is_some()
 }
 
 fn set_power(p: Power) -> Option<Change<String>> {
@@ -453,6 +454,9 @@ pub fn stop_game(record: bool) {
 /// увімкнувся б знову просто перед виходом і лишився б після нього.
 pub fn shutdown() {
     CLOSING.store(true, Ordering::SeqCst);
+    // Під замком черги: потік рішень або ще не заснув (і побачить `CLOSING`), або вже спить і прокинеться.
+    drop(AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+    AUTO_WAKE.notify_all();
     // Потік стеження зупиняємо першим і поза замком: його обробник подій теж бере `rt()`,
     // тож `drop` під замком завис би. Подія, що вже в черзі, побачить `CLOSING` і нічого не ввімкне.
     let watcher = rt().watcher.take();
@@ -604,7 +608,31 @@ pub fn scene_name(scene: &opti_core::play::Scene) -> String {
 /// Скільки чекати, поки вікно «встоїться»: швидкий Alt+Tab через кілька вікон не
 /// перемикає звук на кожному з них.
 const AUTO_DELAY: Duration = Duration::from_millis(500);
-static AUTO_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Одне відкладене рішення: нове вікно замінює попереднє й починає відлік заново.
+struct Debounce<T>(Option<(Instant, T)>);
+
+impl<T> Debounce<T> {
+    fn set(&mut self, item: T, due: Instant) {
+        self.0 = Some((due, item));
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.0.as_ref().map(|(due, _)| *due)
+    }
+
+    /// Віддає вікно, лише коли настав його час.
+    fn take_due(&mut self, now: Instant) -> Option<T> {
+        if self.due()? > now {
+            return None;
+        }
+        self.0.take().map(|(_, item)| item)
+    }
+}
+
+/// Черга єдиного потоку, що вирішує за вікном (`auto_worker`), і чи він уже запущений.
+static AUTO_QUEUE: Mutex<(Debounce<procs::Foreground>, bool)> = Mutex::new((Debounce(None), false));
+static AUTO_WAKE: Condvar = Condvar::new();
 
 /// Чи є що вирішувати: правила ввімкнено, вони є, і є рушій (без нього правила нічого не роблять).
 /// Саме `engine()`, а не `sound_available()`: та сама викликає сюди ж (`auto_changed`).
@@ -617,14 +645,36 @@ fn auto_wanted() -> bool {
 }
 
 /// Вікно змінилося: вирішити через пів секунди, якщо за цей час воно не змінилося знову.
+/// Усе робить один потік: кожне нове вікно лише переставляє його таймер.
 fn schedule_auto(front: procs::Foreground) {
-    let generation = AUTO_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    std::thread::spawn(move || {
-        std::thread::sleep(AUTO_DELAY);
-        if AUTO_GEN.load(Ordering::SeqCst) == generation {
-            auto_decide(Some(&front));
+    let mut queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    queue.0.set(front, Instant::now() + AUTO_DELAY);
+    if !queue.1 {
+        queue.1 = true;
+        std::thread::spawn(auto_worker);
+    }
+    AUTO_WAKE.notify_all();
+}
+
+fn auto_worker() {
+    let mut queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if CLOSING.load(Ordering::SeqCst) {
+            queue.1 = false;
+            return;
         }
-    });
+        let now = Instant::now();
+        if let Some(front) = queue.0.take_due(now) {
+            // Рішення бере `PLAY_LOCK`: нашу чергу на цей час відпускаємо.
+            drop(queue);
+            auto_decide(Some(&front));
+            queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        } else if let Some(due) = queue.0.due() {
+            queue = AUTO_WAKE.wait_timeout(queue, due - now).unwrap_or_else(|e| e.into_inner()).0;
+        } else {
+            queue = AUTO_WAKE.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// Застосовує правило для поточного стану: активне вікно `front` і запущені програми.
@@ -649,7 +699,10 @@ fn auto_decide(front: Option<&procs::Foreground>) {
         }
         None
     } else {
-        rules::choose(&settings.rules, front.map(|f| (f.path.as_str(), (f.pid, f.created))), procs::running)
+        // Один знімок процесів на рішення, і лише коли правило «поки працює» справді перевіряється.
+        let all = std::cell::OnceCell::new();
+        let running = |path: &str| procs::running_in(all.get_or_init(procs::list), path);
+        rules::choose(&settings.rules, front.map(|f| (f.path.as_str(), (f.pid, f.created))), running)
     };
     let current = current_sound();
     let session = rt().state.auto.clone();
@@ -786,6 +839,21 @@ mod tests {
         *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("flat".into());
         *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = BALANCED.into();
         serial
+    }
+
+    #[test]
+    fn the_last_window_wins_and_is_decided_once() {
+        let start = Instant::now();
+        let mut queue = Debounce(None);
+        assert_eq!(queue.take_due(start), None);
+        // Сто швидких перемикань: кожне переносить час і замінює вікно.
+        for n in 0..100u64 {
+            queue.set(n, start + Duration::from_millis(n) + AUTO_DELAY);
+        }
+        assert_eq!(queue.take_due(start + Duration::from_millis(99)), None, "ще рано");
+        assert_eq!(queue.due(), Some(start + Duration::from_millis(99) + AUTO_DELAY));
+        assert_eq!(queue.take_due(start + Duration::from_millis(99) + AUTO_DELAY), Some(99));
+        assert_eq!(queue.take_due(start + Duration::from_secs(10)), None, "рішення одне");
     }
 
     #[test]

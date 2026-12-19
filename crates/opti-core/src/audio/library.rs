@@ -80,11 +80,18 @@ impl Preset {
 
     /// Власний пресет із тексту у форматі Equalizer APO (так зберігають Peace та AutoEQ).
     pub fn from_apo(id: &str, name: &str, text: &str) -> Result<Self, &'static str> {
+        Self::from_apo_counted(id, name, text).map(|(preset, _)| preset)
+    }
+
+    /// Те саме, плюс скільки фільтрів з тексту не потрапило в пресет.
+    pub fn from_apo_counted(id: &str, name: &str, text: &str) -> Result<(Self, usize), &'static str> {
         let parsed = apo::parse(text);
+        let parsed_count = parsed.filters.len();
         let filters = sanitize_filters(parsed.filters)?;
+        let skipped = parsed.skipped + parsed_count - filters.len();
         let gain =
             parsed.preamp.filter(|db| db.is_finite()).map_or(0.0, |db| edit::clamp_volume(db - auto_preamp(&filters)));
-        Ok(Preset {
+        let preset = Preset {
             id: sanitize_id(id),
             category: Category::Custom,
             filters,
@@ -92,7 +99,8 @@ impl Preset {
             desc: None,
             gain,
             builtin: false,
-        })
+        };
+        Ok((preset, skipped))
     }
 }
 
@@ -256,19 +264,24 @@ pub fn delete_custom(dir: &Path, id: &str) -> io::Result<()> {
 /// Пресет із вмісту імпортованого файла: власний JSON Opti або текст Equalizer APO
 /// (так зберігають AutoEQ і Peace). У разі помилки повертає ключ перекладу.
 pub fn import(id: &str, fallback_name: &str, text: &str) -> Result<Preset, &'static str> {
+    import_counted(id, fallback_name, text).map(|(preset, _)| preset)
+}
+
+/// Те саме, плюс скільки фільтрів файла пропущено (зіпсовані рядки APO).
+pub fn import_counted(id: &str, fallback_name: &str, text: &str) -> Result<(Preset, usize), &'static str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let preset = if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
+    let (preset, skipped) = if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
         preset.id = id.to_string();
         preset.filters = sanitize_filters(preset.filters)?;
         preset.gain = edit::clamp_volume(preset.gain);
         preset.category = Category::Custom;
         preset.builtin = false;
         preset.name = preset.name.filter(|n| !n.trim().is_empty()).or_else(|| Some(fallback_name.to_string()));
-        preset
+        (preset, 0)
     } else {
-        Preset::from_apo(id, fallback_name, text)?
+        Preset::from_apo_counted(id, fallback_name, text)?
     };
-    (!preset.filters.is_empty()).then_some(preset).ok_or("edit.import_empty")
+    (!preset.filters.is_empty()).then_some((preset, skipped)).ok_or("edit.import_empty")
 }
 
 #[cfg(test)]
@@ -571,6 +584,16 @@ Filter 2: ON PK Fc 500 Hz Gain 1e300 dB Q 1
         let p = lib.get("c1").expect("пресет завантажено");
         assert_eq!(p.filters[0].gain, edit::MAX_GAIN);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_counts_skipped_filters() {
+        let text = "Filter 1: ON PK Fc 1000 Hz Gain 1 dB Q 1\n\
+                    Filter 2: ON PK Fc 1000 Hz Gain abc dB Q 1\n\
+                    Filter 3: ON PK Fc 1000 Hz Gain nan dB Q 1\n\
+                    Filter 4: ON AP Fc 100 Hz Q 1\n";
+        let (p, skipped) = import_counted("custom_1", "x", text).expect("є фільтр");
+        assert_eq!((p.filters.len(), skipped), (1, 3));
     }
 
     #[test]

@@ -471,18 +471,24 @@ fn explorer(out: &mut Vec<Entry>) {
 }
 
 fn other(out: &mut Vec<Entry>) {
+    // IFEO is one key for both views: read it once, or every Debugger would be listed twice.
+    debuggers(out, Hive::LocalMachine, IFEO);
     for view32 in [false, true] {
-        let Some(ifeo) = reg::open(Hive::LocalMachine, IFEO, view32) else { continue };
-        for exe in ifeo.subkeys() {
-            let key = format!(r"{IFEO}\{exe}");
-            let mut found = Vec::new();
-            values(&mut found, Category::Other, Hive::LocalMachine, &key, view32, &["Debugger"]);
-            out.extend(found.into_iter().map(|e| Entry { name: exe.clone(), ..e }));
-        }
         values(out, Category::Other, Hive::LocalMachine, WINDOWS, view32, &["AppInit_DLLs"]);
     }
     values(out, Category::Other, Hive::LocalMachine, APP_CERT, false, &[]);
     winsock(out);
+}
+
+/// `Debugger` of every program under the IFEO key `root`, turned on and off (`…\AutorunsDisabled`).
+fn debuggers(out: &mut Vec<Entry>, hive: Hive, root: &str) {
+    let Some(ifeo) = reg::open(hive, root, false) else { return };
+    for exe in ifeo.subkeys() {
+        let key = format!(r"{root}\{exe}");
+        let mut found = Vec::new();
+        values(&mut found, Category::Other, hive, &key, false, &["Debugger"]);
+        out.extend(found.into_iter().map(|e| Entry { name: exe.clone(), ..e }));
+    }
 }
 
 /// Winsock protocol and name space providers: one row per provider DLL and name.
@@ -599,6 +605,22 @@ mod tests {
         set_enabled(&entry_at(place, false), true).expect("on");
         assert_eq!(read(&key).as_deref(), Some(r"C:\x\opti-test.exe /a"));
         assert_eq!(read(&off), None);
+    }
+
+    #[test]
+    fn a_debugger_is_listed_once_and_a_turned_off_one_is_still_found() {
+        let sandbox = Sandbox::new("ifeo");
+        let hive = Hive::CurrentUser;
+        let on = format!(r"{}\on.exe", sandbox.0);
+        let off = format!(r"{}\off.exe\{DISABLED}", sandbox.0);
+        reg::set_value(hive, &on, "Debugger", 1, &sz(r"C:\x\dbg.exe")).expect("on");
+        reg::set_value(hive, &off, "Debugger", 1, &sz(r"C:\x\old.exe")).expect("off");
+        let mut found = Vec::new();
+        debuggers(&mut found, hive, &sandbox.0);
+        let mut shown: Vec<(&str, &str, bool)> =
+            found.iter().map(|e| (e.name.as_str(), e.command.as_str(), e.enabled)).collect();
+        shown.sort();
+        assert_eq!(shown, [("off.exe", r"C:\x\old.exe", false), ("on.exe", r"C:\x\dbg.exe", true)]);
     }
 
     #[test]

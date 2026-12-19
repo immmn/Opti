@@ -104,23 +104,45 @@ impl Filter {
 
     /// Підсилення цього фільтра на частоті `freq`, дБ.
     pub fn response_db(&self, freq: f64) -> f64 {
-        let (b, a) = self.coefficients();
-        let w = 2.0 * PI * freq / SAMPLE_RATE;
-        let (c1, c2) = (w.cos(), (2.0 * w).cos());
-        let power = |k: [f64; 3]| {
-            k[0] * k[0] + k[1] * k[1] + k[2] * k[2] + 2.0 * (k[0] * k[1] + k[1] * k[2]) * c1 + 2.0 * k[0] * k[2] * c2
-        };
-        let (num, den) = (power(b), power(a));
-        if num <= 0.0 || den <= 0.0 {
-            return -120.0; // нуль передавальної функції: «тиша»
-        }
-        10.0 * (num / den).log10()
+        db_at(&self.coefficients(), freq)
+    }
+}
+
+/// Коефіцієнти біквадратного фільтра: ([b0, b1, b2], [a0, a1, a2]).
+type Coefficients = ([f64; 3], [f64; 3]);
+
+/// Підсилення фільтра з готовими коефіцієнтами на частоті `freq`, дБ.
+fn db_at((b, a): &Coefficients, freq: f64) -> f64 {
+    let w = 2.0 * PI * freq / SAMPLE_RATE;
+    let (c1, c2) = (w.cos(), (2.0 * w).cos());
+    let power = |k: &[f64; 3]| {
+        k[0] * k[0] + k[1] * k[1] + k[2] * k[2] + 2.0 * (k[0] * k[1] + k[1] * k[2]) * c1 + 2.0 * k[0] * k[2] * c2
+    };
+    let (num, den) = (power(b), power(a));
+    if num <= 0.0 || den <= 0.0 {
+        return -120.0; // нуль передавальної функції: «тиша»
+    }
+    10.0 * (num / den).log10()
+}
+
+/// Набір фільтрів із один раз порахованими коефіцієнтами: для кривої й пошуку піка,
+/// де відгук береться в сотнях точок.
+pub struct Response(Vec<Coefficients>);
+
+impl Response {
+    pub fn new(filters: &[Filter]) -> Self {
+        Self(filters.iter().map(Filter::coefficients).collect())
+    }
+
+    /// Сумарне підсилення на частоті `freq`, дБ.
+    pub fn db(&self, freq: f64) -> f64 {
+        self.0.iter().map(|c| db_at(c, freq)).sum()
     }
 }
 
 /// Сумарне підсилення всіх фільтрів на частоті `freq`, дБ.
 pub fn response_db(filters: &[Filter], freq: f64) -> f64 {
-    filters.iter().map(|f| f.response_db(freq)).sum()
+    Response::new(filters).db(freq)
 }
 
 /// Логарифмічна сітка частот від `from` до `to` включно.
@@ -137,7 +159,8 @@ pub fn auto_preamp(filters: &[Filter]) -> f64 {
     let mut grid: Vec<_> = log_grid(20.0, 20_000.0, 256).chain(filters.iter().map(|f| f.fc)).collect();
     grid.sort_unstable_by(f64::total_cmp);
     grid.dedup();
-    let samples: Vec<_> = grid.iter().map(|&f| response_db(filters, f)).collect();
+    let response = Response::new(filters);
+    let samples: Vec<_> = grid.iter().map(|&f| response.db(f)).collect();
     let mut peak = samples.iter().copied().fold(0.0_f64, f64::max);
     // Сумарний пік може лежати між центрами сусідніх фільтрів.
     for (freq, db) in grid.windows(3).zip(samples.windows(3)) {
@@ -147,8 +170,8 @@ pub fn auto_preamp(filters: &[Filter]) -> f64 {
         let (mut lo, mut hi) = (freq[0], freq[2]);
         for _ in 0..20 {
             let step = (hi - lo) / 3.0;
-            let left = response_db(filters, lo + step);
-            let right = response_db(filters, hi - step);
+            let left = response.db(lo + step);
+            let right = response.db(hi - step);
             peak = peak.max(left).max(right);
             if left < right {
                 lo += step;
@@ -206,6 +229,23 @@ mod tests {
         assert!(close(f.response_db(80.0), -3.01, 0.05));
         assert!(f.response_db(20.0) < -20.0);
         assert!(close(f.response_db(2000.0), 0.0, 0.05));
+    }
+
+    #[test]
+    fn prepared_response_equals_the_sum_of_filters() {
+        let filters = [
+            Filter::new(FilterKind::Peak, 1000.0, 6.0, 1.0),
+            Filter::new(FilterKind::LowShelf, 100.0, -5.0, 0.7),
+            Filter::new(FilterKind::HighShelf, 8000.0, 4.0, 0.9),
+            Filter::new(FilterKind::HighPass, 40.0, 0.0, 0.7),
+            Filter::new(FilterKind::LowPass, 16_000.0, 0.0, 0.7),
+        ];
+        let response = Response::new(&filters);
+        for freq in log_grid(20.0, 20_000.0, 256) {
+            let direct: f64 = filters.iter().map(|f| f.response_db(freq)).sum();
+            assert_eq!(response.db(freq), direct);
+            assert_eq!(response_db(&filters, freq), direct);
+        }
     }
 
     #[test]

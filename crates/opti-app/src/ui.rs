@@ -271,6 +271,13 @@ pub fn set_status(key: &'static str, ok: bool) {
     refresh();
 }
 
+/// Те саме, з числом для `{count}` у тексті.
+pub fn set_status_count(key: &'static str, ok: bool, count: usize) {
+    let status = Status::new(key, ok).with("count", crate::status::Arg::Text(count.to_string()));
+    STATUS.with(|s| *s.borrow_mut() = Some(status));
+    refresh();
+}
+
 /// Показати пресет у великій картці (у потоці інтерфейсу).
 pub fn view(id: &str) {
     VIEWED.with(|v| *v.borrow_mut() = Some(id.to_string()));

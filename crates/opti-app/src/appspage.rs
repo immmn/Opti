@@ -367,17 +367,19 @@ pub fn leave() {
 
 /// Rows of the "Updates" list that match the search (name, winget id), by name.
 fn view_updates(mut rows: Vec<UpdateRow>, query: &str) -> Vec<UpdateRow> {
-    rows.retain(|r| listview::matches(query, &[r.name.as_str(), r.id.as_str()]));
-    rows.sort_by(|a, b| listview::cmp_names(&a.name, &b.name));
+    let query = listview::Query::new(query);
+    rows.retain(|r| query.matches(&[r.name.as_str(), r.id.as_str()]));
+    rows.sort_by_cached_key(|r| listview::name_key(&r.name));
     rows
 }
 
 /// Rows of the "Built-in" list that match the search (name, description), in the order of `sort`:
 /// "recommended" puts the advised ones first (the list's own order inside each group), "name" is alphabetical.
 fn view_builtin(mut rows: Vec<BuiltinRow>, query: &str, sort: &str) -> Vec<BuiltinRow> {
-    rows.retain(|r| listview::matches(query, &[r.name.as_str(), r.desc.as_str()]));
+    let query = listview::Query::new(query);
+    rows.retain(|r| query.matches(&[r.name.as_str(), r.desc.as_str()]));
     match sort {
-        "name" => rows.sort_by(|a, b| listview::cmp_names(&a.name, &b.name)),
+        "name" => rows.sort_by_cached_key(|r| listview::name_key(&r.name)),
         _ => rows.sort_by_key(|r| !r.recommended),
     }
     rows
@@ -395,15 +397,16 @@ pub fn not_found(query: &str) -> String {
 
 /// The order of the "Updates" list: by name (the same sort as `view_updates`).
 fn list_order(mut items: Vec<&Upgrade>) -> Vec<&Upgrade> {
-    items.sort_by(|a, b| listview::cmp_names(&a.name, &b.name));
+    items.sort_by_cached_key(|u| listview::name_key(&u.name));
     items
 }
 
 /// Ids of the rows the search shows, in the list's order ("Update all" / "Update found").
 fn found_ids(items: Vec<&Upgrade>, query: &str) -> Vec<String> {
+    let query = listview::Query::new(query);
     list_order(items)
         .into_iter()
-        .filter(|u| listview::matches(query, &[u.name.as_str(), u.id.as_str()]))
+        .filter(|u| query.matches(&[u.name.as_str(), u.id.as_str()]))
         .map(|u| u.id.clone())
         .collect()
 }
@@ -560,6 +563,7 @@ fn removal_status(outcome: adminops::Outcome, remove_mine: impl FnOnce() -> u32)
 fn remove() {
     // While searching, only the marked rows the search shows (the card counts the same rows).
     let query = crate::ui::window().map(|ui| ui.global::<Apps>().get_query().to_string()).unwrap_or_default();
+    let query = listview::Query::new(&query);
     let chosen: Vec<Found> = {
         let mut r = removal();
         if r.removing {
@@ -599,9 +603,9 @@ fn remove() {
 }
 
 /// Whether the search shows this built-in program (the same fields as `view_builtin`).
-fn builtin_shown(f: &Found, query: &str) -> bool {
+fn builtin_shown(f: &Found, query: &listview::Query) -> bool {
     let row = builtin_row(f);
-    listview::matches(query, &[row.name.as_str(), row.desc.as_str()])
+    query.matches(&[row.name.as_str(), row.desc.as_str()])
 }
 
 fn builtin_row(f: &Found) -> BuiltinRow {
@@ -670,7 +674,8 @@ pub fn fill(ui: &MainWindow) {
         missing_text = not_found(&query);
     }
     // While searching, the card counts the rows the search shows: "Remove" takes exactly those.
-    let shown: Vec<&Found> = r.found.iter().filter(|f| builtin_shown(f, &query)).collect();
+    let folded = listview::Query::new(&query);
+    let shown: Vec<&Found> = r.found.iter().filter(|f| builtin_shown(f, &folded)).collect();
     g.set_builtin_total(shown.len() as i32);
     g.set_sort(sort.into());
     g.set_not_found(missing_text.into());

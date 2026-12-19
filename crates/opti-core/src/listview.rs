@@ -14,11 +14,25 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+/// A search query folded once, for checking many rows.
+pub struct Query(String);
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        Self(fold(query.trim()))
+    }
+
+    /// Whether a row with these fields passes the search: the query is a substring of at least
+    /// one field. An empty query lets every row through.
+    pub fn matches(&self, fields: &[&str]) -> bool {
+        self.0.is_empty() || fields.iter().any(|field| fold(field).contains(&self.0))
+    }
+}
+
 /// Whether a row with these fields passes the search `query`: the trimmed query, ignoring case,
 /// is a substring of at least one field. An empty query lets every row through.
 pub fn matches(query: &str, fields: &[&str]) -> bool {
-    let query = fold(query.trim());
-    query.is_empty() || fields.iter().any(|field| fold(field).contains(&query))
+    Query::new(query).matches(fields)
 }
 
 /// Cyrillic letters in alphabet order: Ukrainian, with the Russian-only letters at their places.
@@ -107,6 +121,24 @@ mod tests {
         let mut rows = [("Chrome", 1), ("chrome", 2), ("Брандмауер", 3), ("CHROME", 4)];
         rows.sort_by(|a, b| cmp_names(a.0, b.0));
         assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [1, 2, 4, 3]);
+    }
+
+    #[test]
+    fn cached_key_sort_gives_the_same_order_as_comparing_names() {
+        let names = ["Zoom", "їжак", "chrome", "Chrome", "Аудіо", "7-Zip", "ґанок", "гора", "CHROME", "и", "і"];
+        let mut compared: Vec<_> = names.iter().enumerate().collect();
+        let mut cached = compared.clone();
+        compared.sort_by(|a, b| cmp_names(a.1, b.1));
+        cached.sort_by_cached_key(|r| name_key(r.1));
+        assert_eq!(compared, cached);
+    }
+
+    #[test]
+    fn a_folded_query_matches_like_the_plain_function() {
+        let query = Query::new("  ПАМ’ЯТЬ ");
+        assert!(query.matches(&["Пам'ять", "x"]));
+        assert!(!query.matches(&["Диск"]));
+        assert!(Query::new(" ").matches(&[]));
     }
 
     #[test]

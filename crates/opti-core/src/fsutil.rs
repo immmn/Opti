@@ -129,15 +129,26 @@ pub(crate) fn has_link(path: &Path) -> bool {
 /// Якщо `root` — файл, повертає лише його. Посилання й точки з'єднання пропускаються.
 pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
-    let Ok(meta) = fs::symlink_metadata(root) else { return (files, dirs) };
+    visit(root, &mut |file| files.push(file), &mut |dir| dirs.push(dir));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    (files, dirs)
+}
+
+/// Ті самі файли, що й у `walk`, але по одному, без збирання списків: для підрахунку.
+pub fn for_each_file(root: &Path, mut on_file: impl FnMut(FileEntry)) {
+    visit(root, &mut on_file, &mut |_| {});
+}
+
+fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnMut(PathBuf)) {
+    let Ok(meta) = fs::symlink_metadata(root) else { return };
     if has_link(root) || meta.file_type().is_symlink() {
-        return (files, dirs);
+        return;
     }
     if meta.is_file() {
         if let Ok(modified) = meta.modified() {
-            files.push(FileEntry { path: root.to_path_buf(), size: meta.len(), modified });
+            on_file(FileEntry { path: root.to_path_buf(), size: meta.len(), modified });
         }
-        return (files, dirs);
+        return;
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -153,14 +164,12 @@ pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
             }
             if meta.is_dir() {
                 stack.push(path.clone());
-                dirs.push(path);
+                on_dir(path);
             } else if let Ok(modified) = meta.modified() {
-                files.push(FileEntry { path, size: meta.len(), modified });
+                on_file(FileEntry { path, size: meta.len(), modified });
             }
         }
     }
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-    (files, dirs)
 }
 
 #[cfg(test)]
@@ -264,6 +273,21 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), 6);
         assert_eq!(dirs, vec![root.join("a").join("b"), root.join("a")]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn for_each_file_sees_the_same_files_as_walk() {
+        let root = crate::testutil::TempDir::new("opti-for-each");
+        fs::create_dir_all(root.path().join("a/b")).expect("тека");
+        fs::write(root.path().join("x.txt"), b"1").expect("файл");
+        fs::write(root.path().join("a/b/f.txt"), b"12345").expect("файл");
+        let mut seen = Vec::new();
+        for_each_file(root.path(), |f| seen.push(f));
+        let mut walked = walk(root.path()).0;
+        seen.sort_by(|a, b| a.path.cmp(&b.path));
+        walked.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen, walked);
     }
 
     #[test]
