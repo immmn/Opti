@@ -174,7 +174,7 @@ component ListCard inherits Card {
                     glyph: 15px;
                     icon: @image-url("icons/refresh.svg");
                     label: Tr.t("a11y.refresh");
-                    enabled: !Clean.busy;
+                    enabled: !Clean.busy && !Clean.scanning;
                     clicked => { Clean.rescan(); }
                 }
             }

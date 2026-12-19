@@ -41,6 +41,8 @@ export global Startup {
     in property <[StartupRow]> rows;
     in property <int> enabled-count;
     in property <int> total-count;
+    // The first reading of the list: nothing to count yet, `verdict` is empty.
+    in property <bool> loading;
     in property <string> verdict;
     in property <int> level;
     in property <string> status;
@@ -477,7 +479,7 @@ component ListCard inherits Card {
                     }
                     if Startup.not-found != "" : Message { text: Startup.not-found; }
                     if !Startup.extended && Startup.rows.length == 0 && Startup.not-found == "" : Message {
-                        text: Tr.t("startup.empty");
+                        text: Startup.loading ? Tr.t("autoruns.loading") : Tr.t("startup.empty");
                     }
                 }
             }

@@ -3,7 +3,7 @@
 //! Під час редагування чернетка звучить одразу (після кожного відпускання точки чи
 //! натискання кнопки), а «Скасувати» повертає те, що грало до редагування.
 
-use crate::state::{self, Action, Outcome};
+use crate::state::{self, Action, Outcome, Preview};
 use crate::{curve, HandleRow, MainWindow, Sound};
 use opti_core::audio::control::{MicMove, Target};
 use opti_core::audio::fx::Flow;
@@ -14,6 +14,8 @@ use opti_win::dialogs;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 struct Draft {
     preset: Preset,
@@ -23,8 +25,9 @@ struct Draft {
     /// Що грало до редагування на вкладці чернетки; `None` — Opti конфігом не керував.
     restore: Option<String>,
     target: Target,
-    /// Чернетку вже вмикали — при скасуванні треба повернути звук.
-    previewed: bool,
+    /// Чернетку вже вмикали — при скасуванні треба повернути звук. Ставить потік проб, тож читати
+    /// після `App::stop_previews`: доти проба ще може писатися.
+    previewed: Arc<AtomicBool>,
     /// Вкладка, де почали редагування: туди чернетка звучить, туди повертається звук і там
     /// вмикається збережений пресет (`Flow::Capture` — мікрофон).
     flow: Flow,
@@ -116,7 +119,7 @@ fn begin(preset: Preset, is_new: bool) {
     }
     let (target, restore) = current_active(flow);
     DRAFT.with(|d| {
-        *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, target, previewed: false, flow })
+        *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, target, previewed: Arc::default(), flow })
     });
     crate::ui::refresh();
 }
@@ -177,7 +180,8 @@ fn restore_sound(draft: &Draft, skip: Option<&str>) {
 
 pub fn cancel() {
     let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
-    if draft.previewed {
+    std::mem::drop(state::app().stop_previews());
+    if draft.previewed.load(Ordering::SeqCst) {
         restore_sound(&draft, None);
     }
     crate::ui::refresh();
@@ -209,12 +213,13 @@ pub fn save(name: &str) {
 
 pub fn delete() {
     let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
+    std::mem::drop(state::app().stop_previews());
     if !draft.is_new {
         if let Err(failure) = state::app().delete_preset(&draft.preset.id) {
             crate::ui::set_status(failure.message_key(), false);
         }
     }
-    if draft.previewed {
+    if draft.previewed.load(Ordering::SeqCst) {
         restore_sound(&draft, Some(&draft.preset.id));
     }
     crate::ui::refresh();
@@ -225,9 +230,8 @@ pub fn delete() {
 /// Вмикає чернетку, щоб її було чути. Без Equalizer APO просто нічого не звучить.
 fn preview() {
     with_draft(|d| {
-        if state::app().preview(&d.preset, d.flow, &d.target).is_ok() {
-            d.previewed = true;
-        }
+        let (preset, target) = (d.preset.clone(), d.target.clone());
+        state::app().preview(Preview { preset, flow: d.flow, target, heard: d.previewed.clone() });
     });
 }
 
@@ -548,7 +552,7 @@ mod tests {
             is_new: true,
             restore: restore.map(str::to_string),
             target: Target::General,
-            previewed: true,
+            previewed: Arc::default(),
             flow,
         };
         let set = |d: Option<Draft>| DRAFT.with(|cell| *cell.borrow_mut() = d);

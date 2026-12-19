@@ -1,6 +1,7 @@
 //! Стан програми та дії над звуком. Усе тут можна викликати з будь-якого потоку:
 //! з вікна, з потоку трея й гарячих клавіш, з командного рядка.
 
+use crate::previews::{Previews, Turn};
 use opti_core::audio::control::{self, Devices, MicMove, Move};
 use opti_core::audio::denoise::{self, Level};
 use opti_core::audio::fx::Flow;
@@ -16,7 +17,7 @@ use opti_win::devices::{self, FlowDevice};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 pub const HOTKEY_NEXT: i32 = 1;
 pub const HOTKEY_PREV: i32 = 2;
@@ -255,6 +256,25 @@ pub(crate) fn audition(
     }
 }
 
+/// Чернетка, яку треба ввімкнути, щоб її було чути (див. [`App::preview`]).
+pub struct Preview {
+    pub preset: Preset,
+    pub flow: Flow,
+    pub target: control::Target,
+    /// Стає `true`, коли чернетка потрапила чи могла потрапити в конфіг.
+    pub heard: Arc<AtomicBool>,
+}
+
+/// Чи міг конфіг змінитися після проби з таким підсумком. «Немає доступу» нічого не змінює,
+/// а після іншої помилки запису міг не вдатися й відкат файла пресета.
+fn may_be_heard(result: &Result<(), control::Failure>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(control::Failure::Io(error)) => error.kind() != io::ErrorKind::PermissionDenied,
+        Err(_) => false,
+    }
+}
+
 /// Що відомо про пристрої в момент дії (див. [`App::device_snapshot`]).
 struct Known {
     playing: Option<String>,
@@ -295,6 +315,8 @@ pub struct App {
     pin_hotkey_ok: Mutex<Option<bool>>,
     /// Чи був рушій (Equalizer APO) при останній перевірці: щоб помітити, що він з'явився чи зник.
     engine_seen: AtomicBool,
+    /// Проби редактора; кожна інша зміна конфігу спершу бере в них чергу.
+    previews: Previews<Preview>,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -392,6 +414,7 @@ impl App {
             scene_hotkeys_ok: Mutex::new(Vec::new()),
             pin_hotkey_ok: Mutex::new(None),
             engine_seen: AtomicBool::new(apo::locate().is_some()),
+            previews: Previews::new(),
         }
     }
 
@@ -518,6 +541,7 @@ impl App {
     }
 
     pub fn perform(&self, action: Action) -> Outcome {
+        let _turn = self.stop_previews();
         engine::take_retries(); // лишки від записів поза цим перемиканням
         let outcome = self.run(action.clone());
         let retried = match engine::take_retries() {
@@ -601,6 +625,7 @@ impl App {
 
     /// Дія над мікрофоном. Вивід лишається як є.
     pub fn perform_mic(&self, action: MicMove) -> Outcome {
+        let _turn = self.stop_previews();
         let outcome = self.run_mic(&action);
         log(&format!("mic {action:?} -> {outcome:?}"));
         outcome
@@ -690,6 +715,7 @@ impl App {
     }
 
     fn unpin_device(&self, playing: &str, engine: &Engine) -> Outcome {
+        let _turn = self.stop_previews();
         let library = self.library();
         let mut settings = self.settings();
         settings.sound.device(playing).ok_or(Failure::Unknown)?;
@@ -730,18 +756,31 @@ impl App {
 
     /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), — щоб чути зміни
     /// під час редагування: `Flow::Render` — на цілі виводу, `Flow::Capture` — на мікрофоні.
-    /// Останній пресет не запам'ятовує.
-    pub fn preview(&self, preset: &Preset, flow: Flow, target: &control::Target) -> Result<(), Failure> {
-        let engine = self.engine().ok_or(Failure::NoEngine)?;
-        let library = self.library();
-        let settings = self.settings();
+    /// Останній пресет не запам'ятовує. Пише фоновий потік: вікно не чекає на зайнятий файл.
+    pub fn preview(&'static self, preview: Preview) {
+        if self.previews.submit(preview) {
+            std::thread::spawn(|| self.previews.work(|preview| self.write_preview(preview)));
+        }
+    }
+
+    fn write_preview(&self, preview: &Preview) {
+        let Some(engine) = self.engine() else { return };
+        // Копії: поки файл зайнятий, бібліотека й налаштування потрібні вікну.
+        let library = self.library().clone();
+        let settings = self.settings().clone();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
-        audition(&engine, &library, &settings.sound, preset, known.devices(), flow, target).map_err(|failure| {
-            match failure {
-                control::Failure::Io(error) => Failure::from_io(error),
-                _ => Failure::Unknown,
-            }
-        })
+        let (flow, target) = (preview.flow, &preview.target);
+        let result = audition(&engine, &library, &settings.sound, &preview.preset, known.devices(), flow, target);
+        if may_be_heard(&result) {
+            preview.heard.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Старші проби вже не зазвучать: та, що чекала, відкинута, а та, що писалася, закінчилась.
+    /// Поки живе результат, нові проби чекають. Не викликати із замком налаштувань чи бібліотеки:
+    /// вони потрібні потокові проб.
+    pub fn stop_previews(&self) -> Turn<'_, Preview> {
+        self.previews.stop()
     }
 
     /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним (коли
@@ -1101,6 +1140,15 @@ mod tests {
         assert_eq!(App::load(dir.0.clone()).settings().sound, before);
         app.unpin_device(HEADPHONES, &engine).expect("відкріплення");
         assert!(App::load(dir.0.clone()).settings().sound.devices.is_empty());
+    }
+
+    #[test]
+    fn a_failed_preview_is_undone_only_if_it_could_change_the_config() {
+        let io = |kind| Err(control::Failure::Io(io::Error::from(kind)));
+        assert!(may_be_heard(&Ok(())));
+        assert!(may_be_heard(&io(io::ErrorKind::Other)));
+        assert!(!may_be_heard(&io(io::ErrorKind::PermissionDenied)));
+        assert!(!may_be_heard(&Err(control::Failure::Unknown)));
     }
 
     #[test]

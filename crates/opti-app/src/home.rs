@@ -148,6 +148,9 @@ fn sampler() {
             // Only where the card reports its load: no display driver data, no temperature either.
             let gpu_temp = gpu.and_then(|_| gputemp::hottest());
             let memory = metrics::memory();
+            // Диск, що прокидається, відповідає кілька секунд, а замок потрібен вікну: питаємо без нього.
+            let drives_stale = live().drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY);
+            let drives = drives_stale.then(metrics::fixed_drives);
             {
                 let mut l = live();
                 if let Some(v) = cpu.sample() {
@@ -166,8 +169,8 @@ fn sampler() {
                     l.gpu = History::new(l.tier.history_len());
                 }
                 l.gpu_temp = gpu_temp;
-                if l.drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY) {
-                    l.drives = metrics::fixed_drives();
+                if let Some(drives) = drives {
+                    l.drives = drives;
                     l.drives_at = Some(Instant::now());
                 }
             }

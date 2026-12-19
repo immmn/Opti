@@ -39,6 +39,7 @@ mod models;
 mod pin;
 mod play;
 mod playpage;
+mod previews;
 mod startpage;
 mod state;
 mod status;

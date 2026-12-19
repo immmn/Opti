@@ -9,6 +9,7 @@ use crate::{adminops, state, Clean, CleanRow, MainWindow};
 use opti_core::clean::{self, Category, Cleaned, Env, Found, Kind, CATEGORIES};
 use opti_core::i18n;
 use opti_core::system::format::{bytes, bytes_in, count};
+use opti_core::system::Drive;
 use opti_win::{info, metrics, system};
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
@@ -49,6 +50,70 @@ struct Page {
     progress: f32,
     /// What the last cleaning freed; its text is made when shown, in the language of that moment.
     result: Option<Cleaned>,
+    /// Системний диск, як його прочитано востаннє (див. [`load_drive`]).
+    drive: Option<Drive>,
+    /// Номер останнього читання диска: старіша відповідь не затирає новішу.
+    drive_read: u64,
+}
+
+impl Page {
+    fn scanning(&self) -> bool {
+        self.entries.iter().any(|e| e.phase == Phase::Scanning)
+    }
+
+    /// Починає сканування й дає його номер; `None` — сторінка вже сканує чи очищає.
+    fn begin_scan(&mut self) -> Option<u64> {
+        if self.busy || self.scanning() {
+            return None;
+        }
+        self.generation += 1;
+        self.entries = CATEGORIES
+            .iter()
+            .map(|cat| Entry { cat, found: None, on_system: 0, phase: Phase::Scanning, cleaned: None, elevated: false })
+            .collect();
+        self.scanned_at = Some(Instant::now());
+        Some(self.generation)
+    }
+
+    /// Потік сканування закінчився. `true` — раніше, ніж пройшов усі категорії: решта лишається
+    /// без розміру, а наступне відкриття сторінки сканує знову.
+    fn end_scan(&mut self, generation: u64) -> bool {
+        if self.generation != generation || !self.scanning() {
+            return false;
+        }
+        self.entries.iter_mut().filter(|e| e.phase == Phase::Scanning).for_each(|e| e.phase = Phase::Ready);
+        self.scanned_at = None;
+        true
+    }
+
+    /// Починає читання диска й дає його номер.
+    fn begin_drive_read(&mut self) -> u64 {
+        self.drive_read += 1;
+        self.drive_read
+    }
+
+    /// Прочитаний диск; `false` — відповідь застаріла, бо після неї питали ще раз.
+    fn set_drive(&mut self, read: u64, drive: Option<Drive>) -> bool {
+        let newest = self.drive_read == read;
+        if newest {
+            self.drive = drive;
+        }
+        newest
+    }
+}
+
+/// Живе, поки працює потік сканування: сторінка не має чекати на потік, якого вже немає.
+struct Scan(u64);
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        let generation = self.0;
+        let _ = slint::invoke_from_event_loop(move || {
+            if with_page(|p| p.end_scan(generation)) {
+                crate::ui::refresh();
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -112,25 +177,34 @@ pub fn open() {
     let stale = with_page(|p| !p.busy && p.scanned_at.is_none_or(|t| t.elapsed() > RESCAN_AFTER));
     if stale {
         rescan();
+    } else {
+        load_drive();
     }
 }
 
-pub fn rescan() {
-    let generation = with_page(|p| {
-        if p.busy {
-            return None;
-        }
-        p.generation += 1;
-        p.entries = CATEGORIES
-            .iter()
-            .map(|cat| Entry { cat, found: None, on_system: 0, phase: Phase::Scanning, cleaned: None, elevated: false })
-            .collect();
-        p.scanned_at = Some(Instant::now());
-        Some(p.generation)
+fn system_drive() -> Option<Drive> {
+    metrics::fixed_drives().into_iter().find(|d| d.system)
+}
+
+/// Читає системний диск у фоні: диск, що саме прокидається, відповідає кілька секунд.
+fn load_drive() {
+    let read = with_page(Page::begin_drive_read);
+    std::thread::spawn(move || {
+        let drive = system_drive();
+        let _ = slint::invoke_from_event_loop(move || {
+            if with_page(|p| p.set_drive(read, drive)) {
+                crate::ui::refresh();
+            }
+        });
     });
-    let Some(generation) = generation else { return };
+}
+
+pub fn rescan() {
+    let Some(generation) = with_page(Page::begin_scan) else { return };
+    load_drive();
     crate::ui::refresh();
     std::thread::spawn(move || {
+        let _scan = Scan(generation);
         let env = env();
         let custom_temp = (env.temp != env.local.join("Temp")).then(|| env.temp.clone());
         let _ = slint::invoke_from_event_loop(move || {
@@ -192,7 +266,7 @@ pub fn select_all(on: bool) {
 pub fn start_clean() {
     let keys = selected_keys();
     let ready = with_page(|p| {
-        if p.busy || keys.is_empty() || p.entries.iter().any(|e| e.phase == Phase::Scanning) {
+        if p.busy || keys.is_empty() || p.scanning() {
             return false;
         }
         p.busy = true;
@@ -288,6 +362,8 @@ fn remaining(found: Found, result: Cleaned) -> Found {
 
 /// A category finished: its row says what was freed (from any thread).
 fn show_done(index: usize, result: Cleaned, elevated: bool, progress: f32) {
+    // Разом із новим вільним місцем: прогноз рахується від нього й від того, що ще лишилось.
+    let drive = system_drive();
     let _ = slint::invoke_from_event_loop(move || {
         with_page(|p| {
             let e = &mut p.entries[index];
@@ -298,6 +374,8 @@ fn show_done(index: usize, result: Cleaned, elevated: bool, progress: f32) {
             e.on_system = e.on_system.min(left.bytes);
             e.found = Some(left);
             p.progress = progress;
+            let read = p.begin_drive_read();
+            p.set_drive(read, drive);
         });
         crate::ui::refresh();
     });
@@ -371,7 +449,7 @@ pub fn fill(ui: &MainWindow) {
         let chosen: Vec<&Entry> = p.entries.iter().filter(|e| is_selected(e.cat)).collect();
         let selected_bytes: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.bytes)).sum();
         let selected_files: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.files)).sum();
-        let scanning = p.entries.iter().any(|e| e.phase == Phase::Scanning);
+        let scanning = p.scanning();
         g.set_total(size_text(selected_bytes, chosen.iter().any(|e| partial(e))).into());
         g.set_total_sub(
             if chosen.is_empty() {
@@ -392,7 +470,7 @@ pub fn fill(ui: &MainWindow) {
         g.set_result_ok(ok);
         g.set_admin(admin);
 
-        if let Some(d) = metrics::fixed_drives().into_iter().find(|d| d.system) {
+        if let Some(d) = &p.drive {
             let after = (d.free + chosen.iter().map(|e| e.on_system).sum::<u64>()).min(d.total);
             g.set_drive_name(i18n::tv("home.disk", &[("letter", &d.letter.to_string())]).into());
             g.set_drive_free(
@@ -431,6 +509,37 @@ mod tests {
         let left = remaining(before, result);
         assert_eq!(left, Found { bytes: 10, files: 1 });
         assert_eq!(remaining(left, result), Found::default());
+    }
+
+    #[test]
+    fn a_second_scan_waits_for_the_first_to_end() {
+        let mut page = Page::default();
+        let first = page.begin_scan().expect("перше сканування");
+        assert_eq!(page.begin_scan(), None);
+        page.entries.iter_mut().for_each(|e| e.phase = Phase::Ready);
+        assert!(!page.end_scan(first), "усе пройдено — показувати нічого нового");
+        assert!(page.scanned_at.is_some());
+
+        // Потік обірвався посередині: сторінка знову вільна, а застарілий кінець нічого не міняє.
+        let second = page.begin_scan().expect("після кінця — знову можна");
+        assert!(!page.end_scan(first));
+        assert_eq!(page.begin_scan(), None);
+        assert!(page.end_scan(second));
+        assert!(page.scanned_at.is_none(), "наступне відкриття сканує знову");
+        assert!(page.begin_scan().is_some());
+
+        let mut cleaning = Page { busy: true, ..Page::default() };
+        assert_eq!(cleaning.begin_scan(), None);
+    }
+
+    #[test]
+    fn an_older_drive_answer_does_not_replace_a_newer_one() {
+        let drive = |free| Some(Drive { letter: 'C', label: String::new(), total: 100, free, system: true });
+        let mut page = Page::default();
+        let (older, newer) = (page.begin_drive_read(), page.begin_drive_read());
+        assert!(page.set_drive(newer, drive(50)));
+        assert!(!page.set_drive(older, drive(10)));
+        assert_eq!(page.drive.map(|d| d.free), Some(50));
     }
 
     #[test]

@@ -9,8 +9,69 @@ use slint::{ComponentHandle, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// Список і його читання у фоні: файли й теки записів можуть лежати на мережевому диску, який
+/// відповідає довго або ніколи.
+struct List {
+    /// `None` — ще жодного разу не прочитано.
+    items: Option<Vec<Item>>,
+    /// Номер останнього читання: старіша відповідь не скасовує новішого перемикання.
+    asked: u64,
+    /// Читання, що триває, має скласти список заново, а не лише оновити стан рядків.
+    whole: bool,
+}
+
+impl List {
+    const fn new() -> List {
+        List { items: None, asked: 0, whole: false }
+    }
+
+    fn items(&self) -> &[Item] {
+        self.items.as_deref().unwrap_or_default()
+    }
+
+    /// Починає читання й дає його номер. Якщо попереднє, повне, ще триває, це його замінює.
+    fn ask(&mut self, whole: bool) -> u64 {
+        self.asked += 1;
+        self.whole |= whole;
+        self.asked
+    }
+
+    /// Запис щойно перемкнули: новий стан видно, не чекаючи на читання.
+    fn set_enabled(&mut self, item: &Item, on: bool) {
+        for it in self.items.iter_mut().flatten().filter(|it| it.name == item.name && it.source == item.source) {
+            it.enabled = on;
+        }
+    }
+
+    /// Прочитаний список; `false` — відповідь застаріла.
+    fn answer(&mut self, asked: u64, mut fresh: Vec<Item>) -> bool {
+        if asked != self.asked {
+            return false;
+        }
+        match &mut self.items {
+            // Порядок лишаємо тим самим, щоб рядок не «втік» з-під курсора; лише оновлюємо стан.
+            Some(items) if !self.whole => {
+                for it in items {
+                    if let Some(f) = fresh.iter().find(|f| f.name == it.name && f.source == it.source) {
+                        it.enabled = f.enabled;
+                    }
+                }
+            }
+            _ => {
+                // Увімкнені — вгорі; далі за назвою.
+                fresh.sort_by(|a, b| {
+                    b.enabled.cmp(&a.enabled).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
+                self.items = Some(fresh);
+            }
+        }
+        self.whole = false;
+        true
+    }
+}
+
 thread_local! {
-    static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
+    static LIST: RefCell<List> = const { RefCell::new(List::new()) };
     static STATUS: RefCell<String> = const { RefCell::new(String::new()) };
     static ROWS: Rc<VecModel<StartupRow>> = Rc::new(VecModel::default());
     /// A change waits for the helper with administrator rights: the switches wait too.
@@ -20,14 +81,24 @@ thread_local! {
 /// Код помилки Windows «Відмовлено в доступі».
 const ERROR_ACCESS_DENIED: u32 = 5;
 
+/// Свіжий список у фоні; доти видно попередній.
 pub(crate) fn reload() {
-    let mut items = startup::list();
-    // Увімкнені — вгорі; далі за назвою.
-    items.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
-    ITEMS.with(|i| *i.borrow_mut() = items);
+    read(true);
 }
 
-/// Викликається при відкритті сторінки: реєстр читається за мілісекунди, тож щоразу свіжий.
+fn read(whole: bool) {
+    let asked = LIST.with_borrow_mut(|l| l.ask(whole));
+    std::thread::spawn(move || {
+        let fresh = startup::list();
+        let _ = slint::invoke_from_event_loop(move || {
+            if LIST.with_borrow_mut(|l| l.answer(asked, fresh)) {
+                crate::ui::refresh();
+            }
+        });
+    });
+}
+
+/// Викликається при відкритті сторінки: список щоразу читається заново.
 pub fn open() {
     STATUS.with(|s| s.borrow_mut().clear());
     reload();
@@ -72,7 +143,7 @@ pub fn toggle(id: i32, on: bool) {
     if BUSY.get() {
         return;
     }
-    let Some(item) = ITEMS.with(|i| i.borrow().get(id.max(0) as usize).cloned()) else { return };
+    let Some(item) = LIST.with_borrow(|l| l.items().get(id.max(0) as usize).cloned()) else { return };
     // An entry "for all users" without rights: one UAC prompt for this change, in the background.
     if item.source.needs_admin() && !system::is_admin() {
         BUSY.set(true);
@@ -90,6 +161,7 @@ pub fn toggle(id: i32, on: bool) {
                     i18n::t("startup.err.other")
                 } else {
                     state::log(&format!("startup: {} -> {on} via helper", item.name));
+                    LIST.with_borrow_mut(|l| l.set_enabled(&item, on));
                     String::new()
                 };
                 finish(status);
@@ -100,6 +172,7 @@ pub fn toggle(id: i32, on: bool) {
     let status = match startup::set_enabled(&item, on) {
         Ok(()) => {
             state::log(&format!("startup: {} -> {on}", item.name));
+            LIST.with_borrow_mut(|l| l.set_enabled(&item, on));
             String::new()
         }
         Err(ERROR_ACCESS_DENIED) => i18n::t("startup.err.admin"),
@@ -114,15 +187,7 @@ pub fn toggle(id: i32, on: bool) {
 /// After a change: the status line and the fresh state of every row.
 fn finish(status: String) {
     STATUS.with(|s| *s.borrow_mut() = status);
-    // Порядок лишаємо тим самим, щоб рядок не «втік» з-під курсора; лише оновлюємо стан.
-    let fresh = startup::list();
-    ITEMS.with(|items| {
-        for it in items.borrow_mut().iter_mut() {
-            if let Some(f) = fresh.iter().find(|f| f.name == it.name && f.source == it.source) {
-                it.enabled = f.enabled;
-            }
-        }
-    });
+    read(false);
     if crate::ui::window().is_some_and(|ui| ui.global::<Startup>().get_extended()) {
         crate::autorunpage::open();
     }
@@ -134,8 +199,9 @@ pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Startup>();
     let admin = system::is_admin();
     let query = g.get_query().to_string();
-    ITEMS.with(|items| {
-        let items = items.borrow();
+    LIST.with_borrow(|list| {
+        let items = list.items();
+        let loading = list.items.is_none();
         let rows: Vec<StartupRow> = items
             .iter()
             .enumerate()
@@ -159,8 +225,10 @@ pub fn fill(ui: &MainWindow) {
             .collect();
         let enabled = items.iter().filter(|i| i.enabled).count();
         let searching = !query.trim().is_empty();
+        g.set_loading(loading);
         g.set_not_found(
-            if searching && rows.is_empty() { crate::appspage::not_found(&query) } else { String::new() }.into(),
+            if searching && !loading && rows.is_empty() { crate::appspage::not_found(&query) } else { String::new() }
+                .into(),
         );
         g.set_has_locked(rows.iter().any(|r| r.locked));
         g.set_busy(BUSY.get());
@@ -172,12 +240,65 @@ pub fn fill(ui: &MainWindow) {
             6..=10 => ("startup.v.some", 1),
             _ => ("startup.v.many", 2),
         };
-        g.set_verdict(i18n::t(key).into());
+        g.set_verdict(if loading { String::new() } else { i18n::t(key) }.into());
         g.set_level(level);
     });
     g.set_status(STATUS.with(|s| s.borrow().clone()).into());
     // The advanced tab has its own rows and its own "nothing found".
     if g.get_extended() {
         crate::autorunpage::fill(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opti_win::startup::Source;
+
+    fn item(name: &str, enabled: bool) -> Item {
+        Item {
+            name: name.into(),
+            title: name.into(),
+            command: name.into(),
+            exe: name.into(),
+            exists: true,
+            source: Source::RunUser,
+            enabled,
+        }
+    }
+
+    fn shown(list: &List) -> Vec<(&str, bool)> {
+        list.items().iter().map(|i| (i.name.as_str(), i.enabled)).collect()
+    }
+
+    #[test]
+    fn an_old_answer_does_not_undo_a_newer_toggle() {
+        let mut list = List::new();
+        let first = list.ask(true);
+        assert!(list.answer(first, vec![item("b", true), item("c", false), item("a", true)]));
+        assert_eq!(shown(&list), [("a", true), ("b", true), ("c", false)]);
+
+        // Сторінку відкрили знову, і поки список читався, «a» вимкнули.
+        let reopened = list.ask(true);
+        assert_eq!(shown(&list).len(), 3, "попередній список видно й під час читання");
+        list.set_enabled(&item("a", true), false);
+        assert_eq!(shown(&list)[0], ("a", false));
+        let toggled = list.ask(false);
+        assert!(!list.answer(reopened, vec![item("a", true), item("b", true), item("c", false)]));
+        assert_eq!(shown(&list)[0], ("a", false));
+
+        // Повне читання, яке замінила нова відповідь, не губиться: новий запис «d» з'являється.
+        assert!(list.answer(toggled, vec![item("a", false), item("b", true), item("d", true)]));
+        assert_eq!(shown(&list), [("b", true), ("d", true), ("a", false)]);
+    }
+
+    #[test]
+    fn after_a_toggle_the_rows_keep_their_order() {
+        let mut list = List::new();
+        let asked = list.ask(true);
+        assert!(list.answer(asked, vec![item("a", true), item("b", true)]));
+        let asked = list.ask(false);
+        assert!(list.answer(asked, vec![item("b", true), item("a", false)]));
+        assert_eq!(shown(&list), [("a", false), ("b", true)]);
     }
 }

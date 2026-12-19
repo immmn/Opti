@@ -291,6 +291,8 @@ pub fn title_of(path: &str) -> String {
 
 #[cfg(not(test))]
 fn current_sound() -> Option<String> {
+    // Проба редактора, що ще не дописалась, змінила б звук уже після рішення за цим пресетом.
+    drop(state::app().stop_previews());
     state::app().engine().and_then(|e| e.current())
 }
 
@@ -312,6 +314,8 @@ fn set_sound(id: &str) -> Option<Change<Option<String>>> {
 }
 
 fn undo_sound(change: &Change<Option<String>>) -> bool {
+    #[cfg(not(test))]
+    drop(state::app().stop_previews());
     #[cfg(not(test))]
     let Some(current) = state::app().engine().and_then(|e| e.current_checked().ok()) else {
         return false;

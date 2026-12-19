@@ -205,7 +205,7 @@ fn apply(entry: Entry, on: bool, restore_point: bool) {
             state::log(&format!("autoruns: {} -> {on} (point {restore_point}): {done:?}", entry.place.id()));
             STATUS.with(|s| *s.borrow_mut() = message(done, restore_point));
             BUSY.set(false);
-            if matches!(entry.place, Place::Approved(_)) && !state::app().settings().startup_extended {
+            if matches!(entry.place, Place::Approved(_)) {
                 crate::startpage::reload();
             }
             crate::home::mark_stale();

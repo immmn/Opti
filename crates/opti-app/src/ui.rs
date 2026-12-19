@@ -15,7 +15,7 @@ use crate::{curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell,
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
-use opti_core::audio::{edit, switch, Filter, Preset, FLAT};
+use opti_core::audio::{edit, switch, Engine, Filter, Preset, FLAT};
 use opti_core::settings::{effective_motion, Motion, NavMode, WindowPlace};
 use opti_core::{i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
@@ -24,6 +24,7 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,8 @@ thread_local! {
     static ORDER_OPEN: RefCell<bool> = const { RefCell::new(false) };
     /// Повідомлення під кривою (тон — чи це успіх); `None` — нічого не показувати.
     static STATUS: RefCell<Option<Status<bool>>> = const { RefCell::new(None) };
+    /// Тека Equalizer APO і чи можна в неї писати (див. `writable`); `None` — ще не перевіряли.
+    static WRITABLE: RefCell<Option<(PathBuf, bool)>> = const { RefCell::new(None) };
     /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
     static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Таймер заставки: живе лише поки йде заставка, після неї його звільнено.
@@ -237,7 +240,11 @@ pub fn set_minimized(minimized: bool) {
 /// Підготувати дані розділу, який відкривається.
 fn enter(page: &str) {
     match page {
-        "sound" => sync_mic_section(),
+        "sound" => {
+            // Права на теку могли змінитися поза Opti.
+            WRITABLE.take();
+            sync_mic_section();
+        }
         "clean" => cleanpage::open(),
         "startup" => startpage::open(),
         "tweaks" => tweakpage::open(),
@@ -803,6 +810,11 @@ fn finish_with(outcome: Outcome, viewed: Option<String>) {
 }
 
 fn show_result(outcome: &Outcome, viewed: Option<String>) {
+    // Дія показала, що права вже не ті, що під час проби: перевіряємо теку ще раз.
+    let seen = WRITABLE.with_borrow(|w| w.as_ref().map(|(_, ok)| *ok));
+    if matches!((outcome, seen), (Ok(_), Some(false)) | (Err(Failure::Denied), Some(true))) {
+        WRITABLE.take();
+    }
     VIEWED.with(|v| *v.borrow_mut() = viewed);
     let status = outcome.as_ref().err().map(|failure| Status::new(failure.message_key(), false));
     STATUS.with(|s| *s.borrow_mut() = status);
@@ -992,6 +1004,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         if let Some(engine) = app.engine() {
             std::thread::spawn(move || {
                 system::grant_modify(engine.dir());
+                let _ = slint::invoke_from_event_loop(|| drop(WRITABLE.take()));
                 request_refresh();
             });
         }
@@ -1196,11 +1209,6 @@ fn fill(ui: &MainWindow) {
         editor::cancel();
     }
     let settings = app.settings().clone();
-    let engine = app.engine();
-    let current = app.sound_view().preset;
-    let current = current.as_deref();
-    let favorites = app.favorites();
-    let is_favorite = |id: &str| favorites.iter().any(|f| f == id);
 
     let dark = settings.theme != "light";
     ui.global::<Theme>().set_dark(dark);
@@ -1219,13 +1227,47 @@ fn fill(ui: &MainWindow) {
     backdrop::refresh(ui);
     apply_frame(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());
+    // Розділ «Звук» читає конфіг Equalizer APO, тож оновлюється, лише поки його видно. Відкриття
+    // сторінки теж проходить тут, а поза нею з `Sound` беруть хіба що стан редактора (нижче).
+    if page() == "sound" {
+        fill_sound(ui, &settings);
+    }
+
+    // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
+    editor::sync(ui);
+
+    match page().as_str() {
+        "home" => home::fill(ui),
+        "clean" => cleanpage::fill(ui),
+        "startup" => startpage::fill(ui),
+        "tweaks" => tweakpage::fill(ui),
+        "play" => playpage::fill(ui),
+        "health" => healthpage::fill(ui),
+        "apps" => appspage::fill(ui),
+        "appearance" => {
+            appearancepage::fill(ui);
+            keyspage::fill(ui);
+        }
+        _ => {}
+    }
+}
+
+/// Розділ «Звук»: велика картка, список пресетів, швидке перемикання, стан рушія й пристроїв.
+fn fill_sound(ui: &MainWindow, settings: &opti_core::settings::Settings) {
+    let app = state::app();
+    let engine = app.engine();
+    let current = app.sound_view().preset;
+    let current = current.as_deref();
+    let favorites = app.favorites();
+    let is_favorite = |id: &str| favorites.iter().any(|f| f == id);
+
     let sound = ui.global::<Sound>();
     let tab = sound.get_tab().to_string();
     let input = tab == TAB_INPUT;
     // Що грає на вкладці: на «Ввід» — пресет мікрофона (систему питаємо, лише коли його показують).
     let mut mic = if SCREENSHOT_MIC.with(|m| m.get()) {
-        screenshot_mic(&settings)
-    } else if input && page() == "sound" {
+        screenshot_mic(settings)
+    } else if input {
         app.mic_view()
     } else {
         state::MicView::default()
@@ -1323,40 +1365,32 @@ fn fill(ui: &MainWindow) {
     );
 
     sound.set_engine_found(engine.is_some());
-    sound.set_engine_writable(engine.as_ref().is_some_and(|e| e.writable()));
-    // Систему про пристрої питаємо лише там, де їх показують.
-    if page() == "sound" {
-        let row = app.device_row();
-        sound.set_device_text(row.text.into());
-        sound.set_device_pinned(row.pinned);
-        sound.set_device_can_pin(row.can_pin);
-        sound.set_devices_note(row.any_pinned);
-        fxdialog::fill(&sound);
-    }
+    sound.set_engine_writable(engine.as_ref().is_some_and(writable));
+    let row = app.device_row();
+    sound.set_device_text(row.text.into());
+    sound.set_device_pinned(row.pinned);
+    sound.set_device_can_pin(row.can_pin);
+    sound.set_devices_note(row.any_pinned);
+    fxdialog::fill(&sound);
     sound.set_mic_apo(mic.apo);
     if input {
-        fill_mic(&sound, &mic, &settings);
+        fill_mic(&sound, &mic, settings);
     }
     sound.set_managed(current.is_some());
     sound.set_bypassed(current == Some(FLAT));
+}
 
-    // У режимі редагування велика картка показує чернетку, а не вибраний пресет.
-    editor::sync(ui);
-
-    match page().as_str() {
-        "home" => home::fill(ui),
-        "clean" => cleanpage::fill(ui),
-        "startup" => startpage::fill(ui),
-        "tweaks" => tweakpage::fill(ui),
-        "play" => playpage::fill(ui),
-        "health" => healthpage::fill(ui),
-        "apps" => appspage::fill(ui),
-        "appearance" => {
-            appearancepage::fill(ui);
-            keyspage::fill(ui);
+/// Чи можна писати в теку рушія. Проба створює й видаляє файл, тож відповідь пам'ятаємо, доки не
+/// зміниться тека або не скинуть `WRITABLE` (відкриття сторінки, «Надати доступ», відмова в записі).
+fn writable(engine: &Engine) -> bool {
+    WRITABLE.with_borrow_mut(|known| match known {
+        Some((dir, ok)) if dir == engine.dir() => *ok,
+        _ => {
+            let ok = engine.writable();
+            *known = Some((engine.dir().to_path_buf(), ok));
+            ok
         }
-        _ => {}
-    }
+    })
 }
 
 /// Картка «Мікрофон»: мікрофони, що грає, шумоприглушення.
@@ -1609,6 +1643,22 @@ fn save_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_is_probed_again_only_after_it_or_the_rights_change() {
+        let temp = crate::tweakstate::tests::TempDir::new("ui-writable");
+        let engine = Engine::new(temp.folder("config"));
+        assert!(writable(&engine));
+        // Теки вже немає: без нової проби відповідь лишається старою.
+        std::fs::remove_dir(engine.dir()).expect("видалення");
+        assert!(writable(&engine));
+        assert!(!writable(&Engine::new(temp.0.join("other"))), "інша тека — нова проба");
+        std::fs::create_dir(engine.dir()).expect("тека");
+        assert!(writable(&engine));
+        std::fs::remove_dir(engine.dir()).expect("видалення");
+        WRITABLE.take();
+        assert!(!writable(&engine), "після скидання — нова проба");
+    }
 
     #[test]
     fn gain_is_shown_only_when_the_preset_has_it() {
