@@ -41,6 +41,14 @@ fn convert(captured: keys::Captured) -> Captured {
     }
 }
 
+fn finish(ticket: keys::Ticket, captured: keys::Captured) -> Captured {
+    if ticket == keys::ticket() {
+        convert(captured)
+    } else {
+        Captured::Cancelled
+    }
+}
+
 /// Знімає всі комбінації й чекає нову (до 10 с) в окремому потоці. `on_done` викликається
 /// в потоці інтерфейсу; після нього комбінації реєструються знову, а вікно оновлюється.
 /// Викликати з потоку інтерфейсу, коли [`active`] — `false`.
@@ -51,8 +59,8 @@ pub fn start(on_done: impl FnOnce(Captured) + Send + 'static) {
     std::thread::spawn(move || {
         let captured = keys::capture(ticket, 10_000);
         let _ = slint::invoke_from_event_loop(move || {
-            let result = convert(captured);
-            state::log(&format!("hotkey capture: {captured:?} -> {result:?}"));
+            let result = finish(ticket, captured);
+            state::log(&format!("hotkey capture: {result:?}"));
             ACTIVE.store(false, Ordering::SeqCst);
             on_done(result);
             state::app().register_hotkeys();
@@ -65,6 +73,14 @@ pub fn start(on_done: impl FnOnce(Captured) + Send + 'static) {
 mod tests {
     use super::*;
     use opti_core::hotkey::{MOD_ALT, MOD_CONTROL};
+
+    #[test]
+    fn cancellation_discards_a_combo_already_waiting_for_the_ui() {
+        let ticket = keys::ticket();
+        keys::cancel_capture();
+        let combo = keys::Captured::Combo { modifiers: MOD_CONTROL, vk: 0x43 };
+        assert_eq!(finish(ticket, combo), Captured::Cancelled);
+    }
 
     #[test]
     fn captured_keys_become_a_combo_or_a_reason() {

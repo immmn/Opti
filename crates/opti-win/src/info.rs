@@ -90,11 +90,16 @@ pub fn empty_recycle_bin() -> bool {
 
 /// Розмір усіх кошиків (на всіх дисках).
 pub fn recycle_bin_bytes() -> u64 {
-    // SAFETY: структура ініціалізована, розмір вказано; порожній рядок — «усі диски».
+    recycle_bin_bytes_at("")
+}
+
+/// Кошик одного диска (`C:\`); порожній рядок — усіх.
+pub fn recycle_bin_bytes_at(root: &str) -> u64 {
+    // SAFETY: структура ініціалізована, розмір вказано; рядок — із нулем.
     unsafe {
         let mut info: SHQUERYRBINFO = zeroed();
         info.cbSize = size_of::<SHQUERYRBINFO>() as u32;
-        let root = wide("");
+        let root = wide(root);
         if SHQueryRecycleBinW(root.as_ptr(), &mut info) == 0 {
             info.i64Size.max(0) as u64
         } else {

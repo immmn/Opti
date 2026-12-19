@@ -13,7 +13,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
-    PdhRemoveCounter, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PdhRemoveCounter, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
+    PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
 };
 use windows_sys::Win32::System::Power::PowerGetActiveScheme;
 use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -200,9 +201,19 @@ impl Pdh {
                 return None;
             }
             buffer.set_len(count as usize);
-            Some(buffer.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| i.FmtValue.Anonymous.doubleValue).collect())
+            Some(
+                buffer
+                    .iter()
+                    .filter(|i| valid_sample(i.FmtValue.CStatus))
+                    .map(|i| i.FmtValue.Anonymous.doubleValue)
+                    .collect(),
+            )
         }
     }
+}
+
+fn valid_sample(status: u32) -> bool {
+    matches!(status, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA)
 }
 
 impl Drop for Pdh {
@@ -234,6 +245,12 @@ pub fn power_saver() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_counts_new_and_valid_samples_only() {
+        let values = [(0, 2), (1, 3), (0xc0000bba, 9)];
+        assert_eq!(values.into_iter().filter(|(s, _)| valid_sample(*s)).map(|(_, v)| v).sum::<i32>(), 5);
+    }
 
     #[test]
     fn cpu_needs_two_samples_and_stays_in_range() {

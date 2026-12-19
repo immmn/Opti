@@ -105,6 +105,35 @@ fn newest_point() -> Result<Option<u32>, Unread> {
     points.map(|p| p.first().map(|p| p.sequence)).ok_or(Unread)
 }
 
+fn confirmed_point(
+    before: Result<Option<u32>, Unread>,
+    after: Result<Option<u32>, Unread>,
+    result: Result<i64, u32>,
+) -> Result<i64, Created> {
+    let sequence = result.map_err(Created::Failed)?;
+    let status = model::created(before, after, Ok(()));
+    let Ok(Some(newest)) = after else { return Err(Created::Unconfirmed) };
+    if sequence != i64::from(newest) || newest == 0 || before.is_ok_and(|old| old > Some(newest)) {
+        return Err(Created::Unconfirmed);
+    }
+    match status {
+        // Windows створює точку раз на добу: свіжа попередня захищає зміну так само.
+        Created::Done | Created::Skipped => Ok(sequence),
+        _ => Err(status),
+    }
+}
+
+/// Точка відновлення перед зміною: нова або свіжа попередня (Windows пропускає другу за добу).
+pub fn begin_protected_change() -> Result<i64, Created> {
+    let before = newest_point();
+    let result = crate::tweaksys::create_restore_point("Opti");
+    let confirmed = confirmed_point(before, newest_point(), result);
+    if let (Err(_), Ok(sequence)) = (confirmed, result) {
+        crate::tweaksys::end_restore_point(sequence);
+    }
+    confirmed
+}
+
 /// Створити точку відновлення й одразу закрити її; `Created` — за `health::created`.
 /// Викликати лише з правами адміністратора.
 pub fn create_point() -> Created {
@@ -286,7 +315,7 @@ impl DeviceSet {
     fn open(class: Option<&GUID>, flags: u32) -> Option<DeviceSet> {
         // SAFETY: клас — або null, або живе посилання; результат перевіряється.
         let set = unsafe { SetupDiGetClassDevsW(class.map_or(null(), |c| c), null(), null_mut(), flags) };
-        (set != INVALID_HANDLE_VALUE as HDEVINFO).then_some(DeviceSet(set))
+        (set != INVALID_HANDLE_VALUE as HDEVINFO).then(|| DeviceSet(set))
     }
 
     fn devices(&self) -> impl Iterator<Item = SP_DEVINFO_DATA> + '_ {
@@ -636,6 +665,16 @@ mod tests {
 <TimeCreated SystemTime='2026-11-17T13:30:05.1234567Z'/></System><EventData>\
 <Data Name='BootStartTime'>2026-11-17T13:29:00.000000000Z</Data>\
 <Data Name='BootTime'>14523</Data><Data Name='MainPathBootTime'>9000</Data></EventData></Event>";
+
+    #[test]
+    fn a_new_or_recent_point_confirms_protected_changes() {
+        assert_eq!(confirmed_point(Ok(Some(7)), Err(Unread), Ok(8)), Err(Created::Unconfirmed));
+        assert_eq!(confirmed_point(Ok(Some(7)), Ok(Some(8)), Ok(7)), Err(Created::Unconfirmed));
+        assert_eq!(confirmed_point(Ok(Some(7)), Ok(Some(7)), Ok(7)), Ok(7));
+        assert_eq!(confirmed_point(Ok(Some(7)), Ok(Some(8)), Ok(8)), Ok(8));
+        assert_eq!(confirmed_point(Err(Unread), Ok(Some(8)), Ok(8)), Err(Created::Unconfirmed));
+        assert_eq!(confirmed_point(Ok(Some(7)), Ok(Some(7)), Err(5)), Err(Created::Failed(5)));
+    }
 
     #[test]
     fn absent_and_disabled_devices_are_not_problems() {

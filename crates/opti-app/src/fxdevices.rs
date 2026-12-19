@@ -21,6 +21,7 @@ pub const ERR_LEGACY: &str = "fx.err.legacy";
 pub const ERR_NEWER: &str = "fx.err.newer";
 pub const ERR_UNUSUAL: &str = "fx.err.unusual";
 pub const ERR_WRITE: &str = "fx.err.write";
+const ERR_INCOMPLETE: &str = "fx.err.incomplete";
 pub const ERR_PLUGIN: &str = "fx.err.plugin";
 pub const ERR_APO_PRESENT: &str = "apo.err.present";
 pub const ERR_APO_CHECK: &str = "apo.err.check";
@@ -140,20 +141,20 @@ fn run_elevated(task: Task) -> Outcome {
         Task::Devices(changes) => changes.clone(),
         Task::InstallPlugin { .. } | Task::InstallApo { .. } => Vec::new(),
     };
-    let code = if let Some(arg) = helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
+    let launch = if let Some(arg) = helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
         state::log(&format!("fx: elevated {task:?}"));
         // Без обмеження, як у виконавця оптимізацій: інакше інтерфейс сказав би про результат,
         // поки виконавець ще працює.
-        system::run_elevated(&exe, &params, system::WAIT_FOREVER)
+        system::launch_elevated(&exe, &params, system::WAIT_FOREVER)
     } else {
         // Запит не записався — те саме, що виконавець, який нічого не сказав.
-        Some(1)
+        system::Launch::Failed(1)
     };
     let result = std::fs::read_to_string(&result_file).ok();
     let _ = std::fs::remove_file(&result_file);
-    let mut outcome = outcome_from(code, result.as_deref(), &asked);
+    let mut outcome = outcome_from(launch, result.as_deref(), &asked);
     if let Task::InstallPlugin { from } = &task {
         if !outcome.cancelled && outcome.done.is_empty() && outcome.errors.is_empty() {
             outcome.errors.push((plugin_id(from), ERR_PLUGIN.to_string()));
@@ -168,17 +169,20 @@ fn run_elevated(task: Task) -> Outcome {
     outcome
 }
 
-/// Підсумок виконавця з UAC. `code: None` — користувач відмовився, нічого не змінено.
+/// Підсумок виконавця з UAC. `Launch::Cancelled` — користувач відмовився, нічого не змінено.
 /// Виконавець завершився з кодом, відмінним від 0, або результату немає чи він зіпсований —
 /// кожна зміна невдала: краще перечитати стан пристроїв, ніж сказати «Готово».
-fn outcome_from(code: Option<u32>, result: Option<&str>, asked: &[Change]) -> Outcome {
-    let Some(code) = code else {
+fn outcome_from(launch: system::Launch, result: Option<&str>, asked: &[Change]) -> Outcome {
+    if launch == system::Launch::Cancelled {
         return Outcome { cancelled: true, ..Default::default() };
-    };
-    result.filter(|_| code == 0).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| Outcome {
-        errors: asked.iter().map(|change| (change.guid.clone(), ERR_WRITE.to_string())).collect(),
-        ..Default::default()
-    })
+    }
+    result
+        .filter(|_| launch == system::Launch::Exited(0))
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_else(|| Outcome {
+            errors: asked.iter().map(|change| (change.guid.clone(), ERR_WRITE.to_string())).collect(),
+            ..Default::default()
+        })
 }
 
 /// Виконує завдання тут-таки, у корені реєстру `root`. `data_dir` — тека даних (резервні копії
@@ -268,23 +272,33 @@ fn change_device(root: &Root, data_dir: &Path, change: &Change) -> Step {
         state::log(&format!("fx: no such device {flow:?} {guid:?}"));
         return Step::Failed(ERR_WRITE);
     }
-    let snapshot = fxreg::snapshot_at(root, flow, guid);
-    let plan = if change.enable { fx::install(flow, &snapshot) } else { fx::uninstall(flow, &snapshot) };
+    let backup = match fxreg::backup_at(root, flow, guid) {
+        Ok(backup) => backup,
+        Err(e) => {
+            state::log(&format!("fx: read of {guid} failed: {e}"));
+            return Step::Failed(ERR_WRITE);
+        }
+    };
+    let plan = if change.enable { fx::install(flow, &backup.snapshot) } else { fx::uninstall(flow, &backup.snapshot) };
     let ops = match plan {
         Ok(ops) => ops,
         Err(refusal) => return Step::Refused(refusal),
     };
     // Ruling F: такого пристрою `apply` не змінює — кажемо про це окремо, без резервної копії.
-    if fxreg::unusual_at(root, flow, guid) {
+    if backup.unusual() {
         return Step::Failed(ERR_UNUSUAL);
     }
-    if let Err(e) = write_backup(data_dir, guid, &fxreg::backup_at(root, flow, guid)) {
+    if let Err(e) = write_backup(data_dir, guid, &backup.json()) {
         state::log(&format!("fx: backup of {guid} failed: {e}"));
         return Step::Failed(ERR_WRITE);
     }
-    match fxreg::apply_at(root, flow, guid, &ops) {
+    match backup.apply(&ops) {
         Ok(()) => Step::Changed,
-        Err(text) => {
+        Err(fxreg::ApplyError::Incomplete(text)) => {
+            state::log(&format!("fx: {text}"));
+            Step::Failed(ERR_INCOMPLETE)
+        }
+        Err(fxreg::ApplyError::Write(text)) => {
             state::log(&format!("fx: {text}"));
             Step::Failed(ERR_WRITE)
         }
@@ -297,6 +311,7 @@ fn refused(outcome: &mut Outcome, guid: &str, refusal: Refusal) {
         Refusal::AlreadyInstalled | Refusal::NotInstalled => return outcome.done.push(guid.to_string()),
         Refusal::LegacyInstall => ERR_LEGACY,
         Refusal::NewerVersion => ERR_NEWER,
+        Refusal::Incomplete => ERR_INCOMPLETE,
     };
     outcome.errors.push((guid.to_string(), key.to_string()));
 }
@@ -605,7 +620,7 @@ mod tests {
         assert_eq!(outcome.errors, errors(&[("{a}", ERR_LEGACY), ("{b}", ERR_NEWER)]));
         assert_eq!(outcome.done, ["{c}", "{d}"]);
         // Кожен ключ помилки має переклад в обох словниках (англійський без ключа взяв би український).
-        for key in [ERR_LEGACY, ERR_NEWER, ERR_UNUSUAL, ERR_WRITE, ERR_PLUGIN] {
+        for key in [ERR_LEGACY, ERR_NEWER, ERR_UNUSUAL, ERR_WRITE, ERR_INCOMPLETE, ERR_PLUGIN] {
             let (uk, en) = (opti_core::i18n::tl("uk", key), opti_core::i18n::tl("en", key));
             assert!(uk != key && en != key && en != uk, "{key}: {uk} / {en}");
         }
@@ -640,7 +655,7 @@ mod tests {
         assert_eq!(outcome.errors, errors(&[(legacy, ERR_LEGACY), (absent, ERR_WRITE)]));
         assert!(!fxreg::endpoint_exists_at(&s.root(), Flow::Render, absent), "ключ пристрою не створено");
         assert!(!outcome.restarted && !outcome.restart_failed && !outcome.cancelled);
-        assert!(fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, fresh)));
+        assert!(fxreg::installed_at(&s.root(), Flow::Render, fresh));
 
         // Резервна копія — лише для зміненого пристрою і зі станом до зміни.
         let backups: Vec<PathBuf> = std::fs::read_dir(s.data().join("fx-backup"))
@@ -659,7 +674,7 @@ mod tests {
         // Вимкнення повертає пристрій як був; друга копія не затирає першу.
         let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Render, fresh, false)]));
         assert_eq!(outcome, Outcome { done: vec![fresh.into()], ..Default::default() });
-        assert!(!fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, fresh)));
+        assert!(!fxreg::installed_at(&s.root(), Flow::Render, fresh));
         assert_eq!(std::fs::read_dir(s.data().join("fx-backup")).expect("тека").count(), 2);
 
         // Неправильний ідентифікатор — помилка, без резервної копії й без запису.
@@ -682,7 +697,7 @@ mod tests {
 
         let outcome = run_at(&s.root(), &s.data(), None, &Task::Devices(vec![change(Flow::Capture, guid, false)]));
         assert_eq!(outcome, Outcome { done: vec![guid.into()], ..Default::default() });
-        let after = fxreg::snapshot_at(&s.root(), Flow::Capture, guid);
+        let after = fxreg::backup_at(&s.root(), Flow::Capture, guid).expect("копія").snapshot;
         assert_eq!(after.child, None, "запис прибрано");
         assert!(after.fx_exists && after.fx.len() == 1, "FxProperties не зачеплено: {after:?}");
     }
@@ -700,7 +715,7 @@ mod tests {
         let outcome = run_at(&s.root(), data, None, &Task::Devices(vec![change(Flow::Render, guid, true)]));
         assert_eq!(outcome.errors, errors(&[(guid, ERR_WRITE)]));
         assert_eq!(std::fs::read_dir(&elsewhere).expect("тека").count(), 0, "крізь посилання нічого не записано");
-        assert!(!fx::installed(&fxreg::snapshot_at(&s.root(), Flow::Render, guid)), "без копії не змінено");
+        assert!(!fxreg::installed_at(&s.root(), Flow::Render, guid), "без копії не змінено");
     }
 
     #[test]
@@ -723,19 +738,25 @@ mod tests {
 
         // UAC скасовано: результат, навіть якщо файл лишився від когось іншого, не читається.
         for result in [None, Some(text.as_str())] {
-            assert_eq!(outcome_from(None, result, &asked), Outcome { cancelled: true, ..Default::default() });
+            assert_eq!(
+                outcome_from(system::Launch::Cancelled, result, &asked),
+                Outcome { cancelled: true, ..Default::default() }
+            );
         }
+        let failed = outcome_from(system::Launch::Failed(2), Some(&text), &asked);
+        assert!(!failed.cancelled);
+        assert_eq!(failed.errors.len(), 2);
         // Виконавець завершився, але результату немає або він зіпсований.
         for result in [None, Some(""), Some("{зіпсовано")] {
-            let outcome = outcome_from(Some(0), result, &asked);
+            let outcome = outcome_from(system::Launch::Exited(0), result, &asked);
             assert!(outcome.done.is_empty() && !outcome.cancelled, "{result:?}");
             assert_eq!(outcome.errors, errors(&[("{a}", ERR_WRITE), ("{b}", ERR_WRITE)]), "{result:?}");
         }
         // Код виходу не 0 — результат не читається, навіть справжній.
-        let outcome = outcome_from(Some(1), Some(&text), &asked);
+        let outcome = outcome_from(system::Launch::Exited(1), Some(&text), &asked);
         assert_eq!(outcome.errors, errors(&[("{a}", ERR_WRITE), ("{b}", ERR_WRITE)]));
         assert!(outcome.done.is_empty());
-        assert_eq!(outcome_from(Some(0), Some(&text), &asked), real);
+        assert_eq!(outcome_from(system::Launch::Exited(0), Some(&text), &asked), real);
     }
 
     /// Installer bytes in the data folder and their SHA-256.

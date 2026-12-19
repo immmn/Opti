@@ -18,6 +18,8 @@ pub enum Move {
     Apply(String),
     /// Увімкнути загальний пресет, хоч би який пристрій грав (сцени, ігровий режим, правила).
     ApplyGeneral(String),
+    /// Редактор зберігає ціль, навіть якщо під час прослуховування змінився вихід.
+    ApplyTo(Target, String),
     /// Гортання обраних: +1 — наступний, −1 — попередній.
     Step(i32),
     /// Перемикання між пресетом і «без обробки».
@@ -125,7 +127,7 @@ pub fn target(sound: &SoundSettings, playing: Option<&str>) -> Target {
 pub fn active(sound: &SoundSettings, general: Option<String>, playing: Option<&str>) -> (Target, Option<String>) {
     match target(sound, playing) {
         Target::Device(id) => {
-            let preset = sound.device(&id).map(|d| d.preset.clone());
+            let preset = general.and_then(|_| sound.device(&id).map(|d| d.preset.clone()));
             (Target::Device(id), preset)
         }
         Target::General => (Target::General, general),
@@ -140,12 +142,13 @@ pub fn preview(
     sound: &SoundSettings,
     draft: &Preset,
     devices: Devices,
+    target: &Target,
 ) -> Result<(), Failure> {
-    let target = target(sound, devices.playing);
     let general_id = engine.current();
-    let (general, device_draft) = match &target {
+    let (general, device_draft) = match target {
         Target::General => (draft, None),
         Target::Device(id) => {
+            sound.device(id).ok_or(Failure::Unknown)?;
             let general =
                 general_id.as_deref().and_then(|id| library.get(id)).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
             (general, Some((id.as_str(), draft)))
@@ -166,6 +169,7 @@ pub fn perform(
 ) -> Result<Switched, Failure> {
     let target = match action {
         Move::ApplyGeneral(_) => Target::General,
+        Move::ApplyTo(target, _) => target.clone(),
         _ => target(sound, devices.playing),
     };
     let exists = |id: &str| library.get(id).is_some();
@@ -174,7 +178,7 @@ pub fn perform(
 
     // Що грає на цілі та її пам'ять: у пристрою вони свої.
     let pinned = match &target {
-        Target::Device(id) => sound.device(id),
+        Target::Device(id) => Some(sound.device(id).ok_or(Failure::Unknown)?),
         Target::General => None,
     };
     let (current, last, previous) = match pinned {
@@ -184,7 +188,7 @@ pub fn perform(
         None => (general_now.as_deref(), sound.last_preset.as_deref(), sound.previous_preset.as_deref()),
     };
     let id = match action {
-        Move::Apply(id) | Move::ApplyGeneral(id) => id.as_str(),
+        Move::Apply(id) | Move::ApplyGeneral(id) | Move::ApplyTo(_, id) => id.as_str(),
         Move::Step(delta) => switch::step_target(&order, current, last, *delta).ok_or(Failure::NoFavorites)?,
         Move::Bypass => switch::bypass_target(&order, current, last, exists).ok_or(Failure::NoFavorites)?,
         Move::Compare => switch::compare_target(last, previous, exists).ok_or(Failure::NoCompare)?,
@@ -475,6 +479,16 @@ mod tests {
     }
 
     #[test]
+    fn detached_device_keeps_its_target_without_an_active_preset() {
+        let rig = Rig::new();
+        rig.engine().detach().expect("від'єднання");
+        assert_eq!(
+            active(&rig.sound, rig.engine().current(), Some(HEADPHONES)),
+            (Target::Device(HEADPHONES.into()), None)
+        );
+    }
+
+    #[test]
     fn target_is_the_playing_device_only_when_it_is_pinned() {
         let rig = Rig::new();
         assert_eq!(target(&rig.sound, Some(HEADPHONES)), Target::Device(HEADPHONES.into()));
@@ -516,7 +530,8 @@ mod tests {
     fn previewing_on_a_pinned_playing_device_changes_only_that_device() {
         let rig = Rig::new();
         let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
-        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices, &Target::Device(HEADPHONES.into()))
+            .expect("запис");
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("custom_draft"));
         assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
         assert_eq!(rig.engine().current().as_deref(), Some("warm"));
@@ -526,7 +541,7 @@ mod tests {
     fn previewing_on_an_unpinned_device_changes_the_general_preset() {
         let rig = Rig::new();
         let devices = Devices { playing: Some(MONITOR), all: &rig.all, ..Default::default() };
-        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices, &Target::General).expect("запис");
         assert_eq!(rig.engine().current().as_deref(), Some("custom_draft"));
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
     }
@@ -536,17 +551,22 @@ mod tests {
         let rig = Rig::new();
         let before = rig.sound.clone();
         let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
-        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices, &Target::Device(HEADPHONES.into()))
+            .expect("запис");
         assert_eq!(rig.sound, before);
     }
 
     #[test]
     fn cancelling_a_preview_restores_the_device_preset() {
         let mut rig = Rig::new();
-        let devices = Devices { playing: Some(HEADPHONES), all: &rig.all, ..Default::default() };
-        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices).expect("запис");
-        rig.act(Move::Apply("voice".into()), Some(HEADPHONES)).expect("повернення");
+        let (target, restore) = active(&rig.sound, rig.engine().current(), Some(HEADPHONES));
+        let devices = Devices { playing: Some(SPEAKERS), all: &rig.all, ..Default::default() };
+        preview(&rig.engine(), &rig.library, &rig.sound, &draft(), devices, &target).expect("запис");
+        assert_eq!(rig.written(HEADPHONES), Some(draft().id));
+        assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
+        rig.act(Move::ApplyTo(target, restore.expect("пресет")), Some(SPEAKERS)).expect("повернення");
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+        assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
     }
 
     // --- мікрофон ---

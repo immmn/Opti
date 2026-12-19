@@ -45,9 +45,9 @@ fn revert_writes_only_the_values_of_the_tweak_itself() {
     let mut saved = j.get("menu_delay").and_then(Value::as_array).cloned().expect("збережено");
     saved.push(json!({ "hive": "HKLM", "key": run, "name": "Evil", "value": RegValue::sz(r"C:\evil.exe") }));
     j.set("menu_delay", Value::Array(saved));
-    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкочено");
+    assert!(revert(t("menu_delay"), &mut sys, &env(), &mut j).is_err());
     assert!(sys.get(Hive::LocalMachine, run, "Evil").is_none(), "чужий ключ із журналу не записано");
-    assert_eq!(sys.get(Hive::CurrentUser, r"Control Panel\Desktop", "MenuShowDelay"), Some(&RegValue::sz("250")));
+    assert!(is_applied(t("menu_delay"), &sys, &env()));
 }
 
 #[test]
@@ -266,4 +266,167 @@ fn recommendation_depends_on_the_battery() {
     assert!(is_recommended(t("power_plan"), &e));
     e.battery = true;
     assert!(!is_recommended(t("power_plan"), &e));
+}
+
+#[test]
+fn unreadable_values_stop_changes_but_missing_values_can_be_created() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    sys.unreadable = true;
+    for id in ["menu_delay", "windowed_opt", "hibernation"] {
+        assert!(apply(t(id), &mut sys, &env(), &mut j).is_err());
+        assert!(!j.has(id));
+    }
+    assert!(sys.snapshot().is_empty() && sys.commands.is_empty());
+    sys.unreadable = false;
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("відсутнє");
+}
+
+#[test]
+fn backup_failure_prevents_the_first_write() {
+    let dir = crate::testutil::TempDir::new("prewrite");
+    let path = dir.path().join("backup.json");
+    std::fs::create_dir(dir.path().join("backup.json.tmp")).expect("тека");
+    let mut j = Journal::load_checked(&path).expect("журнал");
+    let mut sys = FakeSys::new();
+    assert!(apply(t("menu_delay"), &mut sys, &env(), &mut j).is_err());
+    assert!(sys.snapshot().is_empty() && !path.exists());
+    assert!(!j.has("menu_delay"));
+}
+
+#[test]
+fn failed_rollback_keeps_the_backup_on_disk_and_reports_both_errors() {
+    let dir = crate::testutil::TempDir::new("rollback");
+    let path = dir.path().join("backup.json");
+    let mut j = Journal::load_checked(&path).expect("журнал");
+    let mut sys = FakeSys::new();
+    sys.denied.insert((Hive::CurrentUser, r"control panel\mouse".into(), "mousethreshold2".into()));
+    sys.fail_delete = true;
+    let error = apply(t("mouse_accel"), &mut sys, &env(), &mut j).expect_err("збій");
+    assert!(Journal::load(&path).has("mouse_accel"));
+    assert!(error.contains("access denied") && error.contains("delete failed"));
+    sys.fail_delete = false;
+    sys.denied.clear();
+    revert(t("mouse_accel"), &mut sys, &env(), &mut Journal::load(&path)).expect("відкат");
+    assert!(sys.snapshot().is_empty());
+}
+
+#[test]
+fn reapply_rolls_back_to_the_state_before_the_retry() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    apply(t("mouse_accel"), &mut sys, &env(), &mut j).expect("перша зміна");
+    let original = j.clone();
+    sys.set(Hive::CurrentUser, r"Control Panel\Mouse", "MouseSpeed", RegValue::sz("2"));
+    let before = sys.snapshot();
+    sys.denied.insert((Hive::CurrentUser, r"control panel\mouse".into(), "mousethreshold2".into()));
+    assert!(apply(t("mouse_accel"), &mut sys, &env(), &mut j).is_err());
+    assert_eq!(sys.snapshot(), before);
+    assert_eq!(j, original);
+}
+
+#[test]
+fn partial_service_group_can_be_reverted() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    let tw = t("svc_rare");
+    let services = ["Fax", "RetailDemo", "MapsBroker", "WMPNetworkSvc", "TrkWks"];
+    for name in services {
+        sys.service(name, 3);
+    }
+    sys.failing.push("sc config TrkWks".into());
+    assert!(apply(tw, &mut sys, &env(), &mut j).is_err());
+    assert!(!is_applied(tw, &sys, &env()));
+    assert!(state(tw, &mut sys, &env(), &j));
+    sys.failing.clear();
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    for name in services {
+        assert_eq!(service_start(&sys, name), Some(3));
+    }
+}
+
+#[test]
+fn malformed_backups_block_both_directions() {
+    for id in ["svc_rare", "power_plan", "windowed_opt", "menu_delay", "hibernation", "classic_menu"] {
+        let mut j = Journal::default();
+        j.set(id, json!([]));
+        let before = j.clone();
+        let mut sys = FakeSys::new();
+        sys.service("Fax", 3);
+        let snapshot = sys.snapshot();
+        assert!(apply(t(id), &mut sys, &env(), &mut j).is_err());
+        assert!(revert(t(id), &mut sys, &env(), &mut j).is_err());
+        assert_eq!(j, before);
+        assert!(sys.commands.is_empty());
+        assert_eq!(sys.snapshot(), snapshot);
+    }
+}
+
+#[test]
+fn power_queries_must_succeed_before_switching() {
+    for command in ["powercfg /getactivescheme", "powercfg /list", "invalid GUID"] {
+        let mut sys = FakeSys::new();
+        if command == "invalid GUID" {
+            sys.active_scheme.clear();
+        } else {
+            sys.failing.push(command.into());
+        }
+        let mut j = Journal::default();
+        assert!(apply(t("power_plan"), &mut sys, &env(), &mut j).is_err());
+        assert!(!sys.commands.iter().any(|s| s.contains("setactive") || s.contains("duplicate")));
+    }
+}
+
+#[test]
+fn failed_power_cleanup_can_be_retried() {
+    let mut sys = FakeSys::new();
+    sys.schemes = vec![BALANCED.into()];
+    let mut j = Journal::default();
+    let tw = t("power_plan");
+    apply(tw, &mut sys, &env(), &mut j).expect("нова схема");
+    for cmd in ["powercfg /getactivescheme", "powercfg /list", "powercfg /delete"] {
+        sys.failing = vec![cmd.into()];
+        assert!(revert(tw, &mut sys, &env(), &mut j).is_err());
+        assert_eq!(created_plans(&j).len(), 1);
+    }
+    sys.failing.clear();
+    revert(tw, &mut sys, &env(), &mut j).expect("повтор");
+    assert_eq!(sys.schemes, [BALANCED]);
+}
+
+#[test]
+fn a_new_printer_blocks_apply_but_not_revert() {
+    let mut sys = FakeSys::new();
+    sys.service("Spooler", 2);
+    let mut j = Journal::default();
+    let mut e = env();
+    let tw = t("svc_print");
+    assert!(available(tw, &sys, &e).is_ok());
+    e.hardware = Some(Hardware { printer: true, ..Default::default() });
+    assert!(apply(tw, &mut sys, &e, &mut j).is_err());
+    assert!(sys.commands.is_empty());
+    sys.service("Spooler", 4);
+    revert(tw, &mut sys, &e, &mut j).expect("відкат");
+    assert_eq!(service_start(&sys, "Spooler"), Some(2));
+}
+
+#[test]
+fn power_plan_is_off_once_the_user_picks_another_scheme() {
+    let mut sys = FakeSys::new();
+    sys.schemes = vec![BALANCED.into()];
+    let mut j = Journal::default();
+    let tw = t("power_plan");
+    apply(tw, &mut sys, &env(), &mut j).expect("нова схема");
+    assert!(state(tw, &mut sys, &env(), &j));
+    sys.active_scheme = BALANCED.into();
+    assert!(!state(tw, &mut sys, &env(), &j), "створена схема лишилась, але не активна");
+}
+
+#[test]
+fn power_plan_without_a_known_previous_scheme_can_be_reverted() {
+    let mut sys = FakeSys::new();
+    let mut j = Journal::default();
+    j.set("power_plan", json!({ "previous": null }));
+    revert(t("power_plan"), &mut sys, &env(), &mut j).expect("відкат");
+    assert_eq!(sys.active_scheme, BALANCED);
 }

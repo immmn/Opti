@@ -4,10 +4,11 @@
 //! Повноекранна програма поза бібліотеками стає лише «схожою на гру»: користувач
 //! підтверджує її одним кліком, а не Opti вгадує за нього.
 
-use crate::fsutil::{read_json, write_json};
+use crate::fsutil::{read_journal, write_json};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Частини шляху бібліотек ігор (нижній регістр). Після частини йде тека самої гри.
 const LIBRARIES: &[&str] = &[
@@ -226,12 +227,22 @@ pub struct GameLog {
 const MAX_CANDIDATES: usize = 6;
 
 impl GameLog {
-    pub fn load(path: &Path) -> Self {
-        read_json(path).unwrap_or_default()
+    pub fn load(path: &Path) -> io::Result<Self> {
+        read_journal(path)
     }
 
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        write_json(path, self)
+    /// Спостерігач і вікно мають читати вже записані зміни одне одного.
+    /// Результат для сповіщення не визначає, чи треба записати оновлений час.
+    pub fn update(path: &Path, change: impl FnOnce(&mut Self) -> bool) -> io::Result<bool> {
+        static UPDATING: Mutex<()> = Mutex::new(());
+        let _guard = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
+        let original = Self::load(path)?;
+        let mut log = original.clone();
+        let notify = change(&mut log);
+        if log != original {
+            write_json(path, &log)?;
+        }
+        Ok(notify)
     }
 
     fn find(&mut self, path: &str) -> Option<&mut Record> {
@@ -324,6 +335,7 @@ impl GameLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
 
     const NONE: Lists = Lists { extra: &[], excluded: &[] };
 
@@ -430,13 +442,85 @@ mod tests {
     }
 
     #[test]
+    fn repeated_candidate_is_saved_without_a_second_notification() {
+        let dir = TempDir::new("opti-games-recent");
+        let path = dir.path().join("games.json");
+        let suggest =
+            |id, now| GameLog::update(&path, |log| log.suggest(&format!("{id}.exe"), "x", now)).expect("запис");
+        for id in 1..=6 {
+            assert!(suggest(id, id));
+        }
+        assert!(!suggest(1, 7));
+        assert!(suggest(7, 8));
+        let mut saved = GameLog::load(&path).expect("журнал");
+        assert_eq!(saved.find("1.exe").map(|r| r.last), Some(7));
+        assert!(saved.find("2.exe").is_none());
+    }
+
+    #[test]
+    fn broken_game_log_is_not_replaced() {
+        let dir = TempDir::new("opti-games-broken");
+        let path = dir.path().join("games.json");
+        std::fs::write(&path, "{").expect("запис");
+        let result = GameLog::update(&path, |log| log.suggest("a.exe", "A", 1));
+        assert_eq!(result.expect_err("зіпсований журнал").kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).expect("журнал"), b"{");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_game_log_blocks_changes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("opti-games-locked");
+        let path = dir.path().join("games.json");
+        std::fs::write(&path, br#"{"games":[]}"#).expect("запис");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("замок");
+        let result = GameLog::update(&path, |log| {
+            drop(lock);
+            log.suggest("a.exe", "A", 1)
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).expect("журнал"), br#"{"games":[]}"#);
+    }
+
+    #[test]
+    fn concurrent_game_updates_keep_both_entries() {
+        let dir = TempDir::new("opti-games-concurrent");
+        let path = dir.path().join("games.json");
+        std::thread::scope(|scope| {
+            let (started, ready) = std::sync::mpsc::channel();
+            let file = &path;
+            scope.spawn(move || {
+                GameLog::update(file, |log| {
+                    started.send(()).expect("сигнал");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    log.record("a.exe", "A", 60, 1);
+                    true
+                })
+                .expect("сесія");
+            });
+            ready.recv().expect("сигнал");
+            GameLog::update(&path, |log| {
+                log.confirm("b.exe", "B", 2);
+                true
+            })
+            .expect("підтвердження");
+        });
+        assert_eq!(GameLog::load(&path).expect("журнал").recent().len(), 2);
+    }
+
+    #[test]
     fn log_survives_save_and_load() {
         let path = std::env::temp_dir().join(format!("opti-games-{}", std::process::id())).join("games.json");
         let mut log = GameLog::default();
         log.record(r"D:\g\a.exe", "A", 5, 1);
         log.suggest(r"D:\g\c.exe", "C", 2);
-        log.save(&path).expect("запис");
-        assert_eq!(GameLog::load(&path), log);
+        GameLog::update(&path, |saved| {
+            *saved = log.clone();
+            true
+        })
+        .expect("запис");
+        assert_eq!(GameLog::load(&path).expect("журнал"), log);
         let _ = std::fs::remove_dir_all(path.parent().expect("тека"));
     }
 }

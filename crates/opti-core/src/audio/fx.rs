@@ -120,6 +120,7 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     AlreadyInstalled,
+    Incomplete,
     NotInstalled,
     /// Встановлено старим форматом — це робить лише `DeviceSelector`.
     LegacyInstall,
@@ -127,9 +128,18 @@ pub enum Refusal {
     NewerVersion,
 }
 
-/// Чи стоїть Equalizer APO на пристрої: будь-яке з п'яти місць має його CLSID.
-pub fn installed(s: &Snapshot) -> bool {
+fn has_apo(s: &Snapshot) -> bool {
     APO_NAMES.iter().any(|name| fx_value(s, name).is_some_and(is_eapo))
+}
+
+/// Для виводу потрібна пара. Один Pre-Mix достатній лише для мікрофона.
+pub fn installed(flow: Flow, s: &Snapshot) -> bool {
+    let has = |name, clsid| fx_value(s, name).is_some_and(|v| v.eq_ignore_ascii_case(clsid));
+    let capture = flow == Flow::Capture;
+    (has(LFX, PRE_MIX) && (capture || has(GFX, POST_MIX)))
+        || (has(SFX, PRE_MIX)
+            && fx_has(s, MODES[0])
+            && (capture || (has(MFX, POST_MIX) && fx_has(s, MODES[1])) || (has(EFX, POST_MIX) && fx_has(s, MODES[2]))))
 }
 
 /// План увімкнення Equalizer APO на пристрої, який його ще не має. Якщо вже має, але Windows
@@ -138,12 +148,21 @@ pub fn installed(s: &Snapshot) -> bool {
 /// Оригінальні APO драйвера записуються в `Child APOs\{guid}`: Equalizer APO викликає їх
 /// усередині себе, а вимкнення повертає їх на місце.
 pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
-    if installed(s) {
+    if has_apo(s) {
+        if !installed(flow, s) {
+            return Err(Refusal::Incomplete);
+        }
         // Стоїть, але Windows його обходить: досить зняти прапорець — як і наприкінці плану.
         if s.effects_off {
             return Ok(vec![delete(Key::Fx, DISABLE_ENHANCEMENTS)]);
         }
         return Err(Refusal::AlreadyInstalled);
+    }
+    if s.legacy_child {
+        return Err(Refusal::LegacyInstall);
+    }
+    if let Some(child) = &s.child {
+        format(child)?;
     }
     let mode = mode(s);
     let originals = originals_in_fx(s);
@@ -217,9 +236,9 @@ pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
 /// Equalizer APO на пристрої немає, а запис у `Child APOs` лишився (увімкнення зупинилося
 /// посередині) — план лише прибирає цей запис, `FxProperties` не чіпає.
 pub fn uninstall(_flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
-    if !installed(s) {
+    if !has_apo(s) {
         return match &s.child {
-            Some(child) if !s.legacy_child && format(child) != Err(Refusal::NewerVersion) => {
+            Some(child) if !s.legacy_child && format(child).is_ok() => {
                 Ok(vec![Op::DeleteKey(Key::Child), Op::DeleteKeyIfEmpty(Key::ChildRoot)])
             }
             _ => Err(Refusal::NotInstalled),
@@ -492,7 +511,7 @@ mod tests {
     #[test]
     fn this_pc_speakers_are_installed_as_sfx_efx() {
         let s = this_pc_speakers();
-        assert!(installed(&s));
+        assert!(installed(Flow::Render, &s));
         assert_eq!(install(Flow::Render, &s), Err(Refusal::AlreadyInstalled));
     }
 
@@ -513,7 +532,7 @@ mod tests {
     #[test]
     fn microphone_without_values_installs_sfx_only() {
         let s = this_pc_microphone();
-        assert!(!installed(&s));
+        assert!(!installed(Flow::Capture, &s));
         let ops = install(Flow::Capture, &s).expect("план увімкнення");
         assert_eq!(
             ops,
@@ -607,7 +626,7 @@ mod tests {
             ]
         );
         apply(&mut s, &ops);
-        assert!(installed(&s));
+        assert!(installed(Flow::Render, &s));
         assert_eq!(
             uninstall(Flow::Render, &s).expect("план увімкнення"),
             vec![Op::DeleteKey(Key::Fx), Op::DeleteKey(Key::Child), Op::DeleteKeyIfEmpty(Key::ChildRoot),]
@@ -644,13 +663,33 @@ mod tests {
     }
 
     #[test]
+    fn only_v2_orphans_can_be_reused_or_removed() {
+        let mut s = this_pc_microphone();
+        s.legacy_child = true;
+        assert_eq!(install(Flow::Capture, &s), Err(Refusal::LegacyInstall));
+        s.legacy_child = false;
+        for version in ["", "1", "2", "3"] {
+            s.child = if version.is_empty() { child(&[]) } else { child(&[("Version", version)]) };
+            assert_eq!(install(Flow::Capture, &s).is_ok(), version == "2", "{version}");
+            assert_eq!(uninstall(Flow::Capture, &s).is_ok(), version == "2", "{version}");
+        }
+    }
+
+    #[test]
+    fn pre_mix_alone_is_only_complete_for_capture() {
+        let s = snap(&[(SFX, PRE_MIX)], &[MODES[0]]);
+        assert_eq!(install(Flow::Render, &s), Err(Refusal::Incomplete));
+        assert_eq!(install(Flow::Capture, &s), Err(Refusal::AlreadyInstalled));
+    }
+
+    #[test]
     fn orphan_child_record_is_removed_without_touching_fx() {
         // Увімкнення зупинилося після запису в `Child APOs`: Equalizer APO в `FxProperties` немає.
         let mut orphan = this_pc_microphone();
         let mut ops = install(Flow::Capture, &orphan).expect("план увімкнення");
         ops.retain(|op| !matches!(op, Op::SetString { key: Key::Fx, .. } | Op::SetMulti { key: Key::Fx, .. }));
         apply(&mut orphan, &ops);
-        assert!(!installed(&orphan));
+        assert!(!installed(Flow::Capture, &orphan));
         assert!(orphan.child.is_some());
 
         let ops = uninstall(Flow::Capture, &orphan).expect("план прибирання");
@@ -672,20 +711,20 @@ mod tests {
 
     #[test]
     fn guids_and_names_compare_case_insensitively() {
-        let mut s = snap(&[(SFX, &PRE_MIX.to_ascii_lowercase())], &[]);
+        let mut s = snap(&[(SFX, &PRE_MIX.to_ascii_lowercase()), (EFX, POST_MIX)], &[MODES[0], MODES[2]]);
         s.child = child(&[
             ("{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},5", "{AAAAAAAA-0000-0000-0000-000000000000}"),
             ("version", "2"),
             ("disableautomaticadjustment", "true"),
         ]);
-        assert!(installed(&s));
+        assert!(installed(Flow::Render, &s));
         assert_eq!(install(Flow::Render, &s), Err(Refusal::AlreadyInstalled));
         // Оригінал SFX береться з запису, хоч ім'я там великими літерами.
         let ops = uninstall(Flow::Render, &s).expect("план увімкнення");
         assert_eq!(ops[0], set(Key::Fx, SFX, "{AAAAAAAA-0000-0000-0000-000000000000}"));
 
         let mut fresh = this_pc_microphone();
-        fresh.child = child(&[("disableautomaticadjustment", "true")]);
+        fresh.child = child(&[("disableautomaticadjustment", "true"), ("version", "2")]);
         let ops = install(Flow::Capture, &fresh).expect("план увімкнення");
         assert!(ops.contains(&delete(Key::Child, "DisableAutomaticAdjustment")));
     }
@@ -723,12 +762,12 @@ mod tests {
             let mut s = before.clone();
             let ops = install(flow, &s).expect("план увімкнення");
             apply(&mut s, &ops);
-            assert!(installed(&s), "{before:?}");
+            assert!(installed(flow, &s), "{before:?}");
             assert_eq!(s.child.as_ref().expect("запис у Child APOs")["Version"], VERSION);
 
             let ops = uninstall(flow, &s).expect("план увімкнення");
             apply(&mut s, &ops);
-            assert!(!installed(&s));
+            assert!(!installed(flow, &s));
             assert_eq!(s.child, before.child);
             assert_eq!(s.fx_exists, before.fx_exists);
             assert_eq!(s.fx, before.fx);

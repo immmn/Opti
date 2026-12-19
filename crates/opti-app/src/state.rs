@@ -63,6 +63,7 @@ fn combo_taken(settings: &Settings, owner: Owner, combo: &str) -> bool {
 pub enum Action {
     /// Увімкнути пресет там, де зараз грає звук: на закріпленому пристрої або загальний.
     Apply(String),
+    ApplyTo(control::Target, String),
     /// Увімкнути загальний пресет (сцени, ігровий режим, правила програм): закріплені
     /// пристрої й далі грають своє.
     ApplyGeneral(String),
@@ -126,6 +127,7 @@ pub type Outcome = Result<Option<String>, Failure>;
 /// Куди діє перемикання зараз і що там грає.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundView {
+    pub target: control::Target,
     /// Назва закріпленого пристрою, що грає; `None` — діє загальний пресет.
     pub device: Option<String>,
     /// Пресет на цілі; `None` — Opti не керує конфігом.
@@ -245,10 +247,11 @@ pub(crate) fn audition(
     draft: &Preset,
     devices: Devices,
     flow: Flow,
+    target: &control::Target,
 ) -> Result<(), control::Failure> {
     match flow {
         Flow::Capture => control::preview_mic(engine, library, sound, draft, devices),
-        Flow::Render => control::preview(engine, library, sound, draft, devices),
+        Flow::Render => control::preview(engine, library, sound, draft, devices, target),
     }
 }
 
@@ -281,6 +284,8 @@ pub struct App {
     presets_dir: PathBuf,
     settings: Mutex<Settings>,
     settings_path: PathBuf,
+    settings_writable: AtomicBool,
+    settings_unsaved: AtomicBool,
     bg: OnceLock<bg::Handle>,
     /// `None` — реєстрацію ще не пробували (фонову службу не запущено).
     hotkeys_ok: Mutex<Option<[bool; HOTKEYS]>>,
@@ -351,30 +356,9 @@ pub fn log(message: &str) {
 
 pub fn init() -> &'static App {
     APP.get_or_init(|| {
-        let dir = data_dir();
-        let settings_path = dir.join("settings.json");
-        // Файл, який саме тримає інша програма, читаємо ще кілька разів: інакше типові значення
-        // в пам'яті при першому ж збереженні затерли б налаштування користувача.
-        let settings = match load_json_patiently(&settings_path) {
-            Load::Ok(settings) => settings,
-            Load::Missing => Settings::default(),
-            Load::Broken => {
-                log("settings: settings.json could not be read at startup, defaults are used");
-                Settings::default()
-            }
-        };
-        i18n::set_language(&settings.language);
-        App {
-            library: RwLock::new(Library::with_custom(&dir.join("presets"))),
-            presets_dir: dir.join("presets"),
-            settings: Mutex::new(settings),
-            settings_path,
-            bg: OnceLock::new(),
-            hotkeys_ok: Mutex::new(None),
-            scene_hotkeys_ok: Mutex::new(Vec::new()),
-            pin_hotkey_ok: Mutex::new(None),
-            engine_seen: AtomicBool::new(apo::locate().is_some()),
-        }
+        let app = App::load(data_dir());
+        i18n::set_language(&app.settings().language);
+        app
     })
 }
 
@@ -383,6 +367,34 @@ pub fn app() -> &'static App {
 }
 
 impl App {
+    fn load(dir: PathBuf) -> Self {
+        let settings_path = dir.join("settings.json");
+        let (settings, writable) = match load_json_patiently(&settings_path) {
+            Load::Ok(settings) => (settings, true),
+            Load::Missing => (Settings::default(), true),
+            Load::Broken => {
+                log("settings: settings.json could not be read at startup, defaults are used");
+                // Типові значення можна записати, лише якщо зіпсований файл відкладено поруч.
+                (Settings::default(), matches!(settings_path.try_exists(), Ok(false)))
+            }
+        };
+        App {
+            library: RwLock::new(Library::with_custom_report(&dir.join("presets"), |path| {
+                log(&format!("preset skipped: too many filters: {}", path.display()));
+            })),
+            presets_dir: dir.join("presets"),
+            settings: Mutex::new(settings),
+            settings_path,
+            settings_writable: AtomicBool::new(writable),
+            settings_unsaved: AtomicBool::new(false),
+            bg: OnceLock::new(),
+            hotkeys_ok: Mutex::new(None),
+            scene_hotkeys_ok: Mutex::new(Vec::new()),
+            pin_hotkey_ok: Mutex::new(None),
+            engine_seen: AtomicBool::new(apo::locate().is_some()),
+        }
+    }
+
     pub fn settings(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -390,16 +402,43 @@ impl App {
     /// Змінює налаштування й одразу зберігає їх на диск.
     pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) {
         let mut settings = self.settings();
+        if !self.settings_writable.load(Ordering::SeqCst) {
+            if let Some(saved) = Settings::load_checked(&self.settings_path) {
+                *settings = saved;
+                self.settings_writable.store(true, Ordering::SeqCst);
+            }
+        }
         change(&mut settings);
-        // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
-        let _ = settings.save(&self.settings_path);
+        self.save_settings(&settings);
+    }
+
+    pub fn settings_unsaved(&self) -> bool {
+        self.settings_unsaved.load(Ordering::SeqCst)
+    }
+
+    fn save_settings(&self, settings: &Settings) {
+        let result = if self.settings_writable.load(Ordering::SeqCst) {
+            settings.save(&self.settings_path)
+        } else {
+            Err(io::Error::other("settings.json could not be read"))
+        };
+        if let Err(error) = &result {
+            log(&format!("settings: save failed: {error}"));
+        }
+        if self.settings_unsaved.swap(result.is_err(), Ordering::SeqCst) != result.is_err() {
+            crate::ui::request_fill();
+        }
     }
 
     /// Перечитує налаштування з диска (їх могла змінити інша копія програми).
     /// Не прочитався (зайнятий чи зіпсований) — лишаємо те, що в пам'яті, а не типові.
     pub fn reload_settings(&self) {
+        let mut current = self.settings();
         match Settings::load_checked(&self.settings_path) {
-            Some(settings) => *self.settings() = settings,
+            Some(settings) => {
+                *current = settings;
+                self.settings_writable.store(true, Ordering::SeqCst);
+            }
             None => log("settings: reload skipped, the file could not be read"),
         }
     }
@@ -497,6 +536,7 @@ impl App {
                 return Ok(None);
             }
             Action::Apply(id) => Move::Apply(id),
+            Action::ApplyTo(target, id) => Move::ApplyTo(target, id),
             Action::ApplyGeneral(id) => Move::ApplyGeneral(id),
             Action::Step(delta) => Move::Step(delta),
             Action::Bypass => Move::Bypass,
@@ -515,8 +555,7 @@ impl App {
                     control::Failure::Io(error) => Failure::from_io(error),
                 }
             })?;
-        // Не вдалося зберегти (диск повний, тека захищена) — працюємо далі з тим, що в пам'яті.
-        let _ = settings.save(&self.settings_path);
+        self.save_settings(&settings);
         Ok(Some(switched.preset))
     }
 
@@ -585,7 +624,7 @@ impl App {
                 _ => Failure::Unknown,
             },
         )?;
-        let _ = settings.save(&self.settings_path);
+        self.save_settings(&settings);
         Ok(Some(playing))
     }
 
@@ -647,10 +686,26 @@ impl App {
     /// Знімає закріплення з пристрою, що грає: далі він грає загальний пресет.
     pub fn unpin_playing_device(&self) -> Outcome {
         let playing = devices::playing().ok_or(Failure::Unknown)?;
-        let id = self.settings().sound.device(&playing).map(|d| d.id.clone()).ok_or(Failure::Unknown)?;
-        self.update_settings(|s| s.sound.unpin(&id));
-        let general = self.engine().and_then(|e| e.current()).unwrap_or_else(|| FLAT.to_string());
-        self.perform(Action::ApplyGeneral(general))
+        self.unpin_device(&playing, &self.engine().ok_or(Failure::NoEngine)?)
+    }
+
+    fn unpin_device(&self, playing: &str, engine: &Engine) -> Outcome {
+        let library = self.library();
+        let mut settings = self.settings();
+        settings.sound.device(playing).ok_or(Failure::Unknown)?;
+        let mut next = settings.sound.clone();
+        next.unpin(playing);
+        let general = engine.current().unwrap_or_else(|| FLAT.to_string());
+        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
+        control::perform(engine, &library, &mut next, &Move::ApplyGeneral(general.clone()), known.devices()).map_err(
+            |e| match e {
+                control::Failure::Io(error) => Failure::from_io(error),
+                _ => Failure::Unknown,
+            },
+        )?;
+        settings.sound = next;
+        self.save_settings(&settings);
+        Ok(Some(general))
     }
 
     /// Куди зараз діятимуть клавіші, трей і клік по пресету: назва закріпленого пристрою, що грає
@@ -660,40 +715,41 @@ impl App {
         let settings = self.settings();
         let playing = Self::playing_device(&settings);
         let (target, preset) = control::active(&settings.sound, general, playing.as_deref());
-        let device = match target {
-            control::Target::Device(id) => settings.sound.device(&id).map(|d| d.name.clone()),
+        let device = match &target {
+            control::Target::Device(id) => settings.sound.device(id).map(|d| d.name.clone()),
             control::Target::General => None,
         };
-        SoundView { device, preset }
+        SoundView { target, device, preset }
     }
 
     // ------------------------------------------------------------ власні пресети
 
     pub fn new_custom_id(&self) -> String {
-        self.library().new_custom_id()
+        self.library().new_custom_id(&self.presets_dir)
     }
 
     /// Вмикає пресет, якого може ще не бути в бібліотеці (чернетку редактора), — щоб чути зміни
     /// під час редагування: `Flow::Render` — на цілі виводу, `Flow::Capture` — на мікрофоні.
     /// Останній пресет не запам'ятовує.
-    pub fn preview(&self, preset: &Preset, flow: Flow) -> Result<(), Failure> {
+    pub fn preview(&self, preset: &Preset, flow: Flow, target: &control::Target) -> Result<(), Failure> {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
         let settings = self.settings();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
-        audition(&engine, &library, &settings.sound, preset, known.devices(), flow).map_err(|failure| match failure {
-            control::Failure::Io(error) => Failure::from_io(error),
-            _ => Failure::Unknown,
+        audition(&engine, &library, &settings.sound, preset, known.devices(), flow, target).map_err(|failure| {
+            match failure {
+                control::Failure::Io(error) => Failure::from_io(error),
+                _ => Failure::Unknown,
+            }
         })
     }
 
     /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним (коли
     /// `favorite`): для того його й створюють — щоб перемикатися на нього. Обрані — пресети
     /// виводу, тож пресет, створений для мікрофона, туди не додається.
-    pub fn save_preset(&self, preset: Preset, favorite: bool) -> Result<(), Failure> {
-        save_custom(&self.presets_dir, &preset).map_err(Failure::from_io)?;
+    pub fn save_preset(&self, preset: Preset, favorite: bool, is_new: bool) -> Result<(), Failure> {
         let id = preset.id.clone();
-        let is_new = self.preset(&id).is_none();
+        save_custom(&self.presets_dir, &preset, is_new).map_err(Failure::from_io)?;
         if !self.library.write().unwrap_or_else(|e| e.into_inner()).upsert(preset) {
             return Err(Failure::Unknown); // ідентифікатор вбудованого пресета
         }
@@ -990,6 +1046,94 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_save_warns_until_the_next_success() {
+        let dir = crate::tweakstate::tests::TempDir::new("settings-save");
+        let path = dir.0.join("settings.json");
+        Settings::default().save(&path).expect("запис");
+        let app = App::load(dir.0.clone());
+        std::fs::remove_file(&path).expect("прибрати файл");
+        std::fs::create_dir(&path).expect("перешкода для запису");
+        app.set_hotkey(0, "").expect("зміна клавіші");
+        assert!(app.settings_unsaved());
+        let log = std::fs::read_to_string(data_dir().join("opti.log")).expect("журнал");
+        assert!(log.contains("settings: save failed:"));
+        std::fs::remove_dir(&path).expect("дозволити запис");
+        app.update_settings(|s| s.language = "en".into());
+        assert!(!app.settings_unsaved());
+        assert!(Settings::load_checked(&path).expect("налаштування").sound.hotkey_next.is_empty());
+    }
+
+    #[test]
+    fn locked_settings_are_reloaded_on_the_first_update_after_unlock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::tweakstate::tests::TempDir::new("settings-locked");
+        let path = dir.0.join("settings.json");
+        let original = Settings { language: "en".into(), ..Settings::default() };
+        original.save(&path).expect("запис");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("замок");
+        let app = App::load(dir.0.clone());
+        app.reload_settings();
+        app.update_settings(|s| s.splash = !original.splash);
+        drop(lock);
+        assert_eq!(Settings::load_checked(&path), Some(original.clone()));
+        app.update_settings(|s| s.splash = !original.splash);
+        assert_eq!(Settings::load_checked(&path), Some(Settings { splash: !original.splash, ..original }));
+    }
+
+    #[test]
+    fn failed_unpin_preserves_the_device_in_memory_and_on_disk() {
+        let dir = crate::tweakstate::tests::TempDir::new("unpin");
+        let app = App::load(dir.0.clone());
+        app.update_settings(|s| {
+            s.sound.pin(HEADPHONES, "Навушники", "bass");
+            s.sound.device_mut(HEADPHONES).expect("пристрій").play("voice");
+        });
+        let before = app.settings().sound.clone();
+        use std::os::windows::fs::OpenOptionsExt;
+        let engine = Engine::new(&dir.0);
+        engine.apply(&app.preset("warm").expect("пресет")).expect("запис");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.0.join("config.txt")).expect("замок");
+        assert!(app.unpin_device(HEADPHONES, &engine).is_err());
+        drop(lock);
+        assert_eq!(app.settings().sound, before);
+        assert_eq!(App::load(dir.0.clone()).settings().sound, before);
+        app.unpin_device(HEADPHONES, &engine).expect("відкріплення");
+        assert!(App::load(dir.0.clone()).settings().sound.devices.is_empty());
+    }
+
+    #[test]
+    fn new_presets_skip_broken_files_and_refuse_late_collisions() {
+        let dir = crate::tweakstate::tests::TempDir::new("preset-collision");
+        let presets = dir.0.join("presets");
+        std::fs::create_dir(&presets).expect("тека");
+        std::fs::write(presets.join("custom_1.json"), "{").expect("запис");
+        let app = App::load(dir.0.clone());
+        let id = app.new_custom_id();
+        assert_eq!(id, "custom_2");
+        let path = presets.join("custom_2.json");
+        std::fs::write(&path, "mine").expect("запис");
+        let mut preset = Preset::from_apo(&id, "test", "Preamp: -2 dB").expect("пресет");
+        assert!(app.save_preset(preset.clone(), false, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("файл"), "mine");
+        assert!(app.preset(&id).is_none());
+        std::fs::remove_file(&path).expect("видалення");
+        app.save_preset(preset.clone(), false, true).expect("створення");
+        preset.gain = 3.0;
+        app.save_preset(preset, false, false).expect("зміна");
+        assert_eq!(Library::with_custom(&presets).get(&id).expect("пресет").gain, 3.0);
+    }
+
+    #[test]
+    fn settings_can_be_saved_after_broken_json_was_moved_aside() {
+        let dir = crate::tweakstate::tests::TempDir::new("settings-broken");
+        let path = dir.0.join("settings.json");
+        std::fs::write(&path, "{").expect("запис");
+        let app = App::load(dir.0.clone());
+        app.update_settings(|s| s.language = "en".into());
+        assert_eq!(Settings::load_checked(&path).expect("налаштування").language, "en");
+    }
 
     const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
 

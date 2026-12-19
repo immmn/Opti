@@ -5,7 +5,7 @@
 
 use crate::state::{self, Action, Outcome};
 use crate::{curve, HandleRow, MainWindow, Sound};
-use opti_core::audio::control::MicMove;
+use opti_core::audio::control::{MicMove, Target};
 use opti_core::audio::fx::Flow;
 use opti_core::audio::library::{self, Category};
 use opti_core::audio::{apo as apo_format, edit, Filter, Preset, FLAT};
@@ -22,6 +22,7 @@ struct Draft {
     is_new: bool,
     /// Що грало до редагування на вкладці чернетки; `None` — Opti конфігом не керував.
     restore: Option<String>,
+    target: Target,
     /// Чернетку вже вмикали — при скасуванні треба повернути звук.
     previewed: bool,
     /// Вкладка, де почали редагування: туди чернетка звучить, туди повертається звук і там
@@ -50,13 +51,18 @@ fn with_draft<R>(f: impl FnOnce(&mut Draft) -> R) -> Option<R> {
 }
 
 /// Що повертати після редагування на вкладці `flow`.
-fn current_active(flow: Flow) -> Option<String> {
+fn current_active(flow: Flow) -> (Target, Option<String>) {
     let app = state::app();
     match flow {
         // Що грає на цілі (закріплений пристрій чи загальний пресет).
-        Flow::Render => app.sound_view().preset,
+        Flow::Render => {
+            let view = app.sound_view();
+            (view.target, view.preset)
+        }
         // Пресет мікрофона. Поки Opti не керувала конфігом, повертати треба конфіг користувача.
-        Flow::Capture => app.engine().and_then(|e| e.current()).map(|_| app.settings().sound.mic.preset.clone()),
+        Flow::Capture => {
+            (Target::General, app.engine().and_then(|e| e.current()).map(|_| app.settings().sound.mic.preset.clone()))
+        }
     }
 }
 
@@ -108,8 +114,10 @@ fn begin(preset: Preset, is_new: bool) {
     if flow == Flow::Capture && !crate::ui::mic_allowed() {
         return;
     }
-    let restore = current_active(flow);
-    DRAFT.with(|d| *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, previewed: false, flow }));
+    let (target, restore) = current_active(flow);
+    DRAFT.with(|d| {
+        *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, target, previewed: false, flow })
+    });
     crate::ui::refresh();
 }
 
@@ -123,11 +131,17 @@ enum Back {
 
 /// Що зробити, щоб повернути звук на вкладці `flow`: `restore` — що грало до редагування
 /// (`None` — Opti конфігом не керувала), `skip` — пресет, який уже прибрали.
-fn back_move(flow: Flow, restore: Option<String>, skip: Option<&str>, exists: impl Fn(&str) -> bool) -> Back {
+fn back_move(
+    flow: Flow,
+    target: &Target,
+    restore: Option<String>,
+    skip: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> Back {
     match restore {
         Some(id) if Some(id.as_str()) != skip && exists(&id) => match flow {
             Flow::Capture => Back::Mic(MicMove::Apply(id)),
-            Flow::Render => Back::Output(Action::Apply(id)),
+            Flow::Render => Back::Output(Action::ApplyTo(target.clone(), id)),
         },
         Some(_) => Back::Nothing,
         None => Back::Output(Action::Detach),
@@ -158,7 +172,7 @@ fn report(outcome: &Outcome) {
 /// Повертає звук, який грав до редагування, на вкладці чернетки.
 fn restore_sound(draft: &Draft, skip: Option<&str>) {
     let app = state::app();
-    report(&play(back_move(draft.flow, draft.restore.clone(), skip, |id| app.preset(id).is_some())));
+    report(&play(back_move(draft.flow, &draft.target, draft.restore.clone(), skip, |id| app.preset(id).is_some())));
 }
 
 pub fn cancel() {
@@ -171,16 +185,20 @@ pub fn cancel() {
 
 pub fn save(name: &str) {
     let app = state::app();
-    let Some((mut preset, flow)) = with_draft(|d| (d.preset.clone(), d.flow)) else { return };
+    let Some((mut preset, flow, target, is_new)) =
+        with_draft(|d| (d.preset.clone(), d.flow, d.target.clone(), d.is_new))
+    else {
+        return;
+    };
     let name = name.trim();
     preset.name = Some(if name.is_empty() { app.preset_name(&preset) } else { name.to_string() });
-    if let Err(failure) = app.save_preset(preset.clone(), flow == Flow::Render) {
+    if let Err(failure) = app.save_preset(preset.clone(), flow == Flow::Render, is_new) {
         crate::ui::set_status(failure.message_key(), false);
         return;
     }
     DRAFT.with(|d| d.borrow_mut().take());
     // Збережений пресет одразу грає там, де його редагували: заради цього його й редагували.
-    let outcome = play(back_move(flow, Some(preset.id.clone()), None, |_| true));
+    let outcome = play(back_move(flow, &target, Some(preset.id.clone()), None, |_| true));
     crate::ui::view(&preset.id);
     // Збережено, але не ввімкнено — кажемо чому, а не «Збережено».
     match &outcome {
@@ -206,10 +224,11 @@ pub fn delete() {
 
 /// Вмикає чернетку, щоб її було чути. Без Equalizer APO просто нічого не звучить.
 fn preview() {
-    let Some((preset, flow)) = with_draft(|d| (d.preset.clone(), d.flow)) else { return };
-    if state::app().preview(&preset, flow).is_ok() {
-        with_draft(|d| d.previewed = true);
-    }
+    with_draft(|d| {
+        if state::app().preview(&d.preset, d.flow, &d.target).is_ok() {
+            d.previewed = true;
+        }
+    });
 }
 
 /// Змінює вибраний фільтр і оновлює вікно. `audible` — одразу ввімкнути чернетку.
@@ -428,13 +447,13 @@ fn finish_import(name: &str, text: Option<String>) {
         crate::ui::set_status("edit.import_failed", false);
         return;
     };
-    let Some(preset) = library::import(&app.new_custom_id(), name, &text) else {
-        crate::ui::set_status("edit.import_empty", false);
-        return;
+    let preset = match library::import(&app.new_custom_id(), name, &text) {
+        Ok(preset) => preset,
+        Err(key) => return crate::ui::set_status(key, false),
     };
     let id = preset.id.clone();
     // Імпорт на вкладці «Ввід» — пресет для мікрофона: в обрані виводу його не додаємо.
-    match app.save_preset(preset, !crate::ui::input_tab()) {
+    match app.save_preset(preset, !crate::ui::input_tab(), true) {
         Ok(()) => {
             state::log(&format!("preset imported: {id} from {name}"));
             crate::ui::view(&id);
@@ -488,12 +507,12 @@ mod tests {
         let devices = Devices { mic_apo: true, ..Default::default() };
 
         // Чернетку, почату на «Ввід», чути на мікрофоні, а вивід грає своє.
-        state::audition(&engine, &library, &sound, &draft, devices, Flow::Capture).expect("запис");
+        state::audition(&engine, &library, &sound, &draft, devices, Flow::Capture, &Target::General).expect("запис");
         assert_eq!(engine.mic_current().as_deref(), Some("custom_1"));
         assert_eq!(engine.current().as_deref(), Some("voice"));
 
         // Почату на «Вивід» — навпаки: мікрофон лишається з пресетом із налаштувань.
-        state::audition(&engine, &library, &sound, &draft, devices, Flow::Render).expect("запис");
+        state::audition(&engine, &library, &sound, &draft, devices, Flow::Render, &Target::General).expect("запис");
         assert_eq!(engine.current().as_deref(), Some("custom_1"));
         assert_eq!(engine.mic_current().as_deref(), Some(FLAT));
     }
@@ -501,21 +520,22 @@ mod tests {
     #[test]
     fn cancel_restores_the_flow_the_draft_started_on() {
         let exists = |id: &str| id != "custom_9";
+        let target = Target::Device("headphones".into());
         // «Ввід» повертає пресет мікрофона й не чіпає вивід; «Вивід» — навпаки.
         assert_eq!(
-            back_move(Flow::Capture, Some("mic_clean".into()), None, exists),
+            back_move(Flow::Capture, &target, Some("mic_clean".into()), None, exists),
             Back::Mic(MicMove::Apply("mic_clean".into()))
         );
         assert_eq!(
-            back_move(Flow::Render, Some("voice".into()), None, exists),
-            Back::Output(Action::Apply("voice".into()))
+            back_move(Flow::Render, &target, Some("voice".into()), None, exists),
+            Back::Output(Action::ApplyTo(target.clone(), "voice".into()))
         );
         for flow in [Flow::Capture, Flow::Render] {
             // Opti не керувала конфігом — повертається конфіг користувача.
-            assert_eq!(back_move(flow, None, None, exists), Back::Output(Action::Detach));
+            assert_eq!(back_move(flow, &target, None, None, exists), Back::Output(Action::Detach));
             // Пресет, якого вже немає, не вмикаємо.
-            assert_eq!(back_move(flow, Some("custom_9".into()), None, exists), Back::Nothing);
-            assert_eq!(back_move(flow, Some("custom_3".into()), Some("custom_3"), exists), Back::Nothing);
+            assert_eq!(back_move(flow, &target, Some("custom_9".into()), None, exists), Back::Nothing);
+            assert_eq!(back_move(flow, &target, Some("custom_3".into()), Some("custom_3"), exists), Back::Nothing);
         }
     }
 
@@ -527,6 +547,7 @@ mod tests {
             selected: 0,
             is_new: true,
             restore: restore.map(str::to_string),
+            target: Target::General,
             previewed: true,
             flow,
         };

@@ -19,6 +19,7 @@ const RESULT_FILE: &str = "tweak-result.json";
 pub struct TweakState {
     pub tweak: &'static Tweak,
     pub applied: bool,
+    pub partial: bool,
     pub available: Result<(), Reason>,
     pub recommended: bool,
 }
@@ -35,11 +36,18 @@ pub fn scan() -> (Env, Vec<TweakState>) {
     let journal = Journal::load(&journal_path());
     let states = TWEAKS
         .iter()
-        .map(|t| TweakState {
-            tweak: t,
-            applied: engine::state(t, sys.as_mut(), &env, &journal),
-            available: engine::available(t, sys.as_ref(), &env),
-            recommended: is_recommended(t, &env),
+        .map(|t| {
+            let applied = engine::state(t, sys.as_mut(), &env, &journal);
+            let partial = applied
+                && matches!(t.kind, opti_core::tweaks::catalog::Kind::Services(..))
+                && !engine::is_applied(t, sys.as_ref(), &env);
+            TweakState {
+                tweak: t,
+                applied,
+                partial,
+                available: engine::available(t, sys.as_ref(), &env),
+                recommended: is_recommended(t, &env),
+            }
         })
         .collect();
     (env, states)
@@ -48,7 +56,7 @@ pub fn scan() -> (Env, Vec<TweakState>) {
 /// (застосовано рекомендованих, усього доступних рекомендованих) — для оцінки на Головній.
 pub fn recommended_progress(states: &[TweakState]) -> (u32, u32) {
     let rec: Vec<_> = states.iter().filter(|s| s.recommended && s.available.is_ok()).collect();
-    (rec.iter().filter(|s| s.applied).count() as u32, rec.len() as u32)
+    (rec.iter().filter(|s| s.applied && !s.partial).count() as u32, rec.len() as u32)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +65,7 @@ pub struct Outcome {
     pub done: Vec<(String, bool)>,
     /// Помилки: (id, текст).
     pub errors: Vec<(String, String)>,
+    pub journal_save_failed: bool,
     /// `Some(текст)` — точку відновлення не створено.
     pub restore_error: Option<String>,
     /// Користувач відмовився в запиті UAC.
@@ -64,9 +73,39 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    fn apply_changes(
+        &mut self,
+        changes: &[(String, bool)],
+        journal: &mut Journal,
+        mut change: impl FnMut(&Tweak, bool, &mut Journal) -> Result<(), String>,
+    ) {
+        for (id, on) in changes {
+            let Some(t) = opti_core::tweaks::catalog::tweak(id) else { continue };
+            let result = change(t, *on, journal);
+            if journal.save_failed {
+                if let Err(error) = result {
+                    self.errors.push((id.clone(), error));
+                }
+                self.journal_save_failed = true;
+                break;
+            }
+            if let Err(e) = journal.flush() {
+                let error = result.err().map(|msg| format!("{msg}; ")).unwrap_or_default();
+                self.errors.push((id.clone(), format!("{error}{e}")));
+                self.journal_save_failed = true;
+                break;
+            }
+            match result {
+                Ok(()) => self.done.push((id.clone(), *on)),
+                Err(e) => self.errors.push((id.clone(), e)),
+            }
+        }
+    }
+
     fn merge(&mut self, other: Outcome) {
         self.done.extend(other.done);
         self.errors.extend(other.errors);
+        self.journal_save_failed |= other.journal_save_failed;
         self.restore_error = self.restore_error.take().or(other.restore_error);
         self.cancelled |= other.cancelled;
     }
@@ -133,7 +172,6 @@ fn helper_paths(result_file: &Path, data_dir: &Path) -> Option<(PathBuf, PathBuf
 
 /// Застосовує зміни тут-таки (без прав адміністратора або коли вони вже є).
 fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Path) -> Outcome {
-    let env = tweaksys::env();
     let mut sys = tweaksys::sys();
     let mut outcome = Outcome::default();
     // Журнал не прочитався — нічого не змінюємо: його перезапис стер би дані для відкату.
@@ -141,30 +179,29 @@ fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Pa
         Ok(journal) => journal,
         Err(e) => {
             outcome.errors = changes.iter().map(|(id, _)| (id.clone(), e.clone())).collect();
+            outcome.restore_error = restore_point.then_some(e);
             return outcome;
         }
     };
     let mut point = None;
-    if restore_point && !changes.is_empty() && !tweaksys::sandbox() {
-        match tweaksys::create_restore_point("Opti") {
+    if restore_point && !tweaksys::sandbox() {
+        match opti_win::health::begin_protected_change() {
             Ok(sequence) => point = Some(sequence),
-            Err(code) => outcome.restore_error = Some(format!("{code}")),
+            // Захист системи буває вимкнений: зміни має чим відкотити журнал, а про точку скаже підсумок.
+            Err(code) => outcome.restore_error = Some(format!("{code:?}")),
         }
     }
-    for (id, on) in changes {
-        let Some(t) = opti_core::tweaks::catalog::tweak(id) else { continue };
-        let result = if *on {
-            engine::apply(t, sys.as_mut(), &env, &mut journal)
+    let mut env = tweaksys::env();
+    outcome.apply_changes(changes, &mut journal, |t, on, journal| {
+        if on && matches!(t.kind, opti_core::tweaks::catalog::Kind::Services(_, Some(_))) {
+            env.hardware = Some(tweaksys::hardware());
+        }
+        if on {
+            engine::apply(t, sys.as_mut(), &env, journal)
         } else {
-            engine::revert(t, sys.as_mut(), &env, &mut journal)
-        };
-        // Журнал — після кожної зміни: якщо процес обірветься, відкат усе одно знатиме, що повертати.
-        let _ = journal.save(journal_file);
-        match result {
-            Ok(()) => outcome.done.push((id.clone(), *on)),
-            Err(e) => outcome.errors.push((id.clone(), e)),
+            engine::revert(t, sys.as_mut(), &env, journal)
         }
-    }
+    });
     // Точку відновлення закриваємо після всіх змін: так вимагає Windows.
     if let Some(sequence) = point {
         tweaksys::end_restore_point(sequence);
@@ -176,14 +213,39 @@ fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Pa
 /// Застосовує зміни: звичайні — тут, ті, що потребують прав, — через виконавця з UAC.
 /// Блокує, тож викликати з фонового потоку.
 pub fn apply(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
-    let env = tweaksys::env();
-    let needs_admin = |id: &str| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin) && !env.admin;
-    let (elevated, here): (Vec<_>, Vec<_>) = changes.into_iter().partition(|(id, _)| needs_admin(id));
     let journal = journal_path();
-    // Точку відновлення може створити лише адміністратор: або ми, або виконавець.
-    let mut outcome = apply_here(&here, restore_point && env.admin, &journal);
-    if !elevated.is_empty() {
-        outcome.merge(apply_elevated(elevated, restore_point));
+    apply_batch(
+        changes,
+        restore_point,
+        tweaksys::env().admin,
+        |changes, point| apply_here(changes, point, &journal),
+        apply_elevated,
+    )
+}
+
+fn apply_batch(
+    changes: Vec<(String, bool)>,
+    restore_point: bool,
+    admin: bool,
+    local: impl FnOnce(&[(String, bool)], bool) -> Outcome,
+    elevate: impl FnOnce(Vec<(String, bool)>, bool) -> Outcome,
+) -> Outcome {
+    if changes.is_empty() {
+        return Outcome::default();
+    }
+    let needs_admin = |id: &str| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin) && !admin;
+    let (elevated, here): (Vec<_>, Vec<_>) = changes.into_iter().partition(|(id, _)| needs_admin(id));
+    // Навіть для суто локальних змін виконавець спершу створює точку. HKCU змінюємо самі.
+    if restore_point && !admin {
+        let mut outcome = elevate(elevated, true);
+        if !here.is_empty() && !outcome.cancelled && !outcome.journal_save_failed {
+            outcome.merge(local(&here, false));
+        }
+        return outcome;
+    }
+    let mut outcome = local(&here, restore_point);
+    if !outcome.journal_save_failed && !elevated.is_empty() {
+        outcome.merge(elevate(elevated, false));
     }
     outcome
 }
@@ -196,6 +258,7 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     let request = Request { changes, restore_point };
     let failed = |text: &str| Outcome {
         errors: ids.iter().map(|(id, _)| (id.clone(), text.to_string())).collect(),
+        restore_error: restore_point.then(|| text.to_string()),
         ..Default::default()
     };
     let Some(arg) = helperfile::encode(&request) else { return failed("request") };
@@ -204,9 +267,10 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     state::log(&format!("tweaks: elevated {:?}", ids));
     // Без обмеження: інакше після тайм-ауту виконавець ще працював би, а інтерфейс уже вважав би все завершеним.
     // Викликається з фонового потоку (`tweakpage::apply`), тож інтерфейс не блокується.
-    match system::run_elevated(&exe, &params, system::WAIT_FOREVER) {
-        None => Outcome { cancelled: true, ..Default::default() },
-        Some(_) => {
+    match system::launch_elevated(&exe, &params, system::WAIT_FOREVER) {
+        system::Launch::Cancelled => Outcome { cancelled: true, ..Default::default() },
+        system::Launch::Failed(_) | system::Launch::Exited(1..) => failed("helper"),
+        system::Launch::Exited(0) => {
             let outcome = std::fs::read_to_string(&result_file)
                 .ok()
                 .and_then(|t| serde_json::from_str::<Outcome>(&t).ok())
@@ -327,9 +391,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn failed_journal_save_stops_the_batch() {
+        let dir = TempDir::new("journal-save");
+        let path = dir.0.join("backup.json");
+        dir.folder("backup.json.tmp");
+        let changes = [("menu_delay".to_string(), true), ("menu_delay".to_string(), false)];
+        let mut outcome = Outcome::default();
+        let mut calls = Vec::new();
+        outcome.apply_changes(&changes, &mut Journal::load_checked(&path).expect("журнал"), |t, on, journal| {
+            calls.push(on);
+            journal.set(t.id, serde_json::json!(on));
+            Ok(())
+        });
+        assert_eq!(calls, [true]);
+        assert!(outcome.done.is_empty());
+        assert!(outcome.journal_save_failed);
+        assert_eq!(outcome.errors[0].0, "menu_delay");
+    }
+
+    #[test]
+    fn a_restore_point_precedes_user_changes_even_without_admin_tweaks() {
+        for mixed in [false, true] {
+            let mut changes = vec![("menu_delay".into(), true)];
+            if mixed {
+                changes.push(("widgets".into(), true));
+            }
+            let point = std::cell::Cell::new(false);
+            let outcome = apply_batch(
+                changes,
+                true,
+                false,
+                |local, restore| {
+                    assert!(point.get());
+                    assert!(!restore);
+                    Outcome { done: local.to_vec(), ..Default::default() }
+                },
+                |admin, restore| {
+                    assert_eq!(admin.len(), usize::from(mixed));
+                    point.set(restore);
+                    Outcome { done: admin, ..Default::default() }
+                },
+            );
+            assert_eq!(outcome.done.len(), 1 + usize::from(mixed));
+        }
+    }
+
+    #[test]
+    fn user_changes_stop_if_the_restore_step_did_not_finish() {
+        for failure in [
+            Outcome { cancelled: true, ..Default::default() },
+            Outcome { journal_save_failed: true, ..Default::default() },
+        ] {
+            apply_batch(
+                vec![("menu_delay".into(), true), ("widgets".into(), true)],
+                true,
+                false,
+                |_, _| panic!("локальні зміни після збою"),
+                |_, _| failure,
+            );
+        }
+    }
+
+    #[test]
+    fn changes_go_on_without_a_point_and_the_summary_knows_it() {
+        let outcome = apply_batch(
+            vec![("menu_delay".into(), true), ("widgets".into(), true)],
+            true,
+            false,
+            |local, _| Outcome { done: local.to_vec(), ..Default::default() },
+            |admin, _| Outcome { done: admin, restore_error: Some("off".into()), ..Default::default() },
+        );
+        assert_eq!(outcome.done.len(), 2);
+        assert!(outcome.restore_error.is_some());
+    }
+
+    #[test]
     fn outcomes_merge_errors_and_cancellation() {
         let mut a = Outcome { done: vec![("a".into(), true)], ..Default::default() };
-        a.merge(Outcome { errors: vec![("b".into(), "x".into())], cancelled: true, ..Default::default() });
+        a.merge(Outcome {
+            errors: vec![("b".into(), "x".into())],
+            journal_save_failed: true,
+            cancelled: true,
+            ..Default::default()
+        });
+        assert!(a.journal_save_failed);
         assert_eq!(a.done.len(), 1);
         assert_eq!(a.errors.len(), 1);
         assert!(a.cancelled);
@@ -339,10 +484,16 @@ pub(crate) mod tests {
     fn progress_counts_only_available_recommended_tweaks() {
         let t = |id| opti_core::tweaks::catalog::tweak(id).expect("є");
         let states = vec![
-            TweakState { tweak: t("menu_delay"), applied: true, available: Ok(()), recommended: true },
-            TweakState { tweak: t("ads"), applied: false, available: Ok(()), recommended: true },
-            TweakState { tweak: t("recall"), applied: false, available: Err(Reason::NewerWindows), recommended: true },
-            TweakState { tweak: t("dark_mode"), applied: true, available: Ok(()), recommended: false },
+            TweakState { partial: false, tweak: t("menu_delay"), applied: true, available: Ok(()), recommended: true },
+            TweakState { partial: false, tweak: t("ads"), applied: false, available: Ok(()), recommended: true },
+            TweakState {
+                partial: false,
+                tweak: t("recall"),
+                applied: false,
+                available: Err(Reason::NewerWindows),
+                recommended: true,
+            },
+            TweakState { partial: false, tweak: t("dark_mode"), applied: true, available: Ok(()), recommended: false },
         ];
         assert_eq!(recommended_progress(&states), (1, 2));
     }

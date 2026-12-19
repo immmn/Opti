@@ -115,25 +115,79 @@ pub fn is_applied(t: &Tweak, sys: &dyn Sys, _env: &Env) -> bool {
             .read(Hive::LocalMachine, POWER_KEY, "HibernateEnabled")
             .and_then(|v| v.as_dword())
             .is_some_and(|v| v == 0),
-        Kind::DxSetting(setting) => dx_read(sys).iter().any(|(k, v)| k == setting && v == "1"),
+        Kind::DxSetting(setting) => dx_read(sys).unwrap_or_default().iter().any(|(k, v)| k == setting && v == "1"),
         Kind::ClassicMenu => sys.key_exists(Hive::CurrentUser, CLASSIC_KEY),
     }
 }
 
 /// Стан схеми живлення (потребує запуску `powercfg`).
 pub fn power_state(sys: &mut dyn Sys, journal: &Journal) -> bool {
-    active_scheme(sys).is_some_and(|g| high_plans(journal).contains(&g))
+    active_scheme(sys).is_ok_and(|g| high_plans(journal).contains(&g))
 }
 
 /// Стан будь-якої оптимізації, включно зі схемою живлення.
 pub fn state(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &Journal) -> bool {
     match t.kind {
         Kind::PowerPlan => env.commands && power_state(sys, journal),
+        Kind::Services(list, _) if journal.has(t.id) => list.iter().any(|(s, _)| service_start(sys, s) == Some(4)),
         _ => is_applied(t, sys, env),
     }
 }
 
+fn validate_backup(t: &Tweak, journal: &Journal) -> Result<()> {
+    let guid = |value: &Value| value.as_str().is_some_and(|g| find_guid(g).as_deref() == Some(g));
+    let invalid = || format!("invalid journal entry: {}", t.id);
+    if matches!(t.kind, Kind::PowerPlan) {
+        if let Some(created) = journal.get(CREATED_PLANS) {
+            if !created
+                .as_array()
+                .is_some_and(|a| a.iter().all(|v| guid(v) && v != BALANCED && v != HIGH && v != ULTIMATE))
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    let Some(saved) = journal.get(t.id) else { return Ok(()) };
+    let valid = match t.kind {
+        Kind::Reg(vals) | Kind::Ucpd(vals) => saved.as_array().is_some_and(|entries| {
+            entries.len() == vals.len()
+                && vals.iter().all(|v| {
+                    entries.iter().any(|e| {
+                        own_entry(v, e)
+                            && e.get("value").is_some_and(|value| {
+                                value.is_null() || serde_json::from_value::<RegValue>(value.clone()).is_ok()
+                            })
+                    })
+                })
+        }),
+        Kind::Services(list, _) => saved.as_object().is_some_and(|map| {
+            !map.is_empty()
+                && map.iter().all(|(name, v)| {
+                    list.iter().any(|(s, _)| s == name)
+                        && matches!(v["start"].as_u64(), Some(2..=4))
+                        && v["delayed"].is_boolean()
+                })
+        }),
+        // `null` писали старі версії, коли `powercfg` не назвав активної схеми: відкат ставить «Збалансовану».
+        Kind::PowerPlan => saved.get("previous").is_some_and(|v| v.is_null() || guid(v)),
+        Kind::Hibernate => saved.get("was").is_some_and(|v| v.is_null() || matches!(v.as_u64(), Some(0 | 1))),
+        Kind::DxSetting(_) => match saved["had"].as_bool() {
+            Some(true) => saved["value"].is_string(),
+            Some(false) => saved.get("value").is_some_and(Value::is_null),
+            None => false,
+        },
+        Kind::ClassicMenu => saved["clsid"] == CLASSIC_CLSID,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
 pub fn apply(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> Result<()> {
+    validate_backup(t, journal)?;
+    available(t, sys, env).map_err(|reason| reason.key().to_string())?;
     match t.kind {
         Kind::Reg(vals) => reg_apply(t, vals, sys, journal, false),
         Kind::Ucpd(vals) => reg_apply(t, vals, sys, journal, env.commands),
@@ -143,7 +197,7 @@ pub fn apply(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> 
         Kind::DxSetting(setting) => dx_apply(t, setting, sys, journal),
         Kind::ClassicMenu => {
             if !journal.has(t.id) {
-                journal.set(t.id, json!({ "clsid": CLASSIC_CLSID }));
+                journal.backup(t.id, json!({ "clsid": CLASSIC_CLSID }))?;
             }
             // Порожнє значення за замовчуванням у ключі — у цьому весь трюк.
             sys.write(Hive::CurrentUser, CLASSIC_KEY, "", &RegValue::sz("")).map_err(err)
@@ -152,6 +206,7 @@ pub fn apply(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> 
 }
 
 pub fn revert(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &mut Journal) -> Result<()> {
+    validate_backup(t, journal)?;
     match t.kind {
         Kind::Reg(vals) => reg_revert(t, vals, sys, env, journal, false),
         Kind::Ucpd(vals) => reg_revert(t, vals, sys, env, journal, env.commands),
@@ -187,19 +242,17 @@ fn run_ok(sys: &mut dyn Sys, program: &str, args: &[&str]) -> Result<String> {
 
 // ---------------------------------------------------------------- реєстр
 
-fn saved_entry(v: &V, sys: &dyn Sys) -> Value {
-    match sys.read(v.hive, v.key, v.name) {
-        Some(cur) => json!({ "hive": v.hive, "key": v.key, "name": v.name, "value": cur }),
-        None => json!({ "hive": v.hive, "key": v.key, "name": v.name, "value": null }),
-    }
+fn saved_entry(v: &V, sys: &dyn Sys) -> Result<Value> {
+    let cur = sys.read_checked(v.hive, v.key, v.name).map_err(err)?;
+    Ok(json!({ "hive": v.hive, "key": v.key, "name": v.name, "value": cur }))
 }
 
 /// Чи це запис самої оптимізації: той самий вулик, ключ і значення, що в каталозі. Журнал лежить
 /// у теці користувача, а відкат іде й з правами адміністратора — чужий ключ із підміненого
 /// журналу не записуємо.
-fn own_entry(vals: &[V], e: &Value) -> bool {
+fn own_entry(v: &V, e: &Value) -> bool {
     let hive = serde_json::from_value::<Hive>(e["hive"].clone()).ok();
-    vals.iter().any(|v| hive == Some(v.hive) && e["key"] == v.key && e["name"] == v.name)
+    hive == Some(v.hive) && e["key"] == v.key && e["name"] == v.name
 }
 
 fn restore_entry(sys: &mut dyn Sys, e: &Value, via_secedit: bool) -> std::result::Result<(), SysError> {
@@ -228,24 +281,29 @@ fn reg_write(sys: &mut dyn Sys, v: &V, value: &RegValue, via_secedit: bool) -> s
 }
 
 fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, via_secedit: bool) -> Result<()> {
-    if journal.has(t.id) {
-        // Уже застосовано раніше: журнал зберігає справжній початковий стан, не перезаписуємо.
-        for v in vals {
-            reg_write(sys, v, &v.on.value(), via_secedit).map_err(err)?;
-        }
-        return Ok(());
+    // Повторна спроба має власний знімок для відкату, а в журналі лишається перший.
+    let saved: Vec<Value> = vals.iter().map(|v| saved_entry(v, sys)).collect::<Result<_>>()?;
+    let first = !journal.has(t.id);
+    if first {
+        journal.backup(t.id, Value::Array(saved.clone()))?;
     }
-    let saved: Vec<Value> = vals.iter().map(|v| saved_entry(v, sys)).collect();
     for (done, v) in vals.iter().enumerate() {
         if let Err(e) = reg_write(sys, v, &v.on.value(), via_secedit) {
-            // Повертаємо вже записані — найкраще з можливого.
+            let mut failures = Vec::new();
             for entry in saved[..done].iter().rev() {
-                let _ = restore_entry(sys, entry, false);
+                if let Err(error) = restore_entry(sys, entry, via_secedit) {
+                    failures.push(err(error));
+                }
+            }
+            if !failures.is_empty() {
+                return Err(format!("{e}; rollback: {}", failures.join(", ")));
+            }
+            if first {
+                journal.remove(t.id);
             }
             return Err(err(e));
         }
     }
-    journal.set(t.id, Value::Array(saved));
     Ok(())
 }
 
@@ -258,7 +316,7 @@ fn reg_revert(
     via_secedit: bool,
 ) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
-    for entry in saved.iter().filter(|e| own_entry(vals, e)) {
+    for entry in &saved {
         restore_entry(sys, entry, via_secedit).map_err(err)?;
     }
     // Журналу немає, або він уже містив «оптимізовані» значення — ставимо стандарт Windows.
@@ -331,7 +389,7 @@ const CREATED_PLANS: &str = "_created_power_plans";
 
 /// Перший GUID у тексті (вивід `powercfg` локалізований, але GUID — завжди латиницею).
 pub fn find_guid(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let groups = [8, 4, 4, 4, 12];
     'start: for start in 0..bytes.len() {
@@ -359,7 +417,7 @@ fn guids(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(g) = find_guid(rest) {
-        let pos = rest.to_lowercase().find(&g).unwrap_or(0) + g.len();
+        let pos = rest.to_ascii_lowercase().find(&g).unwrap_or(0) + g.len();
         found.push(g);
         rest = &rest[pos.min(rest.len())..];
     }
@@ -380,15 +438,25 @@ fn high_plans(journal: &Journal) -> Vec<String> {
     plans
 }
 
-fn active_scheme(sys: &mut dyn Sys) -> Option<String> {
-    find_guid(&sys.run("powercfg", &["/getactivescheme"]).1)
+fn active_scheme(sys: &mut dyn Sys) -> Result<String> {
+    find_guid(&run_ok(sys, "powercfg", &["/getactivescheme"])?)
+        .ok_or_else(|| "powercfg /getactivescheme: немає GUID".into())
+}
+
+fn power_list(sys: &mut dyn Sys) -> Result<Vec<String>> {
+    let list = guids(&run_ok(sys, "powercfg", &["/list"])?);
+    if list.is_empty() {
+        return Err("powercfg /list: немає GUID".into());
+    }
+    Ok(list)
 }
 
 fn power_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
+    let previous = active_scheme(sys)?;
+    let listing = power_list(sys)?;
     if !journal.has(t.id) {
-        journal.set(t.id, json!({ "previous": active_scheme(sys) }));
+        journal.backup(t.id, json!({ "previous": previous }))?;
     }
-    let listing = guids(&sys.run("powercfg", &["/list"]).1);
     let created = created_plans(journal);
     let target = if listing.iter().any(|g| g == HIGH) {
         HIGH.to_string()
@@ -400,13 +468,15 @@ fn power_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()
         let g = find_guid(&out).ok_or_else(|| "powercfg -duplicatescheme: немає GUID".to_string())?;
         let mut all = created;
         all.push(g.clone());
-        journal.set(CREATED_PLANS, json!(all));
+        journal.backup(CREATED_PLANS, json!(all))?;
         g
     };
     run_ok(sys, "powercfg", &["/setactive", &target]).map(|_| ())
 }
 
 fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
+    active_scheme(sys)?;
+    let listing = power_list(sys)?;
     let high = high_plans(journal);
     let previous = journal
         .get(t.id)
@@ -422,14 +492,21 @@ fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<(
         }
         run_ok(sys, "powercfg", &["/setactive", BALANCED])?;
     }
-    journal.remove(t.id);
-    // Схеми, які Opti створив сам, більше не потрібні.
-    let listing = guids(&sys.run("powercfg", &["/list"]).1);
+    let mut failed = Vec::new();
+    let mut errors = Vec::new();
     for g in created_plans(journal) {
         if listing.contains(&g) {
-            sys.run("powercfg", &["/delete", &g]);
+            if let Err(e) = run_ok(sys, "powercfg", &["/delete", &g]) {
+                errors.push(e);
+                failed.push(g);
+            }
         }
     }
+    if !failed.is_empty() {
+        journal.set(CREATED_PLANS, json!(failed));
+        return Err(errors.join("; "));
+    }
+    journal.remove(t.id);
     journal.remove(CREATED_PLANS);
     Ok(())
 }
@@ -437,6 +514,13 @@ fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<(
 // ---------------------------------------------------------------- служби
 
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+
+fn read_dword(sys: &dyn Sys, key: &str, name: &str) -> Result<Option<u32>> {
+    sys.read_checked(Hive::LocalMachine, key, name)
+        .map_err(err)?
+        .map(|v| v.as_dword().ok_or_else(|| format!("{key}: {name}")))
+        .transpose()
+}
 
 fn service_value(sys: &dyn Sys, service: &str, name: &str) -> Option<u32> {
     sys.read(Hive::LocalMachine, &format!(r"{SERVICES}\{service}"), name).and_then(|v| v.as_dword())
@@ -457,17 +541,26 @@ fn services_apply(
     sys: &mut dyn Sys,
     journal: &mut Journal,
 ) -> Result<()> {
-    let present = present_services(list, sys);
     let mut saved = journal.get(t.id).cloned().unwrap_or_else(|| json!({}));
-    for s in &present {
-        if saved.get(*s).is_none() {
-            saved[*s] = json!({
-                "start": service_start(sys, s),
-                "delayed": service_value(sys, s, "DelayedAutostart") == Some(1),
+    let mut present = Vec::new();
+    for &(s, _) in list {
+        let key = format!(r"{SERVICES}\{s}");
+        let Some(start) = read_dword(sys, &key, "Start")? else { continue };
+        if !(2..=4).contains(&start) {
+            return Err(format!("{s}: Start {start}"));
+        }
+        present.push(s);
+        if saved.get(s).is_none() {
+            saved[s] = json!({
+                "start": start,
+                "delayed": read_dword(sys, &key, "DelayedAutostart")? == Some(1),
             });
         }
     }
-    journal.set(t.id, saved);
+    if present.is_empty() {
+        return Err(Reason::NotFound.key().into());
+    }
+    journal.backup(t.id, saved)?;
     let mut errors = Vec::new();
     for s in present {
         match run_ok(sys, "sc", &["config", s, "start=", "disabled"]) {
@@ -493,7 +586,9 @@ fn services_revert(
     let saved = journal.get(t.id).cloned().unwrap_or_else(|| json!({}));
     let mut errors = Vec::new();
     for (s, default) in list {
-        if service_start(sys, s).is_none() {
+        if (journal.has(t.id) && saved.get(*s).is_none())
+            || read_dword(sys, &format!(r"{SERVICES}\{s}"), "Start")?.is_none()
+        {
             continue;
         }
         let prev = &saved[*s];
@@ -532,8 +627,11 @@ const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
 
 fn hibernate_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
     if !journal.has(t.id) {
-        let was = sys.read(Hive::LocalMachine, POWER_KEY, "HibernateEnabled").and_then(|v| v.as_dword());
-        journal.set(t.id, json!({ "was": was }));
+        let was = read_dword(sys, POWER_KEY, "HibernateEnabled")?;
+        if was.is_some_and(|v| v > 1) {
+            return Err("HibernateEnabled".into());
+        }
+        journal.backup(t.id, json!({ "was": was }))?;
     }
     run_ok(sys, "powercfg", &["/hibernate", "off"]).map(|_| ())
 }
@@ -556,16 +654,20 @@ pub fn format_dx(pairs: &[(String, String)]) -> String {
     pairs.iter().map(|(k, v)| format!("{k}={v};")).collect()
 }
 
-fn dx_read(sys: &dyn Sys) -> Vec<(String, String)> {
-    sys.read(Hive::CurrentUser, DX_KEY, DX_VALUE).and_then(|v| v.as_string()).map(|s| parse_dx(&s)).unwrap_or_default()
+fn dx_read(sys: &dyn Sys) -> Result<Vec<(String, String)>> {
+    let Some(value) = sys.read_checked(Hive::CurrentUser, DX_KEY, DX_VALUE).map_err(err)? else {
+        return Ok(Vec::new());
+    };
+    let text = value.as_string().ok_or_else(|| DX_VALUE.to_string())?;
+    Ok(parse_dx(&text))
 }
 
 /// Змінюється лише свій параметр; інші (Auto HDR, VRR) лишаються.
 fn dx_apply(t: &Tweak, setting: &str, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
-    let mut pairs = dx_read(sys);
+    let mut pairs = dx_read(sys)?;
     if !journal.has(t.id) {
         let had = pairs.iter().find(|(k, _)| k == setting).map(|(_, v)| v.clone());
-        journal.set(t.id, json!({ "had": had.is_some(), "value": had }));
+        journal.backup(t.id, json!({ "had": had.is_some(), "value": had }))?;
     }
     match pairs.iter_mut().find(|(k, _)| k == setting) {
         Some(pair) => pair.1 = "1".into(),
@@ -575,7 +677,7 @@ fn dx_apply(t: &Tweak, setting: &str, sys: &mut dyn Sys, journal: &mut Journal) 
 }
 
 fn dx_revert(t: &Tweak, setting: &str, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
-    let mut pairs = dx_read(sys);
+    let mut pairs = dx_read(sys)?;
     let saved = journal.get(t.id).cloned().unwrap_or_else(|| json!({ "had": false }));
     let old = saved.get("value").and_then(Value::as_str).filter(|v| *v != "1").map(String::from);
     match (saved.get("had").and_then(Value::as_bool) == Some(true), old) {

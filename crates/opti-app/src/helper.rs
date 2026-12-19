@@ -13,19 +13,34 @@ use opti_win::metrics::Pdh;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const FLAG: &str = "--metrics-helper";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Graphics card load, %; `None` — no value.
-type Latest = Arc<Mutex<Option<f64>>>;
+type Latest = Arc<Mutex<Option<(Instant, f64)>>>;
+
+fn read_samples(reader: impl BufRead, sink: &Latest) {
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if let Some(gpu) = parse_line(&line) {
+            *sink.lock().unwrap_or_else(|e| e.into_inner()) = gpu.map(|v| (Instant::now(), v));
+        }
+    }
+    *sink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn recent(latest: &Latest, interval: Duration) -> Option<(Instant, f64)> {
+    latest.lock().unwrap_or_else(|e| e.into_inner()).filter(|(at, _)| at.elapsed() < interval * 2)
+}
 
 /// Запущений допоміжний процес. Завершується, коли значення знищується.
 pub struct Helper {
     child: Child,
     stdin: Option<ChildStdin>,
     latest: Latest,
+    interval: Duration,
 }
 
 impl Helper {
@@ -46,21 +61,14 @@ impl Helper {
         let sink = latest.clone();
         std::thread::Builder::new()
             .name("opti-helper-reader".into())
-            .spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { break };
-                    if let Some(gpu) = parse_line(&line) {
-                        *sink.lock().unwrap_or_else(|e| e.into_inner()) = gpu;
-                    }
-                }
-            })
+            .spawn(move || read_samples(BufReader::new(stdout), &sink))
             .ok()?;
-        Some(Helper { child, stdin, latest })
+        Some(Helper { child, stdin, latest, interval })
     }
 
     /// The last known graphics card load.
-    pub fn latest(&self) -> Option<f64> {
-        *self.latest.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn latest(&self) -> Option<(Instant, f64)> {
+        recent(&self.latest, self.interval)
     }
 }
 
@@ -115,6 +123,20 @@ pub fn run(interval_ms: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_eof_clears_the_last_sample() {
+        let latest = Latest::default();
+        read_samples(&b"55\n"[..], &latest);
+        assert!(recent(&latest, Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn silent_helper_loses_its_current_value() {
+        let latest = Latest::default();
+        *latest.lock().expect("вимір") = Some((Instant::now() - Duration::from_secs(5), 55.0));
+        assert!(recent(&latest, Duration::from_secs(1)).is_none());
+    }
 
     #[test]
     fn lines_survive_a_round_trip() {

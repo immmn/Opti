@@ -34,6 +34,7 @@ export global Apps {
     in property <bool> checking;
     // The update queue runs.
     in property <bool> updating;
+    in property <bool> stopping;
     // No winget on this PC.
     in property <bool> missing;
     in property <string> checked-at;
@@ -41,6 +42,7 @@ export global Apps {
     in property <bool> status-ok;
     in property <[BuiltinRow]> builtin;
     in property <bool> builtin-loading;
+    in property <bool> builtin-incomplete;
     in property <bool> removing;
     in property <string> builtin-status;
     in property <bool> builtin-ok;
@@ -393,7 +395,7 @@ component ListCard inherits Card {
                         skipped: true;
                     }
                     if Apps.tab == "builtin" && Apps.builtin-loading : Message { text: Tr.t("apps.builtin.loading"); }
-                    if Apps.tab == "builtin" && !Apps.builtin-loading && Apps.builtin.length == 0 && Apps.not-found == "" : Message {
+                    if Apps.tab == "builtin" && !Apps.builtin-loading && !Apps.builtin-incomplete && Apps.builtin.length == 0 && Apps.not-found == "" : Message {
                         text: Tr.t("apps.builtin.none");
                     }
                     for row in (Apps.tab == "builtin" ? Apps.builtin : []) : BuiltinLine { item: row; }
@@ -454,6 +456,7 @@ component UpdatesCard inherits Card {
         // With a selection: the card is a fixed 300 px wide, so the buttons keep their size for any number.
         // While updates run, the selection joins the queue.
         if !Apps.missing && Apps.updates-selected > 0 : PillButton {
+            enabled: !Apps.stopping;
             primary: !Apps.updating;
             text: Tr.t("apps.update_selected") + " (" + Apps.updates-selected + ")";
             clicked => { Apps.update-selected(); }
@@ -464,6 +467,7 @@ component UpdatesCard inherits Card {
         }
         if Apps.updating : PillButton {
             primary: true;
+            enabled: !Apps.stopping;
             text: Tr.t("apps.cancel");
             clicked => { Apps.cancel(); }
         }
@@ -510,6 +514,12 @@ component BuiltinCard inherits Card {
             wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }
+        if Apps.builtin-incomplete : Text {
+            text: Tr.t("apps.builtin.incomplete");
+            color: Theme.warn-text;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
         if Apps.builtin-status != "" : Text {
             text: Apps.builtin-status;
             color: Apps.builtin-ok ? Theme.ok-text : Theme.warn-text;

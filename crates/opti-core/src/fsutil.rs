@@ -17,6 +17,15 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// Лише відсутній журнал можна почати з нуля. Пошкоджений лишаємо на місці.
+pub(crate) fn read_journal<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Що вийшло з читання файла даних.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Load<T> {
@@ -112,24 +121,29 @@ pub fn is_reparse_point(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+pub(crate) fn has_link(path: &Path) -> bool {
+    path.ancestors().any(is_reparse_point)
+}
+
 /// Усі файли під `root` і теки (найглибші — першими, щоб порожні можна було прибрати знизу вгору).
 /// Якщо `root` — файл, повертає лише його. Посилання й точки з'єднання пропускаються.
 pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
     let Ok(meta) = fs::symlink_metadata(root) else { return (files, dirs) };
-    if is_reparse_point(root) || meta.file_type().is_symlink() {
+    if has_link(root) || meta.file_type().is_symlink() {
         return (files, dirs);
     }
     if meta.is_file() {
-        files.push(FileEntry {
-            path: root.to_path_buf(),
-            size: meta.len(),
-            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-        });
+        if let Ok(modified) = meta.modified() {
+            files.push(FileEntry { path: root.to_path_buf(), size: meta.len(), modified });
+        }
         return (files, dirs);
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if has_link(&dir) {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -140,12 +154,8 @@ pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
             if meta.is_dir() {
                 stack.push(path.clone());
                 dirs.push(path);
-            } else {
-                files.push(FileEntry {
-                    path,
-                    size: meta.len(),
-                    modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
+            } else if let Ok(modified) = meta.modified() {
+                files.push(FileEntry { path, size: meta.len(), modified });
             }
         }
     }
@@ -289,6 +299,7 @@ mod tests {
         // Точку з'єднання Windows дозволяє створити без прав адміністратора: якщо не вийшло,
         // тест нічого б не перевірив — тому це помилка, а не мовчазний пропуск.
         assert!(made, "mklink /J не спрацював");
+        assert!(walk(&link.join("precious.txt")).0.is_empty());
         let (files, dirs) = walk(&base.join("cache"));
         assert!(files.is_empty(), "{files:?}");
         assert!(dirs.is_empty(), "{dirs:?}");

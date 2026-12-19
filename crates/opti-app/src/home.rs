@@ -131,11 +131,16 @@ fn sampler() {
         wait_until_watched();
         // Після паузи лічильники починаються наново: інакше перший вимір усереднив би весь час сну.
         // Лічильник відеокарти — в окремому процесі, що живе лише поки Головну видно.
-        let interval = live().tier.interval();
+        let interval = {
+            let mut l = live();
+            l.gpu = History::new(l.tier.history_len());
+            l.tier.interval()
+        };
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
         let mut wait = FIRST_SAMPLE.min(interval);
+        let mut last_gpu = None;
         while watched() {
             std::thread::sleep(wait);
             wait = interval;
@@ -152,8 +157,13 @@ fn sampler() {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
                 }
-                if let Some(v) = gpu {
-                    l.gpu.push(v);
+                if let Some((at, v)) = gpu {
+                    if last_gpu != Some(at) {
+                        l.gpu.push(v);
+                        last_gpu = Some(at);
+                    }
+                } else if !l.gpu.is_empty() {
+                    l.gpu = History::new(l.tier.history_len());
                 }
                 l.gpu_temp = gpu_temp;
                 if l.drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY) {
@@ -405,6 +415,9 @@ pub fn fill(ui: &MainWindow) {
         });
     }
     MODELS.with(|m| bind(&m.stats, stats, || home.get_stats(), |v| home.set_stats(v)));
+    if l.gpu.is_empty() && home.get_metric() == METRIC_GPU {
+        home.set_metric(METRIC_CPU);
+    }
     home.set_gpu_available(!l.gpu.is_empty());
     drop(l);
     fill_chart(&home);

@@ -29,6 +29,14 @@ struct Page {
     only_recommended: bool,
 }
 
+impl Page {
+    fn prune_pending(&mut self) {
+        self.pending.retain(|id, want| {
+            self.states.iter().any(|s| s.tweak.id == *id && s.applied != *want && (!*want || s.available.is_ok()))
+        });
+    }
+}
+
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page { restore_point: true, ..Page::default() });
     static ROWS: Rc<VecModel<TweakRow>> = Rc::new(VecModel::default());
@@ -54,9 +62,7 @@ fn reload() {
                 p.states = states;
                 p.loading = false;
                 p.loaded_at = Some(Instant::now());
-                // Позначки, що вже збігаються з дійсністю, більше не «зміни».
-                let applied: BTreeMap<_, _> = p.states.iter().map(|s| (s.tweak.id, s.applied)).collect();
-                p.pending.retain(|id, want| applied.get(id) != Some(want));
+                p.prune_pending();
             });
             crate::ui::refresh();
         });
@@ -69,7 +75,7 @@ pub fn toggle(id: &str, on: bool) {
             return;
         }
         let Some(s) = p.states.iter().find(|s| s.tweak.id == id) else { return };
-        if s.available.is_err() {
+        if s.available.is_err() && !s.applied {
             return;
         }
         if s.applied == on {
@@ -95,7 +101,9 @@ pub fn use_profile(id: &str) {
         };
         targets.extend(prof.off.iter().map(|i| (*i, false)));
         for (tid, want) in targets {
-            if let Some(s) = p.states.iter().find(|s| s.tweak.id == tid && s.available.is_ok()) {
+            if let Some(s) =
+                p.states.iter().find(|s| s.tweak.id == tid && (s.available.is_ok() || (!want && s.applied)))
+            {
                 if s.applied == want {
                     p.pending.remove(s.tweak.id);
                 } else {
@@ -172,13 +180,24 @@ fn summary_in(lang: &str, o: &Outcome) -> (String, bool) {
             .collect();
         text.push_str(&format!(". {}: {}", t("tweaks.failed"), names.join(", ")));
     }
+    for (_, error) in &o.errors {
+        if let Some((change, rollback)) = error.split_once("; rollback: ") {
+            text.push_str(&format!(
+                ". {}",
+                t("tweaks.rollback_failed").replace("{change}", change).replace("{rollback}", rollback)
+            ));
+        }
+    }
+    if o.journal_save_failed {
+        text.push_str(&format!(". {}", t("tweaks.journal_save_failed")));
+    }
     if o.cancelled {
         text.push_str(&format!(". {}", t("tweaks.cancelled")));
     }
     if o.restore_error.is_some() {
         text.push_str(&format!(". {}", t("tweaks.no_restore")));
     }
-    (text, o.errors.is_empty() && !o.cancelled)
+    (text, o.errors.is_empty() && !o.cancelled && o.restore_error.is_none())
 }
 
 pub fn fill(ui: &MainWindow) {
@@ -198,6 +217,7 @@ pub fn fill(ui: &MainWindow) {
                 let t = s.tweak;
                 let want = p.pending.get(t.id).copied().unwrap_or(s.applied);
                 let note = match (&s.available, t.note) {
+                    _ if s.partial => i18n::t("tweaks.partial_services"),
                     (Err(r), _) => i18n::t(r.key()),
                     (Ok(()), Some(n)) => i18n::t(n.key()),
                     _ => String::new(),
@@ -208,7 +228,7 @@ pub fn fill(ui: &MainWindow) {
                     title: i18n::t(&t.name_key()).into(),
                     desc: i18n::t(&t.desc_key()).into(),
                     note: note.into(),
-                    blocked: s.available.is_err(),
+                    blocked: s.available.is_err() && !s.applied,
                     on: want,
                     changed: p.pending.contains_key(t.id),
                     recommended: s.recommended,
@@ -241,6 +261,50 @@ pub fn fill(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescan_drops_a_blocked_enable_and_keeps_revert() {
+        let mut page = Page::default();
+        let t = opti_core::tweaks::catalog::tweak("svc_print").expect("друк");
+        page.states.push(TweakState {
+            tweak: t,
+            partial: false,
+            applied: false,
+            recommended: false,
+            available: Err(opti_core::tweaks::Reason::HasPrinter),
+        });
+        page.pending.insert(t.id, true);
+        page.prune_pending();
+        assert!(page.pending.is_empty());
+        page.states[0].applied = true;
+        page.pending.insert(t.id, false);
+        page.prune_pending();
+        assert_eq!(page.pending.get(t.id), Some(&false));
+    }
+
+    #[test]
+    fn summary_warns_when_the_change_may_have_no_backup() {
+        let outcome = Outcome {
+            errors: vec![("menu_delay".into(), "journal save".into())],
+            journal_save_failed: true,
+            ..Default::default()
+        };
+        for lang in i18n::LANGUAGES {
+            let (text, ok) = summary_in(lang, &outcome);
+            assert!(!ok);
+            assert!(text.contains(&i18n::tl(lang, "tweaks.journal_save_failed")));
+        }
+    }
+
+    #[test]
+    fn a_failed_restore_point_is_not_a_success() {
+        let outcome = Outcome { restore_error: Some("off".into()), ..Default::default() };
+        for lang in i18n::LANGUAGES {
+            let (text, ok) = summary_in(lang, &outcome);
+            assert!(!ok);
+            assert!(text.contains(&i18n::tl(lang, "tweaks.no_restore")));
+        }
+    }
 
     #[test]
     fn the_summary_is_translated_when_shown() {

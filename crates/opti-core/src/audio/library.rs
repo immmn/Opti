@@ -79,22 +79,33 @@ impl Preset {
     }
 
     /// Власний пресет із тексту у форматі Equalizer APO (так зберігають Peace та AutoEQ).
-    pub fn from_apo(id: &str, name: &str, text: &str) -> Self {
-        Preset {
+    pub fn from_apo(id: &str, name: &str, text: &str) -> Result<Self, &'static str> {
+        let parsed = apo::parse(text);
+        let filters = sanitize_filters(parsed.filters)?;
+        let gain =
+            parsed.preamp.filter(|db| db.is_finite()).map_or(0.0, |db| edit::clamp_volume(db - auto_preamp(&filters)));
+        Ok(Preset {
             id: sanitize_id(id),
             category: Category::Custom,
-            filters: sanitize_filters(apo::parse(text).filters),
+            filters,
             name: Some(name.to_string()),
             desc: None,
-            gain: 0.0,
+            gain,
             builtin: false,
-        }
+        })
     }
 }
 
 /// Відкидає фільтри з не-скінченними числами, решту вкладає в межі редактора.
-fn sanitize_filters(filters: Vec<Filter>) -> Vec<Filter> {
-    filters.into_iter().filter(|f| f.fc.is_finite() && f.gain.is_finite() && f.q.is_finite()).map(edit::clamp).collect()
+fn sanitize_filters(filters: Vec<Filter>) -> Result<Vec<Filter>, &'static str> {
+    if filters.len() > edit::MAX_FILTERS {
+        return Err("edit.import_limit");
+    }
+    Ok(filters
+        .into_iter()
+        .filter(|f| f.fc.is_finite() && f.gain.is_finite() && f.q.is_finite())
+        .map(edit::clamp)
+        .collect())
 }
 
 /// Старі версії Opti називали пресет «Яскравий» як `music`.
@@ -139,6 +150,10 @@ impl Library {
     /// Вбудовані плюс власні з теки `dir`. Зіпсований файл чи збіг імені з
     /// вбудованим пресетом не зупиняє програму — такий файл пропускається.
     pub fn with_custom(dir: &Path) -> Self {
+        Self::with_custom_report(dir, |_| {})
+    }
+
+    pub fn with_custom_report(dir: &Path, mut oversized: impl FnMut(&Path)) -> Self {
         let mut lib = Self::builtin();
         let Ok(entries) = fs::read_dir(dir) else {
             return lib;
@@ -152,7 +167,11 @@ impl Library {
             let Ok(text) = fs::read_to_string(&path) else { continue };
             let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
             preset.id = sanitize_id(&preset.id);
-            preset.filters = sanitize_filters(preset.filters);
+            let Ok(filters) = sanitize_filters(preset.filters) else {
+                oversized(&path);
+                continue;
+            };
+            preset.filters = filters;
             preset.gain = edit::clamp_volume(preset.gain);
             preset.category = Category::Custom;
             preset.builtin = false;
@@ -199,19 +218,30 @@ impl Library {
     ///
     /// Не з назви: назва зазвичай кирилицею, а ідентифікатор іде в ім'я файла й у
     /// конфіг Equalizer APO, тож лишається латиницею.
-    pub fn new_custom_id(&self) -> String {
-        (1..).map(|n| format!("custom_{n}")).find(|id| self.get(id).is_none()).unwrap_or_else(|| "custom".into())
+    pub fn new_custom_id(&self, dir: &Path) -> String {
+        (1..)
+            .map(|n| format!("custom_{n}"))
+            .find(|id| self.get(id).is_none() && !dir.join(format!("{id}.json")).exists())
+            .unwrap_or_else(|| "custom".into())
     }
 }
 
 /// Зберігає власний пресет у `dir/<id>.json`.
-pub fn save_custom(dir: &Path, preset: &Preset) -> io::Result<PathBuf> {
+pub fn save_custom(dir: &Path, preset: &Preset, is_new: bool) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", sanitize_id(&preset.id)));
-    let text = serde_json::to_string_pretty(preset).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path)?;
+    if is_new {
+        use std::io::Write;
+        let text = serde_json::to_string_pretty(preset).map_err(io::Error::other)?;
+        let mut file = fs::File::create_new(&path)?;
+        if let Err(error) = file.write_all(text.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+    } else {
+        crate::fsutil::write_json(&path, preset)?;
+    }
     Ok(path)
 }
 
@@ -224,20 +254,21 @@ pub fn delete_custom(dir: &Path, id: &str) -> io::Result<()> {
 }
 
 /// Пресет із вмісту імпортованого файла: власний JSON Opti або текст Equalizer APO
-/// (так зберігають AutoEQ і Peace). `None` — у файлі немає жодного зрозумілого фільтра.
-pub fn import(id: &str, fallback_name: &str, text: &str) -> Option<Preset> {
+/// (так зберігають AutoEQ і Peace). У разі помилки повертає ключ перекладу.
+pub fn import(id: &str, fallback_name: &str, text: &str) -> Result<Preset, &'static str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
+    let preset = if let Ok(mut preset) = serde_json::from_str::<Preset>(text) {
         preset.id = id.to_string();
-        preset.filters = sanitize_filters(preset.filters);
+        preset.filters = sanitize_filters(preset.filters)?;
         preset.gain = edit::clamp_volume(preset.gain);
         preset.category = Category::Custom;
         preset.builtin = false;
         preset.name = preset.name.filter(|n| !n.trim().is_empty()).or_else(|| Some(fallback_name.to_string()));
-        return (!preset.filters.is_empty()).then_some(preset);
-    }
-    let preset = Preset::from_apo(id, fallback_name, text);
-    (!preset.filters.is_empty()).then_some(preset)
+        preset
+    } else {
+        Preset::from_apo(id, fallback_name, text)?
+    };
+    (!preset.filters.is_empty()).then_some(preset).ok_or("edit.import_empty")
 }
 
 #[cfg(test)]
@@ -363,7 +394,7 @@ mod tests {
             gain: 0.0,
             builtin: false,
         };
-        save_custom(&dir, &mine).expect("запис у тимчасову теку");
+        save_custom(&dir, &mine, true).expect("запис у тимчасову теку");
         fs::write(dir.join("broken.json"), "{ not json").expect("запис");
         fs::write(dir.join("bass.json"), r#"{"id":"bass","filters":[]}"#).expect("запис");
 
@@ -379,7 +410,8 @@ mod tests {
 
     #[test]
     fn preset_is_built_from_equalizer_apo_text() {
-        let p = Preset::from_apo("HD 600", "HD 600", "Preamp: -3 dB\nFilter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.7\n");
+        let p = Preset::from_apo("HD 600", "HD 600", "Preamp: -3 dB\nFilter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.7\n")
+            .expect("пресет");
         assert_eq!(p.id, "hd_600");
         assert_eq!(p.filters.len(), 1);
         assert_eq!(p.category, Category::Custom);
@@ -427,21 +459,71 @@ mod tests {
     #[test]
     fn new_custom_id_skips_taken_ones() {
         let mut lib = Library::builtin();
-        assert_eq!(lib.new_custom_id(), "custom_1");
+        let dir = crate::testutil::TempDir::new("opti-custom-id");
+        assert_eq!(lib.new_custom_id(dir.path()), "custom_1");
         lib.upsert(custom("custom_1", 1.0));
         lib.upsert(custom("custom_2", 1.0));
-        assert_eq!(lib.new_custom_id(), "custom_3");
+        assert_eq!(lib.new_custom_id(dir.path()), "custom_3");
     }
 
     #[test]
     fn deleting_a_custom_file_twice_is_fine() {
         let dir = std::env::temp_dir().join(format!("opti-lib-del-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        save_custom(&dir, &custom("custom_1", 1.0)).expect("запис");
+        save_custom(&dir, &custom("custom_1", 1.0), true).expect("запис");
         delete_custom(&dir, "custom_1").expect("видалення");
         delete_custom(&dir, "custom_1").expect("повторне видалення — не помилка");
         assert!(Library::with_custom(&dir).get("custom_1").is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_recovers_gain_from_the_exported_preamp() {
+        let p = Preset { gain: 6.0, ..custom("x", 4.0) };
+        let imported = import("x", "x", &apo::render_export(&p, "x")).expect("пресет");
+        assert_eq!(imported.gain, 6.0);
+        assert_eq!(imported.preamp(), 2.0);
+    }
+
+    #[test]
+    fn import_clamps_gain_only_for_finite_preamp() {
+        for (header, gain) in [("", 0.0), ("Preamp: NaN", 0.0), ("Preamp: 99", 20.0), ("Preamp: -99", -20.0)] {
+            let text = format!("{header}\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1\n");
+            assert_eq!(import("x", "x", &text).expect("пресет").gain, gain);
+        }
+    }
+
+    fn many_filters(count: usize) -> Preset {
+        Preset {
+            filters: vec![Filter::new(FilterKind::Peak, 1000.0, 1.0, 1.0); count],
+            ..custom(&format!("p{count}"), 0.0)
+        }
+    }
+
+    #[test]
+    fn import_limits_both_json_and_apo_to_twenty_filters() {
+        for count in [20, 21] {
+            let p = many_filters(count);
+            for text in [serde_json::to_string(&p).expect("json"), apo::render_export(&p, "x")] {
+                assert_eq!(import("x", "x", &text).err(), (count == 21).then_some("edit.import_limit"));
+            }
+        }
+    }
+
+    #[test]
+    fn library_skips_oversized_presets_and_preserves_the_file() {
+        let dir = std::env::temp_dir().join(format!("opti-lib-limit-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("тека");
+        let original = serde_json::to_string(&many_filters(21)).expect("json");
+        fs::write(dir.join("p21.json"), &original).expect("запис");
+        save_custom(&dir, &many_filters(20), false).expect("запис");
+        let mut skipped = Vec::new();
+        let lib = Library::with_custom_report(&dir, |path| skipped.push(path.to_owned()));
+        assert_eq!(skipped, [dir.join("p21.json")]);
+        assert!(lib.get("p20").is_some());
+        assert!(lib.get("p21").is_none());
+        assert_eq!(fs::read_to_string(dir.join("p21.json")).expect("файл"), original);
+        fs::remove_dir_all(dir).expect("прибирання");
     }
 
     #[test]
@@ -475,7 +557,7 @@ Filter 2: ON PK Fc 500 Hz Gain 1e300 dB Q 1
             "Filter 1: ON PK Fc 1000 Hz Gain nan dB Q 1
 "
         )
-        .is_none());
+        .is_err());
     }
 
     #[test]
@@ -493,7 +575,7 @@ Filter 2: ON PK Fc 500 Hz Gain 1e300 dB Q 1
 
     #[test]
     fn import_rejects_files_without_filters() {
-        assert!(import("custom_1", "x", "just some text\n").is_none());
-        assert!(import("custom_1", "x", "Preamp: -3 dB\n").is_none());
+        assert!(import("custom_1", "x", "just some text\n").is_err());
+        assert!(import("custom_1", "x", "Preamp: -3 dB\n").is_err());
     }
 }

@@ -20,7 +20,7 @@ thread_local! {
 /// Код помилки Windows «Відмовлено в доступі».
 const ERROR_ACCESS_DENIED: u32 = 5;
 
-fn reload() {
+pub(crate) fn reload() {
     let mut items = startup::list();
     // Увімкнені — вгорі; далі за назвою.
     items.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
@@ -47,6 +47,9 @@ pub fn connect(g: &Startup) {
         state::app().update_settings(|s| s.startup_extended = extended);
         if extended {
             crate::autorunpage::enter();
+        } else {
+            crate::autorunpage::leave();
+            reload();
         }
         crate::ui::refresh();
     });
@@ -120,6 +123,9 @@ fn finish(status: String) {
             }
         }
     });
+    if crate::ui::window().is_some_and(|ui| ui.global::<Startup>().get_extended()) {
+        crate::autorunpage::open();
+    }
     crate::home::mark_stale();
     crate::ui::refresh();
 }

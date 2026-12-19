@@ -18,44 +18,38 @@ fn pm() -> Option<PackageManager> {
     PackageManager::new().ok()
 }
 
-fn of(p: &windows::ApplicationModel::Package) -> Option<Package> {
-    if p.IsFramework().unwrap_or(true) || p.IsResourcePackage().unwrap_or(false) {
-        return None;
-    }
-    let id = p.Id().ok()?;
-    Some(Package {
-        name: id.Name().ok()?.to_string(),
-        family: id.FamilyName().ok()?.to_string(),
-        full: id.FullName().ok()?.to_string(),
-    })
+pub enum Scope {
+    User,
+    All,
+    Provisioned,
 }
 
-/// Packages of the current user (no frameworks or resource packages).
-pub fn user_packages() -> Vec<Package> {
-    let Some(pm) = pm() else { return Vec::new() };
-    match pm.FindPackagesByUserSecurityId(&HSTRING::new()) {
-        Ok(list) => list.into_iter().filter_map(|p| of(&p)).collect(),
-        Err(_) => Vec::new(),
-    }
+/// Перевіряємо й кроки ітератора, бо звичайний цикл приховує помилки WinRT.
+pub fn packages(scope: Scope) -> Result<Vec<Package>, i32> {
+    list(scope).map_err(|e| e.code().0)
 }
 
-/// Packages of every user; needs administrator rights.
-pub fn all_packages() -> Vec<Package> {
-    let Some(pm) = pm() else { return Vec::new() };
-    match pm.FindPackages() {
-        Ok(list) => list.into_iter().filter_map(|p| of(&p)).collect(),
-        Err(_) => Vec::new(),
+fn list(scope: Scope) -> windows::core::Result<Vec<Package>> {
+    let manager = PackageManager::new()?;
+    let iter = match scope {
+        Scope::User => manager.FindPackagesByUserSecurityId(&HSTRING::new())?.First()?,
+        Scope::All => manager.FindPackages()?.First()?,
+        Scope::Provisioned => manager.FindProvisionedPackages()?.First()?,
+    };
+    let mut packages = Vec::new();
+    while iter.HasCurrent()? {
+        let p = iter.Current()?;
+        if !p.IsFramework()? && !p.IsResourcePackage()? {
+            let id = p.Id()?;
+            packages.push(Package {
+                name: id.Name()?.to_string(),
+                family: id.FamilyName()?.to_string(),
+                full: id.FullName()?.to_string(),
+            });
+        }
+        iter.MoveNext()?;
     }
-}
-
-/// Packages provisioned in the system image (installed for every new user). Empty when Windows
-/// is older than 10 2004 or refuses.
-pub fn provisioned() -> Vec<Package> {
-    let Some(pm) = pm() else { return Vec::new() };
-    match pm.FindProvisionedPackages() {
-        Ok(list) => list.into_iter().filter_map(|p| of(&p)).collect(),
-        Err(_) => Vec::new(),
-    }
+    Ok(packages)
 }
 
 /// Waits for a deployment operation: `Ok` or the Windows error code.
@@ -98,7 +92,7 @@ mod tests {
 
     #[test]
     fn this_user_has_packages_with_names() {
-        let list = user_packages();
+        let list = packages(Scope::User).expect("пакети користувача");
         assert!(!list.is_empty());
         assert!(list
             .iter()

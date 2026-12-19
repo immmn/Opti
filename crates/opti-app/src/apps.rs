@@ -56,7 +56,7 @@ pub enum CheckError {
 }
 
 /// Asks winget for updates and saves the answer. Blocks for seconds: not on the window thread.
-pub fn check() -> Result<Checked, CheckError> {
+pub fn check() -> Result<(), CheckError> {
     let exe = winget().ok_or(CheckError::Missing)?;
     let _one = WINGET.lock().unwrap_or_else(|e| e.into_inner());
     let args = ["upgrade", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"];
@@ -72,7 +72,9 @@ pub fn check() -> Result<Checked, CheckError> {
     let checked = Checked { at: crate::play::now(), items };
     save(&checked);
     state::log(&format!("apps: {} updates found", checked.items.len()));
-    Ok(checked)
+    // Публікуємо до звільнення WINGET, щоб наступна відповідь не випередила цю.
+    crate::appspage::checked(checked);
+    Ok(())
 }
 
 /// Updates one program. Blocks (minutes for a big installer).

@@ -4,7 +4,9 @@ use crate::wide;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetExitCodeProcess, SetProcessWorkingSetSize, WaitForSingleObject,
@@ -197,23 +199,14 @@ pub fn open_in(target: &str, dir: &str) -> bool {
 /// Значення `timeout_ms` «чекати без обмеження» (`INFINITE`).
 pub const WAIT_FOREVER: u32 = 0xFFFF_FFFF;
 
-/// Запускає програму з правами адміністратора (запит UAC) і чекає завершення, але не довше
-/// `timeout_ms`. Повертає код виходу або `None`, якщо користувач відмовився чи запуск не вдався.
-pub fn run_elevated(exe: &str, params: &str, timeout_ms: u32) -> Option<u32> {
-    match launch_elevated(exe, params, timeout_ms) {
-        Launch::Exited(code) => Some(code),
-        Launch::Cancelled | Launch::Failed(_) => None,
-    }
-}
-
 /// Підсумок [`launch_elevated`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
-    /// Процес завершився (або минув тайм-аут) з цим кодом.
+    /// Процес завершився з цим кодом.
     Exited(u32),
     /// Користувач відмовився в запиті UAC.
     Cancelled,
-    /// Запустити не вдалося з іншої причини (код `GetLastError`).
+    /// Збій запуску чи очікування (код помилки або `WAIT_TIMEOUT`).
     Failed(u32),
 }
 
@@ -227,7 +220,7 @@ fn launch_error(code: u32) -> Launch {
     }
 }
 
-/// Як [`run_elevated`], але відмову в UAC відрізняє від інших збоїв запуску.
+/// Запускає програму через UAC і чекає завершення не довше `timeout_ms`.
 pub fn launch_elevated(exe: &str, params: &str, timeout_ms: u32) -> Launch {
     let (verb, exe, params) = (wide("runas"), wide(exe), wide(params));
     // SAFETY: структура повністю ініціалізована, рядки живі; дескриптор процесу закривається.
@@ -245,10 +238,26 @@ pub fn launch_elevated(exe: &str, params: &str, timeout_ms: u32) -> Launch {
         if info.hProcess.is_null() {
             return Launch::Failed(0);
         }
-        WaitForSingleObject(info.hProcess, timeout_ms);
-        let mut code: u32 = 1;
-        GetExitCodeProcess(info.hProcess, &mut code);
+        let result = wait_for_exit(info.hProcess, timeout_ms);
         CloseHandle(info.hProcess);
+        result
+    }
+}
+
+/// # Safety
+/// Дескриптор процесу має лишатися відкритим до кінця виклику.
+unsafe fn wait_for_exit(process: HANDLE, timeout_ms: u32) -> Launch {
+    // SAFETY: дескриптор чинний, code доступний для запису.
+    unsafe {
+        match WaitForSingleObject(process, timeout_ms) {
+            WAIT_OBJECT_0 => {}
+            WAIT_FAILED => return Launch::Failed(GetLastError()),
+            status => return Launch::Failed(status),
+        }
+        let mut code = 0;
+        if GetExitCodeProcess(process, &mut code) == 0 {
+            return Launch::Failed(GetLastError());
+        }
         Launch::Exited(code)
     }
 }
@@ -270,12 +279,23 @@ pub fn grant_modify(dir: &Path) -> Option<bool> {
         return Some(false);
     }
     let params = format!("\"{dir}\" /grant \"{user}:(OI)(CI)M\" /T /C /Q");
-    run_elevated("icacls.exe", &params, 60_000).map(|code| code == 0)
+    match launch_elevated("icacls.exe", &params, 60_000) {
+        Launch::Cancelled => None,
+        Launch::Exited(0) => Some(true),
+        _ => Some(false),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_is_not_an_exit_code() {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        // SAFETY: поточний процес живий протягом виклику.
+        assert_eq!(unsafe { wait_for_exit(GetCurrentProcess(), 0) }, Launch::Failed(WAIT_TIMEOUT));
+    }
 
     #[test]
     fn only_a_declined_uac_prompt_is_cancelled() {

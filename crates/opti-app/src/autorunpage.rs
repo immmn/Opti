@@ -1,11 +1,12 @@
 //! The "Advanced" tab of "Startup": everything that starts with Windows or plugs into it, as in
 //! Autoruns. The list is read in the background each time the tab opens; signatures are checked
-//! in the background too, once per file for the whole session, and rows update as they arrive.
+//! in the background too, once per unchanged file, and rows update as they arrive.
 //! Turning off something that may break Windows asks first and offers a restore point.
 
 use crate::models::bind;
 use crate::{adminops, state, ExtRow, MainWindow, Startup};
 use opti_core::autoruns::is_microsoft;
+use opti_core::system::health::Created;
 use opti_core::{i18n, listview};
 use opti_win::autoruns::{self, Category, Entry, Place};
 use opti_win::system;
@@ -28,12 +29,19 @@ const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
+type Stamp = (u64, std::time::SystemTime);
+type Signers = HashMap<String, (Option<Stamp>, Option<String>)>;
+
+fn stamp(path: &str) -> Option<Stamp> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.len(), file.modified().ok()?))
+}
+
 thread_local! {
     static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
-    /// The signer of every checked file (path in lower case); `None` — no valid signature. A file
-    /// that is not here yet is being checked.
-    static SIGNERS: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+    static SIGNERS: RefCell<Signers> = RefCell::new(HashMap::new());
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
     static SIGNING: Cell<bool> = const { Cell::new(false) };
     static ROWS: Rc<VecModel<ExtRow>> = Rc::new(VecModel::default());
     /// A change runs (the helper may wait for UAC): the switches wait too.
@@ -48,16 +56,20 @@ thread_local! {
 }
 
 /// A fresh list in the background.
-fn open() {
+pub(crate) fn open() {
     if LOADING.get() {
         AGAIN.set(true);
         return;
     }
+    GENERATION.set(GENERATION.get() + 1);
     LOADING.set(true);
     crate::ui::refresh();
     std::thread::spawn(|| {
         let entries = autoruns::list();
+        let files: HashMap<_, _> =
+            entries.iter().filter(|e| e.exists).filter_map(|e| Some((key(&e.image), stamp(&e.image)?))).collect();
         let _ = slint::invoke_from_event_loop(move || {
+            SIGNERS.with_borrow_mut(|s| retain_current(s, &files));
             ENTRIES.with(|e| *e.borrow_mut() = entries);
             LOADING.set(false);
             if AGAIN.replace(false) {
@@ -79,6 +91,7 @@ pub fn enter() {
 
 /// The page is left (or entered again): a warning still open is the same as "Cancel".
 pub fn leave() {
+    GENERATION.set(GENERATION.get() + 1);
     if PENDING.take().is_some() {
         show_warning(None);
     }
@@ -93,26 +106,34 @@ pub fn toggle(id: i32, on: bool) {
     if entry.locked() || entry.enabled == on {
         return;
     }
-    // A signature not checked yet decides the warning for Microsoft's services: check it now, off
-    // the UI thread (a big file takes a while); the switches wait meanwhile.
-    let known = SIGNERS.with(|s| s.borrow().get(&key(&entry.image)).cloned());
-    match known {
-        Some(publisher) => decide(entry, on, publisher),
-        None if entry.exists => {
-            BUSY.set(true);
-            crate::ui::refresh();
-            std::thread::spawn(move || {
-                let publisher = autoruns::sign::signer(&entry.image);
-                let _ = slint::invoke_from_event_loop(move || {
-                    SIGNERS.with(|s| s.borrow_mut().insert(key(&entry.image), publisher.clone()));
-                    BUSY.set(false);
-                    decide(entry, on, publisher);
-                    crate::ui::refresh();
-                });
-            });
-        }
-        None => decide(entry, on, None),
+    if !entry.exists {
+        decide(entry, on, None);
+        return;
     }
+    let generation = GENERATION.get();
+    let known = SIGNERS.with_borrow(|s| s.get(&key(&entry.image)).cloned());
+    BUSY.set(true);
+    crate::ui::refresh();
+    std::thread::spawn(move || {
+        let before = stamp(&entry.image);
+        let publisher = match known {
+            Some((Some(old), publisher)) if Some(old) == before => publisher,
+            _ => autoruns::sign::signer(&entry.image),
+        };
+        let unchanged = before == stamp(&entry.image);
+        let _ = slint::invoke_from_event_loop(move || {
+            BUSY.set(false);
+            if generation == GENERATION.get() {
+                if unchanged {
+                    SIGNERS.with_borrow_mut(|s| s.insert(key(&entry.image), (before, publisher.clone())));
+                    decide(entry, on, publisher);
+                } else {
+                    open();
+                }
+            }
+            crate::ui::refresh();
+        });
+    });
 }
 
 /// Asks first when turning off may break something, otherwise switches.
@@ -166,6 +187,7 @@ enum Done {
     Cancelled,
     /// The restore point was not made, so nothing changed.
     NoRestorePoint,
+    PointUnconfirmed,
     /// A Windows error code.
     Code(u32),
     /// The helper did not answer.
@@ -183,6 +205,9 @@ fn apply(entry: Entry, on: bool, restore_point: bool) {
             state::log(&format!("autoruns: {} -> {on} (point {restore_point}): {done:?}", entry.place.id()));
             STATUS.with(|s| *s.borrow_mut() = message(done, restore_point));
             BUSY.set(false);
+            if matches!(entry.place, Place::Approved(_)) && !state::app().settings().startup_extended {
+                crate::startpage::reload();
+            }
             crate::home::mark_stale();
             open();
         });
@@ -198,8 +223,11 @@ fn switch(entry: &Entry, on: bool, restore_point: bool) -> Done {
             Done::Cancelled
         } else if outcome.failed {
             Done::Failed
-        } else if outcome.restore_error.is_some() {
-            Done::NoRestorePoint
+        } else if restore_point && outcome.restore != Some(Created::Done) {
+            match outcome.restore {
+                Some(Created::Failed(_)) => Done::NoRestorePoint,
+                _ => Done::PointUnconfirmed,
+            }
         } else {
             outcome.autorun_error.map_or(Done::Changed, Done::Code)
         }
@@ -231,6 +259,7 @@ fn message(done: Done, restore_point: bool) -> String {
         Done::Changed if restore_point => i18n::t("autoruns.restore_done"),
         Done::Changed => String::new(),
         Done::Cancelled => i18n::t("startup.cancelled"),
+        Done::PointUnconfirmed => i18n::t("restore.unconfirmed"),
         Done::NoRestorePoint => i18n::t("autoruns.err.restore"),
         // Only the helper's answer (a refusal here goes on to the helper): even with rights.
         Done::Code(ERROR_ACCESS_DENIED) => i18n::t("autoruns.err.protected"),
@@ -244,9 +273,13 @@ fn key(path: &str) -> String {
     path.to_lowercase()
 }
 
+fn retain_current(signers: &mut Signers, files: &HashMap<String, Stamp>) {
+    signers.retain(|path, (old, _)| old.is_some() && old.as_ref() == files.get(path));
+}
+
 /// Checks the files no one checked yet, in one background thread at a time.
 fn sign_missing() {
-    if SIGNING.get() {
+    if SIGNING.get() || LOADING.get() {
         return;
     }
     let mut wanted: Vec<String> = ENTRIES.with(|entries| {
@@ -265,13 +298,28 @@ fn sign_missing() {
     if wanted.is_empty() {
         return;
     }
+    let generation = GENERATION.get();
     SIGNING.set(true);
     std::thread::spawn(move || {
         for chunk in wanted.chunks(BATCH) {
-            let found: Vec<(String, Option<String>)> =
-                chunk.iter().map(|path| (key(path), autoruns::sign::signer(path))).collect();
+            let found: Vec<_> = chunk
+                .iter()
+                .filter_map(|path| {
+                    let before = stamp(path);
+                    let publisher = autoruns::sign::signer(path);
+                    (before == stamp(path)).then(|| (key(path), (before, publisher)))
+                })
+                .collect();
             let _ = slint::invoke_from_event_loop(move || {
-                SIGNERS.with(|s| s.borrow_mut().extend(found));
+                if generation != GENERATION.get() {
+                    return;
+                }
+                SIGNERS.with_borrow_mut(|s| {
+                    for (path, signer) in found {
+                        // Перевірка за кліком могла вже дати свіжішу відповідь.
+                        s.entry(path).or_insert(signer);
+                    }
+                });
                 crate::ui::refresh();
             });
         }
@@ -284,14 +332,14 @@ fn sign_missing() {
 }
 
 /// What the row says about the signature, and the signer's name when there is one.
-fn signature<'a>(entry: &Entry, signers: &'a HashMap<String, Option<String>>) -> (i32, &'a str) {
+fn signature<'a>(entry: &Entry, signers: &'a Signers) -> (i32, &'a str) {
     if !entry.exists {
         return (SIGN_MISSING, "");
     }
     match signers.get(&key(&entry.image)) {
         None => (SIGN_CHECKING, ""),
-        Some(Some(name)) => (SIGN_SIGNED, name.as_str()),
-        Some(None) => (SIGN_UNSIGNED, ""),
+        Some((_, Some(name))) => (SIGN_SIGNED, name.as_str()),
+        Some((_, None)) => (SIGN_UNSIGNED, ""),
     }
 }
 
@@ -309,7 +357,8 @@ pub fn open_folder(id: i32) {
 /// "Copy path" in a row's menu: the path the row shows.
 pub fn copy_path(id: i32) {
     let Some(entry) = ENTRIES.with(|e| e.borrow().get(id.max(0) as usize).cloned()) else { return };
-    if !opti_win::clipboard::set_text(shown_path(&entry)) {
+    let owner = crate::ui::window().as_ref().and_then(crate::ui::hwnd);
+    if !owner.is_some_and(|hwnd| opti_win::clipboard::set_text(hwnd, shown_path(&entry))) {
         STATUS.with(|s| *s.borrow_mut() = i18n::t("autoruns.err.clipboard"));
         crate::ui::refresh();
     }
@@ -441,10 +490,23 @@ mod tests {
     }
 
     #[test]
+    fn replacement_at_the_same_path_invalidates_the_publisher() {
+        let dir = crate::tweakstate::tests::TempDir::new("publisher");
+        let file = dir.0.join("a.exe");
+        let path = file.to_string_lossy();
+        std::fs::write(&file, b"old").expect("запис");
+        let first = stamp(&path).expect("метадані");
+        let mut signers = HashMap::from([(key(&path), (Some(first), Some("Old".into())))]);
+        std::fs::write(&file, b"replacement").expect("заміна");
+        retain_current(&mut signers, &HashMap::from([(key(&path), stamp(&path).expect("метадані"))]));
+        assert_eq!(signature(&entry(&path, true), &signers), (SIGN_CHECKING, ""));
+    }
+
+    #[test]
     fn a_row_says_checking_signed_unsigned_or_missing() {
         let mut signers = HashMap::new();
-        signers.insert(r"c:\a.exe".to_string(), Some("Microsoft Windows".to_string()));
-        signers.insert(r"c:\b.exe".to_string(), None);
+        signers.insert(r"c:\a.exe".to_string(), (None, Some("Microsoft Windows".to_string())));
+        signers.insert(r"c:\b.exe".to_string(), (None, None));
         assert_eq!(signature(&entry(r"C:\A.exe", true), &signers), (SIGN_SIGNED, "Microsoft Windows"));
         assert_eq!(signature(&entry(r"C:\b.exe", true), &signers), (SIGN_UNSIGNED, ""));
         assert_eq!(signature(&entry(r"C:\c.exe", true), &signers), (SIGN_CHECKING, ""));

@@ -122,7 +122,10 @@ impl std::fmt::Display for SysError {
 
 /// Усе, що оптимізації читають і змінюють у системі.
 pub trait Sys {
-    fn read(&self, hive: Hive, key: &str, name: &str) -> Option<RegValue>;
+    fn read_checked(&self, hive: Hive, key: &str, name: &str) -> Result<Option<RegValue>, SysError>;
+    fn read(&self, hive: Hive, key: &str, name: &str) -> Option<RegValue> {
+        self.read_checked(hive, key, name).ok().flatten()
+    }
     fn write(&mut self, hive: Hive, key: &str, name: &str, value: &RegValue) -> Result<(), SysError>;
     /// Відсутнє значення — не помилка.
     fn delete(&mut self, hive: Hive, key: &str, name: &str) -> Result<(), SysError>;

@@ -119,14 +119,14 @@ impl Entry {
     /// Windows' own `explorer.exe` or `userinit.exe`: in the Windows folder, or named bare (as
     /// `Shell=explorer.exe` is), whatever PATH finds for that name.
     fn windows_logon(&self) -> bool {
-        let bare = self.command.split(',').map(|part| part.trim().trim_matches('"')).any(|part| {
-            !part.contains(['\\', '/'])
-                && matches!(
-                    part.to_ascii_lowercase().as_str(),
-                    "explorer.exe" | "explorer" | "userinit.exe" | "userinit"
-                )
-        });
-        bare || windows_logon_file(&self.image, &system_root())
+        let root = system_root();
+        // Вимикається весь запис, навіть якщо програма Windows не перша.
+        windows_logon_file(&self.image, &root)
+            || self.command.split(',').any(|part| {
+                let image = image_of_command(&expand(part));
+                matches!(image.to_ascii_lowercase().as_str(), "explorer.exe" | "explorer" | "userinit.exe" | "userinit")
+                    || windows_logon_file(&image, &root)
+            })
     }
 
     /// Switching it needs administrator rights: what is for all users, services and drivers. A
@@ -679,6 +679,23 @@ mod tests {
         assert!(!shell(r"C:\Shells\other.exe".into(), true).locked());
         assert_eq!(set_enabled(&entry_at(Place::Shown, true), false), Err(ERROR_NOT_SUPPORTED));
         assert!(entry_at(Place::Shown, true).locked());
+    }
+
+    #[test]
+    fn winlogon_locks_windows_programs_after_another_command() {
+        let root = system_root();
+        let entry = |part: &str| Entry {
+            command: format!(r"D:\x.exe, {part},"),
+            image: r"D:\x.exe".into(),
+            ..entry_at(
+                Place::Value { hive: Hive::LocalMachine, key: WINLOGON.into(), view32: false, name: "Userinit".into() },
+                true,
+            )
+        };
+        assert!(entry(&format!(r"{root}\System32\userinit.exe")).locked());
+        assert!(entry(&format!(r#""{root}\EXPLORER.EXE""#)).locked());
+        assert!(entry("userinit").locked());
+        assert!(!entry(r"D:\Other\userinit.exe").locked());
     }
 
     #[test]

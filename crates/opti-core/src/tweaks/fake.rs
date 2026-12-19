@@ -9,6 +9,8 @@ pub struct FakeSys {
     keys: HashSet<(Hive, String)>,
     /// Значення, запис яких відмовляє (як драйвер UCPD).
     pub denied: HashSet<(Hive, String, String)>,
+    pub unreadable: bool,
+    pub fail_delete: bool,
     pub commands: Vec<String>,
     pub active_scheme: String,
     pub schemes: Vec<String>,
@@ -53,8 +55,11 @@ impl FakeSys {
 }
 
 impl Sys for FakeSys {
-    fn read(&self, hive: Hive, key: &str, name: &str) -> Option<RegValue> {
-        self.values.get(&(hive, k(key), k(name))).cloned()
+    fn read_checked(&self, hive: Hive, key: &str, name: &str) -> Result<Option<RegValue>, SysError> {
+        if self.unreadable {
+            return Err(SysError::Denied);
+        }
+        Ok(self.values.get(&(hive, k(key), k(name))).cloned())
     }
 
     fn write(&mut self, hive: Hive, key: &str, name: &str, value: &RegValue) -> Result<(), SysError> {
@@ -68,6 +73,9 @@ impl Sys for FakeSys {
     fn delete(&mut self, hive: Hive, key: &str, name: &str) -> Result<(), SysError> {
         if self.denied.contains(&(hive, k(key), k(name))) {
             return Err(SysError::Denied);
+        }
+        if self.fail_delete {
+            return Err(SysError::Other("delete failed".into()));
         }
         self.values.remove(&(hive, k(key), k(name)));
         Ok(())

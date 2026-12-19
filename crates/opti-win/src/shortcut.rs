@@ -35,7 +35,7 @@ impl Com {
     fn new() -> Option<Com> {
         // SAFETY: звичайна ініціалізація COM для поточного потоку.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        (hr.is_ok() || hr.0 == RPC_E_CHANGED_MODE).then_some(Com(hr.is_ok()))
+        (hr.is_ok() || hr.0 == RPC_E_CHANGED_MODE).then(|| Com(hr.is_ok()))
     }
 }
 

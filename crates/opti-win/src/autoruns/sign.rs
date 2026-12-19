@@ -53,7 +53,7 @@ impl File {
                 0,
                 null_mut(),
             );
-            (handle != INVALID_HANDLE_VALUE).then_some(File(handle))
+            (handle != INVALID_HANDLE_VALUE).then(|| File(handle))
         }
     }
 }

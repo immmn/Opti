@@ -55,12 +55,19 @@ fn is_version(folder: &str) -> bool {
     number.contains('.') && number.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// PID і час створення процесу, за завершенням якого треба стежити.
+pub type Process = (u32, u64);
+
 /// Яке правило зараз діє: спершу правило активного вікна, потім перше в списку
 /// «поки працює», чия програма запущена. `None` — звичайний пресет.
-pub fn choose<'a>(rules: &'a [AppRule], front: Option<&str>, running: &dyn Fn(&str) -> bool) -> Option<&'a AppRule> {
+pub fn choose<'a>(
+    rules: &'a [AppRule],
+    front: Option<(&str, Process)>,
+    running: impl Fn(&str) -> Option<Process>,
+) -> Option<(&'a AppRule, Process)> {
     front
-        .and_then(|path| find(rules, path))
-        .or_else(|| rules.iter().find(|r| r.when == When::Running && running(&r.path)))
+        .and_then(|(path, process)| find(rules, path).map(|r| (r, process)))
+        .or_else(|| rules.iter().filter(|r| r.when == When::Running).find_map(|r| Some((r, running(&r.path)?))))
 }
 
 #[cfg(test)]
@@ -79,24 +86,24 @@ mod tests {
     #[test]
     fn preset_follows_the_window_in_front() {
         let rules = vec![rule(VALORANT, "steps", When::Front), rule(DISCORD, "calls", When::Front)];
-        let none = |_: &str| false;
-        assert_eq!(choose(&rules, Some(VALORANT), &none).map(|r| r.preset.as_str()), Some("steps"));
-        assert_eq!(choose(&rules, Some(&DISCORD.to_uppercase()), &none).map(|r| r.preset.as_str()), Some("calls"));
+        let none = |_: &str| None;
+        assert_eq!(choose(&rules, Some((VALORANT, (1, 10))), none), Some((&rules[0], (1, 10))));
+        assert_eq!(choose(&rules, Some((&DISCORD.to_uppercase(), (2, 20))), none), Some((&rules[1], (2, 20))));
         // вікно без правила — звичайний пресет
-        assert!(choose(&rules, Some(CHROME), &none).is_none());
-        assert!(choose(&rules, None, &none).is_none());
+        assert!(choose(&rules, Some((CHROME, (3, 30))), none).is_none());
+        assert!(choose(&rules, None, none).is_none());
     }
 
     #[test]
     fn running_rule_holds_while_the_app_works_in_background() {
         let rules = vec![rule(VALORANT, "steps", When::Front), rule(SPOTIFY, "bass", When::Running)];
-        let spotify_on = |p: &str| p == SPOTIFY;
+        let spotify_on = |p: &str| (p == SPOTIFY).then_some((2, 20));
         // Spotify згорнутий, на екрані Chrome — грає «Бас»
-        assert_eq!(choose(&rules, Some(CHROME), &spotify_on).map(|r| r.preset.as_str()), Some("bass"));
+        assert_eq!(choose(&rules, Some((CHROME, (3, 30))), spotify_on), Some((&rules[1], (2, 20))));
         // гра на екрані важливіша за фонову музику
-        assert_eq!(choose(&rules, Some(VALORANT), &spotify_on).map(|r| r.preset.as_str()), Some("steps"));
+        assert_eq!(choose(&rules, Some((VALORANT, (1, 10))), spotify_on), Some((&rules[0], (1, 10))));
         // Spotify закрили — звичайний пресет
-        assert!(choose(&rules, Some(CHROME), &|_: &str| false).is_none());
+        assert!(choose(&rules, Some((CHROME, (3, 30))), |_| None).is_none());
     }
 
     #[test]
@@ -104,7 +111,7 @@ mod tests {
         let old = r"C:\Users\u\AppData\Local\Discord\app-1.0.9268\Discord.exe";
         let new = r"C:\Users\u\AppData\Local\Discord\app-1.0.9270\Discord.exe";
         let rules = vec![rule(old, "voice", When::Front)];
-        assert_eq!(choose(&rules, Some(new), &|_: &str| false).map(|r| r.preset.as_str()), Some("voice"));
+        assert_eq!(choose(&rules, Some((new, (4, 40))), |_| None), Some((&rules[0], (4, 40))));
         assert!(same_app(r"C:\Apps\Tool\2.3.1\tool.exe", r"c:/apps/tool/v2.4/TOOL.EXE"));
         // Another program in the same version folder, or the same name elsewhere, is not the same app.
         assert!(!same_app(old, r"C:\Users\u\AppData\Local\Discord\app-1.0.9270\Update.exe"));
@@ -120,7 +127,7 @@ mod tests {
     #[test]
     fn first_running_rule_in_the_list_wins() {
         let rules = vec![rule(SPOTIFY, "bass", When::Running), rule(DISCORD, "calls", When::Running)];
-        let both = |_: &str| true;
-        assert_eq!(choose(&rules, Some(CHROME), &both).map(|r| r.preset.as_str()), Some("bass"));
+        let both = |_: &str| Some((1, 10));
+        assert_eq!(choose(&rules, Some((CHROME, (3, 30))), both), Some((&rules[0], (1, 10))));
     }
 }

@@ -132,8 +132,7 @@ fn work() -> Result<Outcome, String> {
     let staged = staged.map_err(str::to_string)?;
     set(Stage::Installing);
     let device = devices::playing().and_then(|id| guid_of(&id));
-    let outcome = fxdevices::run(Task::InstallApo { from: staged, device });
-    let _ = std::fs::remove_dir_all(state::data_dir().join(STAGING));
+    let outcome = fxdevices::run(Task::InstallApo { from: staged.0.join(FILE_NAME), device });
     if outcome.cancelled {
         return Err(ERR_CANCELLED.into());
     }
@@ -169,13 +168,23 @@ fn fetch(temp: &Path) -> Result<PathBuf, &'static str> {
     Ok(file)
 }
 
+struct Attempt(PathBuf);
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Copies the checked installer into the data folder for the elevated helper, which checks
 /// the hash again on its own locked handle.
-fn stage_copy(file: &Path) -> Result<PathBuf, &'static str> {
-    let dir = state::data_dir().join(STAGING);
-    let target = dir.join(FILE_NAME);
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(file, &target)).map_err(|_| fxdevices::ERR_APO_RUN)?;
-    Ok(target)
+fn stage_copy(file: &Path) -> Result<Attempt, &'static str> {
+    let root = state::data_dir().join(STAGING);
+    let dir = root.join(denoiseplugin::random_suffix());
+    std::fs::create_dir_all(root).and_then(|()| std::fs::create_dir(&dir)).map_err(|_| fxdevices::ERR_APO_RUN)?;
+    let attempt = Attempt(dir);
+    std::fs::copy(file, attempt.0.join(FILE_NAME)).map_err(|_| fxdevices::ERR_APO_RUN)?;
+    Ok(attempt)
 }
 
 /// `curl.exe` arguments: download the installer into [`FILE_NAME`] of the working folder.
@@ -200,6 +209,25 @@ fn guid_of(endpoint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_attempts_have_separate_folders() {
+        let root = state::use_test_data_dir().join(STAGING);
+        std::fs::create_dir_all(&root).expect("тека");
+        let other = root.join("other.txt");
+        std::fs::write(&other, b"keep").expect("запис");
+        let first = stage_copy(&other).expect("перша спроба");
+        let second = stage_copy(&other).expect("друга спроба");
+        let dir = first.0.clone();
+        assert_eq!(dir.parent(), Some(root.as_path()));
+        drop(first);
+        assert!(!dir.exists());
+        assert!(second.0.join(FILE_NAME).exists());
+        drop(second);
+        assert!(stage_copy(&root.join("missing")).is_err());
+        assert_eq!(std::fs::read_dir(root).expect("тека").count(), 1);
+        assert!(other.exists());
+    }
 
     #[test]
     fn curl_gets_only_relative_ascii_names() {

@@ -1,39 +1,63 @@
 //! Журнал змін: початковий стан кожної застосованої оптимізації (`v3/backup.json`).
 //!
-//! Запис з'являється лише після успішного застосування й зникає після відкату: якщо
-//! оптимізація не застосувалась, осиротілий запис змусив би «відкат» відновлювати те,
-//! що ніколи не змінювалось.
+//! До першої зміни зберігаємо стан на диску, щоб пережити збій процесу.
 
-use crate::fsutil::Load;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Journal {
     entries: BTreeMap<String, Value>,
+    path: Option<std::path::PathBuf>,
+    dirty: bool,
+    pub save_failed: bool,
 }
 
 impl Journal {
     /// Читає журнал; відсутній або зіпсований файл — порожній журнал.
     pub fn load(path: &Path) -> Journal {
-        Self::load_checked(path).unwrap_or_default()
+        Journal { entries: crate::fsutil::read_journal(path).unwrap_or_default(), ..Default::default() }
     }
 
     /// `Err` — журнал є, але не прочитався: застосовувати зміни тоді не можна, бо збереження
-    /// порожнього журналу стерло б дані для відкату (зіпсований файл уже відкладено поруч).
+    /// порожнього журналу стерло б дані для відкату.
     pub fn load_checked(path: &Path) -> Result<Journal, String> {
-        match crate::fsutil::load_json::<BTreeMap<String, Value>>(path) {
-            Load::Ok(entries) => Ok(Journal { entries }),
-            Load::Missing => Ok(Journal::default()),
-            Load::Broken => Err(format!("journal unreadable: {}", path.display())),
-        }
+        use crate::fsutil::{load_json, Load};
+        let entries = match load_json(path) {
+            Load::Ok(entries) => entries,
+            Load::Missing => BTreeMap::new(),
+            Load::Broken => return Err(format!("journal unreadable: {}", path.display())),
+        };
+        Ok(Journal { entries, path: Some(path.into()), ..Default::default() })
     }
 
-    /// Пише цілком або ніяк.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        crate::fsutil::write_json(path, &self.entries)
+    pub(super) fn backup(&mut self, key: &str, value: Value) -> Result<(), String> {
+        let previous = self.entries.insert(key.to_string(), value);
+        self.dirty = true;
+        if let Err(e) = self.flush() {
+            match previous {
+                Some(old) => self.set(key, old),
+                None => self.remove(key),
+            }
+            self.dirty = false;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        if let Some(path) = &self.path {
+            if let Err(e) = crate::fsutil::write_json(path, &self.entries) {
+                self.save_failed = true;
+                return Err(format!("journal save: {e}"));
+            }
+            self.dirty = false;
+        }
+        Ok(())
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -45,11 +69,12 @@ impl Journal {
     }
 
     pub fn set(&mut self, key: &str, value: Value) {
+        self.dirty = true;
         self.entries.insert(key.to_string(), value);
     }
 
     pub fn remove(&mut self, key: &str) {
-        self.entries.remove(key);
+        self.dirty |= self.entries.remove(key).is_some();
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {
@@ -65,23 +90,37 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn broken_journal_is_refused_and_kept_aside() {
+    fn broken_journal_blocks_only_the_first_apply_after_a_scan() {
         let dir = TempDir::new("opti-journal-broken");
         let path = dir.path().join("backup.json");
         fs::write(&path, "{ not json").expect("запис");
+        assert_eq!(Journal::load(&path), Journal::default());
+        assert_eq!(fs::read_to_string(&path).expect("журнал"), "{ not json");
         assert!(Journal::load_checked(&path).is_err());
-        let aside = fs::read_dir(dir.path()).expect("тека").flatten();
-        assert!(aside.into_iter().any(|e| e.file_name().to_string_lossy().starts_with("backup.json.broken-")));
+        let aside = fs::read_dir(dir.path()).expect("тека").next().expect("копія").expect("файл");
+        assert!(aside.file_name().to_string_lossy().starts_with("backup.json.broken-"));
+        assert_eq!(fs::read_to_string(aside.path()).expect("копія"), "{ not json");
+        assert!(Journal::load_checked(&path).expect("новий журнал").keys().next().is_none());
+    }
+
+    #[test]
+    fn unreadable_journal_stays_in_place() {
+        let dir = TempDir::new("opti-journal-unreadable");
+        let path = dir.path().join("backup.json");
+        fs::create_dir(&path).expect("тека");
+        assert!(Journal::load_checked(&path).is_err());
+        assert!(Journal::load_checked(&path).is_err());
+        assert!(path.is_dir());
     }
 
     #[test]
     fn journal_survives_a_save_and_load() {
         let dir = TempDir::new("opti-journal");
         let path = dir.path().join("backup.json");
-        let mut j = Journal::default();
+        let mut j = Journal::load_checked(&path).expect("новий журнал");
         j.set("menu_delay", json!([{"name": "MenuShowDelay"}]));
-        j.save(&path).expect("запис");
-        assert_eq!(Journal::load(&path), j);
+        j.flush().expect("запис");
+        assert_eq!(Journal::load(&path).entries, j.entries);
     }
 
     #[test]

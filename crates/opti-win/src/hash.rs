@@ -16,7 +16,7 @@ impl Hasher {
         // SAFETY: псевдодескриптор алгоритму (Windows 10+) не треба відкривати; пам'ять об'єкта
         // хешу виділяє сама CNG (буфер не передаємо).
         let status = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut handle, null_mut(), 0, null(), 0, 0) };
-        (status == 0).then_some(Hasher(handle))
+        (status == 0).then(|| Hasher(handle))
     }
 
     fn update(&mut self, bytes: &[u8]) -> Option<()> {

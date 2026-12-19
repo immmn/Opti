@@ -59,7 +59,7 @@ pub fn exe_from_command(command: &str) -> String {
     if let Some(quoted) = cmd.strip_prefix('"') {
         return quoted.split('"').next().unwrap_or("").to_string();
     }
-    let low = cmd.to_lowercase();
+    let low = cmd.to_ascii_lowercase();
     for ext in [".exe", ".cmd", ".bat", ".com", ".lnk", ".vbs"] {
         if let Some(i) = low.find(ext) {
             return cmd[..i + ext.len()].to_string();
@@ -115,6 +115,7 @@ mod tests {
     fn exe_is_extracted_from_commands() {
         assert_eq!(exe_from_command(r#""C:\Program Files\App\app.exe" --tray"#), r"C:\Program Files\App\app.exe");
         assert_eq!(exe_from_command(r"C:\Tools\tool.exe /silent"), r"C:\Tools\tool.exe");
+        assert_eq!(exe_from_command(r"C:\İ.exe"), r"C:\İ.exe");
         assert_eq!(exe_from_command(r"C:\Program Files\Thing\thing.exe -min"), r"C:\Program Files\Thing\thing.exe");
         assert_eq!(exe_from_command("rundll32 shell32.dll,Control_RunDLL"), "rundll32");
         assert_eq!(exe_from_command(""), "");

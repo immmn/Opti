@@ -127,6 +127,11 @@ pub fn snapshot() -> PlayState {
 /// потреби вмикає стеження.
 pub fn init() {
     let _one = play_lock();
+    let pending = std::mem::take(&mut rt().state.pending);
+    if !pending.is_empty() {
+        undo(&pending);
+        save(&rt());
+    }
     // Гра з попереднього сеансу досі йде (Opti перезапустили посеред гри) — продовжуємо той
     // самий сеанс: без смикання схеми живлення й зі збереженим часом гри. Інакше — повертаємо все.
     let enabled = state::app().settings().game.enabled;
@@ -230,7 +235,7 @@ fn on_event(event: Event) {
     match event {
         Event::Foreground(fg) => {
             if auto_wanted() {
-                schedule_auto(fg.path.clone());
+                schedule_auto(fg.clone());
             }
             let settings = state::app().settings().clone();
             // Програма сцени: сцена вмикається, якщо зараз не ввімкнено іншу.
@@ -247,9 +252,8 @@ fn on_event(event: Event) {
             match games::classify(&fg.path, fg.fullscreen, lists) {
                 Verdict::Game => start_game(fg.pid, fg.created, &fg.path),
                 Verdict::Candidate => {
-                    let mut log = GameLog::load(&games_path());
-                    if log.suggest(&fg.path, &title_of(&fg.path), now()) {
-                        let _ = log.save(&games_path());
+                    let title = title_of(&fg.path);
+                    if let Ok(true) = GameLog::update(&games_path(), |log| log.suggest(&fg.path, &title, now())) {
                         state::log(&format!("play: looks like a game: {}", fg.path));
                         crate::ui::request_fill();
                     }
@@ -272,8 +276,7 @@ fn on_event(event: Event) {
             }
             // Могла закритися програма з правилом «поки працює».
             if auto_wanted() || rt().state.auto.is_some() {
-                let front = procs::foreground(None).map(|f| f.path);
-                auto_decide(front.as_deref());
+                auto_decide(procs::foreground(None).as_ref());
             }
         }
     }
@@ -299,23 +302,30 @@ fn switch_sound(action: Action) -> Option<Option<String>> {
     outcome.ok()
 }
 
-/// Вмикає пресет; повертає зміну, якщо щось справді змінилося.
+/// Сесія тримає свій пресет, навіть якщо його вже ввімкнула інша сесія.
 fn set_sound(id: &str) -> Option<Change<Option<String>>> {
     let before = current_sound();
     if before.as_deref() == Some(id) {
-        return None;
+        return Some(Change { before: before.clone(), after: before });
     }
     switch_sound(Action::ApplyGeneral(id.to_string())).map(|after| Change { before, after })
 }
 
-fn undo_sound(change: &Change<Option<String>>) {
-    if let Some(back) = change.back(&current_sound()) {
+fn undo_sound(change: &Change<Option<String>>) -> bool {
+    #[cfg(not(test))]
+    let Some(current) = state::app().engine().and_then(|e| e.current_checked().ok()) else {
+        return false;
+    };
+    #[cfg(test)]
+    let current = current_sound();
+    if let Some(back) = change.back(&current) {
         let action = match back {
             Some(id) => Action::ApplyGeneral(id),
             None => Action::Detach,
         };
-        switch_sound(action);
+        return switch_sound(action).is_some();
     }
+    true
 }
 
 fn available_schemes() -> Vec<String> {
@@ -330,24 +340,27 @@ pub fn power_available(p: Power) -> bool {
 fn set_power(p: Power) -> Option<Change<String>> {
     let target = p.scheme(&available_schemes())?;
     let before = power::active()?;
-    if before == target || !power::set_active(&target) {
+    if before != target && !power::set_active(&target) {
         return None;
     }
     Some(Change { before, after: target })
 }
 
-fn undo_power(change: &Change<String>) {
-    if let Some(back) = power::active().and_then(|current| change.back(&current)) {
-        power::set_active(&back);
-    }
+fn undo_power(change: &Change<String>) -> bool {
+    let Some(current) = power::active() else { return false };
+    change.back(&current).is_none_or(|back| power::set_active(&back))
 }
 
 fn undo(u: &Undo) {
     if let Some(c) = &u.sound {
-        undo_sound(c);
+        if c.before != c.after && !undo_sound(c) {
+            rt().state.pending.sound = Some(c.clone());
+        }
     }
     if let Some(c) = &u.power {
-        undo_power(c);
+        if c.before != c.after && !undo_power(c) {
+            rt().state.pending.power = Some(c.clone());
+        }
     }
 }
 
@@ -375,13 +388,14 @@ fn start_game(pid: u32, created: u64, path: &str) {
     // A rule that outranks game mode keeps the sound; the game's preset waits under it.
     let over_scenes = state::app().settings().auto.over_scenes;
     let under = settings.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
-    let undo = Undo {
+    let mut undo = Undo {
         power: if settings.power { set_power(Power::High) } else { None },
         sound: match &under {
             Some((_, change)) => Some(change.clone()),
             None => settings.sound.as_deref().and_then(set_sound),
         },
     };
+    rt().state.pending.pass_to(&mut undo);
     let session = GameSession {
         pid,
         created,
@@ -461,9 +475,10 @@ fn finish_game(record: bool, recheck: bool) {
     let seconds = now().saturating_sub(session.started);
     // Коротше за півхвилини — найчастіше заглушка запуску або випадковий клік, не гра.
     if record && seconds >= 30 {
-        let mut log = GameLog::load(&games_path());
-        log.record(&session.path, &session.title, seconds, now());
-        let _ = log.save(&games_path());
+        let _ = GameLog::update(&games_path(), |log| {
+            log.record(&session.path, &session.title, seconds, now());
+            true
+        });
     }
     save(&rt());
     state::log(&format!("play: game stopped: {} after {seconds} s", session.title));
@@ -532,7 +547,7 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
     // A rule that outranks scenes keeps the sound; the scene's preset waits under it.
     let over_scenes = state::app().settings().auto.over_scenes;
     let under = scene.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
-    let undo = Undo {
+    let mut undo = Undo {
         sound: match &under {
             Some((_, change)) => Some(change.clone()),
             None => scene.sound.as_deref().and_then(set_sound),
@@ -545,6 +560,7 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
             Some((seq, _)) => seq,
             None => guard.state.next_seq(),
         };
+        guard.state.pending.pass_to(&mut undo);
         guard.state.scene = Some(SceneSession { id: id.to_string(), by_app, undo, seq });
         save(&guard);
     }
@@ -601,7 +617,7 @@ fn auto_wanted() -> bool {
 }
 
 /// Вікно змінилося: вирішити через пів секунди, якщо за цей час воно не змінилося знову.
-fn schedule_auto(front: String) {
+fn schedule_auto(front: procs::Foreground) {
     let generation = AUTO_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         std::thread::sleep(AUTO_DELAY);
@@ -614,48 +630,40 @@ fn schedule_auto(front: String) {
 /// Застосовує правило для поточного стану: активне вікно `front` і запущені програми.
 /// Під `PLAY_LOCK`: інакше сцена, що ввімкнулася між перевіркою `paused` і перемиканням,
 /// втратила б свій звук.
-pub fn auto_decide(front: Option<&str>) {
+fn auto_decide(front: Option<&procs::Foreground>) {
     let _one = play_lock();
     if CLOSING.load(Ordering::SeqCst) {
         return;
     }
     // Which window the rules see: a game can grab the front for a moment while another window stays on screen.
-    let name = front.map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p));
+    let name = front.and_then(|f| f.path.rsplit(['\\', '/']).next());
     state::log(&format!("play: auto front = {}", name.unwrap_or("-")));
     let settings = state::app().settings().auto.clone();
     // Сцена чи ігровий режим зі своїм звуком важливіші — поки вони діють, правила не чіпаємо.
     // Unless the rules outrank them (`over_scenes`); a scene without its own sound never pauses them.
-    let paused = rt().state.rules_paused(settings.over_scenes);
-    if paused {
-        // A rule left on top of a scene or game (it outranked them until the toggle went off)
-        // gives the sound back to them now.
-        let above = {
-            let guard = rt();
-            guard.state.auto.clone().filter(|_| guard.state.rule_over_session())
-        };
-        if let Some(s) = above {
-            undo_sound(&s.change);
-            state::log("play: auto sound -> None (a scene or game outranks the rules again)");
-            let mut guard = rt();
-            guard.state.auto = None;
-            save(&guard);
-            drop(guard);
-            crate::ui::request_fill();
+    let target = if !settings.enabled || settings.rules.is_empty() {
+        None
+    } else if rt().state.rules_paused(settings.over_scenes) {
+        if !rt().state.rule_over_session() {
+            return;
         }
-        return;
-    }
-    let target = if settings.enabled { rules::choose(&settings.rules, front, &app_running).cloned() } else { None };
+        None
+    } else {
+        rules::choose(&settings.rules, front.map(|f| (f.path.as_str(), (f.pid, f.created))), procs::running)
+    };
     let current = current_sound();
     let session = rt().state.auto.clone();
     let next = match (session, target) {
         (None, None) => return,
         (Some(s), None) => {
             // Правило перестало діяти: гра чи сцена над ним тепер повертають туди, куди повернуло б воно.
-            rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
-            undo_sound(&s.change);
+            let now = rt().state.finish(s.seq, &Undo { sound: Some(s.change), power: None });
+            undo(&now);
             None
         }
-        (session, Some(rule)) => {
+        (session, Some((rule, (pid, created)))) => {
+            // Після оновлення програми процес може змінитися без зміни пресета.
+            watch_exit(pid, created);
             let wanted = Some(rule.preset.clone());
             // До чого повертатись: що грало до правил. Якщо користувач сам перемкнув
             // пресет, поки діяло правило, — повертаємось уже до його вибору.
@@ -677,13 +685,12 @@ pub fn auto_decide(front: Option<&str>) {
             if let Some(s) = &session {
                 rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
             }
-            // Стежимо, коли програма закриється, — для обох режимів: після закриття на
-            // передньому плані може опинитися вікно, яке нової події не дасть (сама Opti).
-            if let Some((pid, created)) = procs::running(&rule.path) {
-                watch_exit(pid, created);
+            let mut change = Change { before: base, after: wanted };
+            if let Some(pending) = rt().state.pending.sound.take() {
+                pending.hand_over(&mut change);
             }
             // Номер дається під час запису в стан.
-            Some(AutoSession { rule: rule.path.clone(), change: Change { before: base, after: wanted }, seq: 0 })
+            Some(AutoSession { rule: rule.path.clone(), change, seq: 0 })
         }
     };
     state::log(&format!("play: auto sound -> {:?}", next.as_ref().map(|s| (&s.rule, &s.change.after))));
@@ -701,23 +708,13 @@ pub fn auto_decide(front: Option<&str>) {
 pub fn auto_changed() {
     sync_watcher();
     std::thread::spawn(|| {
-        let front = procs::foreground(None).map(|f| f.path);
-        auto_decide(front.as_deref());
+        auto_decide(procs::foreground(None).as_ref());
     });
 }
 
 /// Програма, чиє правило зараз діє, і пресет.
 pub fn auto_now() -> Option<(String, String)> {
     rt().state.auto.as_ref().map(|s| (s.rule.clone(), s.change.after.clone().unwrap_or_default()))
-}
-
-/// Whether a rule's program runs: at the saved path or in a newer version folder of it.
-fn app_running(rule_path: &str) -> bool {
-    let name = games::normalize(rule_path).rsplit('\\').next().unwrap_or_default().to_string();
-    procs::list()
-        .into_iter()
-        .filter(|(_, n)| *n == name)
-        .any(|(pid, _)| procs::path(pid).is_some_and(|p| rules::same_app(&p, rule_path)))
 }
 
 #[cfg(test)]
@@ -730,6 +727,7 @@ mod tests {
     /// Скільки триває кожне перемикання: щоб одночасні дії справді перетиналися.
     const STEP: Duration = Duration::from_millis(100);
     static SOUND: Mutex<Option<String>> = Mutex::new(None);
+    static FAIL_SOUND: AtomicBool = AtomicBool::new(false);
     /// Тести спільно користуються станом ігор і сцен — виконуються по одному.
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -738,6 +736,9 @@ mod tests {
     }
 
     pub fn switch_sound(action: Action) -> Option<Option<String>> {
+        if FAIL_SOUND.load(Ordering::SeqCst) {
+            return None;
+        }
         std::thread::sleep(STEP);
         let now = match action {
             Action::ApplyGeneral(id) => Some(id),
@@ -785,6 +786,123 @@ mod tests {
         *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("flat".into());
         *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = BALANCED.into();
         serial
+    }
+
+    #[test]
+    fn shared_game_and_scene_choices_last_until_both_end() {
+        for game_first in [true, false] {
+            for manual in [false, true] {
+                let _serial = setup();
+                state::app().update_settings(|s| {
+                    s.game.priority = false;
+                    s.game.background = false;
+                    s.game.osd = false;
+                    s.game.power = true;
+                    s.game.sound = Some("cinema".into());
+                });
+                start_game(0, 0, "test.exe");
+                toggle_scene("movie");
+                if game_first {
+                    stop_game(false);
+                } else {
+                    toggle_scene("movie");
+                }
+                assert_eq!(current_sound().as_deref(), Some("cinema"));
+                assert_eq!(power::active().as_deref(), Some(HIGH));
+                if manual {
+                    switch_sound(Action::ApplyGeneral("voice".into()));
+                    power::set_active(SAVER);
+                }
+                if game_first {
+                    toggle_scene("movie");
+                } else {
+                    stop_game(false);
+                }
+                assert_eq!(current_sound().as_deref(), Some(if manual { "voice" } else { "flat" }));
+                assert_eq!(power::active().as_deref(), Some(if manual { SAVER } else { BALANCED }));
+            }
+        }
+    }
+
+    #[test]
+    fn restart_retries_only_failed_restores_and_respects_manual_changes() {
+        for manual in [false, true] {
+            let _serial = setup();
+            state::app().update_settings(|s| {
+                s.game.enabled = false;
+                s.auto.enabled = false;
+            });
+            toggle_scene("movie");
+            FAIL_SOUND.store(true, Ordering::SeqCst);
+            toggle_scene("movie");
+            FAIL_SOUND.store(false, Ordering::SeqCst);
+            assert_eq!(power::active().as_deref(), Some(BALANCED));
+            assert_eq!(current_sound().as_deref(), Some("cinema"));
+            assert!(state_path().exists());
+            power::set_active(HIGH);
+            if manual {
+                switch_sound(Action::ApplyGeneral("voice".into()));
+            }
+            rt().state = load_state();
+            assert!(active_scene().is_none());
+            init();
+            assert_eq!(current_sound().as_deref(), Some(if manual { "voice" } else { "flat" }));
+            assert_eq!(power::active().as_deref(), Some(HIGH));
+            assert!(!state_path().exists());
+        }
+    }
+
+    #[test]
+    fn updated_app_with_the_same_preset_is_watched_again() {
+        let _serial = setup();
+        rule_for_x(false);
+        state::app().update_settings(|s| {
+            s.auto.rules[0].path = r"C:\Discord\app-1.0\Discord.exe".into();
+            s.auto.rules[0].when = rules::When::Running;
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt().watcher = Watcher::spawn(move |event| {
+            if let Event::Exited { pid, created } = event {
+                let _ = tx.send((pid, created));
+            }
+        });
+        let pid = std::process::id();
+        let created = procs::created(pid).expect("час");
+        let mut exits = Vec::new();
+        for old in [created - 2, created - 1] {
+            let fg = procs::Foreground {
+                pid,
+                created: old,
+                path: r"C:\Discord\app-1.1\Discord.exe".into(),
+                fullscreen: false,
+            };
+            auto_decide(Some(&fg));
+            exits.push(rx.recv_timeout(Duration::from_secs(2)).ok());
+        }
+        let watcher = rt().watcher.take();
+        drop(watcher);
+        assert_eq!(exits, [Some((pid, created - 2)), Some((pid, created - 1))]);
+        assert_eq!(current_sound().as_deref(), Some("bass"));
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
+
+    fn front_x() {
+        auto_decide(Some(&procs::Foreground { pid: 1, created: 1, path: "x.exe".into(), fullscreen: false }));
+    }
+
+    #[test]
+    fn disabling_paused_rules_hands_the_original_sound_to_the_scene() {
+        let _serial = setup();
+        rule_for_x(false);
+        front_x();
+        toggle_scene("movie");
+        state::app().update_settings(|s| s.auto.enabled = false);
+        auto_decide(None);
+        assert!(auto_now().is_none());
+        assert_eq!(current_sound().as_deref(), Some("cinema"));
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("flat"));
     }
 
     #[test]
@@ -838,7 +956,7 @@ mod tests {
         let _serial = setup();
         rule_for_x(true);
         toggle_scene("movie");
-        auto_decide(Some("x.exe"));
+        front_x();
         assert_eq!(current_sound().as_deref(), Some("bass"), "the rule outranks the scene");
         auto_decide(None);
         assert_eq!(current_sound().as_deref(), Some("cinema"), "back to the scene");
@@ -851,11 +969,11 @@ mod tests {
         for program_closes_first in [true, false] {
             let _serial = setup();
             rule_for_x(false);
-            auto_decide(Some("x.exe"));
+            front_x();
             toggle_scene("movie");
             assert_eq!(current_sound().as_deref(), Some("cinema"), "without the toggle the scene wins");
             rule_for_x(true);
-            auto_decide(Some("x.exe"));
+            front_x();
             assert_eq!(current_sound().as_deref(), Some("bass"), "with it the rule takes the sound back");
             if program_closes_first {
                 auto_decide(None);
@@ -875,11 +993,11 @@ mod tests {
     fn toggle_turned_off_gives_the_sound_back_to_the_scene() {
         let _serial = setup();
         rule_for_x(true);
-        auto_decide(Some("x.exe"));
+        front_x();
         toggle_scene("movie");
         assert_eq!(current_sound().as_deref(), Some("bass"), "the scene waits under the rule");
         rule_for_x(false);
-        auto_decide(Some("x.exe"));
+        front_x();
         assert_eq!(current_sound().as_deref(), Some("cinema"), "the scene outranks the rule again");
         assert!(rt().state.auto.is_none());
         toggle_scene("movie");

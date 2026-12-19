@@ -133,7 +133,7 @@ fn maximized(ui: &MainWindow) -> bool {
 }
 
 /// The window's own handle, once the native window exists.
-fn hwnd(ui: &MainWindow) -> Option<isize> {
+pub(crate) fn hwnd(ui: &MainWindow) -> Option<isize> {
     ui.window()
         .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
@@ -451,6 +451,9 @@ fn watch_redraws(ui: &MainWindow) {
             slint::Timer::single_shot(Duration::ZERO, apply_icon);
         }
         if let WindowEvent::Focused(focused) = event {
+            if !focused && crate::keycapture::active() {
+                opti_win::keys::cancel_capture();
+            }
             if FOCUSED.get() && !focused {
                 FOCUS_LOST.set(Some(Instant::now()));
             }
@@ -1209,6 +1212,7 @@ fn fill(ui: &MainWindow) {
         NavMode::Hover if SCREENSHOT_NAV.get() => NavMode::Open,
         nav => nav,
     };
+    shell.set_settings_unsaved(app.settings_unsaved());
     shell.set_nav_mode(nav.id().into());
     apply_caption(ui, nav);
     shell.set_nav_motion(effective_motion(settings.motion, home::tier()) != Motion::Off);

@@ -44,6 +44,7 @@ struct Work {
     failed: HashMap<String, Outcome>,
     /// Updated in this run of the queue.
     done: u32,
+    run_failed: u32,
     status: Status,
 }
 
@@ -80,7 +81,7 @@ struct Found {
     entry: &'static Builtin,
     /// Package names (one entry may match several, e.g. two Candy Crush games).
     names: Vec<String>,
-    /// Full names installed for this user: removed here if the helper is refused.
+    /// Повні назви пакетів користувача на випадок збою виконавця.
     mine: Vec<String>,
     checked: bool,
 }
@@ -88,6 +89,7 @@ struct Found {
 #[derive(Default)]
 struct Removal {
     loaded: bool,
+    incomplete: bool,
     loading: bool,
     removing: bool,
     found: Vec<Found>,
@@ -210,6 +212,42 @@ pub fn connect(ui: &MainWindow) {
 
 // ---------------------------------------------------------------- updates
 
+pub fn checked(checked: Checked) {
+    accept_check(&mut work(), checked);
+}
+
+fn accept_check(w: &mut Work, checked: Checked) {
+    if w.checked.as_ref().is_some_and(|c| c.at > checked.at) {
+        return;
+    }
+    w.missing = false;
+    let old = w.checked.take().unwrap_or_default();
+    w.failed = kept_after_check(std::mem::take(&mut w.failed), &old.items, &checked.items);
+    // Programs no longer listed leave the queue that waited for this check.
+    w.queue.retain(|id| checked.items.iter().any(|u| &u.id == id));
+    w.checked = Some(checked);
+}
+
+fn add_updates(w: &mut Work, ids: Vec<String>) {
+    if w.running && w.cancel {
+        return;
+    }
+    for id in ids {
+        if w.current.as_deref() != Some(id.as_str()) && !w.queue.contains(&id) {
+            w.failed.remove(&id);
+            w.queue.push_back(id);
+        }
+    }
+}
+
+fn summarize(w: &mut Work) {
+    w.status = match (w.done, w.run_failed) {
+        (0, 0) => Status::default(),
+        (done, 0) => Status::new("apps.done", done, true),
+        (_, failed) => Status::new("apps.failed", failed, false),
+    };
+}
+
 fn check() {
     {
         let mut w = work();
@@ -226,14 +264,7 @@ fn check() {
             let mut w = work();
             w.checking = false;
             match result {
-                Ok(checked) => {
-                    w.missing = false;
-                    let old = w.checked.take().unwrap_or_default();
-                    w.failed = kept_after_check(std::mem::take(&mut w.failed), &old.items, &checked.items);
-                    // Programs no longer listed leave the queue that waited for this check.
-                    w.queue.retain(|id| checked.items.iter().any(|u| &u.id == id));
-                    w.checked = Some(checked);
-                }
+                Ok(()) => {}
                 Err(CheckError::Missing) => {
                     w.missing = true;
                     w.queue.clear();
@@ -257,6 +288,7 @@ fn start_queue(w: &mut Work) -> bool {
         w.running = true;
         w.cancel = false;
         w.done = 0;
+        w.run_failed = 0;
         w.status = Status::default();
     }
     start
@@ -266,12 +298,7 @@ fn enqueue(ids: Vec<String>) {
     let start = {
         // During a check the programs wait in the queue; it starts when the check ends.
         let mut w = work();
-        for id in ids {
-            if w.current.as_deref() != Some(id.as_str()) && !w.queue.contains(&id) {
-                w.failed.remove(&id);
-                w.queue.push_back(id);
-            }
-        }
+        add_updates(&mut w, ids);
         start_queue(&mut w)
     };
     crate::ui::refresh();
@@ -285,7 +312,7 @@ fn run_queue() {
     loop {
         let id = {
             let mut w = work();
-            match w.queue.pop_front().filter(|_| !w.cancel) {
+            match if w.cancel { None } else { w.queue.pop_front() } {
                 Some(id) => {
                     w.current = Some(id.clone());
                     id
@@ -293,12 +320,7 @@ fn run_queue() {
                 None => {
                     w.current = None;
                     w.running = false;
-                    let failed = w.failed.len() as u32;
-                    w.status = match (w.done, failed) {
-                        (0, 0) => Status::default(),
-                        (done, 0) => Status::new("apps.done", done, true),
-                        (_, failed) => Status::new("apps.failed", failed, false),
-                    };
+                    summarize(&mut w);
                     break;
                 }
             }
@@ -313,6 +335,7 @@ fn run_queue() {
                 c.items.retain(|u| u.id != id);
             }
         } else {
+            w.run_failed += 1;
             w.failed.insert(id, outcome);
         }
     }
@@ -469,9 +492,10 @@ fn load_builtin() {
     }
     crate::ui::refresh();
     std::thread::spawn(|| {
-        let found = find_builtin();
+        let (found, incomplete) = find_builtin();
         {
             let mut r = removal();
+            r.incomplete = incomplete;
             r.found = found;
             r.loaded = true;
             r.loading = false;
@@ -481,7 +505,7 @@ fn load_builtin() {
 }
 
 /// The list entries present on this PC: for this user or in the system image.
-fn find_builtin() -> Vec<Found> {
+fn find_builtin() -> (Vec<Found>, bool) {
     // Screenshots only (`OPTI_SCREENSHOT_BUILTIN=1`, see `screenshot_builtin`): the whole list,
     // as if every program were here.
     if ALL_BUILTIN.load(Ordering::Relaxed) {
@@ -491,11 +515,18 @@ fn find_builtin() -> Vec<Found> {
             mine: Vec::new(),
             checked: entry.recommended,
         };
-        return builtin::LIST.iter().map(all).collect();
+        return (builtin::LIST.iter().map(all).collect(), false);
     }
-    let mine = appx::user_packages();
-    let image = appx::provisioned();
-    builtin::LIST
+    builtin_packages(appx::packages(appx::Scope::User), appx::packages(appx::Scope::Provisioned))
+}
+
+fn builtin_packages(
+    mine: Result<Vec<appx::Package>, i32>,
+    image: Result<Vec<appx::Package>, i32>,
+) -> (Vec<Found>, bool) {
+    let incomplete = mine.is_err() || image.is_err();
+    let (mine, image) = (mine.unwrap_or_default(), image.unwrap_or_default());
+    let found = builtin::LIST
         .iter()
         .filter_map(|entry| {
             let fits = |name: &str| builtin::find(name).is_some_and(|b| b.key == entry.key);
@@ -506,7 +537,24 @@ fn find_builtin() -> Vec<Found> {
             let own: Vec<String> = mine.iter().filter(|p| fits(&p.name)).map(|p| p.full.clone()).collect();
             (!names.is_empty()).then_some(Found { entry, names, mine: own, checked: entry.recommended })
         })
-        .collect()
+        .collect();
+    (found, incomplete)
+}
+
+fn removal_status(outcome: adminops::Outcome, remove_mine: impl FnOnce() -> u32) -> Status {
+    if outcome.cancelled {
+        Status::new("apps.res.cancelled", 0, false)
+    } else if outcome.failed {
+        let removed = remove_mine();
+        state::log(&format!("apps: helper failed ({outcome:?}), removed {removed} for this user"));
+        Status::new("apps.builtin.only_you", removed, false)
+    } else if outcome.appx_incomplete {
+        Status::new("apps.builtin.unverified", outcome.appx_removed, false)
+    } else if outcome.appx_failed > 0 {
+        Status::new("apps.builtin.partly", outcome.appx_failed, false)
+    } else {
+        Status::new("apps.builtin.done", outcome.appx_removed, true)
+    }
 }
 
 fn remove() {
@@ -529,20 +577,14 @@ fn remove() {
     std::thread::spawn(move || {
         let names: Vec<String> = chosen.iter().flat_map(|f| f.names.clone()).collect();
         let outcome = adminops::run(adminops::Task::RemoveAppx(names));
-        let status = if outcome.cancelled || outcome.failed {
-            // Without the rights: at least for this user.
+        let status = removal_status(outcome, || {
             let mine: Vec<&String> = chosen.iter().flat_map(|f| &f.mine).collect();
-            let removed = mine.iter().filter(|full| appx::remove_for_user(full).is_ok()).count();
-            state::log(&format!("apps: helper refused ({outcome:?}), removed {removed} for this user"));
-            Status::new("apps.builtin.only_you", removed as u32, false)
-        } else if outcome.appx_failed > 0 {
-            Status::new("apps.builtin.partly", outcome.appx_failed, false)
-        } else {
-            Status::new("apps.builtin.done", outcome.appx_removed, true)
-        };
-        let found = find_builtin();
+            mine.iter().filter(|full| appx::remove_for_user(full).is_ok()).count() as u32
+        });
+        let (found, incomplete) = find_builtin();
         {
             let mut r = removal();
+            r.incomplete = incomplete;
             // Rows that stay keep the user's marks.
             let marks: HashMap<&str, bool> = r.found.iter().map(|f| (f.entry.key, f.checked)).collect();
             r.found = found
@@ -609,6 +651,7 @@ pub fn fill(ui: &MainWindow) {
         g.set_updates_found(found_ids(pending.clone(), &query).len() as i32);
         g.set_checking(w.checking);
         g.set_updating(w.running);
+        g.set_stopping(w.running && w.cancel);
         g.set_missing(w.missing);
         let at = if checked.at == 0 {
             i18n::t("apps.checked.never")
@@ -634,6 +677,7 @@ pub fn fill(ui: &MainWindow) {
     BUILTIN.with(|m| bind(m, rows, || g.get_builtin(), |v| g.set_builtin(v)));
     g.set_builtin_loading(r.loading || !r.loaded);
     g.set_removing(r.removing);
+    g.set_builtin_incomplete(r.incomplete);
     g.set_builtin_status(r.status.text().into());
     g.set_builtin_ok(r.status.ok);
     g.set_selected_count(shown.iter().filter(|f| f.checked).count() as i32);
@@ -669,7 +713,7 @@ pub fn screenshot_state() {
 /// For the Home page: updates waiting, if the last check is fresh.
 pub fn advice_count() -> Option<u32> {
     let skip = state::app().settings().apps_skip.clone();
-    apps::load().advice_count(&skip, crate::play::now())
+    work().checked.get_or_insert_with(apps::load).advice_count(&skip, crate::play::now())
 }
 
 #[cfg(test)]
@@ -702,6 +746,18 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_removal_never_removes_for_the_current_user() {
+        let cancelled = adminops::Outcome { cancelled: true, ..Default::default() };
+        let status = removal_status(cancelled, || panic!("видалення після відмови в UAC"));
+        assert_eq!(status.key, "apps.res.cancelled");
+        assert!(!status.ok);
+
+        let failed = adminops::Outcome { failed: true, ..Default::default() };
+        let status = removal_status(failed, || 2);
+        assert_eq!((status.key, status.count), ("apps.builtin.only_you", 2));
+    }
+
+    #[test]
     fn update_all_takes_the_found_rows_in_the_list_order() {
         let items = [
             upgrade("Viber", "Rakuten.Viber", "2"),
@@ -710,6 +766,51 @@ mod tests {
         ];
         assert_eq!(found_ids(items.iter().collect(), ""), ["7zip.7zip", "Rakuten.Viber", "N"]);
         assert_eq!(found_ids(items.iter().collect(), "VIB"), ["Rakuten.Viber"]);
+    }
+
+    #[test]
+    fn stopping_rejects_additions_until_the_next_run() {
+        let mut w = Work { running: true, current: Some("A".into()), cancel: true, ..Work::default() };
+        add_updates(&mut w, vec!["B".into(), "C".into()]);
+        w.running = false;
+        w.current = None;
+        add_updates(&mut w, vec!["D".into()]);
+        assert!(start_queue(&mut w));
+        assert_eq!(w.queue, ["D"]);
+    }
+
+    #[test]
+    fn summary_ignores_failures_from_previous_runs() {
+        let mut w = Work::default();
+        w.failed.insert("A".into(), Outcome::Network);
+        add_updates(&mut w, vec!["B".into()]);
+        assert!(start_queue(&mut w));
+        w.done = 1;
+        summarize(&mut w);
+        assert!(w.status.ok);
+        assert_eq!(w.status.count, 1);
+        assert!(w.failed.contains_key("A"));
+    }
+
+    #[test]
+    fn a_late_check_does_not_replace_the_newer_list() {
+        let mut w = Work::default();
+        let new = Checked { at: 12, items: vec![upgrade("B", "B", "2")] };
+        accept_check(&mut w, new.clone());
+        accept_check(&mut w, Checked { at: 11, items: vec![] });
+        assert_eq!(w.checked, Some(new));
+    }
+
+    #[test]
+    fn package_query_errors_leave_the_other_list_visible() {
+        let news = appx::Package { name: "Microsoft.BingNews".into(), full: "news".into(), family: "family".into() };
+        let (found, partial) = builtin_packages(Ok(vec![news.clone()]), Err(-1));
+        assert!(partial);
+        assert_eq!(found[0].mine, ["news"]);
+        let (found, partial) = builtin_packages(Err(-1), Ok(vec![news]));
+        assert!(partial);
+        assert_eq!(found[0].names, ["Microsoft.BingNews"]);
+        assert!(!builtin_packages(Ok(vec![]), Ok(vec![])).1);
     }
 
     #[test]

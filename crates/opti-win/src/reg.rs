@@ -7,8 +7,8 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCopyTreeW, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
     RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
-    KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY,
-    RRF_SUBKEY_WOW6464KEY,
+    KEY_WOW64_64KEY, REG_BINARY, REG_CREATED_NEW_KEY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RRF_NOEXPAND, RRF_RT_ANY, RRF_SUBKEY_WOW6464KEY,
 };
 
 /// Код помилки Windows «файл (ключ чи значення) не знайдено».
@@ -112,6 +112,10 @@ fn create(hive: Hive, path: &str) -> Result<HKEY, u32> {
 
 /// Значення як є: (тип, сирі байти). `None` — немає.
 pub fn read_raw(hive: Hive, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
+    read_raw_checked(hive, path, name).ok().flatten()
+}
+
+pub fn read_raw_checked(hive: Hive, path: &str, name: &str) -> Result<Option<(u32, Vec<u8>)>, u32> {
     let (path, name) = (wide(path), wide(name));
     // RRF_NOEXPAND: REG_EXPAND_SZ лишається нерозкритим і з власним типом (потрібно для точного відкату).
     let flags = RRF_RT_ANY | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY;
@@ -120,7 +124,7 @@ pub fn read_raw(hive: Hive, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
         let (mut kind, mut size) = (0u32, 0u32);
         let status = RegGetValueW(root_of(hive), path.as_ptr(), name.as_ptr(), flags, &mut kind, null_mut(), &mut size);
         if status != ERROR_SUCCESS {
-            return None;
+            return if status == ERROR_FILE_NOT_FOUND { Ok(None) } else { Err(status) };
         }
         let mut data = vec![0u8; size as usize];
         let status = RegGetValueW(
@@ -133,10 +137,10 @@ pub fn read_raw(hive: Hive, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
             &mut size,
         );
         if status != ERROR_SUCCESS {
-            return None;
+            return Err(status);
         }
         data.truncate(size as usize);
-        Some((kind, data))
+        Ok(Some((kind, data)))
     }
 }
 
@@ -252,7 +256,8 @@ fn open_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<Key, u
 }
 
 /// Opens a key with `access` in one registry view, creating it (and the keys above) when missing.
-fn create_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<Key, u32> {
+fn create_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<(Key, bool), u32> {
+    let mut disposition = 0;
     let path = wide(path);
     let mut key: HKEY = null_mut();
     // SAFETY: the string is live; the key is written into a local and owned by `Key`.
@@ -266,11 +271,11 @@ fn create_view(hive: Hive, path: &str, access: u32, view32: bool) -> Result<Key,
             access | view_flag(view32),
             null(),
             &mut key,
-            null_mut(),
+            &mut disposition,
         )
     };
     if status == ERROR_SUCCESS {
-        Ok(Key(key))
+        Ok((Key(key), disposition == REG_CREATED_NEW_KEY))
     } else {
         Err(status)
     }
@@ -301,7 +306,7 @@ pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) ->
     let name = wide(name);
     let source = open_view(hive, from, KEY_QUERY_VALUE | KEY_SET_VALUE, view32)?;
     let (kind, data) = query(&source, &name)?;
-    let target = create_view(hive, to, KEY_QUERY_VALUE | KEY_SET_VALUE, view32)?;
+    let (target, _) = create_view(hive, to, KEY_QUERY_VALUE | KEY_SET_VALUE, view32)?;
     if query(&target, &name).is_ok() {
         return Err(ERROR_ALREADY_EXISTS);
     }
@@ -323,17 +328,35 @@ pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) ->
 
 /// Moves the subkey `name` of `from`, with everything in it, under `to` (created when missing), in
 /// one registry view. A key of that name already under `to` is never overwritten: `Err(183)`.
-/// The original must be removable before anything is copied; when it still cannot be removed, the
-/// copy goes and the original stays as it was.
+/// On a failed delete, discard the copy only if the original tree still has the same size.
 pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> Result<(), u32> {
+    move_key_with(hive, from, to, name, view32, || delete_tree_view(hive, from, name, view32))
+}
+
+fn create_destination(hive: Hive, path: &str, view32: bool) -> Result<Key, u32> {
+    let (key, created) = create_view(hive, path, KEY_ALL_ACCESS, view32)?;
+    if created {
+        Ok(key)
+    } else {
+        Err(ERROR_ALREADY_EXISTS)
+    }
+}
+
+fn move_key_with(
+    hive: Hive,
+    from: &str,
+    to: &str,
+    name: &str,
+    view32: bool,
+    delete: impl FnOnce() -> Result<(), u32>,
+) -> Result<(), u32> {
     // Removable: the key itself with delete rights (a key of TrustedInstaller refuses here).
     drop(open_view(hive, &format!(r"{from}\{name}"), KEY_READ | KEY_SET_VALUE | DELETE, view32)?);
-    let source = open_view(hive, &format!(r"{from}\{name}"), KEY_READ, view32)?;
+    let source_path = format!(r"{from}\{name}");
+    let source = open_view(hive, &source_path, KEY_READ, view32)?;
     let target_path = format!(r"{to}\{name}");
-    if open_view(hive, &target_path, KEY_READ, view32).is_ok() {
-        return Err(ERROR_ALREADY_EXISTS);
-    }
-    let target = create_view(hive, &target_path, KEY_ALL_ACCESS, view32)?;
+    let before = tree_size(hive, &source_path, view32)?;
+    let target = create_destination(hive, &target_path, view32)?;
     // SAFETY: both keys are open with the rights `RegCopyTreeW` needs.
     let copied = unsafe { RegCopyTreeW(source.0, null(), target.0) };
     drop((source, target));
@@ -341,13 +364,26 @@ pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> R
         let _ = delete_tree_view(hive, to, name, view32);
         return Err(copied);
     }
-    let removed = delete_tree_view(hive, from, name, view32);
-    // Not removed (a subkey of another owner): back to one copy, where it was, when the original
-    // is still whole. A part already removed stays in the copy: then both stay, nothing is lost.
-    if removed.is_err() && open_view(hive, &format!(r"{from}\{name}"), KEY_READ, view32).is_ok() {
-        let _ = delete_tree_view(hive, to, name, view32);
+    delete().inspect_err(|_| {
+        if tree_size(hive, &source_path, view32) == Ok(before) {
+            let _ = delete_tree_view(hive, to, name, view32);
+        }
+    })
+}
+
+/// Count every subkey and value. An incomplete enumeration cannot prove the tree is intact.
+fn tree_size(hive: Hive, path: &str, view32: bool) -> Result<u64, u32> {
+    let key = open_view(hive, path, KEY_READ, view32)?;
+    let (subkeys, values) = key.counts()?;
+    let children = key.subkeys();
+    if children.len() != subkeys as usize {
+        return Err(windows_sys::Win32::Foundation::ERROR_RETRY);
     }
-    removed
+    let mut size = u64::from(subkeys) + u64::from(values);
+    for child in children {
+        size += tree_size(hive, &format!(r"{path}\{child}"), view32)?;
+    }
+    Ok(size)
 }
 
 fn delete_tree_view(hive: Hive, parent: &str, leaf: &str, view32: bool) -> Result<(), u32> {
@@ -378,7 +414,7 @@ pub fn open(hive: Hive, path: &str, view32: bool) -> Option<Key> {
     let mut key: HKEY = null_mut();
     // SAFETY: шлях — живий рядок із нулем; ключ пишеться у локальну змінну.
     let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ | view, &mut key) };
-    (status == ERROR_SUCCESS).then_some(Key(key))
+    (status == ERROR_SUCCESS).then(|| Key(key))
 }
 
 pub(crate) fn utf16_string(data: &[u8]) -> String {
@@ -390,28 +426,15 @@ pub(crate) fn utf16_string(data: &[u8]) -> String {
 impl Key {
     /// Усі значення ключа: (ім'я, значення).
     pub fn values(&self) -> Vec<(String, Value)> {
-        self.raw_values()
-            .into_iter()
-            .map(|(name, kind, bytes)| {
-                let value = match kind {
-                    REG_SZ | REG_EXPAND_SZ => Value::Str(utf16_string(&bytes)),
-                    REG_DWORD if bytes.len() >= 4 => {
-                        Value::Dword(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                    }
-                    REG_BINARY => Value::Binary(bytes),
-                    _ => Value::Other,
-                };
-                (name, value)
-            })
-            .collect()
+        decode_values(self.raw_values().unwrap_or_default())
     }
 
-    /// Усі значення ключа як є: (ім'я, тип, сирі байти).
-    pub fn raw_values(&self) -> Vec<(String, u32, Vec<u8>)> {
+    /// Лише кінець переліку означає, що прочитали весь ключ.
+    pub(crate) fn raw_values(&self) -> Result<Vec<RawValue>, u32> {
         let mut out = Vec::new();
         let mut name = vec![0u16; 16_384];
         let mut data = vec![0u8; 64 * 1024];
-        for index in 0.. {
+        loop {
             let mut name_len = name.len() as u32;
             let mut data_len = data.len() as u32;
             let mut kind = 0u32;
@@ -419,7 +442,7 @@ impl Key {
             let status = unsafe {
                 RegEnumValueW(
                     self.0,
-                    index,
+                    out.len() as u32,
                     name.as_mut_ptr(),
                     &mut name_len,
                     null(),
@@ -428,17 +451,55 @@ impl Key {
                     &mut data_len,
                 )
             };
-            if status == ERROR_MORE_DATA {
-                continue; // значення більше за 64 КБ нам не потрібне, але наступні — так
+            match status {
+                ERROR_MORE_DATA if data_len as usize > data.len() => data.resize(data_len as usize, 0),
+                windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS => return Ok(out),
+                ERROR_SUCCESS => {
+                    let name = String::from_utf16(&name[..name_len as usize])
+                        .map_err(|_| windows_sys::Win32::Foundation::ERROR_INVALID_DATA)?;
+                    out.push((name, kind, data[..data_len as usize].to_vec()));
+                }
+                code => return Err(code),
             }
-            if status != ERROR_SUCCESS {
-                break; // ERROR_NO_MORE_ITEMS або інша помилка
-            }
-            out.push((String::from_utf16_lossy(&name[..name_len as usize]), kind, data[..data_len as usize].to_vec()));
         }
-        out
     }
+}
 
+pub(crate) type RawValue = (String, u32, Vec<u8>);
+
+pub(crate) fn empty_key(hive: Hive, path: &str) -> Result<bool, u32> {
+    match open_view(hive, path, KEY_READ, false) {
+        Ok(key) => Ok(key.counts()? == (0, 0)),
+        Err(ERROR_FILE_NOT_FOUND) => Ok(false),
+        Err(code) => Err(code),
+    }
+}
+
+pub(crate) fn read_values(hive: Hive, path: &str) -> Result<Option<Vec<RawValue>>, u32> {
+    match open_view(hive, path, KEY_READ, false) {
+        Ok(key) => key.raw_values().map(Some),
+        Err(ERROR_FILE_NOT_FOUND) => Ok(None),
+        Err(code) => Err(code),
+    }
+}
+
+pub(crate) fn decode_values(raw: Vec<RawValue>) -> Vec<(String, Value)> {
+    raw.into_iter()
+        .map(|(name, kind, bytes)| {
+            let value = match kind {
+                REG_SZ | REG_EXPAND_SZ => Value::Str(utf16_string(&bytes)),
+                REG_DWORD if bytes.len() >= 4 => {
+                    Value::Dword(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                }
+                REG_BINARY => Value::Binary(bytes),
+                _ => Value::Other,
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+impl Key {
     pub fn string(&self, name: &str) -> Option<String> {
         self.values().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| match v {
             Value::Str(s) => Some(s),
@@ -455,6 +516,10 @@ impl Key {
 
     /// Ні значень, ні підключів.
     pub fn is_empty(&self) -> bool {
+        self.counts() == Ok((0, 0))
+    }
+
+    fn counts(&self) -> Result<(u32, u32), u32> {
         let (mut subkeys, mut values) = (0u32, 0u32);
         // SAFETY: ключ відкритий; непотрібні поля — нульові вказівники, як дозволяє API.
         let status = unsafe {
@@ -473,7 +538,11 @@ impl Key {
                 null_mut(),
             )
         };
-        status == ERROR_SUCCESS && subkeys == 0 && values == 0
+        if status == ERROR_SUCCESS {
+            Ok((subkeys, values))
+        } else {
+            Err(status)
+        }
     }
 
     /// Імена підключів.
@@ -541,15 +610,57 @@ mod tests {
     }
 
     #[test]
+    fn move_refuses_a_destination_created_after_the_check() {
+        let hive = Hive::CurrentUser;
+        let path = format!(r"Software\Opti\test-dest-{}", std::process::id());
+        set_binary(hive, &path, "other", &[9]).expect("запис");
+        let error = create_destination(hive, &path, false).err();
+        let value = read_raw(hive, &path, "other");
+        delete_tree(hive, &path).expect("прибирання");
+        assert_eq!(error, Some(ERROR_ALREADY_EXISTS));
+        assert_eq!(value, Some((REG_BINARY, vec![9])));
+    }
+
+    #[test]
+    fn failed_move_keeps_the_copy_only_after_partial_deletion() {
+        let hive = Hive::CurrentUser;
+        let base = format!(r"Software\Opti\test-move-{}", std::process::id());
+        let from = format!(r"{base}\from");
+        let to = format!(r"{base}\to");
+        let deep = format!(r"{from}\key\a\b");
+        set_binary(hive, &deep, "n", &[7]).expect("запис");
+        assert_eq!(move_key_with(hive, &from, &to, "key", false, || Err(5)), Err(5));
+        let leftover = key_exists(hive, &format!(r"{to}\key"));
+        let retry = move_key_with(hive, &from, &to, "key", false, || {
+            delete_value(hive, &deep, "n")?;
+            Err(5)
+        });
+        let copy = read_raw(hive, &format!(r"{to}\key\a\b"), "n");
+        delete_tree(hive, &base).expect("прибирання");
+        assert!(!leftover);
+        assert_eq!(retry, Err(5));
+        assert_eq!(copy, Some((REG_BINARY, vec![7])));
+    }
+
+    #[test]
+    fn denied_enumeration_is_not_an_empty_backup() {
+        use windows_sys::Win32::System::Registry::KEY_ENUMERATE_SUB_KEYS;
+        let key = open_view(Hive::CurrentUser, "Software", KEY_ENUMERATE_SUB_KEYS, false).expect("ключ");
+        assert_eq!(key.raw_values(), Err(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED));
+    }
+
+    #[test]
     fn oversized_value_does_not_hide_the_next_ones() {
         let path = format!(r"Software\Opti\test-big-{}", std::process::id());
         set_binary(Hive::CurrentUser, &path, "big", &vec![1u8; 70_000]).expect("запис");
         set_binary(Hive::CurrentUser, &path, "after", &[5]).expect("запис");
         let key = open(Hive::CurrentUser, &path, false).expect("ключ створено");
-        let after = key.values().into_iter().find(|(n, _)| n == "after");
+        let values = key.values();
+        let after = values.iter().find(|(n, _)| n == "after").cloned();
         drop(key);
         delete_tree(Hive::CurrentUser, &path).expect("прибирання");
         assert_eq!(after, Some(("after".to_string(), Value::Binary(vec![5]))));
+        assert!(values.contains(&("big".into(), Value::Binary(vec![1; 70_000]))));
     }
 
     #[test]
@@ -572,7 +683,7 @@ mod tests {
     fn raw_values_keep_the_type() {
         let path = format!(r"Software\Opti\test-rawvalues-{}", std::process::id());
         set_value(Hive::CurrentUser, &path, "m", REG_EXPAND_SZ, &[b'a', 0, 0, 0]).expect("запис");
-        let raw = open(Hive::CurrentUser, &path, false).expect("ключ створено").raw_values();
+        let raw = open(Hive::CurrentUser, &path, false).expect("ключ створено").raw_values().expect("значення");
         delete_tree(Hive::CurrentUser, &path).expect("прибирання");
         assert_eq!(raw, vec![("m".to_string(), REG_EXPAND_SZ, vec![b'a', 0, 0, 0])]);
     }

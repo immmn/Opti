@@ -36,7 +36,7 @@ impl Drop for Handle {
 pub(crate) fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Handle> {
     // SAFETY: звичайний виклик; нульовий результат — немає доступу або процесу.
     let h = unsafe { OpenProcess(access, 0, pid) };
-    (!h.is_null()).then_some(Handle(h))
+    (!h.is_null()).then(|| Handle(h))
 }
 
 /// Чи лежить шлях (у будь-якому регістрі) всередині теки `dir_lower` (уже в нижньому регістрі).
@@ -66,7 +66,7 @@ fn exe_of(h: &Handle) -> Option<String> {
     }
 }
 
-fn created_of(h: &Handle) -> Option<u64> {
+pub(crate) fn created_of(h: &Handle) -> Option<u64> {
     // SAFETY: усі чотири FILETIME — локальні змінні.
     unsafe {
         let (mut c, mut e, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = zeroed();
@@ -162,13 +162,13 @@ pub fn windowed() -> Vec<String> {
     out
 }
 
-/// Чи працює програма з таким шляхом; `Some((pid, created))` першого знайденого процесу.
+/// Процес правила, навіть якщо оновлення змінило теку версії.
 pub fn running(path_wanted: &str) -> Option<(u32, u64)> {
     let low = path_wanted.replace('/', "\\").to_lowercase();
     let name = low.rsplit('\\').next().unwrap_or(&low).to_string();
     list().into_iter().filter(|(_, n)| *n == name).find_map(|(pid, _)| {
         let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-        (exe_of(&h)?.to_lowercase() == low).then_some(())?;
+        opti_core::play::rules::same_app(&exe_of(&h)?, &low).then_some(())?;
         Some((pid, created_of(&h)?))
     })
 }
@@ -396,6 +396,15 @@ fn version_text(path: &str, fields: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_open_preserves_last_error() {
+        let process = open(0, PROCESS_QUERY_LIMITED_INFORMATION);
+        // SAFETY: читаємо помилку цього потоку одразу після OpenProcess.
+        let error = unsafe { GetLastError() };
+        assert!(process.is_none());
+        assert_eq!(error, ERROR_INVALID_PARAMETER);
+    }
 
     /// Цей тест, запущений тестом-батьком у дочірньому процесі.
     const CHILD: &str = "OPTI_TEST_PARENT_CHILD";

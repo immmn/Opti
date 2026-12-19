@@ -70,11 +70,23 @@ pub fn toggle() {
     state::app().show_plain_osd(&title, &text);
 }
 
+thread_local! {
+    // Меню та його відповідь обробляє один потік трею.
+    static MENU: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Names of pinned windows for the tray menu (no more than the menu holds).
 pub fn titles() -> Vec<String> {
     let mut list = pinned();
     prune(&mut list);
-    list.iter().take(MAX_PINNED).map(|&window| name_of(window)).collect()
+    let menu: Vec<_> = list.iter().copied().take(MAX_PINNED).collect();
+    let titles = menu.iter().map(|&window| name_of(window)).collect();
+    MENU.set(menu);
+    titles
+}
+
+fn selected(menu: &[isize], current: &[isize], index: usize) -> Option<isize> {
+    menu.get(index).copied().filter(|w| current.contains(w))
 }
 
 /// Tray menu click: release the window at this place in the pinned list.
@@ -82,10 +94,9 @@ pub fn release(index: usize) {
     let window = {
         let mut list = pinned();
         prune(&mut list);
-        if index >= list.len() {
-            return;
-        }
-        list.remove(index)
+        let Some(window) = selected(&MENU.take(), &list, index) else { return };
+        list.retain(|&w| w != window);
+        window
     };
     let ok = pin::set_topmost(window, false);
     state::log(&format!("pin: released window={window:#x} ok={ok}"));
@@ -104,6 +115,13 @@ pub fn release_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_keeps_window_identity_after_pruning() {
+        let menu = [1, 2, 3];
+        assert_eq!(selected(&menu, &[2, 3], 1), Some(2));
+        assert_eq!(selected(&menu, &[1, 3], 1), None);
+    }
 
     #[test]
     fn long_titles_are_cut_with_an_ellipsis() {

@@ -7,8 +7,11 @@ use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Threading::{GetCurrentThreadId, PROCESS_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThreadId, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, TranslateMessage,
@@ -20,8 +23,8 @@ const WM_WATCH: u32 = WM_APP + 1;
 /// MsgWaitForMultipleObjects чекає щонайбільше на 63 дескриптори (64 мінус черга повідомлень).
 const MAX_WAITS: usize = 63;
 /// Процеси, на які не можна чекати (гра з правами адміністратора й захистом), —
-/// перевіряємо раз на стільки мілісекунд.
-const FALLBACK_MS: u32 = 5000;
+/// перевіряємо за таймером навіть під час потоку подій.
+const FALLBACK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -122,7 +125,7 @@ impl Watcher {
             })
             .ok()?;
         let (thread_id, ok) = rx.recv().ok()?;
-        ok.then_some(Watcher { thread_id, queue, join: Some(join) })
+        ok.then(|| Watcher { thread_id, queue, join: Some(join) })
     }
 
     /// Повідомити, коли процес завершиться.
@@ -148,9 +151,11 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
     // Процеси, на дескрипторах яких чекаємо, і ті, на які чекати не вийшло.
     let mut waits: Vec<(Handle, u32, u64)> = Vec::new();
     let mut polled: Vec<(u32, u64)> = Vec::new();
+    let mut next_poll = None;
     loop {
         let handles: Vec<HANDLE> = waits.iter().map(|(h, _, _)| h.0).collect();
-        let timeout = if polled.is_empty() { u32::MAX } else { FALLBACK_MS };
+        let timeout = next_poll
+            .map_or(u32::MAX, |at: Instant| at.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
         // SAFETY: масив дескрипторів живе до кінця виклику, усі дескриптори відкриті.
         let r = unsafe {
             MsgWaitForMultipleObjects(
@@ -179,6 +184,9 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg); // події WinEvent приходять саме так
                     }
+                    if next_poll.is_some_and(|at| Instant::now() >= at) {
+                        break;
+                    }
                 }
             }
             let new: Vec<(u32, u64)> = std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()));
@@ -188,17 +196,21 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
                 if known {
                     continue;
                 }
-                if procs::created(pid).is_some_and(|c| c != created) {
-                    // Під цим номером уже інший процес — наш завершився раніше, ніж ми почали чекати.
-                    emit(Event::Exited { pid, created });
-                    continue;
-                }
-                match procs::open(pid, PROCESS_SYNCHRONIZE) {
-                    Some(h) if waits.len() < MAX_WAITS => waits.push((h, pid, created)),
-                    _ => polled.push((pid, created)),
+                // Між двома відкриттями PID міг би перейти до іншого процесу.
+                let handle = procs::open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION);
+                match handle.and_then(|h| Some((procs::created_of(&h)?, h))) {
+                    Some((time, _)) if time != created => emit(Event::Exited { pid, created }),
+                    Some((_, h)) if waits.len() < MAX_WAITS => waits.push((h, pid, created)),
+                    _ => {
+                        polled.push((pid, created));
+                        next_poll.get_or_insert_with(|| Instant::now() + FALLBACK);
+                    }
                 }
             }
-        } else if r == WAIT_TIMEOUT {
+        } else if r != WAIT_TIMEOUT {
+            return; // помилка очікування — краще зупинитися, ніж крутитися вхолосту
+        }
+        if next_poll.is_some_and(|at| Instant::now() >= at) {
             polled.retain(|&(pid, created)| {
                 let alive = procs::created(pid) == Some(created);
                 if !alive {
@@ -206,8 +218,7 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
                 }
                 alive
             });
-        } else {
-            return; // помилка очікування — краще зупинитися, ніж крутитися вхолосту
+            next_poll = (!polled.is_empty()).then(|| Instant::now() + FALLBACK);
         }
     }
 }
@@ -215,7 +226,41 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[test]
+    fn reused_pid_reports_exit_immediately() {
+        let (tx, rx) = mpsc::channel();
+        let watcher = Watcher::spawn(move |e| {
+            if let Event::Exited { pid, created } = e {
+                let _ = tx.send((pid, created));
+            }
+        })
+        .expect("стеження");
+        let pid = std::process::id();
+        let old = procs::created(pid).expect("час") - 1;
+        watcher.watch_exit(pid, old);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok((pid, old)));
+    }
+
+    #[test]
+    fn incoming_events_do_not_postpone_fallback_polling() {
+        let (tx, rx) = mpsc::channel();
+        let watcher = Watcher::spawn(move |e| {
+            if let Event::Exited { pid, .. } = e {
+                let _ = tx.send(pid);
+            }
+        })
+        .expect("стеження");
+        // PID 0 не можна відкрити, тож його перевіряє резервне опитування.
+        for _ in 0..7 {
+            watcher.watch_exit(0, 1);
+            if let Ok(pid) = rx.recv_timeout(Duration::from_secs(1)) {
+                assert_eq!(pid, 0);
+                return;
+            }
+        }
+        panic!("пропущено опитування");
+    }
 
     #[test]
     fn process_exit_is_reported_without_polling() {

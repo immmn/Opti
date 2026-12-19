@@ -404,11 +404,14 @@ fn firewall(s: &Security) -> Finding {
     if !third.is_empty() {
         return with(finding(c, Level::Ok, "health.fw_title", "health.fw_on_x"), "names", names(&third));
     }
-    if s.firewall_profiles.is_empty() {
-        return finding(c, Level::Unknown, "health.fw_unknown_t", "health.fw_unknown_x");
-    }
     let off: Vec<&str> = s.firewall_profiles.iter().filter(|(_, on)| !on).map(|(p, _)| profile_key(*p)).collect();
     let f = if off.is_empty() {
+        if ![Profile::Domain, Profile::Private, Profile::Public]
+            .iter()
+            .all(|p| s.firewall_profiles.contains(&(*p, true)))
+        {
+            return finding(c, Level::Unknown, "health.fw_unknown_t", "health.fw_unknown_x");
+        }
         finding(c, Level::Ok, "health.fw_win_t", "health.fw_all_x")
     } else {
         let f = with(finding(c, Level::Bad, "health.fw_win_t", "health.fw_off_x"), "profiles", off.join(","));
@@ -423,7 +426,7 @@ fn uac(lua: Option<u32>, consent: Option<u32>) -> Finding {
         open(finding(c, Level::Bad, "health.uac_off_t", "health.uac_off_x"), Open::Uac)
     } else if consent == Some(0) {
         open(finding(c, Level::Warn, "health.uac_silent_t", "health.uac_silent_x"), Open::Uac)
-    } else if lua.is_none() && consent.is_none() {
+    } else if lua.is_none() || consent.is_none() {
         // Ключ не прочитався — «невідомо», а не «усе гаразд».
         finding(c, Level::Unknown, "health.uac_unknown_t", "health.uac_unknown_x")
     } else {
@@ -623,6 +626,21 @@ mod tests {
         let av = find(&findings, "health.av_title");
         assert_eq!(av.level, Level::Ok);
         assert!(av.vars.contains(&("names", "Other".to_string())));
+    }
+
+    #[test]
+    fn partial_firewall_data_cannot_confirm_protection() {
+        let mut s = healthy().security;
+        s.firewall_profiles = vec![(Profile::Private, true)];
+        assert_eq!(firewall(&s).level, Level::Unknown);
+    }
+
+    #[test]
+    fn incomplete_uac_settings_preserve_known_warnings() {
+        assert_eq!(uac(Some(1), None).level, Level::Unknown);
+        assert_eq!(uac(None, Some(5)).level, Level::Unknown);
+        assert_eq!(uac(None, Some(0)).level, Level::Warn);
+        assert_eq!(uac(Some(0), None).level, Level::Bad);
     }
 
     #[test]

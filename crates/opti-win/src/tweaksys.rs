@@ -33,8 +33,10 @@ fn sys_err(code: u32) -> SysError {
 pub struct RealSys;
 
 impl Sys for RealSys {
-    fn read(&self, h: Hive, key: &str, name: &str) -> Option<RegValue> {
-        reg::read_raw(hive(h), key, name).map(|(kind, data)| RegValue { kind, data })
+    fn read_checked(&self, h: Hive, key: &str, name: &str) -> Result<Option<RegValue>, SysError> {
+        reg::read_raw_checked(hive(h), key, name)
+            .map(|raw| raw.map(|(kind, data)| RegValue { kind, data }))
+            .map_err(sys_err)
     }
 
     fn write(&mut self, h: Hive, key: &str, name: &str, value: &RegValue) -> Result<(), SysError> {
@@ -111,12 +113,20 @@ pub fn run_limited_in(program: &str, args: &[&str], dir: Option<&std::path::Path
             Err(e) => break Err(e.to_string()),
         }
     };
+    let code = match code {
+        Ok(code) => code,
+        Err(message) => return (-1, message),
+    };
+    // Нащадок може тримати канал відкритим і після завершення команди.
+    while !out.is_finished() || !err.is_finished() {
+        if Instant::now() >= deadline {
+            return (-1, format!("{program}: неповний вивід, перевищено час очікування"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let mut text = out.join().unwrap_or_default();
     text.push_str(&err.join().unwrap_or_default());
-    match code {
-        Ok(code) => (code, text),
-        Err(message) => (-1, message),
-    }
+    (code, text)
 }
 
 /// Режим перевірки: реєстр — у підставній гілці HKCU, команди не виконуються.
@@ -131,9 +141,11 @@ fn sandboxed(h: Hive, key: &str) -> (reg::Hive, String) {
 }
 
 impl Sys for SandboxSys {
-    fn read(&self, h: Hive, key: &str, name: &str) -> Option<RegValue> {
+    fn read_checked(&self, h: Hive, key: &str, name: &str) -> Result<Option<RegValue>, SysError> {
         let (rh, path) = sandboxed(h, key);
-        reg::read_raw(rh, &path, name).map(|(kind, data)| RegValue { kind, data })
+        reg::read_raw_checked(rh, &path, name)
+            .map(|raw| raw.map(|(kind, data)| RegValue { kind, data }))
+            .map_err(sys_err)
     }
 
     fn write(&mut self, h: Hive, key: &str, name: &str, value: &RegValue) -> Result<(), SysError> {
@@ -292,6 +304,15 @@ pub fn end_restore_point(sequence: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_output_pipe_respects_the_command_deadline() {
+        let started = Instant::now();
+        let (code, text) = run_limited("cmd", &["/d", "/c", "start /b ping -n 5 127.0.0.1"], Duration::from_secs(1));
+        assert_eq!(code, -1, "{text}");
+        assert!(text.contains("неповний"), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn command_is_killed_after_the_time_limit() {

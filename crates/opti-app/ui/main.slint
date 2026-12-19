@@ -20,6 +20,7 @@ export { Health, Issue, Line }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile, Keys, KeyRow }
 
 export global Shell {
+    in property <bool> settings-unsaved;
     // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "health", "apps"
     // або "appearance" (the button at the bottom of the rail).
     in-out property <string> page: "home";
@@ -543,13 +544,12 @@ export component MainWindow inherits Window {
         // Tab goes from element to element; the window's own handler is not one of them.
         focus-on-tab-navigation: false;
         key-pressed(event) => {
+            if (Shell.page == "appearance" && Keys.capturing >= 0) { return accept; }
             // Esc закриває відкритий діалог так само, як клік повз нього: лише верхній.
             // Порядок перевірки — від верхнього до нижнього, як їх малює play.slint (пізніший — зверху).
             if (event.text == Key.Escape) {
                 // The menu over the page lies above everything else.
                 if (root.floating) { Shell.nav-open = false; return accept; }
-                // Поки вводять комбінацію, Esc скасовує саме введення, а не закриває редактор.
-                if (Shell.page == "appearance" && Keys.capturing >= 0) { return accept; }
                 if (Shell.page == "appearance" && Keys.open) { Keys.close(); return accept; }
                 if (Shell.page == "startup" && Startup.warn-open) { Startup.warn-answer(0); return accept; }
                 if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
@@ -591,11 +591,21 @@ export component MainWindow inherits Window {
             reject
         }
 
+        if Shell.settings-unsaved : Text {
+            x: Theme.window-pad + root.slot-w + Theme.gap;
+            y: Theme.title-h;
+            width: parent.width - self.x - Theme.window-pad;
+            height: 24px;
+            text: Tr.t("settings.unsaved");
+            color: Theme.warn-text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
         HorizontalLayout {
             padding-left: Theme.window-pad;
             padding-right: Theme.window-pad;
             padding-bottom: Theme.window-pad;
-            padding-top: Theme.title-h;
+            padding-top: Theme.title-h + (Shell.settings-unsaved ? 24px : 0px);
             spacing: root.slot-w > 0 ? Theme.gap : 0px;
             // Room for the rail; the rail itself lies over the layout (below), so it can grow over the page.
             Rectangle {

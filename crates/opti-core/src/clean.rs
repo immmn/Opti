@@ -6,7 +6,7 @@
 //! - свіжі файли (молодші за `min_age` категорії) пропускаються — вони можуть бути в роботі;
 //! - зайнятий файл — не помилка: його пропускаємо й рахуємо.
 
-use crate::fsutil::{walk, FileEntry};
+use crate::fsutil::{has_link, walk, FileEntry};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 /// усі вони переносяться в одну тимчасову теку.
 #[derive(Debug, Clone)]
 pub struct Env {
+    pub profile: PathBuf,
     pub local: PathBuf,
     pub roaming: PathBuf,
     pub temp: PathBuf,
@@ -38,6 +39,7 @@ impl Env {
             local: std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join(r"AppData\Local")),
             roaming: std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join(r"AppData\Roaming")),
             temp: std::env::var_os("TEMP").map(PathBuf::from).unwrap_or_else(|| home.join(r"AppData\Local\Temp")),
+            profile: home,
             windir: var("SystemRoot", r"C:\Windows"),
             progdata: var("ProgramData", r"C:\ProgramData"),
             system_root: PathBuf::from(format!("{drive}\\")),
@@ -48,6 +50,7 @@ impl Env {
     /// Усі теки — всередині `root` (для перевірки очищення без ризику для справжніх даних).
     pub fn sandbox(root: &Path) -> Env {
         Env {
+            profile: root.into(),
             local: root.join("Local"),
             roaming: root.join("Roaming"),
             temp: root.join(r"Local\Temp"),
@@ -92,9 +95,13 @@ impl Category {
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// Підтеки `dir`, ім'я яких відповідає умові.
 fn children(dir: &Path, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    if has_link(dir) {
+        return Vec::new();
+    }
     fs::read_dir(dir)
         .map(|entries| {
             entries.flatten().filter(|e| matches(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()
@@ -279,7 +286,7 @@ pub const CATEGORIES: &[Category] = &[
         key: "nvidia",
         default_on: true,
         admin: true,
-        min_age: Duration::ZERO,
+        min_age: DAY,
         kind: Kind::Files,
         paths: |e| vec![e.system_root.join("NVIDIA"), e.system_root.join("AMD")],
     },
@@ -310,13 +317,49 @@ pub fn category(key: &str) -> Option<&'static Category> {
     CATEGORIES.iter().find(|c| c.key == key)
 }
 
+fn safe_temp(env: &Env) -> bool {
+    let Ok(temp) = env.temp.canonicalize() else { return false };
+    if temp.parent().is_none() || !temp.is_dir() {
+        return false;
+    }
+    // Порівнюємо справжні шляхи, зокрема для .. і коротких імен Windows.
+    for dir in [&env.profile, &env.local, &env.roaming, &env.system_root] {
+        if dir.canonicalize().is_ok_and(|p| p.starts_with(&temp)) {
+            return false;
+        }
+    }
+    for dir in [
+        &env.windir,
+        &env.progdata,
+        &env.system_root.join("Program Files"),
+        &env.system_root.join("Program Files (x86)"),
+    ] {
+        if dir.canonicalize().is_ok_and(|p| temp.starts_with(&p) || p.starts_with(&temp)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Чи всі теки категорії лежать на диску з Windows: лише тоді її очищення додасть місця там.
+pub fn on_system_drive(cat: &Category, env: &Env) -> bool {
+    let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+    unique_paths(cat, env).iter().all(|p| drive(p) == drive(&env.windir))
+}
+
+fn single_file(cat: &Category, root: &Path) -> bool {
+    cat.key == "thumbs" || (cat.key == "crash" && root.ends_with("MEMORY.DMP"))
+}
+
 /// Наявні шляхи категорії без повторів. Шлях без літери диска (відносний) відкидається:
 /// видаляти відносно поточної теки не можна.
 pub fn unique_paths(cat: &Category, env: &Env) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     cat.paths(env)
         .into_iter()
-        .filter(|p| p.is_absolute() && p.exists())
+        .filter(|p| p.is_absolute() && !has_link(p))
+        .filter(|_| cat.key != "temp" || safe_temp(env))
+        .filter(|p| if single_file(cat, p) { p.is_file() } else { p.is_dir() })
         .filter(|p| seen.insert(p.to_string_lossy().to_lowercase()))
         .collect()
 }
@@ -359,6 +402,7 @@ impl std::ops::AddAssign for Cleaned {
     }
 }
 
+#[cfg(test)]
 /// Видаляє файл; «лише для читання» знімає й пробує ще раз. Уже видалений — успіх.
 fn remove_file(path: &Path) -> bool {
     match fs::remove_file(path) {
@@ -378,27 +422,40 @@ fn remove_file(path: &Path) -> bool {
 }
 
 /// Очищає категорію. Самі кореневі теки лишаються; порожні підтеки прибираються.
-pub fn clean(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
+#[cfg(test)]
+fn clean(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
     // лише порожні; непорожня — не помилка
-    clean_with(cat, env, now, |_, file| remove_file(file), |_, dir| fs::remove_dir(dir).is_ok())
+    clean_with(
+        cat,
+        env,
+        now,
+        |_, file| {
+            let size = file.metadata().ok()?.len();
+            remove_file(file).then_some(size)
+        },
+        |_, dir| fs::remove_dir(dir).is_ok(),
+    )
 }
 
-/// Like [`clean`], with the deletion supplied by the caller: `delete(root, path)` gets the category
-/// root the path was found under (the elevated helper deletes by handle within that root) and
-/// returns whether the file or the empty folder is gone.
+/// Видалення через дескриптор повертає розмір фактично видаленого файла.
 pub fn clean_with(
     cat: &Category,
     env: &Env,
     now: SystemTime,
-    delete_file: impl Fn(&Path, &Path) -> bool,
+    delete_file: impl Fn(&Path, &Path) -> Option<u64>,
     delete_dir: impl Fn(&Path, &Path) -> bool,
 ) -> Cleaned {
     let mut result = Cleaned::default();
     for root in unique_paths(cat, env) {
+        // Справжнє ім'я теки: TEMP буває коротким (`VITALI~1`), а видалення звіряє шляхи дослівно.
+        let root = root.canonicalize().unwrap_or(root);
         let (files, dirs) = walk(&root);
+        if single_file(cat, &root) != files.first().is_some_and(|f| f.path == root) {
+            continue;
+        }
         for file in files.iter().filter(|f| old_enough(f, cat.min_age, now)) {
-            if delete_file(&root, &file.path) {
-                result.freed += file.size;
+            if let Some(size) = delete_file(&root, &file.path) {
+                result.freed += size;
                 result.deleted += 1;
             } else {
                 result.skipped += 1;
@@ -460,6 +517,53 @@ mod tests {
     }
 
     #[test]
+    fn temp_must_be_a_separate_directory() {
+        let sb = Sandbox::new();
+        let mut env = sb.env();
+        let cat = category("temp").expect("є");
+        sb.file(r"Local\Temp\a", 1);
+        sb.file(r"Windows\System32\b", 1);
+        sb.file(r"Drive\Program Files\c", 1);
+        sb.file(r"ProgramData\d", 1);
+        for path in [
+            "",
+            "Drive",
+            "Local",
+            r"Local\Temp\..",
+            "Windows",
+            r"Windows\System32",
+            r"Drive\Program Files",
+            "ProgramData",
+        ] {
+            env.temp = sb.0.join(path);
+            assert!(unique_paths(cat, &env).is_empty(), "{path:?}");
+        }
+        env.temp = PathBuf::from(r"C:\");
+        assert!(unique_paths(cat, &env).is_empty());
+        env.temp = sb.0.join("Scratch");
+        sb.file(r"Scratch\ok", 7);
+        assert_eq!(scan(cat, &env, later(2)), Found { bytes: 7, files: 1 });
+    }
+
+    #[test]
+    fn a_category_with_a_folder_on_another_drive_is_not_on_the_system_one() {
+        let sb = Sandbox::new();
+        let cat = category("temp").expect("є");
+        sb.file(r"Local\Temp\a", 1);
+        let mut env = sb.env();
+        assert!(on_system_drive(cat, &env));
+        env.windir = PathBuf::from(r"Q:\Windows");
+        assert!(!on_system_drive(cat, &env));
+    }
+
+    #[test]
+    fn single_file_category_never_walks_a_replacement_folder() {
+        let sb = Sandbox::new();
+        sb.file(r"Windows\MEMORY.DMP\keep", 1);
+        assert_eq!(scan(category("crash").expect("є"), &sb.env(), later(2)), Found::default());
+    }
+
+    #[test]
     fn scan_counts_only_files_old_enough() {
         let sb = Sandbox::new();
         sb.file(r"Local\Temp\a.tmp", 100);
@@ -467,6 +571,18 @@ mod tests {
         let temp = category("temp").expect("є");
         assert_eq!(scan(temp, &sb.env(), SystemTime::now()), Found::default(), "свіжі файли пропускаються");
         assert_eq!(scan(temp, &sb.env(), later(2)), Found { bytes: 150, files: 2 });
+    }
+
+    #[test]
+    fn driver_installers_are_kept_for_a_day() {
+        let sb = Sandbox::new();
+        sb.file(r"Drive\NVIDIA\setup.exe", 10);
+        sb.file(r"Drive\AMD\setup.exe", 20);
+        let cat = category("nvidia").expect("є");
+        assert!(cat.default_on);
+        assert_eq!(scan(cat, &sb.env(), later(23)), Found::default());
+        assert_eq!(clean(cat, &sb.env(), later(23)).deleted, 0);
+        assert_eq!(clean(cat, &sb.env(), later(24)).deleted, 2);
     }
 
     #[test]

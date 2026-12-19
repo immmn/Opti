@@ -7,16 +7,19 @@ use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, O
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
 /// Puts `text` on the clipboard as Unicode text. `false` — another program holds the clipboard.
-pub fn set_text(text: &str) -> bool {
+pub fn set_text(hwnd: isize, text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
+    if hwnd == 0 {
+        return false;
+    }
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // Another program may hold the clipboard for a moment: a few tries.
     let opened = (0..10).any(|attempt| {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
-        // SAFETY: no window of ours owns it; closed below.
-        unsafe { OpenClipboard(null_mut()) != 0 }
+        // SAFETY: передаємо дескриптор вікна, буфер закриваємо нижче.
+        unsafe { OpenClipboard(hwnd as _) != 0 }
     });
     if !opened {
         return false;
@@ -24,24 +27,18 @@ pub fn set_text(text: &str) -> bool {
     // SAFETY: the memory is written only while locked and within its size; once set, the clipboard
     // owns it, otherwise it is freed here; the clipboard is closed in any case.
     unsafe {
-        let set = EmptyClipboard() != 0 && {
-            let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>());
-            let target = if memory.is_null() { null_mut() } else { GlobalLock(memory) as *mut u16 };
-            if target.is_null() {
-                if !memory.is_null() {
-                    GlobalFree(memory);
-                }
-                false
-            } else {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), target, wide.len());
-                GlobalUnlock(memory);
-                let owned = !SetClipboardData(CF_UNICODETEXT, memory).is_null();
-                if !owned {
-                    GlobalFree(memory);
-                }
-                owned
-            }
+        let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>());
+        let target = if memory.is_null() { null_mut() } else { GlobalLock(memory) as *mut u16 };
+        let set = if target.is_null() {
+            false
+        } else {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), target, wide.len());
+            GlobalUnlock(memory);
+            EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, memory).is_null()
         };
+        if !set && !memory.is_null() {
+            GlobalFree(memory);
+        }
         CloseClipboard();
         set
     }
@@ -79,13 +76,34 @@ mod tests {
     #[test]
     #[ignore]
     fn text_goes_to_the_clipboard_as_is() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+        // SAFETY: невидиме вікно належить цьому потоку до DestroyWindow.
+        let owner = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        assert!(!owner.is_null());
         let before = text();
         let path = r"C:\Program Files\Шлях з пробілами\app.exe";
-        let set = set_text(path);
+        let set = set_text(owner as isize, path);
         let read = text();
         if let Some(before) = before {
-            set_text(&before);
+            set_text(owner as isize, &before);
         }
+        // SAFETY: вікно створили вище.
+        unsafe { DestroyWindow(owner) };
         assert!(set, "the clipboard was not taken");
         assert_eq!(read.as_deref(), Some(path));
     }

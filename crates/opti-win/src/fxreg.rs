@@ -83,14 +83,36 @@ impl Device {
     }
 }
 
-/// Знімок реєстру пристрою для плану `fx`. Неправильний `guid` — порожній знімок.
-pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
-    let Some(device) = Device::new(flow, guid) else { return Snapshot::default() };
-    let mut s = Snapshot::default();
-    read_fx(root, &device, &mut s);
-    s.combined = root.open(&format!(r"{}\Properties", device.path)).is_some_and(|key| has_value(&key, fx::COMBINED));
-    s.child = root.open(&device.key(&Key::Child)).map(|key| {
-        key.values()
+/// Ті самі байти для плану, копії й відкату.
+pub struct Backup<'a> {
+    root: &'a Root,
+    flow: Flow,
+    device: Device,
+    fx: Option<Vec<reg::RawValue>>,
+    child: Option<Vec<reg::RawValue>>,
+    child_root: bool,
+    pub snapshot: Snapshot,
+}
+
+pub fn backup_at<'a>(root: &'a Root, flow: Flow, guid: &str) -> Result<Backup<'a>, String> {
+    let device = Device::new(flow, guid).ok_or_else(|| format!("Неправильний ідентифікатор пристрою: {guid}"))?;
+    let read = |path: &str| {
+        let (hive, full) = root.locate(path);
+        reg::read_values(hive, &full)
+            .map_err(|code| format!("{}: {}", root.describe(path), std::io::Error::from_raw_os_error(code as i32)))
+    };
+    let fx = read(&device.key(&Key::Fx))?;
+    let child = read(&device.key(&Key::Child))?;
+    let parent = read(CHILD_APOS)?;
+    let properties = read(&format!(r"{}\Properties", device.path))?;
+    let mut snapshot = Snapshot::default();
+    if let Some(raw) = &fx {
+        read_fx(reg::decode_values(raw.clone()), &mut snapshot);
+    }
+    snapshot.combined = properties.iter().flatten().any(|(n, ..)| n.eq_ignore_ascii_case(fx::COMBINED));
+    snapshot.legacy_child = parent.iter().flatten().any(|(n, ..)| n.eq_ignore_ascii_case(&device.guid));
+    snapshot.child = child.as_ref().map(|raw| {
+        reg::decode_values(raw.clone())
             .into_iter()
             .filter_map(|(name, value)| match value {
                 Value::Str(text) => Some((name, text)),
@@ -98,15 +120,12 @@ pub fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
             })
             .collect()
     });
-    s.legacy_child = root.open(CHILD_APOS).is_some_and(|key| has_value(&key, &device.guid));
-    s
+    Ok(Backup { root, flow, device, fx, child, child_root: parent.is_some(), snapshot })
 }
 
-/// `FxProperties` пристрою → `fx_exists`, `fx`, `fx_names`, `effects_off` знімка.
-fn read_fx(root: &Root, device: &Device, s: &mut Snapshot) {
-    let Some(key) = root.open(&device.key(&Key::Fx)) else { return };
+fn read_fx(values: Vec<(String, Value)>, s: &mut Snapshot) {
     s.fx_exists = true;
-    for (name, value) in key.values() {
+    for (name, value) in values {
         let name = name.to_ascii_lowercase();
         match value {
             Value::Str(text) => {
@@ -127,7 +146,7 @@ fn read_fx(root: &Root, device: &Device, s: &mut Snapshot) {
 /// Запис у `Child APOs` без Equalizer APO в `FxProperties` (увімкнення зупинилося посередині)
 /// — не встановлено. Неправильний `guid` — `false`.
 pub fn installed_at(root: &Root, flow: Flow, guid: &str) -> bool {
-    fx::installed(&fx_only_at(root, flow, guid))
+    fx::installed(flow, &fx_only_at(root, flow, guid))
 }
 
 /// Знімок лише з `FxProperties` — для списку пристроїв: стан Equalizer APO і чи Windows
@@ -135,7 +154,9 @@ pub fn installed_at(root: &Root, flow: Flow, guid: &str) -> bool {
 pub(crate) fn fx_only_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
     let mut s = Snapshot::default();
     if let Some(device) = Device::new(flow, guid) {
-        read_fx(root, &device, &mut s);
+        if let Some(key) = root.open(&device.key(&Key::Fx)) {
+            read_fx(key.values(), &mut s);
+        }
     }
     s
 }
@@ -146,36 +167,96 @@ pub fn endpoint_exists_at(root: &Root, flow: Flow, guid: &str) -> bool {
     Device::new(flow, guid).is_some_and(|device| root.open(&device.path).is_some())
 }
 
-fn has_value(key: &reg::Key, name: &str) -> bool {
-    key.values().iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+#[derive(Debug)]
+pub enum ApplyError {
+    Write(String),
+    Incomplete(String),
 }
 
-/// Виконує план `fx` на пристрої. Перша помилка зупиняє виконання й повертає текст.
-/// Зроблене до неї лишається: автоматичного відкату немає, резервна копія — для відновлення
-/// вручну. План складено так, щоб невдача не лишила Equalizer APO без запису в `Child APOs`;
-/// запис без Equalizer APO прибирає вимкнення (див. [`fx::uninstall`]).
-pub fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), String> {
-    let device = Device::new(flow, guid).ok_or_else(|| format!("Неправильний ідентифікатор пристрою: {guid}"))?;
-    if is_unusual(root, &device) {
-        return Err(format!(
-            "{}: місце APO має нестандартний тип значення — змініть пристрій у DeviceSelector",
-            root.describe(&device.key(&Key::Fx))
-        ));
+impl Backup<'_> {
+    pub fn unusual(&self) -> bool {
+        self.fx
+            .iter()
+            .flatten()
+            .any(|(name, kind, _)| *kind != REG_SZ && fx::APO_NAMES.iter().any(|slot| name.eq_ignore_ascii_case(slot)))
     }
-    // Це стерло б записи всіх пристроїв; план `fx` такого не складає — відмовляємо до будь-якого запису.
-    if ops.contains(&Op::DeleteKey(Key::ChildRoot)) {
-        return Err(format!("{}: видалення всього ключа заборонено", root.describe(CHILD_APOS)));
+
+    pub fn apply(&self, ops: &[Op]) -> Result<(), ApplyError> {
+        if self.unusual() || ops.contains(&Op::DeleteKey(Key::ChildRoot)) {
+            return Err(ApplyError::Write(self.device.path.clone()));
+        }
+        execute(ops, |op| run(self.root, &self.device, op), |op| self.undo(op))
     }
-    ops.iter().try_for_each(|op| run(root, &device, op))
+
+    fn undo(&self, op: &Op) -> Result<(), u32> {
+        let (key, name) = location(op);
+        let (hive, path) = self.root.locate(&self.device.key(key));
+        let values = match key {
+            Key::Fx => self.fx.as_deref(),
+            Key::Child => self.child.as_deref(),
+            Key::ChildRoot => self.child_root.then_some(&[][..]),
+        };
+        if let Some(name) = name {
+            return match values.unwrap_or_default().iter().find(|(n, ..)| n.eq_ignore_ascii_case(name)) {
+                Some((n, kind, data)) => reg::set_value(hive, &path, n, *kind, data),
+                None => reg::delete_value(hive, &path, name),
+            };
+        }
+        match (op, values) {
+            (Op::CreateKey(_), None) => delete_if_empty(hive, &path),
+            (Op::DeleteKey(_) | Op::DeleteKeyIfEmpty(_), Some(values)) => {
+                reg::create_key(hive, &path)?;
+                for (name, kind, data) in values {
+                    reg::set_value(hive, &path, name, *kind, data)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
-fn run(root: &Root, device: &Device, op: &Op) -> Result<(), String> {
-    let (key, name) = match op {
+fn execute(
+    ops: &[Op],
+    mut run: impl FnMut(&Op) -> Result<(), String>,
+    mut undo: impl FnMut(&Op) -> Result<(), u32>,
+) -> Result<(), ApplyError> {
+    for (index, op) in ops.iter().enumerate() {
+        if let Err(error) = run(op) {
+            let mut failure = None;
+            for done in ops[..index].iter().rev() {
+                if let Err(code) = undo(done) {
+                    failure = Some(code);
+                }
+            }
+            return Err(match failure {
+                Some(code) => ApplyError::Incomplete(format!("{error}, rollback: {code}")),
+                None => ApplyError::Write(error),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn delete_if_empty(hive: Hive, path: &str) -> Result<(), u32> {
+    if reg::empty_key(hive, path)? {
+        reg::delete_key(hive, path)
+    } else {
+        Ok(())
+    }
+}
+
+fn location(op: &Op) -> (&Key, Option<&str>) {
+    match op {
         Op::CreateKey(key) | Op::DeleteKey(key) | Op::DeleteKeyIfEmpty(key) => (key, None),
         Op::SetString { key, name, .. } | Op::SetMulti { key, name, .. } | Op::DeleteValue { key, name } => {
             (key, Some(name.as_str()))
         }
-    };
+    }
+}
+
+fn run(root: &Root, device: &Device, op: &Op) -> Result<(), String> {
+    let (key, name) = location(op);
     let path = device.key(key);
     let (hive, full) = root.locate(&path);
     let result = match op {
@@ -183,14 +264,9 @@ fn run(root: &Root, device: &Device, op: &Op) -> Result<(), String> {
         Op::SetString { name, value, .. } => reg::set_value(hive, &full, name, REG_SZ, &utf16z(value)),
         Op::SetMulti { name, values, .. } => reg::set_value(hive, &full, name, REG_MULTI_SZ, &multi_sz(values)),
         Op::DeleteValue { name, .. } => reg::delete_value(hive, &full, name),
-        Op::DeleteKey(_) => reg::delete_tree(hive, &full),
-        Op::DeleteKeyIfEmpty(_) => {
-            if reg::open(hive, &full, false).is_some_and(|k| k.is_empty()) {
-                reg::delete_key(hive, &full)
-            } else {
-                Ok(())
-            }
-        }
+        // Копія охоплює лише значення ключа. Вкладені ключі видаляти не можна.
+        Op::DeleteKey(_) => reg::delete_key(hive, &full),
+        Op::DeleteKeyIfEmpty(_) => delete_if_empty(hive, &full),
     };
     result.map_err(|code| {
         let place = match name {
@@ -213,44 +289,30 @@ fn multi_sz(values: &[String]) -> Vec<u8> {
     data
 }
 
-/// Нестандартний пристрій (Ruling F): якесь із п'яти місць APO має тип, відмінний від `REG_SZ`.
-/// План такого значення не бачить, і вимкнення стерло б значення драйвера, тому `apply`
-/// такий пристрій не змінює; інтерфейс може запитати це заздалегідь і відправити в DeviceSelector.
-pub fn unusual_at(root: &Root, flow: Flow, guid: &str) -> bool {
-    Device::new(flow, guid).is_some_and(|device| is_unusual(root, &device))
-}
-
-fn is_unusual(root: &Root, device: &Device) -> bool {
-    let (hive, path) = root.locate(&device.key(&Key::Fx));
-    fx::APO_NAMES.iter().any(|name| reg::read_raw(hive, &path, name).is_some_and(|(kind, _)| kind != REG_SZ))
-}
-
-/// Резервна копія перед зміною (Ruling 6): усі значення `FxProperties` і `Child APOs\{guid}`
-/// з типом і сирими байтами; рядки — ще й текстом. `values: null` — ключа немає.
-/// Неправильний `guid` — `null`.
-pub fn backup_at(root: &Root, flow: Flow, guid: &str) -> serde_json::Value {
-    let Some(device) = Device::new(flow, guid) else { return serde_json::Value::Null };
-    let keys: Vec<serde_json::Value> = [Key::Fx, Key::Child]
-        .iter()
-        .map(|key| {
-            let path = device.key(key);
-            let values = root.open(&path).map(|key| {
-                key.raw_values()
-                    .into_iter()
-                    .map(|(name, kind, data)| {
-                        let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
-                        let mut value = json!({ "name": name, "type": kind, "hex": hex });
-                        if kind == REG_SZ || kind == REG_EXPAND_SZ {
-                            value["text"] = reg::utf16_string(&data).into();
-                        }
-                        value
-                    })
-                    .collect::<Vec<_>>()
-            });
-            json!({ "path": root.describe(&path), "values": values })
-        })
-        .collect();
-    json!({ "flow": flow, "guid": device.guid, "keys": keys })
+impl Backup<'_> {
+    pub fn json(&self) -> serde_json::Value {
+        let keys: Vec<_> = [(Key::Fx, &self.fx), (Key::Child, &self.child)]
+            .into_iter()
+            .map(|(key, raw)| {
+                let path = self.device.key(&key);
+                let values = raw.as_ref().map(|values| {
+                    values
+                        .iter()
+                        .map(|(name, kind, data)| {
+                            let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+                            let mut value = json!({ "name": name, "type": kind, "hex": hex });
+                            if *kind == REG_SZ || *kind == REG_EXPAND_SZ {
+                                value["text"] = reg::utf16_string(data).into();
+                            }
+                            value
+                        })
+                        .collect::<Vec<_>>()
+                });
+                json!({ "path": self.root.describe(&path), "values": values })
+            })
+            .collect();
+        json!({ "flow": self.flow, "guid": self.device.guid, "keys": keys })
+    }
 }
 
 #[cfg(test)]
@@ -258,6 +320,14 @@ mod tests {
     use super::*;
     use opti_core::audio::fx::{MFX, MODES, SFX};
     use windows_sys::Win32::System::Registry::{REG_BINARY, REG_DWORD};
+
+    fn snapshot_at(root: &Root, flow: Flow, guid: &str) -> Snapshot {
+        backup_at(root, flow, guid).expect("копія").snapshot
+    }
+
+    fn apply_at(root: &Root, flow: Flow, guid: &str, ops: &[Op]) -> Result<(), ApplyError> {
+        backup_at(root, flow, guid).map_err(ApplyError::Write)?.apply(ops)
+    }
 
     const NV_SFX: &str = "{C9453E73-8C5C-4463-9984-AF8BAB2F5447}";
     const NV_MFX: &str = "{13AB3EBD-137E-4903-9D89-60BE8277FD17}";
@@ -370,12 +440,12 @@ mod tests {
             setup(&sandbox, &fx_key);
             let before = snapshot_at(&sandbox.root, flow, guid);
             assert!(before.fx.keys().all(|name| before.fx_names.contains(name)), "{guid}");
-            assert!(!fx::installed(&before), "{guid}");
+            assert!(!fx::installed(flow, &before), "{guid}");
 
             let ops = fx::install(flow, &before).expect("план увімкнення");
             apply_at(&sandbox.root, flow, guid, &ops).expect("увімкнення в пісочниці");
             let on = snapshot_at(&sandbox.root, flow, guid);
-            assert!(fx::installed(&on), "{guid}: {on:?}");
+            assert!(fx::installed(flow, &on), "{guid}: {on:?}");
             assert_eq!(on.child.as_ref().expect("запис у Child APOs")["Version"], fx::VERSION);
             assert!(sandbox.exists(&format!(r"{CHILD_ROOT}\{guid}")), "{guid}");
             // Режим обробки (у SFX / MFX / EFX) записано як REG_MULTI_SZ з одним рядком.
@@ -532,8 +602,7 @@ mod tests {
             "",
         ] {
             assert!(apply_at(&sandbox.root, Flow::Render, guid, &ops).is_err(), "{guid}");
-            assert_eq!(snapshot_at(&sandbox.root, Flow::Render, guid), Snapshot::default(), "{guid}");
-            assert_eq!(backup_at(&sandbox.root, Flow::Render, guid), serde_json::Value::Null, "{guid}");
+            assert!(backup_at(&sandbox.root, Flow::Render, guid).is_err(), "{guid}");
         }
         assert!(!reg::key_exists(Hive::CurrentUser, &sandbox.path), "у реєстрі нічого");
     }
@@ -544,10 +613,10 @@ mod tests {
         let guid = "{00000000-0000-0000-0000-0000000000a6}";
         let fx_key = format!(r"{}\FxProperties", device(Flow::Render, guid));
         sandbox.write(&fx_key, MFX, REG_SZ, &sz(NV_MFX));
-        assert!(!unusual_at(&sandbox.root, Flow::Render, guid));
+        assert!(!backup_at(&sandbox.root, Flow::Render, guid).expect("копія").unusual());
         // SFX драйвера записано не рядком: план його не бачить, а вимкнення стерло б.
         sandbox.write(&fx_key, SFX, REG_BINARY, &[1, 2, 3]);
-        assert!(unusual_at(&sandbox.root, Flow::Render, guid));
+        assert!(backup_at(&sandbox.root, Flow::Render, guid).expect("копія").unusual());
 
         let s = snapshot_at(&sandbox.root, Flow::Render, guid);
         let ops = fx::install(Flow::Render, &s).expect("план увімкнення");
@@ -573,14 +642,62 @@ mod tests {
     }
 
     #[test]
+    fn rollback_continues_after_an_error_and_reports_incomplete_setup() {
+        let ops = [Op::CreateKey(Key::Child), Op::CreateKey(Key::Fx), Op::DeleteKey(Key::Child)];
+        let mut undone = Vec::new();
+        let result = execute(
+            &ops,
+            |op| if op == &ops[2] { Err("write".into()) } else { Ok(()) },
+            |op| {
+                undone.push(op.clone());
+                if op == &ops[1] {
+                    Err(5)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(ApplyError::Incomplete(_))));
+        assert_eq!(undone, [ops[1].clone(), ops[0].clone()]);
+    }
+
+    #[test]
+    fn failed_mfx_restores_sfx_and_child_values() {
+        let sandbox = Sandbox::new("rollback");
+        let guid = "{00000000-0000-0000-0000-0000000000af}";
+        let path = device(Flow::Render, guid);
+        sandbox.write(&format!(r"{path}\FxProperties"), SFX, REG_SZ, &sz(NV_SFX));
+        sandbox.write(&format!(r"{path}\Properties"), fx::COMBINED, REG_DWORD, &[1, 0, 0, 0]);
+        let root = &sandbox.root;
+        let before = backup_at(root, Flow::Render, guid).expect("копія");
+        let ops = fx::install(Flow::Render, &before.snapshot).expect("план");
+        let fail_mfx = |op: &Op| {
+            if location(op) == (&Key::Fx, Some(MFX)) {
+                return Err("MFX".into());
+            }
+            run(root, &before.device, op)
+        };
+        assert!(matches!(execute(&ops, fail_mfx, |op| before.undo(op)), Err(ApplyError::Write(_))));
+        assert_eq!(backup_at(root, Flow::Render, guid).expect("копія").json(), before.json());
+
+        let result =
+            execute(&ops, fail_mfx, |op| if location(op) == (&Key::Fx, Some(SFX)) { Err(5) } else { before.undo(op) });
+        assert!(matches!(result, Err(ApplyError::Incomplete(_))));
+        let after = snapshot_at(root, Flow::Render, guid);
+        assert!(!fx::installed(Flow::Render, &after));
+        assert_eq!(fx::install(Flow::Render, &after), Err(fx::Refusal::Incomplete));
+    }
+
+    #[test]
     fn backup_keeps_every_value_with_its_type() {
         let sandbox = Sandbox::new("backup");
         let guid = "{00000000-0000-0000-0000-0000000000a7}";
         let fx_key = format!(r"{}\FxProperties", device(Flow::Render, guid));
         sandbox.write(&fx_key, SFX, REG_SZ, &sz(NV_SFX));
+        sandbox.write(&fx_key, "big", REG_BINARY, &vec![0xab; 70_000]);
         sandbox.write(&fx_key, "flag", REG_DWORD, &7u32.to_le_bytes());
 
-        let backup = backup_at(&sandbox.root, Flow::Render, guid);
+        let backup = backup_at(&sandbox.root, Flow::Render, guid).expect("копія").json();
         assert_eq!(backup["flow"], "Render");
         assert_eq!(backup["guid"], guid);
         let keys = backup["keys"].as_array().expect("ключі");
@@ -590,6 +707,8 @@ mod tests {
         let sfx = values.iter().find(|v| v["name"] == SFX).expect("SFX");
         assert_eq!(sfx["type"], REG_SZ);
         assert_eq!(sfx["text"], NV_SFX);
+        let big = values.iter().find(|v| v["name"] == "big").expect("дані");
+        assert_eq!(big["hex"], "ab".repeat(70_000));
         let flag = values.iter().find(|v| v["name"] == "flag").expect("flag");
         assert_eq!((flag["type"].clone(), flag["hex"].clone()), (REG_DWORD.into(), "07000000".into()));
         // Запису в `Child APOs` немає — `values: null`.

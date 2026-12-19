@@ -32,7 +32,7 @@ const POLL: Duration = Duration::from_millis(20);
 static CANCELS: AtomicU32 = AtomicU32::new(0);
 
 /// A capture's place in time: it ends once [`cancel_capture`] is called after the ticket was taken.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket(u32);
 
 /// Take it before starting the capture thread: a cancel that comes before the thread runs

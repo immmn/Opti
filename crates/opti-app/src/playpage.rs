@@ -271,9 +271,11 @@ pub fn connect(ui: &MainWindow) {
                 s.game.extra.push(path.clone());
             }
         });
-        let mut log = GameLog::load(&play::games_path());
-        log.confirm(&path, &play::title_of(&path), play::now());
-        let _ = log.save(&play::games_path());
+        let title = play::title_of(&path);
+        let _ = GameLog::update(&play::games_path(), |log| {
+            log.confirm(&path, &title, play::now());
+            true
+        });
         crate::ui::refresh();
     });
     // «Не гра»: і для схожих на гру, і для помилково розпізнаних ігор у списку.
@@ -285,9 +287,10 @@ pub fn connect(ui: &MainWindow) {
                 s.game.excluded.push(path.clone());
             }
         });
-        let mut log = GameLog::load(&play::games_path());
-        log.forget(&path);
-        let _ = log.save(&play::games_path());
+        let _ = GameLog::update(&play::games_path(), |log| {
+            log.forget(&path);
+            true
+        });
         crate::ui::refresh();
     };
     play_ui.on_reject_game(reject);
@@ -304,9 +307,10 @@ pub fn connect(ui: &MainWindow) {
                         s.game.extra.push(path.clone());
                     }
                 });
-                let mut log = GameLog::load(&play::games_path());
-                log.confirm(&path, &title, play::now());
-                let _ = log.save(&play::games_path());
+                let _ = GameLog::update(&play::games_path(), |log| {
+                    log.confirm(&path, &title, play::now());
+                    true
+                });
                 crate::ui::refresh();
             });
         });
@@ -472,7 +476,7 @@ pub fn fill(ui: &MainWindow) {
         .collect();
     SCENES.with(|m| bind(m, tiles, || play_ui.get_scenes(), |v| play_ui.set_scenes(v)));
 
-    let log = GameLog::load(&play::games_path());
+    let log = GameLog::load(&play::games_path()).unwrap_or_default();
     let games: Vec<GameRow> = log
         .recent()
         .into_iter()

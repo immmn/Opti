@@ -134,7 +134,29 @@ pub fn log_grid(from: f64, to: f64, points: usize) -> impl Iterator<Item = f64> 
 /// перевищить 0 дБ, — інакше гучні місця хриплять. Повертає значення ≤ 0,
 /// округлене до пів децибела в безпечний бік.
 pub fn auto_preamp(filters: &[Filter]) -> f64 {
-    let peak = log_grid(20.0, 20_000.0, 256).map(|f| response_db(filters, f)).fold(0.0_f64, f64::max);
+    let mut grid: Vec<_> = log_grid(20.0, 20_000.0, 256).chain(filters.iter().map(|f| f.fc)).collect();
+    grid.sort_unstable_by(f64::total_cmp);
+    grid.dedup();
+    let samples: Vec<_> = grid.iter().map(|&f| response_db(filters, f)).collect();
+    let mut peak = samples.iter().copied().fold(0.0_f64, f64::max);
+    // Сумарний пік може лежати між центрами сусідніх фільтрів.
+    for (freq, db) in grid.windows(3).zip(samples.windows(3)) {
+        if db[1] < db[0] || db[1] <= db[2] {
+            continue;
+        }
+        let (mut lo, mut hi) = (freq[0], freq[2]);
+        for _ in 0..20 {
+            let step = (hi - lo) / 3.0;
+            let left = response_db(filters, lo + step);
+            let right = response_db(filters, hi - step);
+            peak = peak.max(left).max(right);
+            if left < right {
+                lo += step;
+            } else {
+                hi -= step;
+            }
+        }
+    }
     if peak <= 0.01 {
         return 0.0;
     }
@@ -190,6 +212,19 @@ mod tests {
     fn no_filters_means_flat_response() {
         assert_eq!(response_db(&[], 1000.0), 0.0);
         assert_eq!(auto_preamp(&[]), 0.0);
+    }
+
+    #[test]
+    fn auto_preamp_catches_a_narrow_peak_between_grid_points() {
+        assert_eq!(auto_preamp(&[Filter::new(FilterKind::Peak, 19_200.0, 12.0, 10.0)]), -12.0);
+    }
+
+    #[test]
+    fn auto_preamp_finds_the_peak_between_two_centers() {
+        let filters =
+            [Filter::new(FilterKind::Peak, 19_100.0, 6.0, 10.0), Filter::new(FilterKind::Peak, 19_300.0, 6.0, 10.0)];
+        let peak = (20..=20_000).map(|hz| response_db(&filters, hz as f64)).fold(0.0, f64::max);
+        assert!((0.0..0.5).contains(&(-auto_preamp(&filters) - peak)));
     }
 
     #[test]

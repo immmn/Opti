@@ -11,6 +11,7 @@
 use crate::{helperfile, state, tweakstate};
 use opti_core::apps::builtin;
 use opti_core::clean::{self, Env, Kind};
+use opti_core::system::health::Created;
 use opti_win::startup::{self, Item};
 use opti_win::{appx, autoruns, fsdelete, system, tweaksys};
 use serde::{Deserialize, Serialize};
@@ -60,12 +61,13 @@ pub struct Outcome {
     pub appx_removed: u32,
     #[serde(default)]
     pub appx_failed: u32,
+    #[serde(default)]
+    pub appx_incomplete: bool,
     /// Advanced startup: `Some(code)` — the Windows error code of a failed switch.
     #[serde(default)]
     pub autorun_error: Option<u32>,
-    /// The restore point was asked for and not made (protection is off, say): nothing changed.
     #[serde(default)]
-    pub restore_error: Option<u32>,
+    pub restore: Option<Created>,
 }
 
 /// Runs the task through the helper with UAC (here, when Opti already has the rights).
@@ -80,27 +82,26 @@ pub fn run(task: Task) -> Outcome {
     let dir = state::data_dir();
     let result_file = dir.join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
-    let code = match helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
+    let launch = match helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
         Some(arg) => {
             let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
             state::log(&format!("admin: elevated {task:?}"));
-            system::run_elevated(&exe, &params, system::WAIT_FOREVER)
+            system::launch_elevated(&exe, &params, system::WAIT_FOREVER)
         }
-        None => Some(1),
+        None => return Outcome { failed: true, ..Default::default() },
     };
     let result = std::fs::read_to_string(&result_file).ok();
     let _ = std::fs::remove_file(&result_file);
-    outcome_from(code, result.as_deref())
+    outcome_from(launch, result.as_deref())
 }
 
-/// The helper's answer. `code: None` — the user said no to UAC.
-fn outcome_from(code: Option<u32>, result: Option<&str>) -> Outcome {
-    let Some(code) = code else {
+fn outcome_from(launch: system::Launch, result: Option<&str>) -> Outcome {
+    if launch == system::Launch::Cancelled {
         return Outcome { cancelled: true, ..Default::default() };
-    };
+    }
     result
-        .filter(|_| code == 0)
+        .filter(|_| launch == system::Launch::Exited(0))
         .and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or(Outcome { failed: true, ..Default::default() })
 }
@@ -154,14 +155,24 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
         }
         Task::Autorun { id, enable, restore_point } => {
             let mut point = None;
-            if *restore_point && !tweaksys::sandbox() {
-                match tweaksys::create_restore_point("Opti") {
-                    Ok(sequence) => point = Some(sequence),
-                    Err(code) => outcome.restore_error = Some(code),
+            if *restore_point {
+                let result = if tweaksys::sandbox() {
+                    Err(Created::Unconfirmed)
+                } else {
+                    opti_win::health::begin_protected_change()
+                };
+                match result {
+                    Ok(sequence) => {
+                        point = Some(sequence);
+                        outcome.restore = Some(Created::Done);
+                    }
+                    Err(reason) => {
+                        outcome.restore = Some(reason);
+                        return outcome;
+                    }
                 }
             }
-            // Without the asked-for restore point nothing is changed.
-            if let (Some(id), None) = (id, outcome.restore_error) {
+            if let Some(id) = id {
                 let entries = autoruns::list();
                 outcome.autorun_error = match entries.iter().find(|e| e.place.id() == *id) {
                     Some(entry) => autoruns::set_enabled(entry, *enable).err(),
@@ -173,15 +184,14 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
             }
             state::log(&format!(
                 "admin: autorun {id:?} -> {enable} (point {restore_point}): {:?} {:?}",
-                outcome.autorun_error, outcome.restore_error
+                outcome.autorun_error, outcome.restore
             ));
         }
         Task::RemoveAppx(names) => {
             let wanted = listed_names(names);
-            let (removed, failed) = remove_appx(&wanted);
-            outcome.appx_removed = removed;
-            outcome.appx_failed = failed;
-            state::log(&format!("admin: appx {wanted:?}: removed {removed}, failed {failed}"));
+            outcome =
+                remove_listed(&wanted, appx::packages(appx::Scope::All), appx::packages(appx::Scope::Provisioned));
+            state::log(&format!("admin: appx {wanted:?}: {outcome:?}"));
         }
     }
     outcome
@@ -199,10 +209,15 @@ fn listed_names(names: &[String]) -> Vec<String> {
 }
 
 /// Removes the packages with these names for every user, then takes them out of the system image.
-fn remove_appx(names: &[String]) -> (u32, u32) {
+fn remove_listed(
+    names: &[String],
+    all: Result<Vec<appx::Package>, i32>,
+    image: Result<Vec<appx::Package>, i32>,
+) -> Outcome {
+    let incomplete = all.is_err() || image.is_err();
     let wanted = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
     let (mut removed, mut failed) = (0, 0);
-    for p in appx::all_packages().into_iter().filter(|p| wanted(&p.name)) {
+    for p in all.unwrap_or_default().into_iter().filter(|p| wanted(&p.name)) {
         match appx::remove_for_all(&p.full) {
             Ok(()) => removed += 1,
             Err(code) => {
@@ -212,7 +227,7 @@ fn remove_appx(names: &[String]) -> (u32, u32) {
         }
     }
     let mut families: Vec<String> =
-        appx::provisioned().into_iter().filter(|p| wanted(&p.name)).map(|p| p.family).collect();
+        image.unwrap_or_default().into_iter().filter(|p| wanted(&p.name)).map(|p| p.family).collect();
     families.dedup();
     for family in families {
         if let Err(code) = appx::deprovision(&family) {
@@ -220,7 +235,7 @@ fn remove_appx(names: &[String]) -> (u32, u32) {
             state::log(&format!("admin: appx {family} not deprovisioned: {code:#x}"));
         }
     }
-    (removed, failed)
+    Outcome { appx_removed: removed, appx_failed: failed, appx_incomplete: incomplete, ..Default::default() }
 }
 
 /// Windows error code "not found".
@@ -235,7 +250,7 @@ fn clean_at(env: &Env, keys: &[String], now: SystemTime) -> Vec<(String, Cleaned
         if done.iter().any(|(k, _)| k == cat.key) {
             continue;
         }
-        let r = clean::clean_with(cat, env, now, fsdelete::delete_within, fsdelete::delete_within);
+        let r = fsdelete::clean_category(cat, env, now);
         done.push((cat.key.to_string(), Cleaned { freed: r.freed, deleted: r.deleted, skipped: r.skipped }));
     }
     done
@@ -271,6 +286,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_package_query_is_not_a_successful_empty_removal() {
+        for (all, image) in [(Err(5), Ok(vec![])), (Ok(vec![]), Err(5))] {
+            let result = remove_listed(&[], all, image);
+            assert!(result.appx_incomplete);
+            assert!(!result.failed);
+        }
+        assert!(!remove_listed(&[], Ok(vec![]), Ok(vec![])).appx_incomplete);
+    }
+
+    #[test]
     fn helper_changes_only_entries_for_all_users() {
         let items =
             [item(Source::RunUser, "Mine"), item(Source::RunMachine, "Shared"), item(Source::FolderCommon, "Mine")];
@@ -296,7 +321,9 @@ mod tests {
         std::fs::write(user_temp.join("mine.tmp"), b"x").expect("file");
 
         let keys = vec!["temp".to_string(), "nvidia".into(), "nvidia".into(), "nonsense".into()];
-        let done = clean_at(&env, &keys, SystemTime::now());
+        let now = SystemTime::now();
+        assert_eq!(clean_at(&env, &keys, now), [("nvidia".to_string(), Cleaned::default())]);
+        let done = clean_at(&env, &keys, now + std::time::Duration::from_secs(24 * 3600));
         assert_eq!(done, [("nvidia".to_string(), Cleaned { freed: 5, deleted: 1, skipped: 0 })]);
         assert!(!nvidia.join("shader.bin").exists());
         assert!(outside.join("secret.txt").is_file(), "nothing behind the junction is touched");
@@ -334,16 +361,18 @@ mod tests {
 
     #[test]
     fn outcomes_tell_cancel_from_failure() {
-        assert!(outcome_from(None, None).cancelled);
-        assert!(outcome_from(Some(0), None).failed, "no result file");
-        assert!(outcome_from(Some(1), Some("{}")).failed, "non-zero exit");
-        assert!(outcome_from(Some(0), Some("not json")).failed);
+        use system::Launch;
+        assert!(outcome_from(Launch::Cancelled, None).cancelled);
+        assert!(outcome_from(Launch::Failed(2), None).failed);
+        assert!(outcome_from(Launch::Exited(0), None).failed, "no result file");
+        assert!(outcome_from(Launch::Exited(1), Some("{}")).failed, "non-zero exit");
+        assert!(outcome_from(Launch::Exited(0), Some("not json")).failed);
         let real = Outcome {
             cleaned: vec![("logs".into(), Cleaned { freed: 1, deleted: 1, skipped: 0 })],
             ..Default::default()
         };
         let text = serde_json::to_string(&real).expect("json");
-        assert_eq!(outcome_from(Some(0), Some(&text)), real);
+        assert_eq!(outcome_from(Launch::Exited(0), Some(&text)), real);
     }
 
     #[test]

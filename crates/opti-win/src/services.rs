@@ -11,7 +11,8 @@ use windows_sys::Win32::System::Services::{
     ChangeServiceConfigW, CloseServiceHandle, ControlService, EnumDependentServicesW, OpenSCManagerW, OpenServiceW,
     QueryServiceStatus, StartServiceW, ENUM_SERVICE_STATUSW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACTIVE,
     SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP, SERVICE_ENUMERATE_DEPENDENTS, SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS,
-    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
+    SERVICE_STOP_PENDING,
 };
 
 /// Sets how a service or driver starts (0 boot … 4 disabled) through the service manager, so it
@@ -202,37 +203,65 @@ impl Handle {
     fn start(&self, deadline: Instant) -> Result<(), u32> {
         self.settle(SERVICE_STOP_PENDING, deadline)?;
         // SAFETY: дескриптор відкрито з правом SERVICE_START; аргументів немає.
-        if unsafe { StartServiceW(self.0, 0, null()) } != 0 {
-            return Ok(());
+        if unsafe { StartServiceW(self.0, 0, null()) } == 0 {
+            let error = last_error();
+            if error != ERROR_SERVICE_ALREADY_RUNNING {
+                return Err(error);
+            }
         }
-        match last_error() {
-            ERROR_SERVICE_ALREADY_RUNNING => Ok(()),
-            error => Err(error),
-        }
+        confirm_start(self.settle(SERVICE_START_PENDING, deadline))
     }
 
     /// Чекає, поки служба вийде зі стану `pending` (до `deadline`), і повертає новий стан.
     fn settle(&self, pending: u32, deadline: Instant) -> Result<u32, u32> {
-        let mut status = SERVICE_STATUS::default();
-        loop {
+        wait_pending(pending, deadline, || {
+            let mut status = SERVICE_STATUS::default();
             // SAFETY: дескриптор відкрито з правом SERVICE_QUERY_STATUS; статус — локальна змінна.
             if unsafe { QueryServiceStatus(self.0, &mut status) } == 0 {
                 return Err(last_error());
             }
-            if status.dwCurrentState != pending {
-                return Ok(status.dwCurrentState);
-            }
-            if Instant::now() >= deadline {
-                return Err(ERROR_TIMEOUT);
-            }
-            std::thread::sleep(POLL);
+            Ok(status.dwCurrentState)
+        })
+    }
+}
+
+fn wait_pending(pending: u32, deadline: Instant, mut query: impl FnMut() -> Result<u32, u32>) -> Result<u32, u32> {
+    loop {
+        let state = query()?;
+        if state != pending {
+            return Ok(state);
         }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ERROR_TIMEOUT);
+        }
+        std::thread::sleep(POLL.min(left));
+    }
+}
+
+fn confirm_start(settled: Result<u32, u32>) -> Result<(), u32> {
+    match settled? {
+        SERVICE_RUNNING => Ok(()),
+        _ => Err(ERROR_SERVICE_NOT_ACTIVE),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_requires_running_after_the_pending_state() {
+        for (state, expected) in [(SERVICE_RUNNING, Ok(())), (SERVICE_STOPPED, Err(ERROR_SERVICE_NOT_ACTIVE))] {
+            let mut states = [SERVICE_START_PENDING, state].into_iter();
+            let settled = wait_pending(SERVICE_START_PENDING, Instant::now() + Duration::from_secs(1), || {
+                Ok(states.next().expect("стан"))
+            });
+            assert_eq!(confirm_start(settled), expected);
+        }
+        let stuck = wait_pending(SERVICE_START_PENDING, Instant::now(), || Ok(SERVICE_START_PENDING));
+        assert_eq!(confirm_start(stuck), Err(ERROR_TIMEOUT));
+    }
 
     #[test]
     fn missing_service_is_an_error_not_a_hang() {

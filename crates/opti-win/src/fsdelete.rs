@@ -1,4 +1,4 @@
-//! Deleting by handle, for code that runs with administrator rights: a file or an empty folder is
+//! Deleting by handle: a file or an empty folder is
 //! deleted only when, at the moment of deletion, it really lies inside the expected folder.
 //!
 //! A path check alone is not enough. A user may create subfolders in `C:\Windows\Temp` or
@@ -6,44 +6,64 @@
 //! deletion. So the target is opened first (a link itself, never what it points to), the real
 //! path of that very handle is checked, and the deletion is set on the same handle.
 
+use opti_core::clean::{self, Category, Cleaned, Env};
 use std::fs::{File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW, SetFileInformationByHandle, DELETE,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, VOLUME_NAME_DOS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, VOLUME_NAME_DOS,
 };
 
-/// Windows error codes for "nothing there".
-const ERROR_FILE_NOT_FOUND: i32 = 2;
-const ERROR_PATH_NOT_FOUND: i32 = 3;
+pub fn clean_category(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
+    clean::clean_with(cat, env, now, |root, file| delete_file(root, file, cat.min_age, now), delete_dir)
+}
 
-/// Deletes `target` (a file, or an empty folder) when it really lies inside `root`. A link in
-/// place of `target` is deleted itself. `true` — deleted or already gone; `false` — outside
-/// `root`, in use, not empty or no access.
-pub fn delete_within(root: &Path, target: &Path) -> bool {
-    let opened = OpenOptions::new()
+fn delete_file(root: &Path, target: &Path, min_age: Duration, now: SystemTime) -> Option<u64> {
+    let file = open_within(root, target)?;
+    let meta = file.metadata().ok()?;
+    let modified = meta.modified().ok()?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (!min_age.is_zero() && now.duration_since(modified).ok()? < min_age)
+    {
+        return None;
+    }
+    mark_deleted(&file).then_some(meta.len())
+}
+
+fn delete_dir(root: &Path, target: &Path) -> bool {
+    root != target
+        && open_within(root, target).is_some_and(|file| {
+            file.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+                && mark_deleted(&file)
+        })
+}
+
+fn open_within(root: &Path, target: &Path) -> Option<File> {
+    let file = OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         // Folders open only with backup semantics; the last path part is never followed.
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(target);
-    let file = match opened {
-        Ok(file) => file,
-        Err(e) if matches!(e.raw_os_error(), Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) => return true,
-        Err(_) => return false,
-    };
-    final_path(&file).is_some_and(|real| inside(&real, root)) && mark_deleted(&file)
+        .open(target)
+        .ok()?;
+    let real = final_path(&file)?;
+    // Навіть усередині кореня не йдемо за підміненою підпапкою.
+    let path = target.to_str()?.replace('/', "\\");
+    let exact = real.eq_ignore_ascii_case(path.strip_prefix(r"\\?\").unwrap_or(&path));
+    (exact && (root == target || inside(&real, root))).then_some(file)
 }
 
 /// Whether `path` lies strictly inside `root`: whole path parts, letter case ignored (ASCII only:
 /// a mismatch elsewhere refuses, which is the safe side).
 fn inside(path: &str, root: &Path) -> bool {
     let root = root.to_string_lossy();
-    let root = root.trim_end_matches('\\');
+    let root = root.strip_prefix(r"\\?\").unwrap_or(&root).trim_end_matches('\\');
     !root.is_empty()
         && path.get(..root.len()).is_some_and(|head| head.eq_ignore_ascii_case(root))
         && path.get(root.len()..).is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
@@ -153,6 +173,10 @@ mod tests {
         }
     }
 
+    fn delete_within(root: &Path, file: &Path) -> bool {
+        delete_file(root, file, Duration::ZERO, SystemTime::now()).is_some()
+    }
+
     #[test]
     fn files_and_empty_folders_inside_are_deleted() {
         let s = Scratch::new("inside");
@@ -169,11 +193,11 @@ mod tests {
 
         assert!(delete_within(&s.root(), &file) && !file.exists());
         assert!(delete_within(&s.root(), &locked) && !locked.exists(), "read-only file");
-        assert!(delete_within(&s.root(), &empty) && !empty.exists(), "empty folder");
-        assert!(!delete_within(&s.root(), &s.root().join("empty")), "a folder with files stays");
-        assert!(delete_within(&s.root(), &s.root().join("gone.tmp")), "already gone");
+        assert!(delete_dir(&s.root(), &empty) && !empty.exists(), "empty folder");
+        assert!(!delete_dir(&s.root(), &s.root().join("empty")), "a folder with files stays");
+        assert!(!delete_within(&s.root(), &s.root().join("gone.tmp")), "не рахуємо відсутній файл");
         // The root itself is never "inside" itself.
-        assert!(!delete_within(&s.root(), &s.root()) && s.root().is_dir());
+        assert!(!delete_dir(&s.root(), &s.root()) && s.root().is_dir());
     }
 
     #[test]
@@ -187,14 +211,54 @@ mod tests {
         s.junction(&link, &s.outside());
         assert!(!delete_within(&s.root(), &link.join("secret.txt")));
         assert!(secret.is_file(), "the file behind the junction stays");
-        // The junction itself is inside: it goes, the folder it points to stays.
-        assert!(delete_within(&s.root(), &link));
-        assert!(!link.exists() && secret.is_file());
+        assert!(!delete_within(&s.root(), &link));
+        assert!(!delete_dir(&s.root(), &link));
+        assert!(link.exists() && secret.is_file());
         // A root that is itself a junction: nothing behind it counts as inside.
         let linked_root = s.0.join("linked-root");
         s.junction(&linked_root, &s.outside());
         assert!(!delete_within(&linked_root, &linked_root.join("secret.txt")));
         assert!(secret.is_file());
+    }
+
+    /// TEMP буває записаний не так, як теку названо на диску: коротке ім'я чи інший регістр.
+    #[test]
+    fn a_temp_folder_spelled_differently_is_still_cleaned() {
+        let s = Scratch::new("spelling");
+        let mut env = Env::sandbox(&s.root());
+        let real = s.root().join("ТЕКА");
+        std::fs::create_dir_all(&real).expect("тека");
+        std::fs::write(real.join("old"), b"old").expect("файл");
+        env.temp = s.root().join("тека");
+        let cat = opti_core::clean::category("temp").expect("є");
+        let cleaned = clean_category(cat, &env, SystemTime::now() + cat.min_age);
+        assert_eq!((cleaned.deleted, cleaned.skipped), (1, 0));
+    }
+
+    #[test]
+    fn single_dump_and_replaced_temp_files() {
+        use opti_core::clean::category;
+        let s = Scratch::new("replacement");
+        let env = Env::sandbox(&s.root());
+        std::fs::create_dir_all(&env.windir).expect("тека");
+        let dump = env.windir.join("MEMORY.DMP");
+        std::fs::write(&dump, b"dump").expect("файл");
+        assert_eq!(clean_category(category("crash").expect("є"), &env, SystemTime::now()).freed, 4);
+        assert!(!dump.exists());
+        let cat = category("temp").expect("є");
+        std::fs::create_dir_all(&env.temp).expect("тека");
+        let target = env.temp.join("old");
+        std::fs::write(&target, b"old").expect("файл");
+        let now = SystemTime::now();
+        assert_eq!(clean::scan(cat, &env, now + cat.min_age).files, 1);
+        std::fs::remove_file(&target).expect("файл");
+        std::fs::write(&target, b"new").expect("файл");
+        assert!(delete_file(&env.temp, &target, cat.min_age, now).is_none());
+        assert_eq!(std::fs::read(&target).expect("файл"), b"new");
+        std::fs::remove_file(&target).expect("файл");
+        std::fs::create_dir(&target).expect("тека");
+        assert!(delete_file(&env.temp, &target, Duration::ZERO, SystemTime::now()).is_none());
+        assert!(target.is_dir());
     }
 
     #[test]

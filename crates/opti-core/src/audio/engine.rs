@@ -52,12 +52,22 @@ impl Engine {
 
     /// Ідентифікатор активного пресета або `None`, якщо Opti конфігом не керує.
     pub fn current(&self) -> Option<String> {
-        if !self.is_managed() {
-            return None;
+        self.current_checked().ok().flatten()
+    }
+
+    /// Під час відкату зайнятий файл не означає, що користувач від'єднав Opti.
+    pub fn current_checked(&self) -> io::Result<Option<String>> {
+        if !read_bytes(&self.path(CONFIG_FILE))?.is_some_and(|bytes| managed(&bytes)) {
+            return Ok(None);
         }
-        let text = read(&self.path(PRESET_FILE))?;
-        let id = text.lines().next()?.strip_prefix(MARKER)?.trim();
-        (!id.is_empty()).then(|| canonical_id(id).to_string())
+        let text = fs::read_to_string(self.path(PRESET_FILE))?;
+        let id = text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix(MARKER))
+            .map(str::trim);
+        Ok(id.filter(|s| !s.is_empty()).map(|s| canonical_id(s).to_string()))
     }
 
     /// Чи може програма писати в теку без прав адміністратора.
@@ -87,15 +97,29 @@ impl Engine {
         }
         // Файл загального пресета пишеться в обох режимах: за його першим рядком
         // Opti (і стара Python-версія) впізнає, який пресет активний.
-        write_atomic(&self.path(PRESET_FILE), apo::render(layout.general))?;
+        let preset = self.path(PRESET_FILE);
+        let previous = read_bytes(&preset)?;
+        write_atomic(&preset, apo::render(layout.general))?;
         let sections = apo::render_layout(layout);
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
-        if sections.is_empty() {
-            return write_atomic(&self.path(CONFIG_FILE), CONFIG_TEXT);
+        let text = if sections.is_empty() {
+            CONFIG_TEXT.to_string()
+        } else {
+            // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
+            format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}")
+        };
+        if let Err(error) = write_atomic(&self.path(CONFIG_FILE), text) {
+            let rollback = match previous {
+                Some(bytes) => write_atomic(&preset, bytes),
+                None => fs::remove_file(&preset),
+            };
+            if let Err(e) = rollback {
+                return Err(io::Error::other(format!("{error}, preset rollback: {e}")));
+            }
+            return Err(error);
         }
-        // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
-        write_atomic(&self.path(CONFIG_FILE), format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}"))
+        Ok(())
     }
 
     /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
@@ -117,10 +141,10 @@ impl Engine {
     /// Повертає конфіг, який був до Opti. Резервну копію після цього прибирає,
     /// щоб наступне підключення зберегло вже свіжий конфіг користувача.
     pub fn detach(&self) -> io::Result<()> {
-        if !self.is_managed() {
+        if !read_bytes(&self.path(CONFIG_FILE))?.is_some_and(|bytes| managed(&bytes)) {
             return Ok(());
         }
-        let before = read_bytes(&self.path(BACKUP_FILE))?.unwrap_or_default();
+        let before = fs::read(self.path(BACKUP_FILE))?;
         write_atomic(&self.path(CONFIG_FILE), &before)?;
         write_atomic(&self.path(PRESET_FILE), DETACHED_TEXT)?;
         match fs::remove_file(self.path(BACKUP_FILE)) {
@@ -222,10 +246,49 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_config_is_not_a_manual_detach_during_restore() {
+        let dir = TempDir::new();
+        fs::create_dir(dir.0.join(CONFIG_FILE)).expect("недоступний конфіг");
+        assert!(dir.engine().current_checked().is_err());
+    }
+
+    #[test]
     fn fresh_folder_is_not_managed() {
         let dir = TempDir::new();
         assert!(!dir.engine().is_managed());
         assert_eq!(dir.engine().current(), None);
+    }
+
+    #[test]
+    fn a_probe_left_by_a_crash_does_not_make_the_folder_read_only() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(".opti-write-test"), "").expect("запис");
+        assert!(dir.engine().writable());
+        assert!(!dir.0.join(".opti-write-test").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_config_replace_restores_the_previous_preset_or_its_absence() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for managed in [true, false] {
+            let (dir, lib) = (TempDir::new(), Library::builtin());
+            let engine = dir.engine();
+            let path = dir.0.join(CONFIG_FILE);
+            if managed {
+                engine.apply(lib.get("bass").expect("є")).expect("запис");
+            } else {
+                fs::write(&path, "mine").expect("запис");
+            }
+            let config = dir.read(CONFIG_FILE);
+            let preset = fs::read(dir.0.join(PRESET_FILE)).ok();
+            let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&path).expect("замок");
+            assert!(engine.apply(lib.get("voice").expect("є")).is_err());
+            drop(lock);
+            assert_eq!(dir.read(CONFIG_FILE), config);
+            assert_eq!(engine.current().as_deref(), managed.then_some("bass"));
+            assert_eq!(fs::read(dir.0.join(PRESET_FILE)).ok(), preset);
+        }
     }
 
     #[test]
@@ -468,6 +531,31 @@ mod tests {
         let dir = TempDir::new();
         fs::write(dir.0.join(CONFIG_FILE), format!("{}{HEADPHONES} bass\n", apo::DEVICE_MARKER)).expect("запис");
         assert_eq!(dir.engine().device_presets(), Vec::new());
+    }
+
+    #[test]
+    fn detach_without_config_is_a_noop() {
+        let dir = TempDir::new();
+        dir.engine().detach().expect("немає конфігу");
+        assert!(!dir.0.join(CONFIG_FILE).exists());
+    }
+
+    #[test]
+    fn detach_without_backup_preserves_managed_config() {
+        let dir = TempDir::new();
+        fs::write(dir.0.join(CONFIG_FILE), CONFIG_TEXT).expect("запис");
+        assert!(dir.engine().detach().is_err());
+        assert_eq!(dir.read(CONFIG_FILE), CONFIG_TEXT);
+        assert!(!dir.0.join(PRESET_FILE).exists());
+    }
+
+    #[test]
+    fn detach_reports_unreadable_config() {
+        let dir = TempDir::new();
+        fs::create_dir(dir.0.join(CONFIG_FILE)).expect("тека замість файла");
+        fs::write(dir.0.join(BACKUP_FILE), "mine").expect("копія");
+        assert!(dir.engine().detach().is_err());
+        assert_eq!(dir.read(BACKUP_FILE), "mine");
     }
 
     #[test]

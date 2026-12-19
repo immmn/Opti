@@ -30,6 +30,8 @@ enum Phase {
 struct Entry {
     cat: &'static Category,
     found: Option<Found>,
+    /// Скільки з `found` лежить на системному диску — для прогнозу вільного місця на ньому.
+    on_system: u64,
     phase: Phase,
     cleaned: Option<Cleaned>,
     /// Cleaned by the helper with administrator rights: what it skipped was in use, not locked.
@@ -39,6 +41,7 @@ struct Entry {
 #[derive(Default)]
 struct Page {
     entries: Vec<Entry>,
+    custom_temp: Option<PathBuf>,
     /// Номер останнього сканування: результати застарілого відкидаються.
     generation: u64,
     scanned_at: Option<Instant>,
@@ -91,6 +94,15 @@ fn scan_one(cat: &Category, env: &Env) -> Found {
     }
 }
 
+fn system_bytes(cat: &Category, env: &Env, found: Found) -> u64 {
+    match cat.kind {
+        Kind::RecycleBin if sandbox_root().is_some() => 0,
+        Kind::RecycleBin => info::recycle_bin_bytes_at(&env.system_root.to_string_lossy()),
+        Kind::Files if clean::on_system_drive(cat, env) => found.bytes,
+        Kind::Files => 0,
+    }
+}
+
 fn with_page<R>(f: impl FnOnce(&mut Page) -> R) -> R {
     PAGE.with(|p| f(&mut p.borrow_mut()))
 }
@@ -111,7 +123,7 @@ pub fn rescan() {
         p.generation += 1;
         p.entries = CATEGORIES
             .iter()
-            .map(|cat| Entry { cat, found: None, phase: Phase::Scanning, cleaned: None, elevated: false })
+            .map(|cat| Entry { cat, found: None, on_system: 0, phase: Phase::Scanning, cleaned: None, elevated: false })
             .collect();
         p.scanned_at = Some(Instant::now());
         Some(p.generation)
@@ -120,13 +132,23 @@ pub fn rescan() {
     crate::ui::refresh();
     std::thread::spawn(move || {
         let env = env();
+        let custom_temp = (env.temp != env.local.join("Temp")).then(|| env.temp.clone());
+        let _ = slint::invoke_from_event_loop(move || {
+            with_page(|p| {
+                if p.generation == generation {
+                    p.custom_temp = custom_temp;
+                }
+            })
+        });
         for (index, cat) in CATEGORIES.iter().enumerate() {
             let found = scan_one(cat, &env);
+            let on_system = system_bytes(cat, &env, found);
             let _ = slint::invoke_from_event_loop(move || {
                 with_page(|p| {
                     if p.generation == generation {
                         if let Some(e) = p.entries.get_mut(index) {
                             e.found = Some(found);
+                            e.on_system = on_system;
                             e.phase = Phase::Ready;
                         }
                     }
@@ -210,7 +232,7 @@ pub fn start_clean() {
                         Cleaned { freed: 0, deleted: 0, skipped: 1 }
                     }
                 }
-                Kind::Files => clean::clean(cat, &env, SystemTime::now()),
+                Kind::Files => opti_win::fsdelete::clean_category(cat, &env, SystemTime::now()),
             };
             sum += result;
             show_done(index, result, false, (step + 1) as f32 / total as f32);
@@ -231,7 +253,7 @@ pub fn start_clean() {
                 // No answer for it (UAC refused, helper failed) — partly here, as without the helper.
                 let (result, elevated) = match by_helper {
                     Some(c) => (Cleaned { freed: c.freed, deleted: c.deleted, skipped: c.skipped }, true),
-                    None => (clean::clean(cat, &env, SystemTime::now()), false),
+                    None => (opti_win::fsdelete::clean_category(cat, &env, SystemTime::now()), false),
                 };
                 sum += result;
                 show_done(index, result, elevated, (chosen.len() + step + 1) as f32 / total as f32);
@@ -260,6 +282,10 @@ fn result_in(lang: &str, sum: &Cleaned) -> (String, bool) {
     (text, sum.skipped == 0 || sum.freed > 0)
 }
 
+fn remaining(found: Found, result: Cleaned) -> Found {
+    Found { bytes: found.bytes.saturating_sub(result.freed), files: found.files.saturating_sub(result.deleted) }
+}
+
 /// A category finished: its row says what was freed (from any thread).
 fn show_done(index: usize, result: Cleaned, elevated: bool, progress: f32) {
     let _ = slint::invoke_from_event_loop(move || {
@@ -268,7 +294,9 @@ fn show_done(index: usize, result: Cleaned, elevated: bool, progress: f32) {
             e.phase = Phase::Done;
             e.cleaned = Some(result);
             e.elevated = elevated;
-            e.found = Some(Found { bytes: e.found.map_or(0, |f| f.bytes).saturating_sub(result.freed), files: 0 });
+            let left = remaining(e.found.unwrap_or_default(), result);
+            e.on_system = e.on_system.min(left.bytes);
+            e.found = Some(left);
             p.progress = progress;
         });
         crate::ui::refresh();
@@ -318,7 +346,11 @@ pub fn fill(ui: &MainWindow) {
                 CleanRow {
                     key: e.cat.key.into(),
                     name: i18n::t(&e.cat.name_key()).into(),
-                    desc: i18n::t(&e.cat.desc_key()).into(),
+                    desc: match (e.cat.key, &p.custom_temp) {
+                        ("temp", Some(path)) => i18n::t(&e.cat.desc_key()).replace("%TEMP%", &path.to_string_lossy()),
+                        _ => i18n::t(&e.cat.desc_key()),
+                    }
+                    .into(),
                     size: size_text(found.bytes, partial(e)).into(),
                     ratio: found.bytes as f32 / largest as f32,
                     checked: is_selected(e.cat),
@@ -361,7 +393,7 @@ pub fn fill(ui: &MainWindow) {
         g.set_admin(admin);
 
         if let Some(d) = metrics::fixed_drives().into_iter().find(|d| d.system) {
-            let after = (d.free + selected_bytes).min(d.total);
+            let after = (d.free + chosen.iter().map(|e| e.on_system).sum::<u64>()).min(d.total);
             g.set_drive_name(i18n::tv("home.disk", &[("letter", &d.letter.to_string())]).into());
             g.set_drive_free(
                 i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
@@ -391,6 +423,15 @@ fn screenshot_drive() -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_cleanup_keeps_the_locked_file_in_the_total() {
+        let before = Found { bytes: 30, files: 2 };
+        let result = Cleaned { freed: 20, deleted: 1, skipped: 1 };
+        let left = remaining(before, result);
+        assert_eq!(left, Found { bytes: 10, files: 1 });
+        assert_eq!(remaining(left, result), Found::default());
+    }
 
     #[test]
     fn the_result_is_translated_when_shown() {

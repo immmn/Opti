@@ -37,6 +37,21 @@ impl<T: PartialEq + Clone> Change<T> {
 }
 
 impl Undo {
+    pub fn is_empty(&self) -> bool {
+        self.sound.is_none() && self.power.is_none()
+    }
+
+    /// Нова сесія перебирає лише ті зміни, для яких має власний вибір.
+    pub fn pass_to(&mut self, newer: &mut Undo) {
+        self.hand_over(newer);
+        if newer.sound.is_some() {
+            self.sound = None;
+        }
+        if newer.power.is_some() {
+            self.power = None;
+        }
+    }
+
     /// Див. [`Change::hand_over`] — для звуку й живлення.
     pub fn hand_over(&self, newer: &mut Undo) {
         if let (Some(mine), Some(theirs)) = (&self.sound, &mut newer.sound) {
@@ -119,6 +134,9 @@ pub struct PlayState {
     pub scene: Option<SceneSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<AutoSession>,
+    /// Сесія вже закінчилася, але ці зміни ще не вдалося повернути.
+    #[serde(default, skip_serializing_if = "Undo::is_empty")]
+    pub pending: Undo,
     /// Номер останньої розпочатої сесії: за ним видно, яка з сесій почалася пізніше.
     #[serde(default)]
     pub last_seq: u64,
@@ -135,19 +153,30 @@ impl PlayState {
     /// почалися після неї, повертатимуть туди, куди повернула б вона. Ті, що почалися раніше,
     /// не чіпаємо: вони повертають до свого початку. Сесія без номера (`seq == 0`, файл старої
     /// версії) нічого не передає — порядок невідомий.
-    pub fn hand_over(&mut self, seq: u64, ending: &Undo) {
+    pub fn hand_over(&mut self, seq: u64, ending: &Undo) -> Undo {
+        let mut now = ending.clone();
         if seq == 0 {
-            return;
+            return now;
+        }
+        // Вибір успадковує найближча наступна сесія, навіть якщо значення збігаються.
+        let sound = [
+            self.game.as_mut().and_then(|g| Some((g.seq, g.undo.sound.as_mut()?))),
+            self.scene.as_mut().and_then(|s| Some((s.seq, s.undo.sound.as_mut()?))),
+            self.auto.as_mut().map(|a| (a.seq, &mut a.change)),
+        ];
+        if let Some((_, next)) = sound.into_iter().flatten().filter(|(n, _)| *n > seq).min_by_key(|(n, _)| *n) {
+            if let Some(change) = now.sound.take() {
+                change.hand_over(next);
+            }
         }
         if let Some(game) = self.game.as_mut().filter(|g| g.seq > seq) {
-            ending.hand_over(&mut game.undo);
+            now.pass_to(&mut game.undo);
         }
         if let Some(scene) = self.scene.as_mut().filter(|s| s.seq > seq) {
-            ending.hand_over(&mut scene.undo);
+            now.pass_to(&mut scene.undo);
         }
-        if let (Some(mine), Some(auto)) = (&ending.sound, self.auto.as_mut().filter(|a| a.seq > seq)) {
-            mine.hand_over(&mut auto.change);
-        }
+        now.pass_to(&mut self.pending);
+        now
     }
 
     /// Rules of «Звук за програмами» wait while a scene or game mode with its own sound is on,
@@ -190,9 +219,7 @@ impl PlayState {
     /// session, the rule holds the sound and the session's sound is left alone: the rule plays on
     /// and will return where the session would have.
     pub fn finish(&mut self, seq: u64, ending: &Undo) -> Undo {
-        self.hand_over(seq, ending);
-        let ruled = seq != 0 && self.auto.as_ref().is_some_and(|a| a.seq > seq);
-        Undo { sound: if ruled { None } else { ending.sound.clone() }, power: ending.power.clone() }
+        self.hand_over(seq, ending)
     }
 
     /// Зіпсований файл відкладається поруч (`*.broken-*`), а не затирається.
@@ -205,7 +232,7 @@ impl PlayState {
 
     /// Порожній стан не тримаємо на диску.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if self.game.is_none() && self.scene.is_none() && self.auto.is_none() {
+        if self.game.is_none() && self.scene.is_none() && self.auto.is_none() && self.pending.is_empty() {
             return match std::fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -368,9 +395,6 @@ mod tests {
         /// `set_sound`.
         fn set(&mut self, id: &str) -> Option<Change<Option<String>>> {
             let before = self.sound.clone();
-            if before.as_deref() == Some(id) {
-                return None;
-            }
             self.sound = Some(id.into());
             Some(Change { before, after: self.sound.clone() })
         }
@@ -632,6 +656,7 @@ mod tests {
                 seq: 2,
             }),
             scene: None,
+            pending: Undo::default(),
             auto: Some(AutoSession {
                 rule: r"D:\x.exe".into(),
                 change: Change { before: Some("balanced".into()), after: Some("bass".into()) },
