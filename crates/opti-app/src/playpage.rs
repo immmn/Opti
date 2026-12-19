@@ -430,9 +430,9 @@ fn sound_name(id: Option<&str>) -> String {
 }
 
 /// Назва схеми; `short` — для вузьких плиток сцен.
-fn power_name(p: Power, short: bool) -> String {
+fn power_name(p: Power, short: bool, schemes: &[String]) -> String {
     let name = i18n::t(&format!("power.{}{}", if short { "short." } else { "" }, p.key()));
-    if play::power_available(p) {
+    if play::power_available(p, schemes) {
         name
     } else {
         format!("{name} · {}", i18n::t("play.unavailable"))
@@ -454,6 +454,7 @@ pub fn fill(ui: &MainWindow) {
     let play_ui = ui.global::<Play>();
     let sound = state::app().sound_available();
     play_ui.set_sound_available(sound);
+    let schemes = play::available_schemes();
 
     let clicked = CLICKED.with(|c| c.borrow().clone());
     let tiles: Vec<SceneTile> = settings
@@ -467,7 +468,7 @@ pub fn fill(ui: &MainWindow) {
                 id: s.id.as_str().into(),
                 name: play::scene_name(s).into(),
                 sound: if sound { sound_name(s.sound.as_deref()) } else { String::new() }.into(),
-                power: power_name(s.power, true).into(),
+                power: power_name(s.power, true, &schemes).into(),
                 apps: s.apps.len() as i32,
                 active,
                 by_app,
@@ -516,7 +517,7 @@ pub fn fill(ui: &MainWindow) {
     play_ui.set_background(g.background);
     play_ui.set_power(g.power);
     play_ui.set_osd(g.osd);
-    play_ui.set_power_available(play::power_available(Power::High));
+    play_ui.set_power_available(play::power_available(Power::High, &schemes));
     play_ui.set_game_sound(sound_name(g.sound.as_deref()).into());
     match &snap.game {
         Some(session) => {

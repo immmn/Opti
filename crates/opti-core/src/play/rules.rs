@@ -130,4 +130,25 @@ mod tests {
         let both = |_: &str| Some((1, 10));
         assert_eq!(choose(&rules, Some((CHROME, (3, 30))), both), Some((&rules[0], (1, 10))));
     }
+
+    #[test]
+    fn running_is_asked_only_when_needed() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let counted = |_: &str| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        // Правила «на екрані» процеси не перевіряють.
+        let front_only = vec![rule(VALORANT, "steps", When::Front)];
+        assert!(choose(&front_only, Some((CHROME, (3, 30))), counted).is_none());
+        assert_eq!(calls.get(), 0);
+        // Активне вікно з правилом виграє, не питаючи про фонові.
+        let rules = vec![rule(VALORANT, "steps", When::Front), rule(SPOTIFY, "bass", When::Running)];
+        assert!(choose(&rules, Some((VALORANT, (1, 10))), counted).is_some());
+        assert_eq!(calls.get(), 0);
+        // Інакше кожне правило «поки працює» питає по одному разу.
+        assert!(choose(&rules, Some((CHROME, (3, 30))), counted).is_none());
+        assert_eq!(calls.get(), 1);
+    }
 }

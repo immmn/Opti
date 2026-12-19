@@ -162,11 +162,12 @@ pub fn windowed() -> Vec<String> {
     out
 }
 
-/// Процес правила, навіть якщо оновлення змінило теку версії.
-pub fn running(path_wanted: &str) -> Option<(u32, u64)> {
+/// Процес правила серед уже отриманого `list()`, навіть якщо оновлення змінило теку версії.
+pub fn running_in(all: &[(u32, String)], path_wanted: &str) -> Option<(u32, u64)> {
     let low = path_wanted.replace('/', "\\").to_lowercase();
-    let name = low.rsplit('\\').next().unwrap_or(&low).to_string();
-    list().into_iter().filter(|(_, n)| *n == name).find_map(|(pid, _)| {
+    let name = low.rsplit('\\').next().unwrap_or(&low);
+    all.iter().filter(|(_, n)| n == name).find_map(|(pid, _)| {
+        let pid = *pid;
         let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
         opti_core::play::rules::same_app(&exe_of(&h)?, &low).then_some(())?;
         Some((pid, created_of(&h)?))
@@ -497,9 +498,10 @@ mod tests {
     #[test]
     fn own_exe_is_found_running_by_path() {
         let me = std::env::current_exe().expect("шлях").to_string_lossy().into_owned();
-        let (pid, _) = running(&me).expect("свій процес працює");
+        let all = list();
+        let (pid, _) = running_in(&all, &me).expect("свій процес працює");
         assert!(path(pid).is_some_and(|p| p.eq_ignore_ascii_case(&me)));
-        assert!(running(r"C:\no\such\program.exe").is_none());
+        assert!(running_in(&all, r"C:\no\such\program.exe").is_none());
         // Список вікон не містить самої програми й системних програм.
         let windows = windowed();
         assert!(windows.iter().all(|p| !p.eq_ignore_ascii_case(&me)));

@@ -451,8 +451,8 @@ fn finish_import(name: &str, text: Option<String>) {
         crate::ui::set_status("edit.import_failed", false);
         return;
     };
-    let preset = match library::import(&app.new_custom_id(), name, &text) {
-        Ok(preset) => preset,
+    let (preset, skipped) = match library::import_counted(&app.new_custom_id(), name, &text) {
+        Ok(imported) => imported,
         Err(key) => return crate::ui::set_status(key, false),
     };
     let id = preset.id.clone();
@@ -461,7 +461,11 @@ fn finish_import(name: &str, text: Option<String>) {
         Ok(()) => {
             state::log(&format!("preset imported: {id} from {name}"));
             crate::ui::view(&id);
-            crate::ui::set_status("edit.imported", true);
+            if skipped > 0 {
+                crate::ui::set_status_count("edit.imported_skipped", true, skipped);
+            } else {
+                crate::ui::set_status("edit.imported", true);
+            }
         }
         Err(failure) => crate::ui::set_status(failure.message_key(), false),
     }

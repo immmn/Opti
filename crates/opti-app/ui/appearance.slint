@@ -324,15 +324,33 @@ component ThemeCard inherits Card {
 // place, so the keys line up whatever the labels.
 component KeyLine inherits HorizontalLayout {
     in property <KeyRow> line;
+    // The combination as text, for screen readers (a combination has at most five keys).
+    property <string> combo: (root.line.keys.length > 0 ? root.line.keys[0] : "")
+        + (root.line.keys.length > 1 ? "+" + root.line.keys[1] : "")
+        + (root.line.keys.length > 2 ? "+" + root.line.keys[2] : "")
+        + (root.line.keys.length > 3 ? "+" + root.line.keys[3] : "")
+        + (root.line.keys.length > 4 ? "+" + root.line.keys[4] : "");
     height: 32px;
     spacing: 4px;
     Rectangle {
         horizontal-stretch: 1;
         border-radius: 8px;
+        // For screen readers the row is a button that starts the capture, named by the action.
+        accessible-role: button;
+        accessible-label: root.line.label;
+        accessible-description: Keys.capturing == root.line.id ? Tr.t("keys.press") : root.combo;
+        accessible-action-default => { Keys.capture(root.line.id); }
         background: Keys.capturing == root.line.id || touch.has-hover ? Theme.raised : transparent;
         touch := TouchArea {
             mouse-cursor: pointer;
-            clicked => { Keys.capture(root.line.id); }
+            clicked => {
+                kb.take();
+                Keys.capture(root.line.id);
+            }
+        }
+        kb := FocusRing {
+            radius: 8px;
+            activate => { Keys.capture(root.line.id); }
         }
         HorizontalLayout {
             padding-left: 10px;

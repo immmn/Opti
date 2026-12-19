@@ -1,7 +1,7 @@
 //! Крива частотної характеристики як SVG-шлях для елемента `Path`.
 
 use opti_core::audio::filter::log_grid;
-use opti_core::audio::{response_db, Filter};
+use opti_core::audio::{Filter, Response};
 use std::fmt::Write;
 
 /// Розмір, якщо справжній ще невідомий (вікно не розкладено).
@@ -54,9 +54,10 @@ pub fn gain_at(y: f64, height: f64) -> f64 {
 pub fn paths(filters: &[Filter], width: f64, height: f64) -> (String, String) {
     let (width, height) = size(width, height);
     let mut line = String::with_capacity(POINTS * 16);
+    let response = Response::new(filters);
     for (i, freq) in log_grid(20.0, 20_000.0, POINTS).enumerate() {
         let x = width * i as f64 / (POINTS - 1) as f64;
-        let y = y_of(response_db(filters, freq), height);
+        let y = y_of(response.db(freq), height);
         let _ = write!(line, "{}{x:.1} {y:.1}", if i == 0 { "M " } else { " L " });
     }
     let area = format!("{line} L {width:.1} {height:.1} L 0 {height:.1} Z");

@@ -464,13 +464,17 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
 
 fn show_osd(ctx: &Ctx) {
     let (width, height, radius) = (ctx.px(300.0), ctx.px(72.0), ctx.px(22.0));
-    // SAFETY: вікно підказки належить цьому потоку; область передається у власність вікну.
+    // SAFETY: вікно підказки належить цьому потоку; область передається у власність вікну (або видаляється).
     unsafe {
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.bottom - height - ctx.px(64.0);
-        SetWindowRgn(ctx.osd, CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius), 0);
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+        // Після успіху область належить вікну; при збої її треба звільнити самим.
+        if SetWindowRgn(ctx.osd, region, 0) == 0 {
+            DeleteObject(region);
+        }
         SetWindowPos(ctx.osd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(ctx.osd, null(), 1);
         SetTimer(ctx.osd, OSD_TIMER, OSD_MILLIS, None);

@@ -500,18 +500,24 @@ pub(crate) fn decode_values(raw: Vec<RawValue>) -> Vec<(String, Value)> {
 }
 
 impl Key {
+    /// Одне значення за ім'ям, без переліку всього ключа.
+    fn value(&self, name: &str) -> Option<Value> {
+        let (kind, data) = query(self, &wide(name)).ok()?;
+        decode_values(vec![(String::new(), kind, data)]).pop().map(|(_, value)| value)
+    }
+
     pub fn string(&self, name: &str) -> Option<String> {
-        self.values().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| match v {
+        match self.value(name)? {
             Value::Str(s) => Some(s),
             _ => None,
-        })
+        }
     }
 
     pub fn dword(&self, name: &str) -> Option<u32> {
-        self.values().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| match v {
+        match self.value(name)? {
             Value::Dword(d) => Some(d),
             _ => None,
-        })
+        }
     }
 
     /// Ні значень, ні підключів.
@@ -597,6 +603,32 @@ mod tests {
         delete_tree(Hive::CurrentUser, &path).expect("видалення дерева");
         assert!(!key_exists(Hive::CurrentUser, &path));
         delete_tree(Hive::CurrentUser, &path).expect("повторне — не помилка");
+    }
+
+    #[test]
+    fn one_value_is_read_by_name_with_its_type_checked() {
+        let path = format!(r"Software\Opti\test-one-{}", std::process::id());
+        let utf16 = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        set_value(Hive::CurrentUser, &path, "Dw", REG_DWORD, &7u32.to_le_bytes()).expect("запис");
+        set_value(Hive::CurrentUser, &path, "Short", REG_DWORD, &[1, 2]).expect("запис");
+        set_value(Hive::CurrentUser, &path, "Text", REG_SZ, &utf16("plain\0")).expect("запис");
+        set_value(Hive::CurrentUser, &path, "Env", REG_EXPAND_SZ, &utf16("%TEMP%\\x\0")).expect("запис");
+        set_binary(Hive::CurrentUser, &path, "Bin", &[1]).expect("запис");
+        let key = open(Hive::CurrentUser, &path, false).expect("ключ є");
+        let got = (
+            key.dword("dw"),
+            key.string("TEXT"),
+            key.string("env"),
+            key.dword("Text"),
+            key.string("Dw"),
+            key.dword("Short"),
+            key.string("Bin"),
+            key.string("Missing"),
+        );
+        drop(key);
+        delete_tree(Hive::CurrentUser, &path).expect("прибирання");
+        let expected = (Some(7), Some("plain".into()), Some("%TEMP%\\x".into()), None, None, None, None, None);
+        assert_eq!(got, expected);
     }
 
     #[test]

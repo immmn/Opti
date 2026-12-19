@@ -178,10 +178,11 @@ pub struct Parsed {
     pub skipped: usize,
 }
 
-/// Значення, що стоїть після слова `name` (наприклад, `Fc 100` → 100).
-fn value_after(tokens: &[&str], name: &str) -> Option<f64> {
-    let pos = tokens.iter().position(|t| t.eq_ignore_ascii_case(name))?;
-    tokens.get(pos + 1)?.replace(',', ".").parse().ok()
+/// Значення, що стоїть після слова `name` (наприклад, `Fc 100` → 100): `Ok(None)` — слова немає,
+/// `Err` — слово є, а числа після нього немає чи воно зіпсоване (`Gain abc`).
+fn value_after(tokens: &[&str], name: &str) -> Result<Option<f64>, ()> {
+    let Some(pos) = tokens.iter().position(|t| t.eq_ignore_ascii_case(name)) else { return Ok(None) };
+    tokens.get(pos + 1).and_then(|t| t.replace(',', ".").parse().ok()).map(Some).ok_or(())
 }
 
 /// Читає конфіг Equalizer APO. Розуміє й нумеровані рядки (`Filter 3: ...`),
@@ -203,9 +204,9 @@ pub fn parse(text: &str) -> Parsed {
                 [state, ..] if state.eq_ignore_ascii_case("OFF") => {}
                 [state, kind, rest @ ..] if state.eq_ignore_ascii_case("ON") => {
                     let filter = kind_of(kind).and_then(|kind| {
-                        let fc = value_after(rest, "Fc")?;
-                        let gain = value_after(rest, "Gain").unwrap_or(0.0);
-                        let q = value_after(rest, "Q").unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
+                        let fc = value_after(rest, "Fc").ok()??;
+                        let gain = value_after(rest, "Gain").ok()?.unwrap_or(0.0);
+                        let q = value_after(rest, "Q").ok()?.unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
                         (fc > 0.0 && q > 0.0).then(|| Filter::new(kind, fc, gain, q))
                     });
                     match filter {
@@ -523,5 +524,18 @@ mod tests {
         let parsed = parse("Filter: ON AP Fc 100 Hz Q 1\nFilter: ON PK Fc 1000 Hz Gain 1 dB Q 1\nDevice: all\n");
         assert_eq!(parsed.filters.len(), 1);
         assert_eq!(parsed.skipped, 1);
+    }
+
+    #[test]
+    fn broken_gain_or_q_skips_the_filter_but_missing_q_gets_the_default() {
+        let parsed = parse(
+            "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 2\n\
+             Filter 2: ON PK Fc 1000 Hz Gain 3 dB\n\
+             Filter 3: ON PK Fc 1000 Hz Gain abc dB Q 2\n\
+             Filter 4: ON PK Fc 1000 Hz Gain 3 dB Q abc\n",
+        );
+        assert_eq!(parsed.filters.len(), 2);
+        assert_eq!(parsed.filters[1].q, std::f64::consts::FRAC_1_SQRT_2);
+        assert_eq!(parsed.skipped, 2);
     }
 }

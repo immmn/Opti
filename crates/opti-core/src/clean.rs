@@ -6,7 +6,7 @@
 //! - свіжі файли (молодші за `min_age` категорії) пропускаються — вони можуть бути в роботі;
 //! - зайнятий файл — не помилка: його пропускаємо й рахуємо.
 
-use crate::fsutil::{has_link, walk, FileEntry};
+use crate::fsutil::{for_each_file, has_link, walk, FileEntry};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -378,10 +378,12 @@ pub struct Found {
 pub fn scan(cat: &Category, env: &Env, now: SystemTime) -> Found {
     let mut found = Found::default();
     for root in unique_paths(cat, env) {
-        for file in walk(&root).0.iter().filter(|f| old_enough(f, cat.min_age, now)) {
-            found.bytes += file.size;
-            found.files += 1;
-        }
+        for_each_file(&root, |file| {
+            if old_enough(&file, cat.min_age, now) {
+                found.bytes += file.size;
+                found.files += 1;
+            }
+        });
     }
     found
 }
