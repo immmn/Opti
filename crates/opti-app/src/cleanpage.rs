@@ -154,7 +154,7 @@ fn selected_keys() -> Vec<String> {
 fn scan_one(cat: &Category, env: &Env) -> Found {
     match cat.kind {
         Kind::RecycleBin if sandbox_root().is_some() => Found::default(),
-        Kind::RecycleBin => Found { bytes: info::recycle_bin_bytes(), files: 0 },
+        Kind::RecycleBin => Found { bytes: info::recycle_bin_bytes(), ..Found::default() },
         Kind::Files => clean::scan(cat, env, SystemTime::now()),
     }
 }
@@ -357,7 +357,11 @@ fn result_in(lang: &str, sum: &Cleaned) -> (String, bool) {
 }
 
 fn remaining(found: Found, result: Cleaned) -> Found {
-    Found { bytes: found.bytes.saturating_sub(result.freed), files: found.files.saturating_sub(result.deleted) }
+    Found {
+        bytes: found.bytes.saturating_sub(result.freed),
+        files: found.files.saturating_sub(result.deleted),
+        ..found
+    }
 }
 
 /// A category finished: its row says what was freed (from any thread).
@@ -395,6 +399,11 @@ fn note(e: &Entry, admin: bool) -> String {
             }
         }
         _ if disabled(e.cat) => i18n::t("clean.sandbox"),
+        // Під замком без прав це звичайна річ: замок уже все пояснює.
+        _ if !(e.cat.admin && !admin) => match e.found.map_or(0, |f| f.unreadable) {
+            0 => String::new(),
+            n => i18n::tv("clean.unreadable", &[("n", &count(n))]),
+        },
         _ => String::new(),
     }
 }
@@ -415,7 +424,8 @@ pub fn fill(ui: &MainWindow) {
         let p = p.borrow();
         let largest = p.entries.iter().filter_map(|e| e.found.map(|f| f.bytes)).max().unwrap_or(0).max(1);
         // Without rights a category with a lock cannot be read fully: its size is a lower bound.
-        let partial = |e: &Entry| e.cat.admin && !admin && sandbox_root().is_none();
+        let locked = |e: &Entry| e.cat.admin && !admin && sandbox_root().is_none();
+        let partial = |e: &Entry| locked(e) || e.found.is_some_and(|f| f.unreadable > 0);
         let rows: Vec<CleanRow> = p
             .entries
             .iter()
@@ -462,7 +472,7 @@ pub fn fill(ui: &MainWindow) {
         g.set_scanning(scanning);
         g.set_busy(p.busy);
         // A category with a lock may hold more than is visible without rights.
-        let worth = selected_bytes > 0 || chosen.iter().any(|e| partial(e));
+        let worth = selected_bytes > 0 || chosen.iter().any(|e| locked(e));
         g.set_can_clean(!p.busy && !scanning && !chosen.is_empty() && worth);
         g.set_progress(p.progress);
         let (result, ok) = p.result.as_ref().map(|sum| result_in(i18n::language(), sum)).unwrap_or_default();
@@ -504,11 +514,11 @@ mod tests {
 
     #[test]
     fn partial_cleanup_keeps_the_locked_file_in_the_total() {
-        let before = Found { bytes: 30, files: 2 };
+        let before = Found { bytes: 30, files: 2, unreadable: 1 };
         let result = Cleaned { freed: 20, deleted: 1, skipped: 1 };
         let left = remaining(before, result);
-        assert_eq!(left, Found { bytes: 10, files: 1 });
-        assert_eq!(remaining(left, result), Found::default());
+        assert_eq!(left, Found { bytes: 10, files: 1, unreadable: 1 });
+        assert_eq!(remaining(left, result), Found { unreadable: 1, ..Found::default() });
     }
 
     #[test]

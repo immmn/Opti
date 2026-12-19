@@ -372,18 +372,25 @@ fn old_enough(file: &FileEntry, min_age: Duration, now: SystemTime) -> bool {
 pub struct Found {
     pub bytes: u64,
     pub files: u64,
+    /// Теки й файли, які не вдалося прочитати: без них розмір менший за справжній.
+    pub unreadable: u64,
 }
 
 /// Скільки можна звільнити (без кошика — його рахує система).
 pub fn scan(cat: &Category, env: &Env, now: SystemTime) -> Found {
     let mut found = Found::default();
     for root in unique_paths(cat, env) {
-        for_each_file(&root, |file| {
+        let unreadable = for_each_file(&root, |file| {
             if old_enough(&file, cat.min_age, now) {
                 found.bytes += file.size;
                 found.files += 1;
             }
         });
+        // Без прав Windows завжди ховає деякі свої теки (LiveKernelReports): попереджати про це щоразу
+        // немає сенсу. Категорії, яким права потрібні, питають їх самі.
+        if cat.admin || !root.starts_with(&env.windir) {
+            found.unreadable += unreadable;
+        }
     }
     found
 }
@@ -510,6 +517,23 @@ mod tests {
         SystemTime::now() + Duration::from_secs(hours * 3600)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn closed_folders_are_reported_except_those_windows_always_hides() {
+        use crate::testutil::set_readable;
+        let sb = Sandbox::new();
+        let unreadable = |key: &str, file: &str| {
+            let dir = sb.file(file, 1).parent().expect("тека").to_path_buf();
+            set_readable(&dir, false);
+            let found = scan(category(key).expect("категорія"), &sb.env(), later(24 * 30));
+            set_readable(&dir, true);
+            found.unreadable
+        };
+        assert_eq!(unreadable("temp", r"Local\Temp\closed\a.tmp"), 1);
+        assert_eq!(unreadable("logs", r"Windows\Logs\closed\a.log"), 1);
+        assert_eq!(unreadable("crash", r"Windows\LiveKernelReports\a.dmp"), 0);
+    }
+
     #[test]
     fn every_category_has_a_unique_key() {
         let keys: HashSet<_> = CATEGORIES.iter().map(|c| c.key).collect();
@@ -544,7 +568,7 @@ mod tests {
         assert!(unique_paths(cat, &env).is_empty());
         env.temp = sb.0.join("Scratch");
         sb.file(r"Scratch\ok", 7);
-        assert_eq!(scan(cat, &env, later(2)), Found { bytes: 7, files: 1 });
+        assert_eq!(scan(cat, &env, later(2)), Found { bytes: 7, files: 1, unreadable: 0 });
     }
 
     #[test]
@@ -572,7 +596,7 @@ mod tests {
         sb.file(r"Local\Temp\sub\b.tmp", 50);
         let temp = category("temp").expect("є");
         assert_eq!(scan(temp, &sb.env(), SystemTime::now()), Found::default(), "свіжі файли пропускаються");
-        assert_eq!(scan(temp, &sb.env(), later(2)), Found { bytes: 150, files: 2 });
+        assert_eq!(scan(temp, &sb.env(), later(2)), Found { bytes: 150, files: 2, unreadable: 0 });
     }
 
     #[test]
@@ -619,7 +643,7 @@ mod tests {
         let history = sb.file(r"Local\Google\Chrome\User Data\Default\History", 5);
         sb.file(r"Local\Mozilla\Firefox\Profiles\abc.default\cache2\entries\1", 30);
         let cat = category("browsers").expect("є");
-        assert_eq!(scan(cat, &sb.env(), SystemTime::now()), Found { bytes: 60, files: 3 });
+        assert_eq!(scan(cat, &sb.env(), SystemTime::now()), Found { bytes: 60, files: 3, unreadable: 0 });
         clean(cat, &sb.env(), SystemTime::now());
         assert!(bookmarks.exists() && history.exists(), "закладки й історія лишаються");
     }
@@ -641,7 +665,7 @@ mod tests {
         let sb = Sandbox::new();
         sb.file(r"Windows\MEMORY.DMP", 1000);
         let cat = category("crash").expect("є");
-        assert_eq!(scan(cat, &sb.env(), SystemTime::now()), Found { bytes: 1000, files: 1 });
+        assert_eq!(scan(cat, &sb.env(), SystemTime::now()), Found { bytes: 1000, files: 1, unreadable: 0 });
         assert_eq!(clean(cat, &sb.env(), SystemTime::now()).freed, 1000);
     }
 

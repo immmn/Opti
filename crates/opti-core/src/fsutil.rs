@@ -135,30 +135,52 @@ pub fn walk(root: &Path) -> (Vec<FileEntry>, Vec<PathBuf>) {
 }
 
 /// Ті самі файли, що й у `walk`, але по одному, без збирання списків: для підрахунку.
-pub fn for_each_file(root: &Path, mut on_file: impl FnMut(FileEntry)) {
-    visit(root, &mut on_file, &mut |_| {});
+/// Повертає, скільки тек і файлів не вдалося прочитати.
+pub fn for_each_file(root: &Path, mut on_file: impl FnMut(FileEntry)) -> u64 {
+    visit(root, &mut on_file, &mut |_| {})
 }
 
-fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnMut(PathBuf)) {
-    let Ok(meta) = fs::symlink_metadata(root) else { return };
+/// 1 — прочитати не вдалося; 0 — того, що зникло під час обходу, рахувати не треба.
+fn unreadable(error: &io::Error) -> u64 {
+    u64::from(error.kind() != io::ErrorKind::NotFound)
+}
+
+fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnMut(PathBuf)) -> u64 {
+    let meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) => return unreadable(&e),
+    };
     if has_link(root) || meta.file_type().is_symlink() {
-        return;
+        return 0;
     }
     if meta.is_file() {
         if let Ok(modified) = meta.modified() {
             on_file(FileEntry { path: root.to_path_buf(), size: meta.len(), modified });
         }
-        return;
+        return 0;
     }
+    let mut failed = 0;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if has_link(&dir) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed += unreadable(&e);
+                continue;
+            }
+        };
+        for entry in entries {
+            let read = entry.and_then(|e| fs::symlink_metadata(e.path()).map(|meta| (e.path(), meta)));
+            let (path, meta) = match read {
+                Ok(read) => read,
+                Err(e) => {
+                    failed += unreadable(&e);
+                    continue;
+                }
+            };
             if meta.file_type().is_symlink() || is_reparse_point(&path) {
                 continue;
             }
@@ -170,6 +192,7 @@ fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnM
             }
         }
     }
+    failed
 }
 
 #[cfg(test)]
@@ -288,6 +311,23 @@ mod tests {
         walked.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(seen.len(), 2);
         assert_eq!(seen, walked);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_without_access_is_counted_and_the_rest_is_still_seen() {
+        let root = crate::testutil::TempDir::new("opti-no-access");
+        let closed = root.path().join("closed");
+        fs::create_dir_all(&closed).expect("тека");
+        fs::write(closed.join("hidden.txt"), b"12345").expect("файл");
+        fs::write(root.path().join("seen.txt"), b"1").expect("файл");
+        crate::testutil::set_readable(&closed, false);
+        let mut seen = 0;
+        let failed = for_each_file(root.path(), |_| seen += 1);
+        crate::testutil::set_readable(&closed, true);
+        assert_eq!((seen, failed), (1, 1));
+        assert_eq!(for_each_file(root.path(), |_| {}), 0, "доступ повернуто");
+        assert_eq!(for_each_file(&root.path().join("missing"), |_| {}), 0, "теки немає — це не відмова");
     }
 
     #[test]

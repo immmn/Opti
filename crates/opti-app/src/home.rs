@@ -28,6 +28,9 @@ const DRIVES_EVERY: Duration = Duration::from_secs(5);
 /// Найкоротший проміжок, який показує графік: щойно відкритий він уже займає всю ширину,
 /// а далі поступово «віддаляється» до повних двох хвилин.
 const MIN_SPAN: Duration = Duration::from_secs(20);
+/// Після довшої перерви у вимірах (Головну не було видно, комп'ютер спав) графік починається наново:
+/// час на ньому рахується за кількістю точок, і старі виглядали б щойно знятими.
+const MAX_GAP: Duration = MIN_SPAN;
 /// Перший вимір після відкриття Головної — швидше за звичайний, щоб картки не стояли з «—».
 /// Процесор рахується за проміжок між двома вимірами, тож зовсім без паузи не можна.
 const FIRST_SAMPLE: Duration = Duration::from_millis(250);
@@ -44,6 +47,8 @@ struct Live {
     memory: Option<Memory>,
     drives: Vec<Drive>,
     drives_at: Option<Instant>,
+    /// Коли зроблено останній вимір.
+    sampled_at: Option<Instant>,
     /// The graphics card's temperature, °C (when its driver reports it).
     gpu_temp: Option<f32>,
 }
@@ -53,7 +58,25 @@ impl Live {
         let total = metrics::memory().map_or(0, |m| m.total);
         let tier = Tier::detect(total, info::threads());
         let h = || History::new(tier.history_len());
-        Live { tier, cpu: h(), ram: h(), gpu: h(), memory: None, drives: Vec::new(), drives_at: None, gpu_temp: None }
+        Live {
+            tier,
+            cpu: h(),
+            ram: h(),
+            gpu: h(),
+            memory: None,
+            drives: Vec::new(),
+            drives_at: None,
+            sampled_at: None,
+            gpu_temp: None,
+        }
+    }
+
+    /// Прибирає історію, якщо від останнього виміру минуло більше за `MAX_GAP`.
+    fn drop_old_history(&mut self, now: Instant) {
+        if self.sampled_at.is_some_and(|at| now.duration_since(at) > MAX_GAP) {
+            let h = || History::new(self.tier.history_len());
+            (self.cpu, self.ram, self.gpu) = (h(), h(), h());
+        }
     }
 }
 
@@ -133,6 +156,7 @@ fn sampler() {
         // Лічильник відеокарти — в окремому процесі, що живе лише поки Головну видно.
         let interval = {
             let mut l = live();
+            l.drop_old_history(Instant::now());
             l.gpu = History::new(l.tier.history_len());
             l.tier.interval()
         };
@@ -153,6 +177,9 @@ fn sampler() {
             let drives = drives_stale.then(metrics::fixed_drives);
             {
                 let mut l = live();
+                let now = Instant::now();
+                l.drop_old_history(now);
+                l.sampled_at = Some(now);
                 if let Some(v) = cpu.sample() {
                     l.cpu.push(v);
                 }
@@ -520,4 +547,24 @@ fn low_refresh() -> Option<(u32, u32)> {
     opti_win::display::monitors()
         .iter()
         .find_map(|m| opti_core::display::low_refresh(&m.modes, m.current).map(|top| (m.current.hz, top)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_a_long_pause_the_chart_starts_again() {
+        let mut live = Live::new();
+        let start = Instant::now();
+        live.drop_old_history(start); // ще жодного виміру
+        live.cpu.push(40.0);
+        live.ram.push(50.0);
+        live.gpu.push(60.0);
+        live.sampled_at = Some(start);
+        live.drop_old_history(start + MAX_GAP);
+        assert_eq!((live.cpu.len(), live.ram.len(), live.gpu.len()), (1, 1, 1), "коротка перерва — графік лишається");
+        live.drop_old_history(start + MAX_GAP + Duration::from_secs(1));
+        assert!(live.cpu.is_empty() && live.ram.is_empty() && live.gpu.is_empty());
+    }
 }
