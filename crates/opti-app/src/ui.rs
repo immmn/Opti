@@ -243,6 +243,10 @@ fn enter(page: &str) {
         "sound" => {
             // Права на теку могли змінитися поза Opti.
             WRITABLE.take();
+            let oversized = state::app().take_oversized_presets();
+            if oversized > 0 {
+                store_status_count("edit.oversized", false, oversized);
+            }
             sync_mic_section();
         }
         "clean" => cleanpage::open(),
@@ -280,9 +284,13 @@ pub fn set_status(key: &'static str, ok: bool) {
 
 /// Те саме, з числом для `{count}` у тексті.
 pub fn set_status_count(key: &'static str, ok: bool, count: usize) {
+    store_status_count(key, ok, count);
+    refresh();
+}
+
+fn store_status_count(key: &'static str, ok: bool, count: usize) {
     let status = Status::new(key, ok).with("count", crate::status::Arg::Text(count.to_string()));
     STATUS.with(|s| *s.borrow_mut() = Some(status));
-    refresh();
 }
 
 /// Показати пресет у великій картці (у потоці інтерфейсу).
@@ -1430,6 +1438,7 @@ fn screenshot_mic(settings: &opti_core::settings::Settings) -> state::MicView {
             name: "Microphone".into(),
             flow: Flow::Capture,
             apo: true,
+            partial: false,
             effects_off: false,
             sample_rate: Some(48_000),
         }

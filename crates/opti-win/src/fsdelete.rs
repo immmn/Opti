@@ -235,6 +235,55 @@ mod tests {
         assert_eq!((cleaned.deleted, cleaned.skipped), (1, 0));
     }
 
+    /// Профіль браузера чи `C:\Users`, перенесені на інший диск з'єднанням, чистяться як звичайні.
+    /// Сам кеш-посилання й теки Windows за посиланням — ні, і в категоріях із замком — теж ні.
+    #[test]
+    fn a_profile_moved_by_a_junction_is_cleaned_but_only_where_it_is_safe() {
+        use opti_core::clean::{category, scan};
+        let s = Scratch::new("moved");
+        let env = Env::sandbox(&s.root());
+        let file = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().expect("тека")).expect("тека");
+            std::fs::write(&path, b"12345").expect("файл");
+            path
+        };
+        let link = |link: PathBuf, target: PathBuf| {
+            std::fs::create_dir_all(link.parent().expect("тека")).expect("тека");
+            s.junction(&link, &target);
+        };
+        let now = SystemTime::now() + Duration::from_secs(90 * 24 * 3600);
+
+        // Chrome `User Data` перенесено; усередині кешу — ще одне посилання, за яке йти не можна.
+        let moved = s.outside().join("chrome");
+        let cached = file(moved.join(r"Default\Cache\a.bin"));
+        let history = file(moved.join(r"Default\History"));
+        let foreign = file(s.outside().join(r"foreign\keep.txt"));
+        link(moved.join(r"Default\Cache\link"), s.outside().join("foreign"));
+        link(env.local.join(r"Google\Chrome\User Data"), moved);
+        // Сам кеш — посилання на чужу теку.
+        link(env.local.join(r"Microsoft\Edge\User Data\Default\Cache"), s.outside().join("foreign"));
+        // Посилання веде в теку Windows.
+        let system = file(env.windir.join(r"System32\Default\Cache\sys.dll"));
+        link(env.local.join(r"Vivaldi\User Data"), env.windir.join("System32"));
+        let browsers = category("browsers").expect("є");
+        let found = scan(browsers, &env, now);
+        assert_eq!((found.files, found.bytes), (1, 5));
+        let cleaned = clean_category(browsers, &env, now);
+        assert_eq!((cleaned.deleted, cleaned.freed, cleaned.skipped), (1, 5, 0));
+        assert!(!cached.exists());
+        for kept in [&history, &foreign, &system] {
+            assert!(kept.is_file(), "{kept:?}");
+        }
+
+        // Категорії, які чистить помічник із правами, за посиланнями не ходять зовсім.
+        let secret = file(s.outside().join(r"logs\CBS\old.log"));
+        link(env.windir.join("Logs"), s.outside().join("logs"));
+        let logs = category("logs").expect("є");
+        assert_eq!(scan(logs, &env, now).files, 0);
+        assert_eq!(clean_category(logs, &env, now).deleted, 0);
+        assert!(secret.is_file());
+    }
+
     #[test]
     fn single_dump_and_replaced_temp_files() {
         use opti_core::clean::category;

@@ -50,8 +50,10 @@ pub struct FlowDevice {
     pub guid: String,
     pub name: String,
     pub flow: Flow,
-    /// На пристрої є всі потрібні ефекти Equalizer APO (див. [`fxreg::installed_at`]).
+    /// На пристрої є Equalizer APO, хоч би й частково ([`fx::has_apo`]).
     pub apo: bool,
+    /// Є не всі ефекти Equalizer APO: так поставили в `DeviceSelector` або встановлення обірвалося.
+    pub partial: bool,
     /// У Windows вимкнули «Покращення звуку» пристрою ([`fx::Snapshot::effects_off`]): вона тоді
     /// обходить і Equalizer APO — пресети не діють, хоч `apo` і стоїть.
     pub effects_off: bool,
@@ -133,7 +135,8 @@ pub(crate) fn endpoints_at(root: &Root, flow: Flow, active_only: bool) -> Vec<Fl
             let fx_state = fxreg::fx_only_at(root, flow, &guid);
             Some(FlowDevice {
                 name: display_name(text(PROP_DESCRIPTION), text(PROP_ADAPTER)),
-                apo: fx::installed(flow, &fx_state),
+                apo: fx::has_apo(&fx_state),
+                partial: fx::has_apo(&fx_state) && !fx::installed(flow, &fx_state),
                 effects_off: fx_state.effects_off,
                 guid,
                 flow,

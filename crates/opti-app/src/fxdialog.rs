@@ -255,6 +255,7 @@ fn rows(devices: &[FlowDevice], marked: &BTreeSet<String>) -> Vec<FxDeviceRow> {
                 on: device.works() != changed,
                 changed,
                 effects_off: device.apo && device.effects_off,
+                partial: device.partial,
             }
         })
         .collect()
@@ -309,6 +310,7 @@ mod tests {
             name: name.into(),
             flow: Flow::Capture,
             apo,
+            partial: false,
             effects_off: false,
             sample_rate: None,
         }

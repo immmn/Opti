@@ -128,7 +128,9 @@ pub enum Refusal {
     NewerVersion,
 }
 
-fn has_apo(s: &Snapshot) -> bool {
+/// Хоч один ефект Equalizer APO є: `DeviceSelector` уміє ставити лише Pre-Mix або лише Post-Mix,
+/// і пресети на такому пристрої діють.
+pub fn has_apo(s: &Snapshot) -> bool {
     APO_NAMES.iter().any(|name| fx_value(s, name).is_some_and(is_eapo))
 }
 
@@ -149,12 +151,12 @@ pub fn installed(flow: Flow, s: &Snapshot) -> bool {
 /// усередині себе, а вимкнення повертає їх на місце.
 pub fn install(flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
     if has_apo(s) {
-        if !installed(flow, s) {
-            return Err(Refusal::Incomplete);
-        }
         // Стоїть, але Windows його обходить: досить зняти прапорець — як і наприкінці плану.
         if s.effects_off {
             return Ok(vec![delete(Key::Fx, DISABLE_ENHANCEMENTS)]);
+        }
+        if !installed(flow, s) {
+            return Err(Refusal::Incomplete);
         }
         return Err(Refusal::AlreadyInstalled);
     }
@@ -680,6 +682,10 @@ mod tests {
         let s = snap(&[(SFX, PRE_MIX)], &[MODES[0]]);
         assert_eq!(install(Flow::Render, &s), Err(Refusal::Incomplete));
         assert_eq!(install(Flow::Capture, &s), Err(Refusal::AlreadyInstalled));
+        // Але Equalizer APO там є, і обхід Windows знімається, як і на повному.
+        assert!(has_apo(&s) && !installed(Flow::Render, &s));
+        let bypassed = Snapshot { effects_off: true, ..s };
+        assert_eq!(install(Flow::Render, &bypassed), Ok(vec![delete(Key::Fx, DISABLE_ENHANCEMENTS)]));
     }
 
     #[test]

@@ -523,11 +523,14 @@ fn find_builtin() -> (Vec<Found>, bool) {
     builtin_packages(appx::packages(appx::Scope::User), appx::packages(appx::Scope::Provisioned))
 }
 
+/// Без прав адміністратора Windows не показує програм самого образу — це звичайна річ, а не збій.
+const ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+
 fn builtin_packages(
     mine: Result<Vec<appx::Package>, i32>,
     image: Result<Vec<appx::Package>, i32>,
 ) -> (Vec<Found>, bool) {
-    let incomplete = mine.is_err() || image.is_err();
+    let incomplete = mine.is_err() || image.as_ref().is_err_and(|&e| e != ACCESS_DENIED);
     let (mine, image) = (mine.unwrap_or_default(), image.unwrap_or_default());
     let found = builtin::LIST
         .iter()
@@ -816,6 +819,8 @@ mod tests {
         assert!(partial);
         assert_eq!(found[0].names, ["Microsoft.BingNews"]);
         assert!(!builtin_packages(Ok(vec![]), Ok(vec![])).1);
+        assert!(!builtin_packages(Ok(vec![]), Err(ACCESS_DENIED)).1, "без прав образ не видно завжди");
+        assert!(builtin_packages(Err(ACCESS_DENIED), Ok(vec![])).1);
     }
 
     #[test]

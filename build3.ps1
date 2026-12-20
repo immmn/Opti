@@ -2,7 +2,7 @@
 # Usage:  powershell -ExecutionPolicy Bypass -File build3.ps1 [-NoTests] [-Arch x64|x86|arm64]
 #
 # Лінкер MinGW не вміє шляхів із не-ASCII символами (тека «Своє»), тому проміжні
-# файли збірки лежать у %LOCALAPPDATA%\opti-build, а не всередині проєкту.
+# файли збірки лежать у \opti-build на диску проєкту (D:\opti-build), а не всередині нього.
 #
 # x86 і ARM64 збирає llvm-mingw (%LOCALAPPDATA%\llvm-mingw або $env:LLVM_MINGW) — потрібні
 # цілі Rust: rustup target add i686-pc-windows-gnullvm aarch64-pc-windows-gnullvm.
@@ -11,7 +11,7 @@ param([switch]$NoTests, [ValidateSet("x64", "x86", "arm64")][string]$Arch = "x64
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
-$env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "opti-build"
+$env:CARGO_TARGET_DIR = Join-Path (Split-Path $root -Qualifier) "opti-build"
 
 $triple = @{ x86 = "i686-pc-windows-gnullvm"; arm64 = "aarch64-pc-windows-gnullvm" }[$Arch]
 if ($triple) {

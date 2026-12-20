@@ -16,7 +16,7 @@ use opti_win::bg::{self, MenuItem};
 use opti_win::devices::{self, FlowDevice};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 pub const HOTKEY_NEXT: i32 = 1;
@@ -317,6 +317,8 @@ pub struct App {
     engine_seen: AtomicBool,
     /// Проби редактора; кожна інша зміна конфігу спершу бере в них чергу.
     previews: Previews<Preview>,
+    /// Скільки власних пресетів не завантажено через забагато фільтрів, доки про це не сказано.
+    oversized_presets: AtomicUsize,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -400,10 +402,14 @@ impl App {
                 (Settings::default(), matches!(settings_path.try_exists(), Ok(false)))
             }
         };
+        let mut oversized = 0;
+        let library = Library::with_custom_report(&dir.join("presets"), |path| {
+            oversized += 1;
+            log(&format!("preset skipped: too many filters: {}", path.display()));
+        });
         App {
-            library: RwLock::new(Library::with_custom_report(&dir.join("presets"), |path| {
-                log(&format!("preset skipped: too many filters: {}", path.display()));
-            })),
+            library: RwLock::new(library),
+            oversized_presets: AtomicUsize::new(oversized),
             presets_dir: dir.join("presets"),
             settings: Mutex::new(settings),
             settings_path,
@@ -538,6 +544,11 @@ impl App {
     pub fn compare_with(&self) -> Option<String> {
         let (last, previous) = self.target_memory();
         switch::compare_target(last.as_deref(), previous.as_deref(), |id| self.preset(id).is_some()).map(String::from)
+    }
+
+    /// Скільки власних пресетів не завантажено; наступний виклик дасть 0 — кажемо про це раз.
+    pub fn take_oversized_presets(&self) -> usize {
+        self.oversized_presets.swap(0, Ordering::SeqCst)
     }
 
     pub fn perform(&self, action: Action) -> Outcome {
@@ -1332,6 +1343,7 @@ mod tests {
             name: name.into(),
             flow: Flow::Capture,
             apo,
+            partial: false,
             effects_off: false,
             sample_rate: rate,
         }

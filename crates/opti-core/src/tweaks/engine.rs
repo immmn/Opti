@@ -233,12 +233,16 @@ fn run_ok(sys: &mut dyn Sys, program: &str, args: &[&str]) -> Result<String> {
     if code == 0 {
         Ok(out)
     } else {
-        Err(format!(
-            "{program}: {}",
-            if out.trim().is_empty() { format!("код {code}") } else { out.trim().to_string() }
-        ))
+        Err(failure(program, code, &out))
     }
 }
+
+fn failure(program: &str, code: i32, out: &str) -> String {
+    format!("{program}: {}", if out.trim().is_empty() { format!("код {code}") } else { out.trim().to_string() })
+}
+
+/// ERROR_SERVICE_ALREADY_RUNNING від `sc start`: служба вже працює — саме цього й треба.
+const ALREADY_RUNNING: i32 = 1056;
 
 // ---------------------------------------------------------------- реєстр
 
@@ -608,8 +612,9 @@ fn services_revert(
             continue;
         }
         if mode == "auto" || mode == "delayed-auto" {
-            if let Err(e) = run_ok(sys, "sc", &["start", s]) {
-                errors.push(format!("{s}: {e}"));
+            let (code, out) = sys.run("sc", &["start", s]);
+            if code != 0 && code != ALREADY_RUNNING {
+                errors.push(format!("{s}: {}", failure("sc", code, &out)));
             }
         }
     }

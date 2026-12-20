@@ -326,6 +326,19 @@ fn reapply_rolls_back_to_the_state_before_the_retry() {
 }
 
 #[test]
+fn reverting_a_service_that_already_runs_succeeds() {
+    let mut sys = FakeSys::new();
+    sys.service("MapsBroker", 2);
+    let mut j = Journal::default();
+    let tw = t("svc_rare");
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    sys.already_running = true;
+    revert(tw, &mut sys, &env(), &mut j).expect("служба працює — відкат вдався");
+    assert!(!j.has("svc_rare"));
+    assert_eq!(service_start(&sys, "MapsBroker"), Some(2));
+}
+
+#[test]
 fn partial_service_group_can_be_reverted() {
     let mut sys = FakeSys::new();
     let mut j = Journal::default();

@@ -31,6 +31,9 @@ const MIN_SPAN: Duration = Duration::from_secs(20);
 /// Після довшої перерви у вимірах (Головну не було видно, комп'ютер спав) графік починається наново:
 /// час на ньому рахується за кількістю точок, і старі виглядали б щойно знятими.
 const MAX_GAP: Duration = MIN_SPAN;
+/// Скільки чекати на лічильник відеокарти, перш ніж вважати, що його немає: він в окремому процесі,
+/// який після повернення на Головну запускається знову, а під навантаженням відповідає із запізненням.
+const GPU_PATIENCE: Duration = Duration::from_secs(10);
 /// Перший вимір після відкриття Головної — швидше за звичайний, щоб картки не стояли з «—».
 /// Процесор рахується за проміжок між двома вимірами, тож зовсім без паузи не можна.
 const FIRST_SAMPLE: Duration = Duration::from_millis(250);
@@ -44,6 +47,8 @@ struct Live {
     cpu: History,
     ram: History,
     gpu: History,
+    /// Останній вимір відеокарти або мить, коли її лічильник запустили.
+    gpu_at: Option<Instant>,
     memory: Option<Memory>,
     drives: Vec<Drive>,
     drives_at: Option<Instant>,
@@ -63,6 +68,7 @@ impl Live {
             cpu: h(),
             ram: h(),
             gpu: h(),
+            gpu_at: None,
             memory: None,
             drives: Vec::new(),
             drives_at: None,
@@ -76,6 +82,22 @@ impl Live {
         if self.sampled_at.is_some_and(|at| now.duration_since(at) > MAX_GAP) {
             let h = || History::new(self.tier.history_len());
             (self.cpu, self.ram, self.gpu) = (h(), h(), h());
+        }
+    }
+
+    fn gpu_lost(&self, now: Instant) -> bool {
+        self.gpu_at.is_none_or(|at| now.duration_since(at) > GPU_PATIENCE)
+    }
+
+    /// Новий вимір відеокарти: (коли, завантаження). Той самий двічі не рахується.
+    fn push_gpu(&mut self, sample: Option<(Instant, f64)>, now: Instant) {
+        match sample {
+            Some((at, v)) if self.gpu_at != Some(at) => {
+                self.gpu.push(v);
+                self.gpu_at = Some(at);
+            }
+            None if self.gpu_lost(now) && !self.gpu.is_empty() => self.gpu = History::new(self.tier.history_len()),
+            _ => {}
         }
     }
 }
@@ -156,15 +178,15 @@ fn sampler() {
         // Лічильник відеокарти — в окремому процесі, що живе лише поки Головну видно.
         let interval = {
             let mut l = live();
-            l.drop_old_history(Instant::now());
-            l.gpu = History::new(l.tier.history_len());
+            let now = Instant::now();
+            l.drop_old_history(now);
+            l.gpu_at = Some(now);
             l.tier.interval()
         };
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
         let mut wait = FIRST_SAMPLE.min(interval);
-        let mut last_gpu = None;
         while watched() {
             std::thread::sleep(wait);
             wait = interval;
@@ -187,14 +209,7 @@ fn sampler() {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
                 }
-                if let Some((at, v)) = gpu {
-                    if last_gpu != Some(at) {
-                        l.gpu.push(v);
-                        last_gpu = Some(at);
-                    }
-                } else if !l.gpu.is_empty() {
-                    l.gpu = History::new(l.tier.history_len());
-                }
+                l.push_gpu(gpu, now);
                 l.gpu_temp = gpu_temp;
                 if let Some(drives) = drives {
                     l.drives = drives;
@@ -445,10 +460,11 @@ pub fn fill(ui: &MainWindow) {
         });
     }
     MODELS.with(|m| bind(&m.stats, stats, || home.get_stats(), |v| home.set_stats(v)));
-    if l.gpu.is_empty() && home.get_metric() == METRIC_GPU {
+    // Вибір «Відеокарта» лишається, поки є надія дочекатися її лічильника.
+    if l.gpu.is_empty() && l.gpu_lost(Instant::now()) && home.get_metric() == METRIC_GPU {
         home.set_metric(METRIC_CPU);
     }
-    home.set_gpu_available(!l.gpu.is_empty());
+    home.set_gpu_available(!l.gpu.is_empty() || home.get_metric() == METRIC_GPU);
     drop(l);
     fill_chart(&home);
 
@@ -566,5 +582,23 @@ mod tests {
         assert_eq!((live.cpu.len(), live.ram.len(), live.gpu.len()), (1, 1, 1), "коротка перерва — графік лишається");
         live.drop_old_history(start + MAX_GAP + Duration::from_secs(1));
         assert!(live.cpu.is_empty() && live.ram.is_empty() && live.gpu.is_empty());
+    }
+
+    #[test]
+    fn gpu_history_survives_a_short_silence_but_not_a_dead_counter() {
+        let mut live = Live::new();
+        let start = Instant::now();
+        live.push_gpu(Some((start, 30.0)), start);
+        live.push_gpu(Some((start, 30.0)), start);
+        assert_eq!(live.gpu.len(), 1, "той самий вимір — один раз");
+        live.push_gpu(None, start + GPU_PATIENCE);
+        assert_eq!(live.gpu.len(), 1);
+        // Повернулися на Головну: лічильник щойно запущено, чекаємо на нього знову.
+        let back = start + GPU_PATIENCE * 2;
+        live.gpu_at = Some(back);
+        live.push_gpu(None, back + Duration::from_secs(1));
+        assert!(live.gpu.len() == 1 && !live.gpu_lost(back));
+        live.push_gpu(None, back + GPU_PATIENCE + Duration::from_secs(1));
+        assert!(live.gpu.is_empty());
     }
 }

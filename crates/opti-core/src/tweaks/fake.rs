@@ -16,6 +16,8 @@ pub struct FakeSys {
     pub schemes: Vec<String>,
     /// Команди, що завершуються помилкою (початок рядка команди).
     pub failing: Vec<String>,
+    /// `sc start` відповідає, що служба вже працює.
+    pub already_running: bool,
 }
 
 fn k(key: &str) -> String {
@@ -98,6 +100,9 @@ impl Sys for FakeSys {
         self.commands.push(line.clone());
         if self.failing.iter().any(|f| line.starts_with(f.as_str())) {
             return (1, "failed".into());
+        }
+        if self.already_running && line.starts_with("sc start") {
+            return (1056, "already running".into());
         }
         match (program, args) {
             ("powercfg", ["/getactivescheme"]) => (0, format!("Power Scheme GUID: {}  (x)", self.active_scheme)),

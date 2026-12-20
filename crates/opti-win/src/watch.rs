@@ -14,9 +14,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, TranslateMessage,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, PM_REMOVE, QS_ALLINPUT, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT,
+    DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW, TranslateMessage,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT,
 };
 
 const WM_WATCH: u32 = WM_APP + 1;
@@ -156,14 +156,15 @@ fn run(queue: &Mutex<Vec<(u32, u64)>>) {
         let handles: Vec<HANDLE> = waits.iter().map(|(h, _, _)| h.0).collect();
         let timeout = next_poll
             .map_or(u32::MAX, |at: Instant| at.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+        // MWMO_INPUTAVAILABLE: повідомлення, які лишила в черзі перевірка за таймером, теж будять.
         // SAFETY: масив дескрипторів живе до кінця виклику, усі дескриптори відкриті.
         let r = unsafe {
-            MsgWaitForMultipleObjects(
+            MsgWaitForMultipleObjectsEx(
                 handles.len() as u32,
                 if handles.is_empty() { null() } else { handles.as_ptr() },
-                0,
                 timeout,
                 QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
             )
         };
         let n = handles.len() as u32;

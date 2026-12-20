@@ -162,7 +162,8 @@ fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnM
     let mut failed = 0;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        if has_link(&dir) {
+        // Теки над коренем уже перевірено, тут — чи не підмінили саму теку посиланням.
+        if is_reparse_point(&dir) {
             continue;
         }
         let entries = match fs::read_dir(&dir) {

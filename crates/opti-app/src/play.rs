@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(not(test))]
 use opti_win::power;
 #[cfg(test)]
-use tests::{current_sound, power, switch_sound};
+use tests::{power, sound_now, switch_sound};
 
 struct Runtime {
     state: PlayState,
@@ -289,11 +289,22 @@ pub fn title_of(path: &str) -> String {
 
 // ------------------------------------------------------------ звук і живлення
 
+/// Що грає: `Some(None)` — Opti конфігом не керує, `None` — не вдалося прочитати.
 #[cfg(not(test))]
-fn current_sound() -> Option<String> {
+fn sound_now() -> Option<Option<String>> {
     // Проба редактора, що ще не дописалась, змінила б звук уже після рішення за цим пресетом.
     drop(state::app().stop_previews());
-    state::app().engine().and_then(|e| e.current())
+    let Some(engine) = state::app().engine() else { return Some(None) };
+    // Equalizer APO чи антивірус тримає файл лише мить.
+    for _ in 0..10 {
+        match engine.current_checked() {
+            Ok(current) => return Some(current),
+            // Файла пресета немає зовсім: чекати нічого, перемикання створить його знову.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
+            Err(_) => std::thread::sleep(Duration::from_millis(30)),
+        }
+    }
+    None
 }
 
 /// Перемикає загальний пресет; `Some(що тепер грає)` — вдалося.
@@ -306,7 +317,11 @@ fn switch_sound(action: Action) -> Option<Option<String>> {
 
 /// Сесія тримає свій пресет, навіть якщо його вже ввімкнула інша сесія.
 fn set_sound(id: &str) -> Option<Change<Option<String>>> {
-    let before = current_sound();
+    // Не знаємо, що грало, — потім не було б до чого повертатись: звук лишаємо як є.
+    let Some(before) = sound_now() else {
+        state::log("play: the current sound could not be read, preset not switched");
+        return None;
+    };
     if before.as_deref() == Some(id) {
         return Some(Change { before: before.clone(), after: before });
     }
@@ -315,13 +330,10 @@ fn set_sound(id: &str) -> Option<Change<Option<String>>> {
 
 fn undo_sound(change: &Change<Option<String>>) -> bool {
     #[cfg(not(test))]
-    drop(state::app().stop_previews());
-    #[cfg(not(test))]
-    let Some(current) = state::app().engine().and_then(|e| e.current_checked().ok()) else {
+    if state::app().engine().is_none() {
         return false;
-    };
-    #[cfg(test)]
-    let current = current_sound();
+    }
+    let Some(current) = sound_now() else { return false };
     if let Some(back) = change.back(&current) {
         let action = match back {
             Some(id) => Action::ApplyGeneral(id),
@@ -708,7 +720,6 @@ fn auto_decide(front: Option<&procs::Foreground>) {
         let running = |path: &str| procs::running_in(all.get_or_init(procs::list), path);
         rules::choose(&settings.rules, front.map(|f| (f.path.as_str(), (f.pid, f.created))), running)
     };
-    let current = current_sound();
     let session = rt().state.auto.clone();
     let next = match (session, target) {
         (None, None) => return,
@@ -721,6 +732,10 @@ fn auto_decide(front: Option<&procs::Foreground>) {
         (session, Some((rule, (pid, created)))) => {
             // Після оновлення програми процес може змінитися без зміни пресета.
             watch_exit(pid, created);
+            let Some(current) = sound_now() else {
+                state::log("play: the current sound could not be read, the rule waits");
+                return;
+            };
             let wanted = Some(rule.preset.clone());
             // До чого повертатись: що грало до правил. Якщо користувач сам перемкнув
             // пресет, поки діяло правило, — повертаємось уже до його вибору.
@@ -785,11 +800,16 @@ mod tests {
     const STEP: Duration = Duration::from_millis(100);
     static SOUND: Mutex<Option<String>> = Mutex::new(None);
     static FAIL_SOUND: AtomicBool = AtomicBool::new(false);
+    static UNREADABLE: AtomicBool = AtomicBool::new(false);
     /// Тести спільно користуються станом ігор і сцен — виконуються по одному.
     static SERIAL: Mutex<()> = Mutex::new(());
 
     pub fn current_sound() -> Option<String> {
         SOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn sound_now() -> Option<Option<String>> {
+        (!UNREADABLE.load(Ordering::SeqCst)).then(current_sound)
     }
 
     pub fn switch_sound(action: Action) -> Option<Option<String>> {
@@ -922,6 +942,23 @@ mod tests {
             assert_eq!(power::active().as_deref(), Some(HIGH));
             assert!(!state_path().exists());
         }
+    }
+
+    /// Інакше «що грало» записалося б як «нічого», і після сцени Opti від'єднала б свій пресет.
+    #[test]
+    fn an_unreadable_config_is_not_taken_for_a_detached_one() {
+        let _serial = setup();
+        rule_for_x(false);
+        UNREADABLE.store(true, Ordering::SeqCst);
+        toggle_scene("movie");
+        let scene = active_scene();
+        toggle_scene("movie");
+        front_x();
+        let rule = auto_now();
+        UNREADABLE.store(false, Ordering::SeqCst);
+        assert_eq!((scene.as_deref(), rule.is_none()), (Some("movie"), true));
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+        assert_eq!(power::active().as_deref(), Some(BALANCED));
     }
 
     #[test]

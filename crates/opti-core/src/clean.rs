@@ -6,7 +6,7 @@
 //! - свіжі файли (молодші за `min_age` категорії) пропускаються — вони можуть бути в роботі;
 //! - зайнятий файл — не помилка: його пропускаємо й рахуємо.
 
-use crate::fsutil::{for_each_file, has_link, walk, FileEntry};
+use crate::fsutil::{for_each_file, has_link, is_reparse_point, walk, FileEntry};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -99,9 +99,6 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// Підтеки `dir`, ім'я яких відповідає умові.
 fn children(dir: &Path, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
-    if has_link(dir) {
-        return Vec::new();
-    }
     fs::read_dir(dir)
         .map(|entries| {
             entries.flatten().filter(|e| matches(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()
@@ -318,13 +315,17 @@ pub fn category(key: &str) -> Option<&'static Category> {
 }
 
 fn safe_temp(env: &Env) -> bool {
-    let Ok(temp) = env.temp.canonicalize() else { return false };
-    if temp.parent().is_none() || !temp.is_dir() {
+    env.temp.canonicalize().is_ok_and(|temp| temp.is_dir() && safe_place(env, &temp))
+}
+
+/// Справжній шлях `real` — не корінь диска, не тека Windows чи програм і не містить їх або профілю.
+fn safe_place(env: &Env, real: &Path) -> bool {
+    if real.parent().is_none() {
         return false;
     }
     // Порівнюємо справжні шляхи, зокрема для .. і коротких імен Windows.
     for dir in [&env.profile, &env.local, &env.roaming, &env.system_root] {
-        if dir.canonicalize().is_ok_and(|p| p.starts_with(&temp)) {
+        if dir.canonicalize().is_ok_and(|p| p.starts_with(real)) {
             return false;
         }
     }
@@ -334,7 +335,7 @@ fn safe_temp(env: &Env) -> bool {
         &env.system_root.join("Program Files"),
         &env.system_root.join("Program Files (x86)"),
     ] {
-        if dir.canonicalize().is_ok_and(|p| temp.starts_with(&p) || p.starts_with(&temp)) {
+        if dir.canonicalize().is_ok_and(|p| real.starts_with(&p) || p.starts_with(real)) {
             return false;
         }
     }
@@ -351,13 +352,31 @@ fn single_file(cat: &Category, root: &Path) -> bool {
     cat.key == "thumbs" || (cat.key == "crash" && root.ends_with("MEMORY.DMP"))
 }
 
+/// Де `path` лежить насправді; `None` — чистити там не можна. Теку над кешем могли перенести на інший
+/// диск з'єднанням (профіль браузера, `C:\Users`) — це звичайна річ. Але кеш, що сам є посиланням,
+/// і посилання в системні теки не чіпаємо, а категорії із замком чистить помічник із правами, тож
+/// там посилань не має бути зовсім: їх може підкласти будь-яка програма.
+fn real_root(cat: &Category, env: &Env, path: PathBuf) -> Option<PathBuf> {
+    if !has_link(&path) {
+        return Some(path);
+    }
+    if cat.admin || is_reparse_point(&path) {
+        return None;
+    }
+    let real = path.canonicalize().ok().filter(|real| safe_place(env, real))?;
+    // `\\?\D:\…` → `D:\…`; мережеву теку (`\\?\UNC\…`) не чистимо.
+    let text = real.to_str()?.strip_prefix(r"\\?\")?;
+    (!text.starts_with(r"UNC\")).then(|| PathBuf::from(text))
+}
+
 /// Наявні шляхи категорії без повторів. Шлях без літери диска (відносний) відкидається:
 /// видаляти відносно поточної теки не можна.
 pub fn unique_paths(cat: &Category, env: &Env) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     cat.paths(env)
         .into_iter()
-        .filter(|p| p.is_absolute() && !has_link(p))
+        .filter(|p| p.is_absolute())
+        .filter_map(|p| real_root(cat, env, p))
         .filter(|_| cat.key != "temp" || safe_temp(env))
         .filter(|p| if single_file(cat, p) { p.is_file() } else { p.is_dir() })
         .filter(|p| seen.insert(p.to_string_lossy().to_lowercase()))
@@ -366,6 +385,11 @@ pub fn unique_paths(cat: &Category, env: &Env) -> Vec<PathBuf> {
 
 fn old_enough(file: &FileEntry, min_age: Duration, now: SystemTime) -> bool {
     min_age.is_zero() || now.duration_since(file.modified).is_ok_and(|age| age >= min_age)
+}
+
+fn is_old_folder(dir: &Path, min_age: Duration, now: SystemTime) -> bool {
+    let modified = fs::symlink_metadata(dir).and_then(|m| m.modified());
+    modified.is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age >= min_age))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -458,10 +482,12 @@ pub fn clean_with(
     for root in unique_paths(cat, env) {
         // Справжнє ім'я теки: TEMP буває коротким (`VITALI~1`), а видалення звіряє шляхи дослівно.
         let root = root.canonicalize().unwrap_or(root);
-        let (files, dirs) = walk(&root);
+        let (files, mut dirs) = walk(&root);
         if single_file(cat, &root) != files.first().is_some_and(|f| f.path == root) {
             continue;
         }
+        // Час тек дивимось до видалення файлів: воно його оновлює. Свіжу порожню теку міг щойно створити інсталятор.
+        dirs.retain(|d| cat.min_age.is_zero() || is_old_folder(d, cat.min_age, now));
         for file in files.iter().filter(|f| old_enough(f, cat.min_age, now)) {
             if let Some(size) = delete_file(&root, &file.path) {
                 result.freed += size;
@@ -532,6 +558,20 @@ mod tests {
         assert_eq!(unreadable("temp", r"Local\Temp\closed\a.tmp"), 1);
         assert_eq!(unreadable("logs", r"Windows\Logs\closed\a.log"), 1);
         assert_eq!(unreadable("crash", r"Windows\LiveKernelReports\a.dmp"), 0);
+    }
+
+    /// Теку, яку щойно створив інсталятор, не чіпаємо; спорожнілу стару — прибираємо.
+    #[test]
+    fn a_fresh_empty_folder_stays() {
+        let sb = Sandbox::new();
+        let temp = category("temp").expect("є");
+        let old = sb.file(r"Local\Temp\old\a.tmp", 1);
+        let fresh = sb.env().temp.join("fresh");
+        fs::create_dir_all(&fresh).expect("тека");
+        clean(temp, &sb.env(), SystemTime::now());
+        assert!(fresh.is_dir() && old.is_file());
+        clean(temp, &sb.env(), later(2));
+        assert!(!fresh.exists() && !old.parent().expect("тека").exists());
     }
 
     #[test]
