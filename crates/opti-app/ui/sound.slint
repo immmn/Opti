@@ -546,17 +546,19 @@ component Hero inherits Card {
         HorizontalLayout {
             spacing: 8px;
             height: 36px;
-            // У редакторі категорія завжди «Свої» — місце потрібне кнопкам.
-            if !Sound.editing : Keycap { text: Sound.view-category; }
+            // У редакторі категорія завжди «Свої» — місце потрібне кнопкам, а поруч із повідомленням — йому.
+            if !Sound.editing && Sound.status == "" : Keycap { text: Sound.view-category; }
             Keycap { text: Sound.preamp; }
             // Підсилення входить у «Запас гучності»: без цієї мітки воно непомітне на виводі.
             if !Sound.editing && Sound.view-gain != "" : Keycap { text: Sound.view-gain; }
-            Keycap { text: Sound.filters-label; }
+            if Sound.status == "" : Keycap { text: Sound.filters-label; }
             if Sound.status != "" : Text {
                 text: Sound.status;
                 color: Sound.status-ok ? Theme.ok-text : Theme.warn-text;
                 font-size: 12px;
                 vertical-alignment: center;
+                // Довге повідомлення займає два рядки: стільки й уміщається.
+                wrap: word-wrap;
                 overflow: elide;
                 horizontal-stretch: 1;
             }

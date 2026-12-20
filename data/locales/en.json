@@ -155,7 +155,7 @@
   "edit.imported_skipped": "Imported. Filters skipped: {count}",
   "edit.import_empty": "The file has no filters Opti understands",
   "edit.import_limit": "Opti supports up to 20 filters per preset",
-  "edit.oversized": "Presets not loaded: {count}. They have more than 20 filters; the files are still there",
+  "edit.oversized": "Presets hidden, over 20 filters: {count}",
   "edit.import_failed": "Could not read the file",
   "edit.exported": "Exported",
   "edit.export_failed": "Could not save the file",
