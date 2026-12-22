@@ -10,6 +10,7 @@
 
 use super::apo::{self, Layout, LAYOUT_MARKER, MARKER};
 use super::library::{canonical_id, Preset};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
@@ -90,7 +91,9 @@ impl Engine {
         // могло б дати інше (файл саме зайняли) і затерти копію конфігу користувача нашим конфігом.
         // Якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
         let config = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
-        if !managed(&config) {
+        // Самі нулі лишає збій живлення посеред запису: наявна копія цінніша.
+        let zeroed = !config.is_empty() && config.iter().all(|&b| b == 0);
+        if !managed(&config) && !(zeroed && self.path(BACKUP_FILE).exists()) {
             // Конфіг не наш — отже, це найсвіжіший конфіг користувача: Opti підключається вперше
             // або його переписала інша програма (Peace). Копіюємо байти як є, з будь-яким кодуванням і BOM.
             write_atomic(&self.path(BACKUP_FILE), &config)?;
@@ -201,8 +204,12 @@ fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// Пише файл цілком або ніяк: Equalizer APO не повинен побачити половину конфігу.
 fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     let tmp = path.with_extension("opti-tmp");
-    fs::write(&tmp, text)?;
-    replace(&tmp, path).inspect_err(|_| {
+    // Спершу дані на диск, потім заміна: інакше після збою живлення у файлі самі нулі.
+    let written = fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(text.as_ref())?;
+        file.sync_all()
+    });
+    written.and_then(|()| replace(&tmp, path)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
 }
@@ -360,6 +367,21 @@ mod tests {
         assert_eq!(dir.read(BACKUP_FILE), "PEACE\n");
         dir.engine().detach().expect("від'єднання");
         assert_eq!(dir.read(CONFIG_FILE), "PEACE\n");
+    }
+
+    /// Після збою живлення `config.txt` може лишитися з самих нулів: це не конфіг користувача.
+    #[test]
+    fn a_config_zeroed_by_a_power_failure_does_not_replace_the_users_copy() {
+        let dir = crate::testutil::TempDir::new("opti-engine-zeroed");
+        let (config, copy) = (dir.path().join(CONFIG_FILE), dir.path().join(BACKUP_FILE));
+        fs::write(&config, "Include: peace.txt\n").expect("запис");
+        let (engine, library) = (Engine::new(dir.path()), Library::builtin());
+        let warm = library.get("warm").expect("є");
+        engine.apply(warm).expect("увімкнено");
+        fs::write(&config, [0u8; 390]).expect("збій");
+        engine.apply(warm).expect("увімкнено знову");
+        assert_eq!(fs::read_to_string(&copy).expect("копія"), "Include: peace.txt\n");
+        assert_eq!(engine.current().as_deref(), Some("warm"));
     }
 
     #[test]
