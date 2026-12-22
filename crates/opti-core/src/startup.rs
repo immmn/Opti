@@ -59,13 +59,40 @@ pub fn exe_from_command(command: &str) -> String {
     if let Some(quoted) = cmd.strip_prefix('"') {
         return quoted.split('"').next().unwrap_or("").to_string();
     }
-    let low = cmd.to_ascii_lowercase();
-    for ext in [".exe", ".cmd", ".bat", ".com", ".lnk", ".vbs"] {
-        if let Some(i) = low.find(ext) {
-            return cmd[..i + ext.len()].to_string();
-        }
+    // Програма без шляху (`cmd /c C:\x\start.bat`) — це саме перше слово.
+    let first = cmd.split([' ', '\t', ',']).next().unwrap_or("");
+    if !first.contains(['\\', '/', ':']) {
+        return first.to_string();
     }
-    cmd.split(' ').next().unwrap_or("").to_string()
+    // Інакше шлях із пробілами може тягнутися далі: до найближчого розширення, за яким слово скінчилось.
+    let low = cmd.to_ascii_lowercase();
+    let ends = |whole_word: bool| {
+        [".exe", ".cmd", ".bat", ".com", ".lnk", ".vbs"]
+            .iter()
+            .flat_map(|ext| low.match_indices(ext).map(|(i, ext)| i + ext.len()))
+            .filter(|&end| !whole_word || low[end..].chars().next().is_none_or(|c| matches!(c, ' ' | '\t' | ',' | '"')))
+            .min()
+    };
+    ends(true).or_else(|| ends(false)).map_or(first, |end| &cmd[..end]).to_string()
+}
+
+/// `State` програми зі Store в автозапуску — `StartupTaskState` із WinRT: 2 — увімкнено, 4 — увімкнено
+/// політикою, 0, 1 і 3 — ні. Друге — чи тримає стан політика: тоді його не змінити.
+pub fn package_state(state: u32) -> (bool, bool) {
+    (matches!(state, 2 | 4), matches!(state, 3 | 4))
+}
+
+/// Що пишуть Параметри Windows, коли користувач перемикає програму зі Store: (назва, тип реєстру, байти).
+/// Час вимкнення — секунди Unix.
+pub fn package_values(enabled: bool, unix_now: u64) -> [(&'static str, u32, Vec<u8>); 2] {
+    const DWORD: u32 = 4;
+    const QWORD: u32 = 11;
+    let dword = |n: u32| n.to_le_bytes().to_vec();
+    if enabled {
+        [("State", DWORD, dword(2)), ("UserEnabledStartupOnce", DWORD, dword(1))]
+    } else {
+        [("State", DWORD, dword(1)), ("LastDisabledTime", QWORD, unix_now.to_le_bytes().to_vec())]
+    }
 }
 
 /// The autostart command of Opti itself: `exe` started in the tray, without a window.
@@ -119,6 +146,30 @@ mod tests {
         assert_eq!(exe_from_command(r"C:\Program Files\Thing\thing.exe -min"), r"C:\Program Files\Thing\thing.exe");
         assert_eq!(exe_from_command("rundll32 shell32.dll,Control_RunDLL"), "rundll32");
         assert_eq!(exe_from_command(""), "");
+    }
+
+    #[test]
+    fn the_program_is_the_first_file_of_the_command() {
+        assert_eq!(exe_from_command(r"cmd /c C:\Tools\start.bat"), "cmd");
+        assert_eq!(exe_from_command(r"wscript C:\x\a.vbs"), "wscript");
+        assert_eq!(exe_from_command(r"C:\a\run.cmd C:\b\x.exe"), r"C:\a\run.cmd");
+        assert_eq!(exe_from_command(r"C:\site.com.old\my app.exe -s"), r"C:\site.com.old\my app.exe");
+        assert_eq!(exe_from_command(r"C:\Windows\system32\userinit.exe,D:\x.exe"), r"C:\Windows\system32\userinit.exe");
+        assert_eq!(exe_from_command(r"explorer.exe,D:\x.exe"), "explorer.exe");
+        assert_eq!(exe_from_command(r"C:\Tools\noext -s"), r"C:\Tools\noext");
+    }
+
+    #[test]
+    fn store_programs_keep_their_state_as_windows_does() {
+        let states: Vec<_> = (0..6).map(package_state).collect();
+        let expected = [(false, false), (false, false), (true, false), (false, true), (true, true), (false, false)];
+        assert_eq!(states, expected);
+        let [state, once] = package_values(true, 7);
+        assert_eq!(state, ("State", 4, vec![2, 0, 0, 0]));
+        assert_eq!(once, ("UserEnabledStartupOnce", 4, vec![1, 0, 0, 0]));
+        let [state, time] = package_values(false, 7);
+        assert_eq!(state, ("State", 4, vec![1, 0, 0, 0]));
+        assert_eq!(time, ("LastDisabledTime", 11, vec![7, 0, 0, 0, 0, 0, 0, 0]));
     }
 
     #[test]

@@ -174,7 +174,9 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
             }
             if let Some(id) = id {
                 let entries = autoruns::list();
-                outcome.autorun_error = match entries.iter().find(|e| e.place.id() == *id) {
+                // A turned-off entry its program wrote again is there twice, on and off: take the one to switch.
+                let same = || entries.iter().filter(|e| e.place.id() == *id);
+                outcome.autorun_error = match same().find(|e| e.enabled != *enable).or_else(|| same().next()) {
                     Some(entry) => autoruns::set_enabled(entry, *enable).err(),
                     None => Some(ERROR_FILE_NOT_FOUND),
                 };

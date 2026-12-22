@@ -5,11 +5,15 @@
 //! навіть після збою Opti наступний запуск поверне пріоритети, звук і живлення.
 
 use crate::state::{self, Action};
+use opti_core::audio::FLAT;
 use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::play::games::{self, library_title, Lists, Verdict, BACKGROUND};
 use opti_core::play::rules;
+use opti_core::play::scenes;
 use opti_core::play::session::{ABOVE_NORMAL, BELOW_NORMAL, NORMAL};
 use opti_core::play::{AutoSession, Change, GameLog, GameSession, PlayState, Power, Priority, SceneSession, Undo};
+use opti_core::tweaks::engine::BALANCED;
+use opti_core::tweaks::journal::Journal;
 use opti_core::{i18n, system::format};
 use opti_win::procs;
 use opti_win::watch::{Event, Watcher};
@@ -27,6 +31,16 @@ use tests::{power, sound_now, switch_sound};
 struct Runtime {
     state: PlayState,
     watcher: Option<Watcher>,
+    /// Запущені програми, чию сцену користувач вимкнув сам: до їх закриття вона сама не вмикається.
+    scene_off: Vec<(u32, u64)>,
+    /// Те саме для ігор: ігровий режим завершили кнопкою, а гра ще йде.
+    game_off: Vec<(u32, u64)>,
+}
+
+/// Додає процеси до списку й заразом забуває ті, що вже завершилися.
+fn decline(list: &mut Vec<(u32, u64)>, new: impl IntoIterator<Item = (u32, u64)>) {
+    list.extend(new);
+    list.retain(|&(pid, created)| procs::created(pid) == Some(created));
 }
 
 /// Opti завершується: нічого нового не вмикаємо й стеження не відновлюємо.
@@ -35,9 +49,11 @@ static CLOSING: AtomicBool = AtomicBool::new(false);
 static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
 
 fn rt() -> MutexGuard<'static, Runtime> {
-    RT.get_or_init(|| Mutex::new(Runtime { state: load_state(), watcher: None }))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    RT.get_or_init(|| {
+        Mutex::new(Runtime { state: load_state(), watcher: None, scene_off: Vec::new(), game_off: Vec::new() })
+    })
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Стан із попереднього сеансу. Зайнятий файл читаємо ще кілька разів: порожній стан у пам'яті
@@ -235,17 +251,15 @@ fn on_event(event: Event) {
     match event {
         Event::Foreground(fg) => {
             if auto_wanted() {
-                schedule_auto(fg.clone());
+                schedule_auto(Some(fg.clone()));
             }
             let settings = state::app().settings().clone();
-            // Програма сцени: сцена вмикається, якщо зараз не ввімкнено іншу.
-            let scene_free = rt().state.scene.is_none();
-            if scene_free {
-                if let Some(scene) = opti_core::play::scenes::for_app(&settings.scenes, &fg.path) {
-                    activate_scene(&scene.id.clone(), Some((fg.pid, fg.created)));
-                }
-            }
-            if !settings.game.enabled || rt().state.game.is_some() {
+            scene_of_front(&fg);
+            let busy = {
+                let guard = rt();
+                guard.state.game.is_some() || guard.game_off.contains(&(fg.pid, fg.created))
+            };
+            if !settings.game.enabled || busy {
                 return;
             }
             let lists = Lists { extra: &settings.game.extra, excluded: &settings.game.excluded };
@@ -268,7 +282,7 @@ fn on_event(event: Event) {
             }
             let scene = rt().state.scene.as_ref().and_then(|s| s.by_app) == Some((pid, created));
             if scene {
-                deactivate_scene();
+                scene_app_exited((pid, created), procs::foreground(None));
             }
             // Сесія, що закінчилась, могла бути єдиною причиною стежити (режим вимкнули під час гри).
             if game || scene {
@@ -279,6 +293,53 @@ fn on_event(event: Event) {
                 auto_decide(procs::foreground(None).as_ref());
             }
         }
+    }
+}
+
+/// Програма сцени на передньому плані вмикає її, якщо зараз не ввімкнено іншу й користувач
+/// не вимкнув цю сам, поки програма працює.
+fn scene_of_front(fg: &procs::Foreground) {
+    let process = (fg.pid, fg.created);
+    let free = {
+        let guard = rt();
+        guard.state.scene.is_none() && !guard.scene_off.contains(&process)
+    };
+    if !free {
+        return;
+    }
+    let scene = scenes::for_app(&state::app().settings().scenes, &fg.path).map(|s| s.id.clone());
+    if let Some(id) = scene {
+        activate_scene(&id, Some(process));
+    }
+}
+
+/// Програма, що ввімкнула сцену, завершилася. Її друге вікно (окремий процес) могло вже стати
+/// активним: його подія минула, поки сцена ще діяла, тож переднє вікно `front` перевіряємо самі.
+fn scene_app_exited(process: (u32, u64), front: Option<procs::Foreground>) {
+    let front = front.filter(|f| (f.pid, f.created) != process);
+    let next = {
+        let active = active_scene();
+        let settings = state::app().settings();
+        let scene = settings.scenes.iter().find(|s| Some(&s.id) == active.as_ref());
+        front
+            .as_ref()
+            .filter(|f| scene.is_some_and(|s| scenes::for_app(std::slice::from_ref(s), &f.path).is_some()))
+            .map(|f| (f.pid, f.created))
+    };
+    if let Some((pid, created)) = next {
+        {
+            let mut guard = rt();
+            if let Some(scene) = guard.state.scene.as_mut() {
+                scene.by_app = Some((pid, created));
+            }
+            save(&guard);
+        }
+        watch_exit(pid, created);
+        return;
+    }
+    deactivate_scene();
+    if let Some(fg) = front {
+        scene_of_front(&fg);
     }
 }
 
@@ -336,6 +397,8 @@ fn undo_sound(change: &Change<Option<String>>) -> bool {
     let Some(current) = sound_now() else { return false };
     if let Some(back) = change.back(&current) {
         let action = match back {
+            // Пресет видалили, поки він чекав: «без обробки», а не застряглий пресет гри чи сцени.
+            Some(id) if state::app().preset(&id).is_none() => Action::ApplyGeneral(FLAT.to_string()),
             Some(id) => Action::ApplyGeneral(id),
             None => Action::Detach,
         };
@@ -344,18 +407,33 @@ fn undo_sound(change: &Change<Option<String>>) -> bool {
     true
 }
 
+/// Схеми живлення для вибору «Висока», «Збалансована», «Економія».
+pub struct Schemes {
+    /// Ті, що є в системі.
+    all: Vec<String>,
+    /// Копії «Високої», які створила оптимізація Opti (Windows на ноутбуках ховає саму схему).
+    copies: Vec<String>,
+}
+
 /// Схеми живлення системи: один запит на оновлення сторінки, далі `power_available`.
-pub fn available_schemes() -> Vec<String> {
-    power::schemes().into_iter().map(|(guid, _)| guid).collect()
+pub fn available_schemes() -> Schemes {
+    let all = power::schemes().into_iter().map(|(guid, _)| guid).collect();
+    let journal = Journal::load(&crate::tweakstate::journal_path());
+    let copies = journal.get("_created_power_plans").and_then(|v| v.as_array()).into_iter().flatten();
+    Schemes { all, copies: copies.filter_map(|g| g.as_str().map(String::from)).collect() }
 }
 
 /// Чи є серед `schemes` (`available_schemes`) схема для цього вибору.
-pub fn power_available(p: Power, schemes: &[String]) -> bool {
-    p == Power::Keep || p.scheme(schemes).is_some()
+pub fn power_available(p: Power, schemes: &Schemes) -> bool {
+    p == Power::Keep || p.scheme(&schemes.all, &schemes.copies).is_some()
 }
 
 fn set_power(p: Power) -> Option<Change<String>> {
-    let target = p.scheme(&available_schemes())?;
+    if p == Power::Keep {
+        return None;
+    }
+    let schemes = available_schemes();
+    let target = p.scheme(&schemes.all, &schemes.copies)?;
     let before = power::active()?;
     if before != target && !power::set_active(&target) {
         return None;
@@ -365,7 +443,18 @@ fn set_power(p: Power) -> Option<Change<String>> {
 
 fn undo_power(change: &Change<String>) -> bool {
     let Some(current) = power::active() else { return false };
-    change.back(&current).is_none_or(|back| power::set_active(&back))
+    let Some(back) = change.back(&current) else { return true };
+    // Попередню схему видалили, поки вона чекала: «Збалансована» є завжди.
+    power::set_active(&back) || (!power::schemes().iter().any(|(g, _)| *g == back) && power::set_active(BALANCED))
+}
+
+/// Користувач сам змінив схему живлення оптимізацією: гра чи сцена, що закінчиться згодом, її вже
+/// не повертає. Викликати після успішної зміни, з фонового потоку.
+pub fn power_chosen_by_user() {
+    let _one = play_lock();
+    let mut guard = rt();
+    guard.state.forget_power();
+    save(&guard);
 }
 
 fn undo(u: &Undo) {
@@ -383,16 +472,27 @@ fn undo(u: &Undo) {
 
 // ------------------------------------------------------------ гра
 
-/// Змінює пріоритет процесу, якщо зараз звичайний (свій пріоритет гри не чіпаємо).
+/// Змінює пріоритет процесу, якщо зараз звичайний (свій пріоритет програми не чіпаємо).
 fn renice(pid: u32, class: u32) -> Option<Priority> {
     let (current, created) = procs::priority(pid)?;
     (current == NORMAL && procs::set_priority(pid, created, class)).then_some(Priority { pid, created, class: current })
 }
 
+/// Підвищує пріоритет гри. Нижчий за звичайний вона успадковує від лаунчера, якому пріоритет
+/// знизила попередня гра, — потім повертаємо звичайний.
+fn raise(pid: u32) -> Option<Priority> {
+    let (current, created) = procs::priority(pid)?;
+    (matches!(current, NORMAL | BELOW_NORMAL) && procs::set_priority(pid, created, ABOVE_NORMAL)).then_some(Priority {
+        pid,
+        created,
+        class: NORMAL,
+    })
+}
+
 fn start_game(pid: u32, created: u64, path: &str) {
     let settings = state::app().settings().game.clone();
     let title = title_of(path);
-    let raised = if settings.priority { renice(pid, ABOVE_NORMAL) } else { None };
+    let raised = if settings.priority { raise(pid) } else { None };
     let lowered: Vec<Priority> = if settings.background {
         procs::list()
             .into_iter()
@@ -466,6 +566,24 @@ pub fn stop_game(record: bool) {
     finish_game(record, true);
 }
 
+/// Кнопка «Завершити зараз»: повертає все, а гра, що ще йде, режиму знову не вмикає.
+pub fn end_game() {
+    let _one = play_lock();
+    let Some(process) = rt().state.game.as_ref().map(|g| (g.pid, g.created)) else { return };
+    decline(&mut rt().game_off, [process]);
+    finish_game(true, false);
+    recheck_rules();
+}
+
+/// Гру позначили «не гра»: якщо режим увімкнула саме вона, він закінчується без запису в журнал.
+pub fn drop_game(path: &str) {
+    let _one = play_lock();
+    let current = rt().state.game.as_ref().is_some_and(|g| games::normalize(&g.path) == games::normalize(path));
+    if current {
+        stop_game(false);
+    }
+}
+
 /// Opti завершується: гру закінчуємо без повторної перевірки вікна — інакше ігровий режим
 /// увімкнувся б знову просто перед виходом і лишився б після нього.
 pub fn shutdown() {
@@ -479,7 +597,23 @@ pub fn shutdown() {
     drop(watcher);
     // Гра, сцена чи правило, що саме вмикаються з іншого потоку, спершу закінчать своє.
     let _one = play_lock();
+    release_all();
+}
+
+/// Без Opti нікому помітити, що програма закрилася: закінчуємо гру, правило й сцену, яку ввімкнула
+/// програма. Сцена, ввімкнена вручну, лишається.
+fn release_all() {
     finish_game(true, false);
+    let rule = rt().state.auto.take();
+    if let Some(s) = rule {
+        let now = rt().state.finish(s.seq, &Undo { sound: Some(s.change), power: None });
+        undo(&now);
+        save(&rt());
+    }
+    let by_app = rt().state.scene.as_ref().is_some_and(|s| s.by_app.is_some());
+    if by_app {
+        deactivate_scene_quietly();
+    }
 }
 
 /// `recheck` — після завершення перевірити, чи не гра зараз на передньому плані (заглушки запуску).
@@ -506,6 +640,9 @@ fn finish_game(record: bool, recheck: bool) {
         state::app().show_osd(&i18n::t("osd.game_off"), &format!("{} · {}", session.title, format::duration(seconds)));
     }
     crate::ui::request_fill();
+    if recheck {
+        recheck_rules();
+    }
     // Деякі ігри запускаються через програму-заглушку, яка завершується, щойно відкрилося
     // вікно самої гри. Нової події «змінилося вікно» тоді не буде — перевіряємо самі.
     if recheck && record && state::app().settings().game.enabled {
@@ -520,6 +657,8 @@ pub fn set_enabled(enabled: bool) {
     {
         let _one = play_lock();
         state::app().update_settings(|s| s.game.enabled = enabled);
+        // Вимкнули й увімкнули режим — гра, яку завершили кнопкою, знову рахується.
+        rt().game_off.clear();
         if !enabled {
             stop_game(true);
         }
@@ -542,10 +681,21 @@ pub fn toggle_scene(id: &str) {
         return;
     }
     if active_scene().as_deref() == Some(id) {
+        decline_scene(id);
         deactivate_scene();
     } else {
         activate_scene(id, None);
     }
+}
+
+/// Сцену вимикає сам користувач: її програми, що вже працюють, не вмикають її знову.
+fn decline_scene(id: &str) {
+    let by_app = rt().state.scene.as_ref().and_then(|s| s.by_app);
+    let apps = state::app().settings().scenes.iter().find(|s| s.id == id).map(|s| s.apps.clone()).unwrap_or_default();
+    let all = if apps.is_empty() { Vec::new() } else { procs::list() };
+    let running = apps.iter().flat_map(|path| procs::instances(&all, path));
+    let off: Vec<(u32, u64)> = by_app.into_iter().chain(running).collect();
+    decline(&mut rt().scene_off, off);
 }
 
 /// Сцену змінили в редакторі: якщо вона активна — вмикаємо заново з новими звуком і живленням.
@@ -557,6 +707,8 @@ pub fn reapply_scene(id: &str) {
     };
     deactivate_scene_quietly();
     activate_scene(id, by_app);
+    // Сцена могла лишитися без свого звуку: правила знову діють.
+    recheck_rules();
 }
 
 fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
@@ -612,6 +764,7 @@ pub fn deactivate_scene() {
         let name = state::app().settings().scenes.iter().find(|s| s.id == id).map(scene_name).unwrap_or(id);
         state::app().show_osd(&i18n::t("osd.scene_off"), &name);
         crate::ui::request_fill();
+        recheck_rules();
     }
 }
 
@@ -647,7 +800,8 @@ impl<T> Debounce<T> {
 }
 
 /// Черга єдиного потоку, що вирішує за вікном (`auto_worker`), і чи він уже запущений.
-static AUTO_QUEUE: Mutex<(Debounce<procs::Foreground>, bool)> = Mutex::new((Debounce(None), false));
+/// `None` — вікно не змінилося, активне треба спитати в системи, коли настане час.
+static AUTO_QUEUE: Mutex<(Debounce<Option<procs::Foreground>>, bool)> = Mutex::new((Debounce(None), false));
 static AUTO_WAKE: Condvar = Condvar::new();
 
 /// Чи є що вирішувати: правила ввімкнено, вони є, і є рушій (без нього правила нічого не роблять).
@@ -662,14 +816,23 @@ fn auto_wanted() -> bool {
 
 /// Вікно змінилося: вирішити через пів секунди, якщо за цей час воно не змінилося знову.
 /// Усе робить один потік: кожне нове вікно лише переставляє його таймер.
-fn schedule_auto(front: procs::Foreground) {
+fn schedule_auto(front: Option<procs::Foreground>) {
     let mut queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     queue.0.set(front, Instant::now() + AUTO_DELAY);
-    if !queue.1 {
+    // У тестах рішення приймає сам тест: потік змінював би звук посеред наступного.
+    if !queue.1 && !cfg!(test) {
         queue.1 = true;
         std::thread::spawn(auto_worker);
     }
     AUTO_WAKE.notify_all();
+}
+
+/// Закінчилася сцена чи гра, що тримала правила на паузі: програма правила могла тим часом
+/// закритися чи стати активною, а нової події «змінилося вікно» не буде.
+fn recheck_rules() {
+    if auto_wanted() || rt().state.auto.is_some() {
+        schedule_auto(None);
+    }
 }
 
 fn auto_worker() {
@@ -683,7 +846,7 @@ fn auto_worker() {
         if let Some(front) = queue.0.take_due(now) {
             // Рішення бере `PLAY_LOCK`: нашу чергу на цей час відпускаємо.
             drop(queue);
-            auto_decide(Some(&front));
+            auto_decide(front.or_else(|| procs::foreground(None)).as_ref());
             queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         } else if let Some(due) = queue.0.due() {
             queue = AUTO_WAKE.wait_timeout(queue, due - now).unwrap_or_else(|e| e.into_inner()).0;
@@ -794,7 +957,7 @@ mod tests {
     use super::*;
     use opti_core::play::scenes::SAVER;
     use opti_core::play::Scene;
-    use opti_core::tweaks::engine::{BALANCED, HIGH};
+    use opti_core::tweaks::engine::HIGH;
 
     /// Скільки триває кожне перемикання: щоб одночасні дії справді перетиналися.
     const STEP: Duration = Duration::from_millis(100);
@@ -830,9 +993,13 @@ mod tests {
         use std::sync::Mutex;
 
         pub static ACTIVE: Mutex<String> = Mutex::new(String::new());
+        /// Схема, яку «видалили».
+        pub static DELETED: Mutex<Option<&str>> = Mutex::new(None);
 
         pub fn schemes() -> Vec<(String, String)> {
-            [super::SAVER, super::BALANCED, super::HIGH].iter().map(|g| (g.to_string(), String::new())).collect()
+            let deleted = *DELETED.lock().unwrap_or_else(|e| e.into_inner());
+            let all = [super::SAVER, super::BALANCED, super::HIGH].into_iter().filter(|g| Some(*g) != deleted);
+            all.map(|g| (g.to_string(), String::new())).collect()
         }
 
         pub fn active() -> Option<String> {
@@ -840,6 +1007,9 @@ mod tests {
         }
 
         pub fn set_active(guid: &str) -> bool {
+            if !schemes().iter().any(|(g, _)| g == guid) {
+                return false;
+            }
             std::thread::sleep(super::STEP);
             *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = guid.to_string();
             true
@@ -856,10 +1026,17 @@ mod tests {
         // Своя тимчасова тека даних: справжні налаштування й play.json не чіпаємо.
         state::use_test_data_dir();
         state::app().update_settings(|s| {
-            s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "cinema", Power::High)];
+            s.scenes = vec![scene("work", "voice", Power::Saver), scene("movie", "movie", Power::High)];
             s.auto.over_scenes = false;
         });
-        rt().state = PlayState::default();
+        {
+            let mut guard = rt();
+            guard.state = PlayState::default();
+            guard.scene_off.clear();
+            guard.game_off.clear();
+        }
+        AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0 = Debounce(None);
+        *power::DELETED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("flat".into());
         *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = BALANCED.into();
         serial
@@ -890,7 +1067,7 @@ mod tests {
                     s.game.background = false;
                     s.game.osd = false;
                     s.game.power = true;
-                    s.game.sound = Some("cinema".into());
+                    s.game.sound = Some("movie".into());
                 });
                 start_game(0, 0, "test.exe");
                 toggle_scene("movie");
@@ -899,7 +1076,7 @@ mod tests {
                 } else {
                     toggle_scene("movie");
                 }
-                assert_eq!(current_sound().as_deref(), Some("cinema"));
+                assert_eq!(current_sound().as_deref(), Some("movie"));
                 assert_eq!(power::active().as_deref(), Some(HIGH));
                 if manual {
                     switch_sound(Action::ApplyGeneral("voice".into()));
@@ -929,7 +1106,7 @@ mod tests {
             toggle_scene("movie");
             FAIL_SOUND.store(false, Ordering::SeqCst);
             assert_eq!(power::active().as_deref(), Some(BALANCED));
-            assert_eq!(current_sound().as_deref(), Some("cinema"));
+            assert_eq!(current_sound().as_deref(), Some("movie"));
             assert!(state_path().exists());
             power::set_active(HIGH);
             if manual {
@@ -1009,7 +1186,7 @@ mod tests {
         state::app().update_settings(|s| s.auto.enabled = false);
         auto_decide(None);
         assert!(auto_now().is_none());
-        assert_eq!(current_sound().as_deref(), Some("cinema"));
+        assert_eq!(current_sound().as_deref(), Some("movie"));
         toggle_scene("movie");
         assert_eq!(current_sound().as_deref(), Some("flat"));
     }
@@ -1068,7 +1245,7 @@ mod tests {
         front_x();
         assert_eq!(current_sound().as_deref(), Some("bass"), "the rule outranks the scene");
         auto_decide(None);
-        assert_eq!(current_sound().as_deref(), Some("cinema"), "back to the scene");
+        assert_eq!(current_sound().as_deref(), Some("movie"), "back to the scene");
         toggle_scene("movie");
         assert_eq!(current_sound().as_deref(), Some("flat"));
     }
@@ -1080,13 +1257,13 @@ mod tests {
             rule_for_x(false);
             front_x();
             toggle_scene("movie");
-            assert_eq!(current_sound().as_deref(), Some("cinema"), "without the toggle the scene wins");
+            assert_eq!(current_sound().as_deref(), Some("movie"), "without the toggle the scene wins");
             rule_for_x(true);
             front_x();
             assert_eq!(current_sound().as_deref(), Some("bass"), "with it the rule takes the sound back");
             if program_closes_first {
                 auto_decide(None);
-                assert_eq!(current_sound().as_deref(), Some("cinema"));
+                assert_eq!(current_sound().as_deref(), Some("movie"));
                 toggle_scene("movie");
             } else {
                 toggle_scene("movie");
@@ -1107,7 +1284,7 @@ mod tests {
         assert_eq!(current_sound().as_deref(), Some("bass"), "the scene waits under the rule");
         rule_for_x(false);
         front_x();
-        assert_eq!(current_sound().as_deref(), Some("cinema"), "the scene outranks the rule again");
+        assert_eq!(current_sound().as_deref(), Some("movie"), "the scene outranks the rule again");
         assert!(rt().state.auto.is_none());
         toggle_scene("movie");
         assert_eq!(current_sound().as_deref(), Some("flat"));
@@ -1135,6 +1312,184 @@ mod tests {
         toggle_scene("work");
         assert_eq!(current_sound().as_deref(), Some("bass"));
         assert_eq!(rt().state.auto.clone().expect("rule").change.before.as_deref(), Some("flat"));
+    }
+
+    fn me() -> (u32, u64) {
+        let pid = std::process::id();
+        (pid, procs::created(pid).expect("час"))
+    }
+
+    fn window(process: (u32, u64), path: &str) -> procs::Foreground {
+        procs::Foreground { pid: process.0, created: process.1, path: path.into(), fullscreen: false }
+    }
+
+    /// Сцена «movie» вмикається програмою `path`; ігровий режим і правила вимкнено.
+    fn scene_app(path: &str) {
+        state::app().update_settings(|s| {
+            s.scenes[1].apps = vec![path.into()];
+            s.game.enabled = false;
+            s.auto.enabled = false;
+        });
+    }
+
+    #[test]
+    fn scene_turned_off_by_hand_stays_off_while_its_app_runs() {
+        let _serial = setup();
+        let own = std::env::current_exe().expect("шлях").to_string_lossy().into_owned();
+        scene_app(&own);
+        on_event(Event::Foreground(window(me(), &own)));
+        assert_eq!(active_scene().as_deref(), Some("movie"));
+        toggle_scene("movie");
+        on_event(Event::Foreground(window(me(), &own)));
+        assert_eq!(active_scene(), None, "the user turned it off");
+        // Увімкнена й вимкнена вручну, поки програма вже працює, — теж.
+        rt().scene_off.clear();
+        toggle_scene("movie");
+        toggle_scene("movie");
+        on_event(Event::Foreground(window(me(), &own)));
+        assert_eq!(active_scene(), None, "turned on and off by hand");
+        // Нова копія програми — новий запуск.
+        on_event(Event::Foreground(window((me().0, me().1 + 1), &own)));
+        assert_eq!(active_scene().as_deref(), Some("movie"));
+    }
+
+    #[test]
+    fn scene_passes_to_the_second_window_of_its_app() {
+        let _serial = setup();
+        scene_app(r"C:\vlc.exe");
+        on_event(Event::Foreground(window((10, 1), r"C:\vlc.exe")));
+        scene_app_exited((10, 1), Some(window((11, 2), r"C:\VLC.exe")));
+        assert_eq!(rt().state.scene.as_ref().and_then(|s| s.by_app), Some((11, 2)));
+        assert_eq!(current_sound().as_deref(), Some("movie"));
+        // Далі активне вікно іншої програми, а потім — програми іншої сцени.
+        scene_app_exited((11, 2), Some(window((12, 3), r"C:\other.exe")));
+        assert_eq!((active_scene(), current_sound().as_deref()), (None, Some("flat")));
+        state::app().update_settings(|s| s.scenes[0].apps = vec![r"C:\word.exe".into()]);
+        on_event(Event::Foreground(window((10, 1), r"C:\vlc.exe")));
+        scene_app_exited((10, 1), Some(window((13, 4), r"C:\word.exe")));
+        assert_eq!(active_scene().as_deref(), Some("work"));
+    }
+
+    /// Гра без змін пріоритетів, із живленням «Висока» і звуком «steps».
+    fn game_settings() {
+        state::app().update_settings(|s| {
+            s.game = opti_core::settings::GameSettings {
+                enabled: true,
+                priority: false,
+                background: false,
+                osd: false,
+                sound: Some("steps".into()),
+                ..Default::default()
+            };
+        });
+    }
+
+    #[test]
+    fn a_game_rejected_while_running_ends_and_is_not_recorded() {
+        let _serial = setup();
+        game_settings();
+        let path = r"C:\Games\Rejected\r.exe";
+        start_game(1, 1, path);
+        if let Some(game) = rt().state.game.as_mut() {
+            game.started -= 60;
+        }
+        drop_game(r"C:\other.exe");
+        assert!(rt().state.game.is_some(), "another program");
+        drop_game(&path.to_uppercase());
+        assert!(rt().state.game.is_none());
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+        let log = GameLog::load(&games_path()).expect("журнал");
+        assert!(log.recent().iter().all(|r| r.path != path));
+    }
+
+    #[test]
+    fn a_game_ended_by_the_button_does_not_start_again() {
+        let _serial = setup();
+        game_settings();
+        let path = r"C:\Games\Ended\e.exe";
+        on_event(Event::Foreground(window(me(), path)));
+        assert_eq!(power::active().as_deref(), Some(HIGH));
+        end_game();
+        on_event(Event::Foreground(window(me(), path)));
+        assert!(rt().state.game.is_none());
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
+        // Новий запуск гри рахується.
+        on_event(Event::Foreground(window((me().0, me().1 + 1), path)));
+        assert!(rt().state.game.is_some());
+        finish_game(false, false);
+    }
+
+    #[test]
+    fn rules_are_decided_again_after_a_scene_that_paused_them() {
+        let _serial = setup();
+        rule_for_x(false);
+        front_x();
+        toggle_scene("movie");
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("movie"), "paused");
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("bass"), "back to the rule whose program is gone");
+        let asked = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.take_due(Instant::now() + AUTO_DELAY);
+        assert_eq!(asked, Some(None), "the front window is asked when the time comes");
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
+
+    #[test]
+    fn what_was_deleted_meanwhile_is_replaced_on_the_way_back() {
+        let _serial = setup();
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("custom_404".into());
+        *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = SAVER.into();
+        toggle_scene("movie");
+        *power::DELETED.lock().unwrap_or_else(|e| e.into_inner()) = Some(SAVER);
+        toggle_scene("movie");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some(FLAT), Some(BALANCED)));
+        assert!(rt().state.pending.is_empty());
+    }
+
+    #[test]
+    fn exit_ends_the_rule_and_the_scene_of_a_program_but_not_a_manual_one() {
+        for by_app in [true, false] {
+            let _serial = setup();
+            rule_for_x(false);
+            front_x();
+            activate_scene("movie", by_app.then_some((1, 1)));
+            release_all();
+            assert!(auto_now().is_none());
+            assert_eq!(active_scene().is_some(), !by_app);
+            let expected = if by_app { ("flat", BALANCED) } else { ("movie", HIGH) };
+            assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some(expected.0), Some(expected.1)));
+            if !by_app {
+                toggle_scene("movie");
+                assert_eq!(current_sound().as_deref(), Some("flat"), "the way back is kept");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_chosen_during_a_scene_stays_after_it() {
+        let _serial = setup();
+        toggle_scene("movie");
+        power_chosen_by_user();
+        toggle_scene("movie");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(HIGH)));
+    }
+
+    #[test]
+    fn a_game_started_with_a_lowered_priority_is_raised() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .creation_flags(BELOW_NORMAL)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("ping");
+        let raised = raise(child.id());
+        let now = procs::priority(child.id()).map(|(class, _)| class);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((raised.map(|p| p.class), now), (Some(NORMAL), Some(ABOVE_NORMAL)));
     }
 
     #[test]

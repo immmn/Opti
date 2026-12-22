@@ -232,6 +232,10 @@ pub fn is_virtual_printer(name: &str, port: &str) -> bool {
 }
 
 fn real_printer() -> bool {
+    // Принтери із сервера друку — у користувача.
+    if reg::open(reg::Hive::CurrentUser, r"Printers\Connections", false).is_some_and(|k| !k.subkeys().is_empty()) {
+        return true;
+    }
     const PRINTERS: &str = r"SYSTEM\CurrentControlSet\Control\Print\Printers";
     let Some(key) = reg::open(reg::Hive::LocalMachine, PRINTERS, false) else { return false };
     key.subkeys().iter().any(|name| {
@@ -257,6 +261,62 @@ pub fn env() -> Env {
         build: build(),
         hardware: Some(hardware()),
         commands: !sandbox(),
+    }
+}
+
+/// SID користувача, від імені якого працює цей процес.
+pub fn user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // `u64` — щоб буфер був вирівняний під вказівник у `TOKEN_USER`; SID — не довший за 68 байтів.
+    let mut buffer = [0u64; 32];
+    let mut len = 0;
+    // SAFETY: маркер закривається тут же; рядок SID копіюється до звільнення.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let size = size_of_val(&buffer) as u32;
+        let read = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut len);
+        CloseHandle(token);
+        let mut text = std::ptr::null_mut();
+        if read == 0 || ConvertSidToStringSidW((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let chars = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, chars));
+        LocalFree(text.cast());
+        Some(sid)
+    }
+}
+
+/// Відтепер `HKCU` цього процесу — реєстр користувача `sid`. Для виконавця з правами: коли в UAC
+/// увійшов інший адміністратор, його власний `HKCU` чужий для того, хто просив.
+pub fn use_registry_of(sid: &str) -> Result<(), u32> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegOverridePredefKey, HKEY_CURRENT_USER, HKEY_USERS, KEY_ALL_ACCESS,
+    };
+    if user_sid().as_deref() == Some(sid) {
+        return Ok(());
+    }
+    let path = crate::wide(sid);
+    let mut key = std::ptr::null_mut();
+    // SAFETY: рядок живе до кінця виклику; заміна тримає власний дескриптор, тож свій закриваємо.
+    unsafe {
+        match RegOpenKeyExW(HKEY_USERS, path.as_ptr(), 0, KEY_ALL_ACCESS, &mut key) {
+            0 => {}
+            code => return Err(code),
+        }
+        let code = RegOverridePredefKey(HKEY_CURRENT_USER, key);
+        RegCloseKey(key);
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(code)
+        }
     }
 }
 
@@ -364,6 +424,15 @@ mod tests {
         {
             let _ = reg::delete_key(reg::Hive::CurrentUser, &parent);
         }
+    }
+
+    #[test]
+    fn the_registry_of_the_same_user_needs_no_switch() {
+        let sid = user_sid().expect("SID");
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert!(reg::open(reg::Hive::CurrentUser, "Software", false).is_some());
+        assert_eq!(use_registry_of(&sid), Ok(()));
+        assert!(use_registry_of("S-1-5-21-0-0-0-1").is_err(), "немає такого користувача");
     }
 
     #[test]

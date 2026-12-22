@@ -25,6 +25,34 @@ pub fn is_admin() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
 }
 
+/// Whether Windows apps are in the light mode (the choice in Settings → Personalization → Colours).
+pub fn apps_light() -> bool {
+    const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    // Without the value the mode is light.
+    crate::reg::open(crate::reg::Hive::CurrentUser, PERSONALIZE, false)
+        .and_then(|key| key.dword("AppsUseLightTheme"))
+        .is_none_or(|on| on != 0)
+}
+
+/// Whether Windows animates windows and controls (Settings → Accessibility → Visual effects).
+pub fn animations_on() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut on: i32 = 1;
+    // SAFETY: the answer is a BOOL written to a local variable; on a failure it stays "on".
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    on != 0
+}
+
+/// The display language of Windows for this user (LANGID).
+pub fn ui_language() -> u16 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // SAFETY: a call without parameters.
+    unsafe { GetUserDefaultUILanguage() }
+}
+
 /// Поточна година за місцевим часом (0–23).
 pub fn local_hour() -> u32 {
     // SAFETY: структура заповнюється функцією.

@@ -3,7 +3,7 @@
 use crate::models::bind;
 use crate::{adminops, state, MainWindow, Startup, StartupRow};
 use opti_core::{i18n, listview};
-use opti_win::startup::{self, Item};
+use opti_win::startup::{self, Item, Source};
 use opti_win::system;
 use slint::{ComponentHandle, VecModel};
 use std::cell::{Cell, RefCell};
@@ -221,6 +221,7 @@ pub fn fill(ui: &MainWindow) {
                 enabled: it.enabled,
                 missing: !it.exists,
                 locked: it.source.needs_admin() && !admin,
+                fixed: it.source == Source::StorePolicy,
             })
             .collect();
         let enabled = items.iter().filter(|i| i.enabled).count();
@@ -253,7 +254,6 @@ pub fn fill(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opti_win::startup::Source;
 
     fn item(name: &str, enabled: bool) -> Item {
         Item {

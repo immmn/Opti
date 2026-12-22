@@ -117,6 +117,8 @@ impl Outcome {
 struct Request {
     changes: Vec<(String, bool)>,
     restore_point: bool,
+    /// Чий `HKCU` змінювати: в UAC міг увійти інший адміністратор.
+    user: String,
 }
 
 /// Атрибут `FILE_ATTRIBUTE_REPARSE_POINT`: з'єднання (junction) або символьне посилання.
@@ -214,13 +216,17 @@ fn apply_here(changes: &[(String, bool)], restore_point: bool, journal_file: &Pa
 /// Блокує, тож викликати з фонового потоку.
 pub fn apply(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
     let journal = journal_path();
-    apply_batch(
+    let outcome = apply_batch(
         changes,
         restore_point,
         tweaksys::env().admin,
         |changes, point| apply_here(changes, point, &journal),
         apply_elevated,
-    )
+    );
+    if outcome.done.iter().any(|(id, _)| id == "power_plan") {
+        crate::play::power_chosen_by_user();
+    }
+    outcome
 }
 
 fn apply_batch(
@@ -255,12 +261,13 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     let result_file = state::data_dir().join(RESULT_FILE);
     let _ = std::fs::remove_file(&result_file);
     let ids: Vec<(String, bool)> = changes.clone();
-    let request = Request { changes, restore_point };
     let failed = |text: &str| Outcome {
         errors: ids.iter().map(|(id, _)| (id.clone(), text.to_string())).collect(),
         restore_error: restore_point.then(|| text.to_string()),
         ..Default::default()
     };
+    let Some(user) = tweaksys::user_sid() else { return failed("user SID") };
+    let request = Request { changes, restore_point, user };
     let Some(arg) = helperfile::encode(&request) else { return failed("request") };
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
@@ -289,7 +296,15 @@ pub fn run_helper(result_file: &str, request: &str) {
         return;
     };
     let Some(request) = helperfile::decode::<Request>(request) else { return };
-    let outcome = apply_here(&request.changes, request.restore_point, &journal);
+    let outcome = match tweaksys::use_registry_of(&request.user) {
+        Ok(()) => apply_here(&request.changes, request.restore_point, &journal),
+        // Краще нічого не змінити, ніж змінити налаштування іншого користувача.
+        Err(code) => Outcome {
+            errors: request.changes.iter().map(|(id, _)| (id.clone(), format!("HKCU: {code}"))).collect(),
+            restore_error: request.restore_point.then(|| format!("HKCU: {code}")),
+            ..Default::default()
+        },
+    };
     if let Ok(text) = serde_json::to_string(&outcome) {
         let _ = write_new(&result, &text);
     }

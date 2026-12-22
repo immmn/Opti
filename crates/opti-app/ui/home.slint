@@ -121,7 +121,7 @@ component StatCell inherits Rectangle {
         height: parent.height;
         border-radius: 12px;
         background: touch.has-hover ? Theme.raised : transparent;
-        animate background { duration: 150ms; }
+        animate background { duration: Theme.ms(150ms); }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -245,7 +245,7 @@ component LoadChart inherits Card {
 
         plot := Rectangle {
             vertical-stretch: 1;
-            min-height: 120px;
+            min-height: 80px;
             init => {
                 Home.chart-width = self.width;
                 Home.chart-height = self.height;
@@ -426,39 +426,60 @@ component DrivesCard inherits Card {
             height: 24px;
             Title { text: Tr.t("home.drives"); }
         }
-        for drive in Home.drives : VerticalLayout {
-            spacing: 6px;
-            HorizontalLayout {
-                spacing: 10px;
-                Text {
-                    text: drive.name;
-                    color: Theme.text;
-                    font-size: 12px;
-                    font-weight: drive.system ? 600 : 400;
-                    overflow: elide;
-                }
-                Rectangle { }
-                Text {
-                    text: drive.detail;
-                    color: drive.low ? Theme.bad-text : Theme.text-3;
-                    font-size: 11px;
+        // The card has room for two drives; with more the list scrolls.
+        Rectangle {
+            vertical-stretch: 1;
+            list := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, rows.preferred-height);
+                rows := VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    for drive in Home.drives : VerticalLayout {
+                        // Clear of the scroll bar.
+                        padding-right: Home.drives.length > 2 ? 10px : 0px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: drive.name;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: drive.system ? 600 : 400;
+                                overflow: elide;
+                            }
+                            Rectangle { }
+                            Text {
+                                text: drive.detail;
+                                color: drive.low ? Theme.bad-text : Theme.text-3;
+                                font-size: 11px;
+                            }
+                        }
+                        // Сегментована смуга, як «Budget usage» на макеті.
+                        Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.raised;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * drive.used;
+                                height: parent.height;
+                                border-radius: 4px;
+                                background: drive.low ? Theme.bad : Theme.text;
+                            }
+                        }
+                    }
                 }
             }
-            // Сегментована смуга, як «Budget usage» на макеті.
-            Rectangle {
-                height: 8px;
-                border-radius: 4px;
-                background: Theme.raised;
-                Rectangle {
-                    x: 0;
-                    width: parent.width * drive.used;
-                    height: parent.height;
-                    border-radius: 4px;
-                    background: drive.low ? Theme.bad : Theme.text;
-                }
+            if list.content-height > list.height : Rectangle {
+                x: parent.width - 3px;
+                y: -list.content-y / list.content-height * parent.height;
+                width: 3px;
+                height: max(24px, list.height / list.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
             }
         }
-        Rectangle { vertical-stretch: 1; }
     }
 }
 
@@ -470,13 +491,13 @@ component DrivesCard inherits Card {
 component ScoreCard inherits Card {
     // Висота картки за розкладкою сторінки: вікно мінус відступи, заголовок сторінки й
     // картка «Система» під нею.
-    property <length> space: Theme.window-height - 24px - 46px - 12px - 170px - 12px;
+    property <length> space: Theme.window-height - Theme.title-h - Theme.window-pad - 46px - 12px - 170px - 12px;
     // Усе, крім кола: відступи, заголовок, вердикт, шість рядків і проміжки між ними.
     property <bool> compact: root.space < 476px;
-    property <length> gap: root.compact ? 6px : 10px;
+    property <length> gap: root.compact ? 5px : 10px;
     property <length> rest: 36px + 24px + 18px + 6 * 22px + 9 * root.gap;
     // Up to 220 px: in a tall window the circle takes the height instead of leaving it empty under the rows.
-    property <length> gauge: max(96px, min(220px, root.space - root.rest));
+    property <length> gauge: max(64px, min(220px, root.space - root.rest));
     property <float> k: root.gauge / 176px;
 
     VerticalLayout {

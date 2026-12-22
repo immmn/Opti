@@ -27,6 +27,13 @@ export struct FxDeviceRow {
     partial: bool,
 }
 
+// Пристрій зі своїм пресетом у вікні «Пристрої».
+export struct FxPinRow {
+    id: string,
+    name: string,
+    preset: string,
+}
+
 // Точка фільтра на кривій: центр у пікселях області графіка.
 export struct HandleRow {
     x: length,
@@ -84,6 +91,7 @@ export global Sound {
 
     // На який пристрій діє перемикання: пристрій, що грає, якщо він закріплений, інакше всі решта.
     in property <string> device-text;
+    in property <string> device-id;
     in property <bool> device-pinned;
     in property <bool> device-can-pin;
     // Є закріплені пристрої — рушій попереджає про нові пристрої.
@@ -112,6 +120,8 @@ export global Sound {
     out property <bool> mic-locked: tab == "input" && !managed;
     // Вікно «Пристрої»: Equalizer APO на пристроях вкладки.
     in property <[FxDeviceRow]> fx-devices;
+    // Пристрої зі своїм пресетом, зокрема від'єднані.
+    in property <[FxPinRow]> fx-pins;
     in property <bool> fx-open;
     // Заголовок — за пристроями, для яких вікно відкрили (не за вкладкою: вікно програми могли перебудувати).
     in property <string> fx-title;
@@ -150,7 +160,8 @@ export global Sound {
     callback compare();
     callback detach();
     callback pin-device();
-    callback unpin-device();
+    // Ідентифікатор пристрою, з якого знімають закріплення.
+    callback unpin-device(string);
     callback filter-changed();
     callback grant-access();
     callback chart-resized();
@@ -635,7 +646,7 @@ component PresetItem inherits Rectangle {
     // Поки редагують пресет, список недоступний: приглушені кольори (не прозорість — див. Theme.disabled-fill).
     background: root.item.active ? (root.enabled ? Theme.invert : Theme.raised)
         : root.item.viewed ? Theme.hover : touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     property <bool> lit: root.item.active && root.enabled;
     // The row is filled with `raised` (under the cursor, or active while the list waits): the
     // letter circle steps to `hover` so it does not vanish into it.
@@ -922,15 +933,16 @@ component QuickCard inherits Card {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            if Sound.device-can-pin : Chip {
+            // Поки пресет редагують, цілі чернетки не міняємо.
+            if Sound.device-can-pin && !Sound.editing : Chip {
                 compact: true;
                 text: Tr.t("dev.pin");
                 clicked => { Sound.pin-device(); }
             }
-            if Sound.device-pinned : Chip {
+            if Sound.device-pinned && !Sound.editing : Chip {
                 compact: true;
                 text: Tr.t("dev.unpin");
-                clicked => { Sound.unpin-device(); }
+                clicked => { Sound.unpin-device(Sound.device-id); }
             }
         }
 
@@ -1020,7 +1032,7 @@ component QuickCard inherits Card {
                 height: parent.height;
                 border-radius: 1.5px;
                 background: Theme.text;
-                animate width { duration: 200ms; easing: ease-out; }
+                animate width { duration: Theme.ms(200ms); easing: ease-out; }
             }
         }
     }
@@ -1080,6 +1092,7 @@ component EngineCard inherits Card {
             }
             if Sound.engine-found && Sound.engine-writable && Sound.managed : PillButton {
                 text: Tr.t("engine.detach");
+                enabled: !Sound.editing;
                 clicked => { Sound.detach(); }
             }
         }
@@ -1349,8 +1362,8 @@ component DevicesDialog inherits Card {
             wrap: word-wrap;
         }
         Rectangle {
-            // До шести рядків видно одразу, решту — коліщатком.
-            height: min(max(root.rows, 1), 6) * root.row-height + 8px;
+            // До шести рядків видно одразу (чотири, коли нижче є закріплені), решту — коліщатком.
+            height: min(max(root.rows, 1), Sound.fx-pins.length > 0 ? 4 : 6) * root.row-height + 8px;
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.border;
@@ -1432,6 +1445,43 @@ component DevicesDialog inherits Card {
                 height: max(24px, list.height / list.content-height * parent.height);
                 border-radius: 1.5px;
                 background: Theme.text-3.with-alpha(0.55);
+            }
+        }
+        if Sound.fx-pins.length > 0 : Text {
+            text: Tr.t("fx.pins");
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        // До трьох закріплених видно одразу, решту — коліщатком.
+        if Sound.fx-pins.length > 0 : Flickable {
+            height: min(Sound.fx-pins.length, 3) * 28px;
+            content-width: self.width;
+            content-height: Sound.fx-pins.length * 28px;
+            VerticalLayout {
+                for pin in Sound.fx-pins : HorizontalLayout {
+                    height: 28px;
+                    padding-left: 15px;
+                    padding-right: 13px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: pin.name + " · " + pin.preset;
+                        color: Theme.text-2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if !Sound.fx-busy && !Sound.editing : VerticalLayout {
+                        alignment: center;
+                        Chip {
+                            height: 24px;
+                            compact: true;
+                            text: Tr.t("dev.unpin");
+                            clicked => { Sound.unpin-device(pin.id); }
+                        }
+                    }
+                }
             }
         }
         if Sound.fx-mic-effects : Text {
@@ -1749,7 +1799,8 @@ export component SoundPage inherits Rectangle {
             // Обрані — для виводу; на «Ввід» замість них картка мікрофона.
             if Sound.tab != "input" : QuickCard { horizontal-stretch: 1; }
             if Sound.tab == "input" : MicCard { horizontal-stretch: 1; }
-            EngineCard { width: Theme.window-width < 1060px ? 240px : 320px; }
+            // Вужче не можна: нотатка про нові пристрої стає в три рядки й виштовхує кнопку за картку.
+            EngineCard { width: Theme.window-width < 1060px ? 290px : 320px; }
         }
     }
     // Затемнення під вікном порядку; клік повз вікно закриває його.

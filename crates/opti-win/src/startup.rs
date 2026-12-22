@@ -1,12 +1,18 @@
 //! Програми в автозапуску: реєстр Run і теки автозапуску.
 
 use crate::reg::{self, Hive, Value};
-use opti_core::startup::{exe_from_command, expand_vars, is_enabled, starts, state_bytes, title, tray_command};
+use opti_core::startup::{
+    exe_from_command, expand_vars, is_enabled, package_state, package_values, starts, state_bytes, title, tray_command,
+};
 use std::path::{Path, PathBuf};
+use windows::core::HSTRING;
 use windows_sys::Win32::System::Registry::REG_SZ;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+/// Програми зі Store: `<пакет>\<завдання>` зі значенням `State`.
+const PACKAGES: &str =
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -20,22 +26,28 @@ pub enum Source {
     FolderUser,
     /// Спільна тека автозапуску.
     FolderCommon,
+    /// Програма зі Store (пакет MSIX) поточного користувача.
+    Store,
+    /// Така сама, але стан тримає політика: не перемикається.
+    StorePolicy,
 }
 
 impl Source {
-    fn approved(self) -> (Hive, &'static str) {
+    /// Підключ `StartupApproved` зі станом; програми зі Store тримають стан у себе.
+    fn approved(self) -> Option<(Hive, &'static str)> {
         match self {
-            Source::RunUser => (Hive::CurrentUser, "Run"),
-            Source::RunMachine => (Hive::LocalMachine, "Run"),
-            Source::RunMachine32 => (Hive::LocalMachine, "Run32"),
-            Source::FolderUser => (Hive::CurrentUser, "StartupFolder"),
-            Source::FolderCommon => (Hive::LocalMachine, "StartupFolder"),
+            Source::RunUser => Some((Hive::CurrentUser, "Run")),
+            Source::RunMachine => Some((Hive::LocalMachine, "Run")),
+            Source::RunMachine32 => Some((Hive::LocalMachine, "Run32")),
+            Source::FolderUser => Some((Hive::CurrentUser, "StartupFolder")),
+            Source::FolderCommon => Some((Hive::LocalMachine, "StartupFolder")),
+            Source::Store | Source::StorePolicy => None,
         }
     }
 
     /// Зміна стану записів «для всіх користувачів» потребує прав адміністратора.
     pub fn needs_admin(self) -> bool {
-        self.approved().0 == Hive::LocalMachine
+        self.approved().is_some_and(|(hive, _)| hive == Hive::LocalMachine)
     }
 
     /// Ключ перекладу підпису джерела.
@@ -45,13 +57,15 @@ impl Source {
             Source::RunMachine | Source::RunMachine32 => "startup.src.run_machine",
             Source::FolderUser => "startup.src.folder_user",
             Source::FolderCommon => "startup.src.folder_common",
+            Source::Store => "startup.src.store",
+            Source::StorePolicy => "startup.src.store_policy",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// Ім'я значення в реєстрі або файла в теці — за ним шукається стан.
+    /// Ім'я значення в реєстрі або файла в теці — за ним шукається стан. Для Store — `<пакет>\<завдання>`.
     pub name: String,
     pub title: String,
     pub command: String,
@@ -62,8 +76,9 @@ pub struct Item {
 }
 
 fn approved_states(source: Source) -> Vec<(String, Vec<u8>)> {
-    let (hive, sub) = source.approved();
-    reg::open(hive, &format!(r"{APPROVED}\{sub}"), false)
+    source
+        .approved()
+        .and_then(|(hive, sub)| reg::open(hive, &format!(r"{APPROVED}\{sub}"), false))
         .map(|key| {
             key.values()
                 .into_iter()
@@ -117,7 +132,54 @@ fn startup_folder(source: Source) -> Option<PathBuf> {
     }
 }
 
+/// Усе, що користувач бачить в автозапуску: Run, теки й програми зі Store.
 pub fn list() -> Vec<Item> {
+    let mut items = classic();
+    items.extend(packaged(PACKAGES, |family| installed_package(family).ok()));
+    items
+}
+
+/// Назва мовою Windows і тека встановленого пакета.
+fn installed_package(family: &str) -> windows::core::Result<(String, String)> {
+    let found = windows::Management::Deployment::PackageManager::new()?
+        .FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(family))?
+        .First()?;
+    let package = found.Current()?;
+    // Тека відома з Windows 10 2004; раніше досить імені пакета.
+    let folder = package.InstalledPath().map_or_else(|_| family.to_string(), |path| path.to_string());
+    Ok((package.DisplayName()?.to_string(), folder))
+}
+
+/// Програми зі Store, що мають завдання автозапуску, з ключа `root`. `find` — назва й тека
+/// встановленого пакета; `None` — його вже немає, лишився самий ключ.
+fn packaged(root: &str, find: impl Fn(&str) -> Option<(String, String)>) -> Vec<Item> {
+    let mut items = Vec::new();
+    let families = reg::open(Hive::CurrentUser, root, false).map(|key| key.subkeys()).unwrap_or_default();
+    for family in families {
+        let Some(key) = reg::open(Hive::CurrentUser, &format!(r"{root}\{family}"), false) else { continue };
+        for task in key.subkeys() {
+            let name = format!(r"{family}\{task}");
+            let Some(key) = reg::open(Hive::CurrentUser, &format!(r"{root}\{name}"), false) else { continue };
+            // Поруч лежать і інші підключі пакета; обидва значення має лише завдання автозапуску.
+            let (Some(state), Some(_)) = (key.dword("State"), key.dword("UserEnabledStartupOnce")) else { continue };
+            let Some((title, folder)) = find(&family) else { continue };
+            let (enabled, policy) = package_state(state);
+            items.push(Item {
+                command: name.clone(),
+                name,
+                title,
+                exe: folder,
+                exists: true,
+                source: if policy { Source::StorePolicy } else { Source::Store },
+                enabled,
+            });
+        }
+    }
+    items
+}
+
+/// Записи з реєстру Run і тек автозапуску.
+pub(crate) fn classic() -> Vec<Item> {
     let mut items = Vec::new();
     for (source, hive, view32) in [
         (Source::RunUser, Hive::CurrentUser, false),
@@ -158,10 +220,12 @@ pub fn list() -> Vec<Item> {
         for name in names {
             let lower = name.to_lowercase();
             let path = folder.join(&name).to_string_lossy().into_owned();
+            // Ярлик без шляху (так додають програми зі Store) працює; зі шляхом — лише якщо ціль є.
+            let target = lower.ends_with(".lnk").then(|| crate::shortcut::target(Path::new(&path))).flatten();
             items.push(Item {
                 title: title(&name),
                 enabled: is_enabled(states.iter().find(|(n, _)| *n == lower).map(|(_, b)| b.as_slice())),
-                exists: true,
+                exists: target.is_none_or(|target| Path::new(&target).exists()),
                 exe: path.clone(),
                 command: path,
                 name,
@@ -199,12 +263,9 @@ pub fn set_self(exe: &str, on: bool) -> Result<(), u32> {
 }
 
 fn set_as(name: &str, exe: &str, on: bool) -> Result<(), u32> {
-    let (hive, sub) = Source::RunUser.approved();
-    let approved = format!(r"{APPROVED}\{sub}");
+    let (hive, approved) = (Hive::CurrentUser, format!(r"{APPROVED}\Run"));
     if on {
-        let mut data: Vec<u8> = tray_command(exe).encode_utf16().flat_map(u16::to_le_bytes).collect();
-        data.extend([0, 0]);
-        reg::set_value(Hive::CurrentUser, RUN, name, REG_SZ, &data)?;
+        write_command(name, exe)?;
         return reg::set_binary(hive, &approved, name, &state_bytes(true, filetime_now()));
     }
     let ours = reg::open(Hive::CurrentUser, RUN, false)
@@ -218,6 +279,29 @@ fn set_as(name: &str, exe: &str, on: bool) -> Result<(), u32> {
     Ok(())
 }
 
+/// Opti's autostart value starts a copy that is gone (the exe was renamed or moved): it starts `exe`
+/// from now on. The on/off mark stays as the user left it. `true` — the value was changed.
+pub fn repair_self(exe: &str) -> bool {
+    repair_as(SELF_NAME, exe)
+}
+
+fn repair_as(name: &str, exe: &str) -> bool {
+    let Some(command) = reg::open(Hive::CurrentUser, RUN, false).and_then(|key| key.string(name)) else {
+        return false;
+    };
+    let old = exe_from_command(&expand(&command));
+    if command != tray_command(&old) || file_exists(&old) {
+        return false;
+    }
+    write_command(name, exe).is_ok()
+}
+
+fn write_command(name: &str, exe: &str) -> Result<(), u32> {
+    let mut data: Vec<u8> = tray_command(exe).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    data.extend([0, 0]);
+    reg::set_value(Hive::CurrentUser, RUN, name, REG_SZ, &data)
+}
+
 /// Поточний час у форматі FILETIME (100-нс інтервали від 1601 року).
 fn filetime_now() -> u64 {
     const UNIX_TO_FILETIME_SECS: u64 = 11_644_473_600;
@@ -227,9 +311,31 @@ fn filetime_now() -> u64 {
 
 /// Вмикає або вимикає запис. `Err` — немає прав (запис для всіх користувачів) або інша помилка реєстру.
 pub fn set_enabled(item: &Item, enabled: bool) -> Result<(), u32> {
-    let (hive, sub) = item.source.approved();
-    reg::set_binary(hive, &format!(r"{APPROVED}\{sub}"), &item.name, &state_bytes(enabled, filetime_now()))
+    match item.source.approved() {
+        Some((hive, sub)) => {
+            reg::set_binary(hive, &format!(r"{APPROVED}\{sub}"), &item.name, &state_bytes(enabled, filetime_now()))
+        }
+        None => set_packaged(PACKAGES, &item.name, enabled),
+    }
 }
+
+fn set_packaged(root: &str, name: &str, enabled: bool) -> Result<(), u32> {
+    let path = format!(r"{root}\{name}");
+    // Стан читається наново: програму могли видалити, а політику — ввімкнути, поки список на екрані.
+    let state = reg::open(Hive::CurrentUser, &path, false).and_then(|key| key.dword("State"));
+    let Some(state) = state else { return Err(ERROR_FILE_NOT_FOUND) };
+    if package_state(state).1 {
+        return Err(ERROR_NOT_SUPPORTED);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    for (value, kind, data) in package_values(enabled, now) {
+        reg::set_value(Hive::CurrentUser, &path, value, kind, &data)?;
+    }
+    Ok(())
+}
+
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_NOT_SUPPORTED: u32 = 50;
 
 #[cfg(test)]
 mod tests {
@@ -247,6 +353,42 @@ mod tests {
         assert!(file_exists("rundll32"));
         assert!(file_exists("cmd.exe"));
         assert!(!file_exists(r"C:\definitely\missing.exe"));
+    }
+
+    #[test]
+    fn store_programs_are_listed_and_switched_unless_a_policy_holds_them() {
+        let root = format!(r"Software\Opti\startup-test-{}", std::process::id());
+        let hive = Hive::CurrentUser;
+        let write = |task: &str, state: u32| {
+            let path = format!(r"{root}\{task}");
+            reg::set_value(hive, &path, "State", 4, &state.to_le_bytes()).expect("State");
+            reg::set_value(hive, &path, "UserEnabledStartupOnce", 4, &[0; 4]).expect("Once");
+        };
+        write(r"App_1\Start", 2);
+        write(r"Work_1\Start", 4);
+        write(r"Gone_1\Start", 2);
+        reg::set_value(hive, &format!(r"{root}\App_1\Other"), "State", 4, &[2, 0, 0, 0]).expect("інший підключ");
+        let read = || {
+            let find = |family: &str| (family != "Gone_1").then(|| (format!("{family}!"), r"C:\x".to_string()));
+            packaged(&root, find).into_iter().map(|i| (i.name, i.title, i.source, i.enabled)).collect::<Vec<_>>()
+        };
+        let app = |on| (r"App_1\Start".to_string(), "App_1!".to_string(), Source::Store, on);
+        let work = (r"Work_1\Start".to_string(), "Work_1!".to_string(), Source::StorePolicy, true);
+        let before = read();
+        let off = set_packaged(&root, r"App_1\Start", false);
+        let after = read();
+        let time = reg::read_raw(hive, &format!(r"{root}\App_1\Start"), "LastDisabledTime").map(|(kind, _)| kind);
+        let on = set_packaged(&root, r"App_1\Start", true);
+        let again = read();
+        let refused = [set_packaged(&root, r"Work_1\Start", false), set_packaged(&root, r"None_1\Start", true)];
+        let created = reg::key_exists(hive, &format!(r"{root}\None_1"));
+        reg::delete_tree(hive, &root).expect("прибирання");
+        assert_eq!(before, [app(true), work.clone()]);
+        assert_eq!((off, after), (Ok(()), vec![app(false), work.clone()]));
+        assert_eq!(time, Some(11));
+        assert_eq!((on, again), (Ok(()), vec![app(true), work]));
+        assert_eq!(refused, [Err(ERROR_NOT_SUPPORTED), Err(ERROR_FILE_NOT_FOUND)]);
+        assert!(!created);
     }
 
     #[test]
@@ -273,11 +415,14 @@ mod tests {
         assert!(!enabled_as(name, r"C:\Other\Opti.exe"), "another exe");
         set_as(name, r"C:\Other\Opti.exe", false).expect("off for another exe");
         assert!(enabled_as(name, exe), "another exe's off leaves the value");
-        set_as(name, exe, false).expect("off");
-        assert!(!enabled_as(name, exe));
+        let moved = r"C:\Windows\explorer.exe";
+        assert!(repair_as(name, moved), "the exe of the value does not exist");
+        assert!(enabled_as(name, moved));
+        assert!(!repair_as(name, exe), "a value that works is left alone");
+        set_as(name, moved, false).expect("off");
+        assert!(!enabled_as(name, moved));
         assert!(reg::open(Hive::CurrentUser, RUN, false).and_then(|k| k.string(name)).is_none());
-        let (hive, sub) = Source::RunUser.approved();
-        assert!(reg::read_raw(hive, &format!(r"{APPROVED}\{sub}"), name).is_none(), "the mark is gone");
+        assert!(reg::read_raw(Hive::CurrentUser, &format!(r"{APPROVED}\Run"), name).is_none(), "the mark is gone");
     }
 
     #[test]

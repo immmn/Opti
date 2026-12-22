@@ -91,7 +91,7 @@ export component IconButton inherits Rectangle {
         : touch.pressed ? Theme.border
         : touch.has-hover ? (root.outlined ? Theme.hover : Theme.raised)
         : root.outlined ? Theme.raised : transparent;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -135,7 +135,7 @@ export component PillButton inherits Rectangle {
     background: root.primary && root.enabled
         ? (touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
         : (touch.has-hover && root.enabled ? Theme.border : Theme.raised);
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -186,7 +186,7 @@ export component Chip inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     background: root.selected ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -328,7 +328,7 @@ export component Toggle inherits Rectangle {
     border-radius: 11px;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
         : root.checked ? Theme.invert : Theme.track;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;
@@ -338,7 +338,7 @@ export component Toggle inherits Rectangle {
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
             : root.checked ? Theme.invert-text : Theme.knob;
-        animate x { duration: 150ms; easing: ease-out; }
+        animate x { duration: Theme.ms(150ms); easing: ease-out; }
     }
     TouchArea {
         enabled: root.enabled;
@@ -435,7 +435,7 @@ export component DragSlot inherits Rectangle {
             : root.index < root.drag-index && root.index >= root.target ? root.row-height
             : 0px;
         animate y {
-            duration: root.drag-index >= 0 && !root.lifted ? 150ms : 0ms;
+            duration: root.drag-index >= 0 && !root.lifted ? Theme.ms(150ms) : 0ms;
             easing: ease-out;
         }
         @children
@@ -541,7 +541,7 @@ export component CheckBox inherits Rectangle {
     border-radius: 6px;
     background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
         : root.enabled ? Theme.track : Theme.raised;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     if root.checked : Image {
         source: @image-url("icons/check.svg");
         width: 13px;
@@ -569,7 +569,7 @@ export component TabPill inherits Rectangle {
     border-radius: 16px;
     background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
         : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         enabled: root.enabled && !root.selected;

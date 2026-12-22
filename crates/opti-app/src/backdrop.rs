@@ -66,8 +66,9 @@ pub fn resized(ui: &MainWindow, width: u32, height: u32) {
 /// Redraws the backdrop for the current palette at `width × height` physical pixels, unless the
 /// window already shows that one (`ui::fill` runs on every refresh).
 fn draw(ui: &MainWindow, width: u32, height: u32) {
-    let settings = crate::state::app().settings().clone();
-    let key = (settings.palette.clone(), settings.theme != "light");
+    let dark = !crate::ui::light_theme();
+    let palette = crate::state::app().settings().palette.clone();
+    let key = (palette, dark);
     let theme = ui.global::<Theme>();
     let shown = theme.get_backdrop().size();
     if (shown.width, shown.height) == (width, height) && DRAWN.with(|d| d.borrow().as_ref() == Some(&key)) {

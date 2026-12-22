@@ -79,8 +79,9 @@ pub fn scale(value: f64, good: f64, bad: f64) -> f64 {
 pub fn parts(s: &Snapshot) -> Vec<Part> {
     let mut parts = Vec::new();
     if let Some(d) = s.system_drive() {
-        let pct = d.free_ratio() * 100.0;
-        let k = scale(pct, 25.0, 5.0).min(scale(d.free as f64 / GB as f64, 50.0, 10.0));
+        let (pct, gb) = (d.free_ratio() * 100.0, d.free as f64 / GB as f64);
+        // Від 200 ГБ вільного частка вже не важить: на великому диску порада теж мовчить.
+        let k = scale(pct, 25.0, 5.0).max(scale(gb, 200.0, 100.0)).min(scale(gb, 50.0, 10.0));
         parts.push(Part { id: PartId::Disk, got: 25.0 * k, max: 25.0 });
     }
     if let Some(count) = s.startup_enabled {
@@ -183,6 +184,15 @@ mod tests {
         s.drives[0] = Drive { letter: 'C', label: String::new(), total: 100 * GB, free: 30 * GB, system: true };
         let disk = parts(&s)[0];
         assert!((disk.ratio() - 0.5).abs() < 1e-9, "{}", disk.ratio());
+    }
+
+    #[test]
+    fn a_huge_drive_with_plenty_of_room_is_not_punished_for_its_percent() {
+        let mut s = healthy();
+        s.drives[0] = Drive { letter: 'C', label: String::new(), total: 4000 * GB, free: 380 * GB, system: true };
+        assert_eq!(parts(&s)[0].ratio(), 1.0);
+        s.drives[0].free = 60 * GB;
+        assert!(parts(&s)[0].ratio() < 0.1);
     }
 
     #[test]

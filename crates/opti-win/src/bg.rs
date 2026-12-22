@@ -12,12 +12,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CENTER, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT, PAINTSTRUCT,
+    InvalidateRect, MonitorFromWindow, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CENTER,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -34,6 +33,9 @@ const WM_UNREG_HOTKEY: u32 = WM_APP + 4;
 const WM_SET_TIP: u32 = WM_APP + 5;
 const WM_SET_ICON: u32 = WM_APP + 6;
 const WM_EXTERNAL: u32 = WM_APP + 20;
+/// `EXTERNAL_SHOW` for a copy of Opti running as administrator, from one that is not: Windows holds
+/// `WM_EXTERNAL` back there, and only this harmless request is let through.
+const WM_SHOW_REQUEST: u32 = WM_APP + 21;
 
 /// Друга копія програми просить першу показати вікно.
 pub const EXTERNAL_SHOW: usize = 1;
@@ -45,6 +47,11 @@ pub const EXTERNAL_QUIT: usize = 3;
 const MOD_NOREPEAT: u32 = 0x4000;
 const OSD_TIMER: usize = 1;
 const OSD_MILLIS: u32 = 1600;
+/// The tray icon that could not be added (Explorer is busy at sign-in): the pause between tries and
+/// how many there are. An Explorer started later asks for the icon itself.
+const TRAY_TIMER: usize = 2;
+const TRAY_RETRY_MILLIS: u32 = 3000;
+const TRAY_TRIES: u32 = 20;
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
@@ -69,6 +76,9 @@ pub enum Event {
     DisplayChanged,
     /// A system setting changed (`WM_SETTINGCHANGE`), the light/dark mode of apps among others.
     SettingChanged,
+    /// Windows is shutting down or the user signs out (`WM_ENDSESSION`): the process is ended soon
+    /// after the handler returns, so the handler does the last things itself, in a few seconds.
+    SessionEnding,
 }
 
 /// Пункт меню трея. `id == 0` — роздільник.
@@ -113,15 +123,34 @@ struct Ctx {
     icon: Cell<HICON>,
     icons: [&'static [u8]; 2],
     osd: HWND,
-    font_small: HFONT,
-    font_big: HFONT,
+    /// Fonts and scale of the hint for the monitor it was last shown on (`set_scale`).
+    font_small: Cell<HFONT>,
+    font_big: Cell<HFONT>,
+    scale: Cell<f64>,
     taskbar_created: u32,
-    scale: f64,
+    /// How many tries to add the tray icon are left.
+    tray_tries: Cell<u32>,
 }
 
 impl Ctx {
     fn px(&self, value: f64) -> i32 {
-        (value * self.scale).round() as i32
+        (value * self.scale.get()).round() as i32
+    }
+
+    /// Fonts of the hint for a monitor with this scale (DPI / 96).
+    fn set_scale(&self, scale: f64) {
+        if self.scale.replace(scale) == scale {
+            return;
+        }
+        let face = wide("Segoe UI");
+        // SAFETY: the face name outlives the calls; an old font is no longer selected anywhere.
+        unsafe {
+            let font = |size: f64, weight: i32| {
+                CreateFontW(-self.px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+            };
+            DeleteObject(self.font_small.replace(font(12.0, 400)));
+            DeleteObject(self.font_big.replace(font(19.0, 600)));
+        }
     }
 }
 
@@ -211,6 +240,7 @@ pub fn post_to_running(code: usize) -> bool {
             AllowSetForegroundWindow(pid);
         }
         PostMessageW(hwnd, WM_EXTERNAL, code, 0) != 0
+            || (code == EXTERNAL_SHOW && PostMessageW(hwnd, WM_SHOW_REQUEST, 0, 0) != 0)
     }
 }
 
@@ -292,13 +322,12 @@ fn run(
         );
         SetLayeredWindowAttributes(osd, 0, 244, LWA_ALPHA);
 
-        let scale = f64::from(GetDpiForSystem().max(96)) / 96.0;
-        let face = wide("Segoe UI");
-        let font = |size: f64, weight: i32| {
-            CreateFontW(-((size * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
-        };
         let initial_light = shared.lock().unwrap_or_else(|e| e.into_inner()).light;
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        // Opti run as administrator still hears Explorer and a copy started without the rights.
+        for message in [taskbar_created, WM_SHOW_REQUEST] {
+            ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, null_mut());
+        }
         let ctx = Box::into_raw(Box::new(Ctx {
             on_event,
             menu,
@@ -306,14 +335,15 @@ fn run(
             icon: Cell::new(tray_icon_for_theme(initial_light, icons)),
             icons,
             osd,
-            font_small: font(12.0, 400),
-            font_big: font(19.0, 600),
+            font_small: Cell::new(null_mut()),
+            font_big: Cell::new(null_mut()),
+            scale: Cell::new(0.0),
             taskbar_created,
-            scale,
+            tray_tries: Cell::new(TRAY_TRIES),
         }));
         set_user_data(hwnd, ctx as isize);
         set_user_data(osd, ctx as isize);
-        tray_icon(hwnd, &*ctx, NIM_ADD);
+        add_tray_icon(hwnd, &*ctx);
         let _ = ready.send(hwnd as isize);
 
         let mut msg: MSG = zeroed();
@@ -323,8 +353,8 @@ fn run(
         }
 
         let ctx = Box::from_raw(ctx);
-        DeleteObject(ctx.font_small);
-        DeleteObject(ctx.font_big);
+        DeleteObject(ctx.font_small.get());
+        DeleteObject(ctx.font_big.get());
         DestroyIcon(ctx.icon.get());
     }
 }
@@ -400,7 +430,7 @@ fn tray_icon_for_theme(light: bool, icons: [&'static [u8]; 2]) -> HICON {
     icon_from_ico(crate::winicon::for_theme(light, icons), want)
 }
 
-fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
+fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) -> bool {
     // SAFETY: структура повністю ініціалізована; підказку обрізаємо під розмір поля.
     unsafe {
         let mut data: NOTIFYICONDATAW = zeroed();
@@ -416,8 +446,29 @@ fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) {
         let len = tip.len().min(text.len() - 1);
         text[..len].copy_from_slice(&tip[..len]);
         data.szTip = text;
-        Shell_NotifyIconW(action, &data);
+        Shell_NotifyIconW(action, &data) != 0
     }
+}
+
+/// Adds the tray icon; a failed try is repeated on a timer.
+fn add_tray_icon(hwnd: HWND, ctx: &Ctx) {
+    // A try that timed out may still have added the icon: then it can be changed, but not added.
+    let added = tray_icon(hwnd, ctx, NIM_ADD) || tray_icon(hwnd, ctx, NIM_MODIFY);
+    let left = ctx.tray_tries.get();
+    // SAFETY: a timer of this thread's own window.
+    unsafe {
+        if added || left == 0 {
+            KillTimer(hwnd, TRAY_TIMER);
+        } else {
+            ctx.tray_tries.set(left - 1);
+            SetTimer(hwnd, TRAY_TIMER, TRAY_RETRY_MILLIS, None);
+        }
+    }
+}
+
+/// The text of a menu item: Windows takes a single `&` for the mark of an access key and hides it.
+fn menu_text(label: &str) -> String {
+    label.replace('&', "&&")
 }
 
 fn show_menu(hwnd: HWND, ctx: &Ctx) {
@@ -437,7 +488,7 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
             if item.disabled {
                 flags |= MF_GRAYED;
             }
-            let label = wide(&item.label);
+            let label = wide(&menu_text(&item.label));
             AppendMenuW(menu, flags, item.id as usize, label.as_ptr());
         }
         let mut point: POINT = zeroed();
@@ -463,11 +514,14 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
 }
 
 fn show_osd(ctx: &Ctx) {
+    // On the monitor the user looks at: the one of the active window, without one the main monitor.
+    // SAFETY: plain queries.
+    let monitor = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
+    let (work, dpi) = crate::winframe::work_area(monitor);
+    ctx.set_scale(f64::from(dpi) / 96.0);
     let (width, height, radius) = (ctx.px(300.0), ctx.px(72.0), ctx.px(22.0));
     // SAFETY: вікно підказки належить цьому потоку; область передається у власність вікну (або видаляється).
     unsafe {
-        let mut work: RECT = zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
         let x = work.left + (work.right - work.left - width) / 2;
         let y = work.bottom - height - ctx.px(64.0);
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
@@ -501,11 +555,11 @@ fn paint_osd(hwnd: HWND, ctx: &Ctx) {
         SetBkMode(dc, 1);
         let split = rect.bottom * 2 / 5;
         let format = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
-        let old_font = SelectObject(dc, ctx.font_small);
+        let old_font = SelectObject(dc, ctx.font_small.get());
         SetTextColor(dc, OSD_MUTED);
         let mut top = RECT { left: ctx.px(16.0), top: ctx.px(8.0), right: rect.right - ctx.px(16.0), bottom: split };
         DrawTextW(dc, title.as_ptr(), -1, &mut top, format);
-        SelectObject(dc, ctx.font_big);
+        SelectObject(dc, ctx.font_big.get());
         SetTextColor(dc, OSD_TEXT);
         let mut bottom = RECT {
             left: ctx.px(16.0),
@@ -588,6 +642,19 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 (ctx.on_event)(Event::External(wparam));
                 0
             }
+            WM_SHOW_REQUEST => {
+                (ctx.on_event)(Event::External(EXTERNAL_SHOW));
+                0
+            }
+            WM_TIMER if wparam == TRAY_TIMER => {
+                add_tray_icon(hwnd, ctx);
+                0
+            }
+            // A nonzero `wparam`: the session does end (zero — another program held it back).
+            WM_ENDSESSION if wparam != 0 => {
+                (ctx.on_event)(Event::SessionEnding);
+                0
+            }
             WM_DISPLAYCHANGE => {
                 (ctx.on_event)(Event::DisplayChanged);
                 0
@@ -604,7 +671,8 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             }
             // Провідник перезапустився — значок треба додати знову.
             other if other == ctx.taskbar_created && other != 0 => {
-                tray_icon(hwnd, ctx, NIM_ADD);
+                ctx.tray_tries.set(TRAY_TRIES);
+                add_tray_icon(hwnd, ctx);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -650,6 +718,12 @@ mod tests {
         assert!(!second_click(1_000, 0, 500), "the first click ever");
         assert!(second_click(1_300, 1_000, 500), "the second half of a double click");
         assert!(!second_click(1_600, 1_000, 500), "a new click");
+    }
+
+    #[test]
+    fn an_ampersand_in_a_name_stays_visible_in_the_menu() {
+        assert_eq!(menu_text("Tom & Jerry"), "Tom && Jerry");
+        assert_eq!(menu_text("Кіно"), "Кіно");
     }
 
     #[test]

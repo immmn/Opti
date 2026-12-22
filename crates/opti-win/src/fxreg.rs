@@ -512,6 +512,9 @@ mod tests {
         assert_eq!(listed, [("Fifine".to_string(), false), ("Гарнітура".to_string(), true)]);
         assert!(!installed_at(&sandbox.root, Flow::Capture, orphan));
         assert!(installed_at(&sandbox.root, Flow::Capture, on));
+        // Від'єднану гарнітуру (стан 8) теж ураховано: секція мікрофона чекає на неї в конфігу.
+        sandbox.write(&device(Flow::Capture, on), "DeviceState", REG_DWORD, &8u32.to_le_bytes());
+        assert!(crate::devices::capture_apo_any_at(&sandbox.root));
 
         // Вимкнення прибирає сирітський запис; `FxProperties` і запис гарнітури не зачеплено.
         let before = snapshot_at(&sandbox.root, Flow::Capture, orphan);

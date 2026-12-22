@@ -172,19 +172,40 @@ pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
     }
     match &entry.place {
         Place::Approved(item) => startup::set_enabled(item, on),
+        // A program may write its entry again after it was turned off (an update does). The copy put
+        // aside then is only its older version: it gives way, or the entry could never be turned off.
         Place::Value { hive, key, view32, name } => {
             let off = format!(r"{key}\{DISABLED}");
-            let (from, to) = if on { (off.as_str(), key.as_str()) } else { (key.as_str(), off.as_str()) };
-            reg::move_value(*hive, from, to, name, *view32)
+            if on {
+                return reg::move_value(*hive, &off, key, name, *view32);
+            }
+            replacing(
+                || reg::move_value(*hive, key, &off, name, *view32),
+                || reg::delete_value_view(*hive, &off, name, *view32),
+            )
         }
         Place::Key { hive, parent, view32, name } => {
             let off = format!(r"{parent}\{DISABLED}");
-            let (from, to) = if on { (off.as_str(), parent.as_str()) } else { (parent.as_str(), off.as_str()) };
-            reg::move_key(*hive, from, to, name, *view32)
+            if on {
+                return reg::move_key(*hive, &off, parent, name, *view32);
+            }
+            replacing(
+                || reg::move_key(*hive, parent, &off, name, *view32),
+                || reg::delete_tree_view(*hive, &off, name, *view32),
+            )
         }
         Place::Task { path, .. } => tasks::set_enabled(path, on),
         Place::Service { name, start, .. } => services::set_enabled(name, *start, on),
         Place::Shown => Err(ERROR_NOT_SUPPORTED),
+    }
+}
+
+/// Moves, and when the place is taken removes what is there and moves again.
+fn replacing(shift: impl Fn() -> Result<(), u32>, clear: impl FnOnce() -> Result<(), u32>) -> Result<(), u32> {
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    match shift() {
+        Err(ERROR_ALREADY_EXISTS) => clear().and_then(|()| shift()),
+        result => result,
     }
 }
 
@@ -329,13 +350,16 @@ fn subkeys(
 }
 
 fn logon(out: &mut Vec<Entry>) {
-    for item in startup::list() {
+    // Programs from the Store are on the basic tab only: their files carry no signature of their own
+    // (the package does), so here every one would read "Unsigned".
+    for item in startup::classic() {
         let folder = matches!(item.source, startup::Source::FolderUser | startup::Source::FolderCommon);
         let link = folder && item.exe.to_ascii_lowercase().ends_with(".lnk");
         let (image, exists) = if link {
             match crate::shortcut::target(Path::new(&item.exe)) {
                 Some(target) => (target.clone(), Path::new(&target).is_file()),
-                None => (item.exe.clone(), false),
+                // A shortcut without a path still works: that is how a program from the Store is added.
+                None => (item.exe.clone(), true),
             }
         } else {
             file(&item.command)
@@ -347,6 +371,7 @@ fn logon(out: &mut Vec<Entry>) {
             startup::Source::FolderUser | startup::Source::FolderCommon => {
                 Path::new(&item.exe).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
             }
+            startup::Source::Store | startup::Source::StorePolicy => String::new(),
         };
         out.push(Entry {
             category: Category::Logon,
@@ -436,9 +461,11 @@ fn explorer(out: &mut Vec<Entry>) {
             Some((sub.trim().to_string(), clsid, dll))
         }
     };
-    for kind in MENU_TYPES {
-        let parent = format!(r"Software\Classes\{kind}\ShellEx\ContextMenuHandlers");
-        subkeys(out, Category::Explorer, Hive::LocalMachine, &parent, false, handler(false));
+    for hive in [Hive::LocalMachine, Hive::CurrentUser] {
+        for kind in MENU_TYPES {
+            let parent = format!(r"Software\Classes\{kind}\ShellEx\ContextMenuHandlers");
+            subkeys(out, Category::Explorer, hive, &parent, false, handler(false));
+        }
     }
     subkeys(out, Category::Explorer, Hive::LocalMachine, OVERLAYS, false, handler(false));
     for view32 in [false, true] {
@@ -680,6 +707,30 @@ mod tests {
         assert_eq!(back.as_deref(), Some("{class}"));
         assert!(reg::key_exists(Hive::CurrentUser, &inner));
         assert!(!reg::key_exists(Hive::CurrentUser, &off));
+    }
+
+    #[test]
+    fn an_entry_written_again_by_its_program_can_be_turned_off_again() {
+        let sandbox = Sandbox::new("again");
+        let hive = Hive::CurrentUser;
+        let run = format!(r"{}\Run", sandbox.0);
+        let value = Place::Value { hive, key: run.clone(), view32: false, name: "OptiTest".into() };
+        let parent = format!(r"{}\Handlers", sandbox.0);
+        let key = Place::Key { hive, parent: parent.clone(), view32: false, name: "OptiTest".into() };
+        for text in ["old", "new"] {
+            reg::set_value(hive, &run, "OptiTest", 1, &sz(text)).expect("value");
+            reg::set_value(hive, &format!(r"{parent}\OptiTest"), "", 1, &sz(text)).expect("key");
+            set_enabled(&entry_at(value.clone(), true), false).expect("value off");
+            set_enabled(&entry_at(key.clone(), true), false).expect("key off");
+        }
+        let read = |path: String, name: &str| reg::open(hive, &path, false).and_then(|k| k.string(name));
+        assert_eq!(read(run.clone(), "OptiTest"), None);
+        assert_eq!(read(format!(r"{run}\{DISABLED}"), "OptiTest").as_deref(), Some("new"));
+        assert!(!reg::key_exists(hive, &format!(r"{parent}\OptiTest")));
+        assert_eq!(read(format!(r"{parent}\{DISABLED}\OptiTest"), "").as_deref(), Some("new"));
+        // Turning on never overwrites what the program has written since.
+        reg::set_value(hive, &run, "OptiTest", 1, &sz("newest")).expect("value");
+        assert_eq!(set_enabled(&entry_at(value, false), true), Err(183));
     }
 
     #[test]

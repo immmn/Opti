@@ -172,10 +172,14 @@ pub fn parse_mic(text: &str) -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Parsed {
+    /// Сума всіх рядків `Preamp:` — так їх складає й Equalizer APO.
     pub preamp: Option<f64>,
     pub filters: Vec<Filter>,
     /// Скільки рядків `Filter:` не вдалося зрозуміти (невідомий тип тощо).
     pub skipped: usize,
+    /// Щось діє не на всі канали (`Channel: L`): у пресеті Opti каналів немає, і фільтри обох
+    /// каналів склалися б в один подвійний.
+    pub per_channel: bool,
 }
 
 /// Значення, що стоїть після слова `name` (наприклад, `Fc 100` → 100): `Ok(None)` — слова немає,
@@ -189,6 +193,7 @@ fn value_after(tokens: &[&str], name: &str) -> Result<Option<f64>, ()> {
 /// як їх пише AutoEQ; вимкнені фільтри (`OFF`) пропускає мовчки.
 pub fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
+    let mut all_channels = true;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -197,16 +202,31 @@ pub fn parse(text: &str) -> Parsed {
         let Some((head, body)) = line.split_once(':') else { continue };
         let head = head.trim().to_ascii_lowercase();
         let tokens: Vec<&str> = body.split_whitespace().collect();
-        if head == "preamp" {
-            parsed.preamp = tokens.first().and_then(|t| t.replace(',', ".").parse().ok());
+        if head == "channel" {
+            all_channels = tokens.iter().any(|t| t.eq_ignore_ascii_case("all"));
+        } else if head == "preamp" {
+            let db = tokens.first().and_then(|t| t.replace(',', ".").parse::<f64>().ok()).filter(|db| db.is_finite());
+            if let Some(db) = db {
+                parsed.preamp = Some(parsed.preamp.unwrap_or(0.0) + db);
+                parsed.per_channel |= !all_channels;
+            }
         } else if head == "filter" || head.starts_with("filter ") {
             match tokens.as_slice() {
                 [state, ..] if state.eq_ignore_ascii_case("OFF") => {}
+                // Порожнє місце в експорті Room EQ Wizard — не фільтр.
+                [state, kind, ..] if state.eq_ignore_ascii_case("ON") && kind.eq_ignore_ascii_case("None") => {}
                 [state, kind, rest @ ..] if state.eq_ignore_ascii_case("ON") => {
+                    parsed.per_channel |= !all_channels;
                     let filter = kind_of(kind).and_then(|kind| {
                         let fc = value_after(rest, "Fc").ok()??;
                         let gain = value_after(rest, "Gain").ok()?.unwrap_or(0.0);
-                        let q = value_after(rest, "Q").ok()?.unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
+                        // `BW Oct 0.5` замість `Q`; у полиць Equalizer APO його не читає.
+                        let shelf = matches!(kind, FilterKind::LowShelf | FilterKind::HighShelf);
+                        let octaves = if shelf { None } else { value_after(rest, "Oct").ok()? };
+                        let q = match octaves {
+                            Some(octaves) => Filter::q_of_bandwidth(fc, octaves),
+                            None => value_after(rest, "Q").ok()?.unwrap_or(std::f64::consts::FRAC_1_SQRT_2),
+                        };
                         (fc > 0.0 && q > 0.0).then(|| Filter::new(kind, fc, gain, q))
                     });
                     match filter {
@@ -524,6 +544,47 @@ mod tests {
         let parsed = parse("Filter: ON AP Fc 100 Hz Q 1\nFilter: ON PK Fc 1000 Hz Gain 1 dB Q 1\nDevice: all\n");
         assert_eq!(parsed.filters.len(), 1);
         assert_eq!(parsed.skipped, 1);
+    }
+
+    #[test]
+    fn bandwidth_in_octaves_becomes_q() {
+        let parsed = parse(
+            "Filter 1: ON PEQ Fc 50 Hz Gain -10 dB BW Oct 0.1667\n\
+             Filter 2: ON PK Fc 1000 Hz Gain 3 dB BW Oct 1\n\
+             Filter 3: ON PK Fc 1000 Hz Gain 3 dB BW Oct abc\n\
+             Filter 4: ON PK Fc 1000 Hz Gain 3 dB BW Oct -1\n\
+             Filter 5: ON LSC Fc 100 Hz Gain 3 dB Q 0.9 BW Oct 2\n",
+        );
+        let q: Vec<f64> = parsed.filters.iter().map(|f| (f.q * 100.0).round() / 100.0).collect();
+        assert_eq!(q, [8.65, 1.41, 0.9]);
+        assert_eq!(parsed.skipped, 2);
+    }
+
+    #[test]
+    fn preamp_lines_add_up_as_in_equalizer_apo() {
+        let parsed = parse("Preamp: -6 dB\nPreamp: abc\nPreamp: -1,5 dB\n");
+        assert_eq!(parsed.preamp, Some(-7.5));
+        assert_eq!(parse("Preamp: NaN\n").preamp, None);
+    }
+
+    #[test]
+    fn empty_slots_of_room_eq_wizard_are_not_skipped_filters() {
+        let parsed = parse("Filter  1: ON  PK  Fc  63.8 Hz  Gain  -7.0 dB  Q  4.00\nFilter  2: ON  None\n");
+        assert_eq!((parsed.filters.len(), parsed.skipped), (1, 0));
+    }
+
+    #[test]
+    fn filters_of_single_channels_are_noticed() {
+        let filter = "Filter: ON PK Fc 100 Hz Gain 3 dB Q 1\n";
+        for (text, per_channel) in [
+            (format!("Channel: L\n{filter}Channel: R\n{filter}"), true),
+            (format!("{filter}Channel: 1\nPreamp: -3 dB\n"), true),
+            (format!("Channel: ALL\n{filter}"), false),
+            // Канал вибрано й знову знято, нічого до нього не застосувавши.
+            (format!("Channel: L\nChannel: all\n{filter}"), false),
+        ] {
+            assert_eq!(parse(&text).per_channel, per_channel, "{text}");
+        }
     }
 
     #[test]

@@ -30,6 +30,7 @@ thread_local! {
     static SCENES: Rc<VecModel<SceneTile>> = Rc::new(VecModel::default());
     static GAMES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static CANDIDATES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
+    static EXCLUDED: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static CHOICES: Rc<VecModel<Choice>> = Rc::new(VecModel::default());
     static APPS: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     static RULES: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
@@ -83,8 +84,9 @@ fn change_rules(f: impl FnOnce(&mut Vec<AppRule>)) {
 
 /// Додає програму й одразу відкриває вибір пресета для неї.
 fn add_rule(path: String) {
-    let exists = state::app().settings().auto.rules.iter().any(|r| rules::same_app(&r.path, &path));
-    if !exists {
+    // Правило вже є, хоч і зі старою текою версії: вибір відкриваємо саме для нього.
+    let existing = rules::find(&state::app().settings().auto.rules, &path).map(|r| r.path.clone());
+    if existing.is_none() {
         // Для початку — пресет, що грає зараз (якщо це не «без обробки»).
         let preset = state::app()
             .engine()
@@ -96,7 +98,7 @@ fn add_rule(path: String) {
     }
     with(|p| {
         p.running = None;
-        p.picker = format!("rule:{path}");
+        p.picker = format!("rule:{}", existing.unwrap_or(path));
     });
     crate::ui::refresh();
 }
@@ -291,10 +293,16 @@ pub fn connect(ui: &MainWindow) {
             log.forget(&path);
             true
         });
+        // Гра, що йде зараз: інакше після закриття вона повернулася б у список. Звук і живлення
+        // міняються не миттєво — не в потоці вікна.
+        std::thread::spawn(move || play::drop_game(&path));
         crate::ui::refresh();
     };
     play_ui.on_reject_game(reject);
     play_ui.on_forget_game(reject);
+    play_ui.on_end_game(|| {
+        std::thread::spawn(play::end_game);
+    });
     play_ui.on_add_game(|| {
         std::thread::spawn(|| {
             let Some(path) = dialogs::open_file(EXE_FILTER) else { return };
@@ -430,7 +438,7 @@ fn sound_name(id: Option<&str>) -> String {
 }
 
 /// Назва схеми; `short` — для вузьких плиток сцен.
-fn power_name(p: Power, short: bool, schemes: &[String]) -> String {
+fn power_name(p: Power, short: bool, schemes: &play::Schemes) -> String {
     let name = i18n::t(&format!("power.{}{}", if short { "short." } else { "" }, p.key()));
     if play::power_available(p, schemes) {
         name
@@ -510,6 +518,22 @@ pub fn fill(ui: &MainWindow) {
         })
         .collect();
     CANDIDATES.with(|m| bind(m, candidates, || play_ui.get_candidates(), |v| play_ui.set_candidates(v)));
+
+    let excluded: Vec<GameRow> = settings
+        .game
+        .excluded
+        .iter()
+        .map(|path| {
+            let title = app_name(path);
+            GameRow {
+                path: path.as_str().into(),
+                letter: letter(&title).into(),
+                title: title.into(),
+                detail: path.as_str().into(),
+            }
+        })
+        .collect();
+    EXCLUDED.with(|m| bind(m, excluded, || play_ui.get_excluded(), |v| play_ui.set_excluded(v)));
 
     let g = &settings.game;
     play_ui.set_enabled(g.enabled);

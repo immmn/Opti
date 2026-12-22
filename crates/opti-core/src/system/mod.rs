@@ -36,6 +36,12 @@ impl Drive {
             self.free as f64 / self.total as f64
         }
     }
+
+    /// Місця справді мало. Малий, але майже порожній розділ і десята частина дуже великого диска — ні.
+    pub fn low(&self) -> bool {
+        let ratio = self.free_ratio();
+        self.total > 0 && (self.free < 15 * GB && ratio < 0.25 || self.free < 100 * GB && ratio < 0.10)
+    }
 }
 
 /// Усе, що треба для оцінки й порад. Необов'язкові поля — те, що рахується довго

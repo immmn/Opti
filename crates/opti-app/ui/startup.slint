@@ -13,6 +13,8 @@ export struct StartupRow {
     missing: bool,
     // An entry "for all users" while Opti has no rights: a change asks for them (UAC).
     locked: bool,
+    // A policy holds the state: it cannot be changed.
+    fixed: bool,
 }
 
 // A row of the "Advanced" tab.
@@ -92,7 +94,7 @@ component Row inherits Rectangle {
     height: 58px;
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea { }
     HorizontalLayout {
         padding-left: 10px;
@@ -164,7 +166,7 @@ component Row inherits Rectangle {
             Toggle {
                 checked: root.item.enabled;
                 label: root.item.title;
-                enabled: !Startup.busy;
+                enabled: !Startup.busy && !root.item.fixed;
                 toggled(on) => { root.toggled(on); }
             }
         }
@@ -226,7 +228,7 @@ component ExtLine inherits Rectangle {
     height: 64px;
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open-menu(self.mouse-x, self.mouse-y); }

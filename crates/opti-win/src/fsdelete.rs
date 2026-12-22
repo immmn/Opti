@@ -26,10 +26,10 @@ pub fn clean_category(cat: &Category, env: &Env, now: SystemTime) -> Cleaned {
 fn delete_file(root: &Path, target: &Path, min_age: Duration, now: SystemTime) -> Option<u64> {
     let file = open_within(root, target)?;
     let meta = file.metadata().ok()?;
-    let modified = meta.modified().ok()?;
+    let touched = opti_core::fsutil::touched(&meta)?;
     if !meta.is_file()
         || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (!min_age.is_zero() && now.duration_since(modified).ok()? < min_age)
+        || (!min_age.is_zero() && now.duration_since(touched).ok()? < min_age)
     {
         return None;
     }
@@ -292,7 +292,7 @@ mod tests {
         std::fs::create_dir_all(&env.windir).expect("тека");
         let dump = env.windir.join("MEMORY.DMP");
         std::fs::write(&dump, b"dump").expect("файл");
-        assert_eq!(clean_category(category("crash").expect("є"), &env, SystemTime::now()).freed, 4);
+        assert_eq!(clean_category(category("sysdumps").expect("є"), &env, SystemTime::now()).freed, 4);
         assert!(!dump.exists());
         let cat = category("temp").expect("є");
         std::fs::create_dir_all(&env.temp).expect("тека");
@@ -304,6 +304,11 @@ mod tests {
         std::fs::write(&target, b"new").expect("файл");
         assert!(delete_file(&env.temp, &target, cat.min_age, now).is_none());
         assert_eq!(std::fs::read(&target).expect("файл"), b"new");
+        // Розпакований щойно файл має давню дату зміни.
+        let file = OpenOptions::new().write(true).open(&target).expect("файл");
+        file.set_modified(now - Duration::from_secs(300 * 24 * 3600)).expect("дата");
+        drop(file);
+        assert!(delete_file(&env.temp, &target, cat.min_age, now).is_none());
         std::fs::remove_file(&target).expect("файл");
         std::fs::create_dir(&target).expect("тека");
         assert!(delete_file(&env.temp, &target, Duration::ZERO, SystemTime::now()).is_none());

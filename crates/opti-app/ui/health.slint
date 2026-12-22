@@ -135,7 +135,7 @@ component IssueChip inherits Rectangle {
 
     border-radius: self.height / 2;
     background: touch.has-hover ? Theme.hover : Theme.raised;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {

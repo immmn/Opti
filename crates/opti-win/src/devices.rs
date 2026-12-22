@@ -84,9 +84,15 @@ pub fn list_flow(flow: Flow) -> Vec<FlowDevice> {
     endpoints(flow, true)
 }
 
-/// Хоч один підключений мікрофон має Equalizer APO — тоді в конфігу є секція мікрофона.
+/// Хоч один мікрофон має Equalizer APO — тоді в конфігу є секція мікрофона. Від'єднані теж
+/// рахуються: без секції пресет виводу діяв би на мікрофон, щойно його підключать.
 pub fn capture_apo_any() -> bool {
-    endpoints(Flow::Capture, true).iter().any(|d| d.apo)
+    capture_apo_any_at(&Root::Real)
+}
+
+/// Те саме в корені `root` (тести — у пісочниці).
+pub(crate) fn capture_apo_any_at(root: &Root) -> bool {
+    endpoints_at(root, Flow::Capture, false).iter().any(|d| d.apo)
 }
 
 /// Ключ реєстру з пристроями одного напрямку.
@@ -352,7 +358,7 @@ mod tests {
                 assert!(!device.name.is_empty(), "{device:?}");
             }
         }
-        assert_eq!(capture_apo_any(), list_flow(Flow::Capture).iter().any(|d| d.apo));
+        assert!(capture_apo_any() || !list_flow(Flow::Capture).iter().any(|d| d.apo));
     }
 
     #[test]

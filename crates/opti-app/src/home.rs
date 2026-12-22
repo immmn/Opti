@@ -196,7 +196,7 @@ fn sampler() {
             let memory = metrics::memory();
             // Диск, що прокидається, відповідає кілька секунд, а замок потрібен вікну: питаємо без нього.
             let drives_stale = live().drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY);
-            let drives = drives_stale.then(metrics::fixed_drives);
+            let drives = drives_stale.then(fixed_drives);
             {
                 let mut l = live();
                 let now = Instant::now();
@@ -219,6 +219,15 @@ fn sampler() {
             load_slow_if_stale();
             let _ = slint::invoke_from_event_loop(crate::ui::refresh_home);
         }
+    }
+}
+
+fn fixed_drives() -> Vec<Drive> {
+    let drives = metrics::fixed_drives();
+    // OPTI_SCREENSHOT_DRIVES=<n> — лише для знімків: стільки дисків на картці «Диски».
+    match std::env::var("OPTI_SCREENSHOT_DRIVES").ok().and_then(|v| v.parse().ok()) {
+        Some(count) => drives.iter().cycle().take(count).cloned().collect(),
+        None => drives,
     }
 }
 
@@ -537,7 +546,7 @@ pub fn fill(ui: &MainWindow) {
                 used: (1.0 - d.free_ratio()) as f32,
                 detail: i18n::tv("home.disk.free", &[("free", &bytes(d.free)), ("total", &bytes(d.total))]).into(),
                 system: d.system,
-                low: d.free_ratio() < 0.10,
+                low: d.low(),
             }
         })
         .collect();

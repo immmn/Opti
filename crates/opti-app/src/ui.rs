@@ -16,7 +16,7 @@ use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Engine, Filter, Preset, FLAT};
-use opti_core::settings::{effective_motion, Motion, NavMode, WindowPlace};
+use opti_core::settings::{effective_motion, is_light, Motion, NavMode, WindowPlace};
 use opti_core::{i18n, nav, splash, themes};
 use opti_win::{shortcut, system, winframe, winicon};
 use slint::winit_030::winit::event::WindowEvent;
@@ -93,9 +93,7 @@ pub fn request_show() {
 fn open_window() {
     // A window hidden to the tray is not on screen: it opens with the splash, as one unloaded does.
     let visible = window().is_some_and(|ui| ui.window().is_visible());
-    // Окремий `let`: захисник `settings()` не має дожити до `launch` (див. `main`).
-    let setting = state::app().settings().splash;
-    let splash = splash::wanted_on_open(visible, setting);
+    let splash = splash::wanted_on_open(visible, splash_on());
     state::log(&format!("window: open visible={visible} hidden={} splash={splash}", HIDDEN.get()));
     launch(splash);
 }
@@ -206,6 +204,9 @@ pub fn open_page(page: &str) {
     if left == "startup" && page != "startup" {
         startpage::leave();
     }
+    if left == "health" && page != "health" {
+        healthpage::leave();
+    }
     enter(page);
     rewatch();
     if let Some(ui) = window() {
@@ -293,6 +294,11 @@ fn store_status_count(key: &'static str, ok: bool, count: usize) {
     STATUS.with(|s| *s.borrow_mut() = Some(status));
 }
 
+/// Прибрати повідомлення під кривою: його привід минув. Вікно оновлює викликач.
+pub fn clear_status() {
+    STATUS.take();
+}
+
 /// Показати пресет у великій картці (у потоці інтерфейсу).
 pub fn view(id: &str) {
     VIEWED.with(|v| *v.borrow_mut() = Some(id.to_string()));
@@ -325,8 +331,26 @@ fn ensure_window() -> Option<MainWindow> {
     Some(ui)
 }
 
-/// Puts a new window where it was last time, if that place is still on a monitor; otherwise
-/// Windows places it.
+/// Whether the interface moves: the chosen level, or by the PC and Windows (`effective_motion`).
+fn motion_on() -> bool {
+    // A separate `let`: `home::tier` must not run under the settings guard.
+    let setting = state::app().settings().motion;
+    effective_motion(setting, home::tier(), system::animations_on()) != Motion::Off
+}
+
+/// Whether the window opens with the splash: it is on, and so are the animations.
+pub fn splash_on() -> bool {
+    // A separate `let`: `motion_on` takes the settings too.
+    let setting = state::app().settings().splash;
+    setting && motion_on()
+}
+
+/// Size of the first window, logical pixels (`preferred-width` and `-height` in main.slint).
+const FIRST_SIZE: (f32, f32) = (1120.0, 720.0);
+
+/// Puts a new window where it was last time, if that place is still on a monitor; otherwise in the
+/// middle of the main one. A window too big for the monitor's work area is made smaller: on a laptop
+/// at 150 % the usual height goes under the taskbar.
 fn place(ui: &MainWindow) {
     // A new native window: no title strip yet.
     TAKEN.set(0.0);
@@ -334,13 +358,14 @@ fn place(ui: &MainWindow) {
         return;
     }
     let saved = state::app().settings().window;
-    let Some(saved) = saved.filter(|p| winframe::on_screen(p.x, p.y)) else {
-        return;
-    };
-    ui.window().set_position(slint::PhysicalPosition::new(saved.x, saved.y));
-    ui.window().set_size(slint::LogicalSize::new(saved.width, saved.height));
-    PLACE.set(Some(WindowPlace { maximized: false, ..saved }));
-    MAXIMIZE_ON_SHOW.set(saved.maximized);
+    let saved = saved.filter(|p| winframe::on_screen(p.x, p.y));
+    let wanted = saved.map_or(FIRST_SIZE, |p| (p.width, p.height));
+    let (size, middle) = winframe::fit(wanted, saved.map(|p| (p.x, p.y)));
+    let (x, y) = saved.filter(|_| size == wanted).map_or(middle, |p| (p.x, p.y));
+    ui.window().set_position(slint::PhysicalPosition::new(x, y));
+    ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
+    PLACE.set(Some(WindowPlace { x, y, width: size.0, height: size.1, maximized: false }));
+    MAXIMIZE_ON_SHOW.set(saved.is_some_and(|p| p.maximized));
 }
 
 /// Remembers the place of a normal window after it moved or changed size: the corner from `Moved`
@@ -394,7 +419,8 @@ pub fn save_place() {
     let Some(place) = PLACE.get() else {
         return;
     };
-    let place = WindowPlace { maximized: maximized(&ui), ..place };
+    // Slint is asked, not winit as in `maximized`: winit takes a minimized window for a normal one.
+    let place = WindowPlace { maximized: ui.window().is_maximized(), ..place };
     let app = state::app();
     // A separate `let`: the `settings()` guard must not live into `update_settings`.
     let saved = app.settings().window;
@@ -614,10 +640,18 @@ fn elapsed_ms(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
-/// Світла тема Opti (окремий `let`: захисник `settings()` не має дожити до виклику далі).
+/// Чи світла Opti зараз: вибрана тема або тема Windows (окремий `let`: захисник `settings()` не має
+/// дожити до виклику далі).
 pub fn light_theme() -> bool {
     let theme = crate::state::app().settings().theme.clone();
-    theme == "light"
+    is_light(&theme, system::apps_light)
+}
+
+/// `light_theme` at the start of the program, for `setting_changed` to compare with.
+pub fn start_mode() -> bool {
+    let light = light_theme();
+    LIGHT.set(light);
+    light
 }
 
 /// Ставить на вікно значок, що відповідає темі Opti (у потоці інтерфейсу).
@@ -649,6 +683,8 @@ fn apply_caption(ui: &MainWindow, nav: NavMode) {
 thread_local! {
     /// Window, palette and mode the title bar was last painted for.
     static FRAME: RefCell<Option<(isize, String, bool)>> = const { RefCell::new(None) };
+    /// The mode everything outside the window follows now (`apply_mode`): light or dark.
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Title bar in the theme's background colour with the text that sits on that background
@@ -659,11 +695,9 @@ fn apply_frame(ui: &MainWindow) {
     let Some(hwnd) = hwnd(ui) else {
         return;
     };
+    let dark = !light_theme();
     // Separate `let`: the settings guard must not live on into the calls below.
-    let (palette, dark) = {
-        let settings = state::app().settings();
-        (settings.palette.clone(), settings.theme != "light")
-    };
+    let palette = state::app().settings().palette.clone();
     let key = (hwnd, palette, dark);
     if FRAME.with(|f| f.borrow().as_ref() == Some(&key)) {
         return;
@@ -681,24 +715,33 @@ fn apply_frame(ui: &MainWindow) {
 /// A system setting changed (`WM_SETTINGCHANGE`). winit then gives the window the light or dark
 /// mode of Windows apps again (the window has no theme of its own in winit), which can differ from
 /// Opti's: the caption buttons took the wrong mode. Paint the title bar again once the window has
-/// had the message too; the broadcast reaches the windows one after another.
+/// had the message too; the broadcast reaches the windows one after another. The `auto` theme and
+/// animations follow Windows here.
 pub(crate) fn setting_changed() {
     slint::Timer::single_shot(Duration::from_millis(250), || {
         FRAME.with(|f| f.borrow_mut().take());
-        if let Some(ui) = window() {
+        if light_theme() != LIGHT.get() {
+            apply_mode();
+        } else if let Some(ui) = window() {
             apply_frame(&ui);
+            ui.global::<Theme>().set_motion(motion_on());
         }
     });
 }
 
-/// Light or dark mode: saved, then everything that follows the mode — the window icon, the tray icon
-/// and the shortcuts on the desktop and in Start (the palette changes in `fill`).
-pub(crate) fn set_dark(dark: bool) {
-    let app = state::app();
-    app.update_settings(|s| s.theme = if dark { "dark" } else { "light" }.into());
+/// The theme mode (`light`, `dark` or `auto`): saved, then shown.
+pub(crate) fn set_theme(theme: &str) {
+    state::app().update_settings(|s| s.theme = theme.into());
+    apply_mode();
+}
+
+/// Everything that follows the light or dark mode: the window icon, the tray icon and the shortcuts
+/// on the desktop and in Start (the palette changes in `fill`).
+fn apply_mode() {
+    let light = start_mode();
     apply_icon();
-    app.set_tray_light(!dark);
-    shortcut::retheme_in_background(!dark);
+    state::app().set_tray_light(light);
+    shortcut::retheme_in_background(light);
     refresh();
 }
 
@@ -721,10 +764,13 @@ pub fn refresh() {
 
 /// Equalizer APO installed or removed outside Opti (its own installer, say): the window catches up
 /// when the user comes back to it, not only after it is hidden and shown again. One registry read.
+/// "Sound" is filled anyway: the output device may have been switched in Windows meanwhile.
 fn recheck_engine() {
     let app = state::app();
     if app.engine().is_some() != app.engine_seen() {
         state::log("engine: changed outside Opti");
+        refresh();
+    } else if page() == "sound" && !editor::active() {
         refresh();
     }
 }
@@ -928,9 +974,23 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             act(Action::Compare);
         }
     });
-    sound.on_detach(|| act(Action::Detach));
-    sound.on_pin_device(|| finish(state::app().pin_playing_device()));
-    sound.on_unpin_device(|| finish(state::app().unpin_playing_device()));
+    sound.on_detach(|| {
+        if !editor::active() {
+            act(Action::Detach);
+        }
+    });
+    sound.on_pin_device(|| {
+        if !editor::active() {
+            finish(state::app().pin_playing_device());
+        }
+    });
+    sound.on_unpin_device(|id| {
+        if !editor::active() {
+            let outcome = state::app().unpin(&id);
+            fxdialog::note_failure(&outcome);
+            finish(outcome);
+        }
+    });
     sound.on_filter_changed(refresh);
     // Розмір вікна змінився: перебудовуємо лише криву й точки, не весь стан.
     let weak = ui.as_weak();
@@ -1018,9 +1078,20 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         // Запит UAC і зміна прав тривають секунди — не в потоці інтерфейсу.
         if let Some(engine) = app.engine() {
             std::thread::spawn(move || {
-                system::grant_modify(engine.dir());
-                let _ = slint::invoke_from_event_loop(|| drop(WRITABLE.take()));
-                request_refresh();
+                let granted = system::grant_modify(engine.dir());
+                state::log(&format!("engine: write access granted: {granted:?}"));
+                let _ = slint::invoke_from_event_loop(move || {
+                    WRITABLE.take();
+                    VIEWED.take();
+                    match granted {
+                        Some(true) => {
+                            clear_status();
+                            refresh();
+                        }
+                        Some(false) => set_status("engine.grant_failed", false),
+                        None => set_status("engine.grant_cancelled", false),
+                    }
+                });
             });
         }
     });
@@ -1072,7 +1143,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     let shell = ui.global::<Shell>();
     shell.on_open_page(|page| open_page(&page));
     // A light theme becomes dark and the other way round.
-    shell.on_toggle_theme(|| set_dark(light_theme()));
+    shell.on_toggle_theme(|| set_theme(if light_theme() { "dark" } else { "light" }));
     // The title strip's buttons (the system caption is gone, `opti_win::caption`). Minimize hides
     // Opti to the tray, as the system minimize does (`watch_redraws`).
     shell.on_window_minimize(|| {
@@ -1225,8 +1296,9 @@ fn fill(ui: &MainWindow) {
     }
     let settings = app.settings().clone();
 
-    let dark = settings.theme != "light";
+    let dark = !light_theme();
     ui.global::<Theme>().set_dark(dark);
+    ui.global::<Theme>().set_motion(motion_on());
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
     // "Glass" has a dark rail on a light window, unlike its cards (see `Theme.rail-capsule`).
     ui.global::<Theme>().set_rail_capsule(settings.palette == "glass");
@@ -1238,7 +1310,6 @@ fn fill(ui: &MainWindow) {
     shell.set_settings_unsaved(app.settings_unsaved());
     shell.set_nav_mode(nav.id().into());
     apply_caption(ui, nav);
-    shell.set_nav_motion(effective_motion(settings.motion, home::tier()) != Motion::Off);
     backdrop::refresh(ui);
     apply_frame(ui);
     ui.global::<Tr>().set_lang(i18n::language().into());
@@ -1382,6 +1453,7 @@ fn fill_sound(ui: &MainWindow, settings: &opti_core::settings::Settings) {
     sound.set_engine_found(engine.is_some());
     sound.set_engine_writable(engine.as_ref().is_some_and(writable));
     let row = app.device_row();
+    sound.set_device_id(row.id.into());
     sound.set_device_text(row.text.into());
     sound.set_device_pinned(row.pinned);
     sound.set_device_can_pin(row.can_pin);

@@ -89,7 +89,7 @@ component ItemRow inherits Rectangle {
 
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea { }
 
     HorizontalLayout {
@@ -266,7 +266,7 @@ component SummaryCard inherits Card {
                 height: parent.height;
                 border-radius: 3px;
                 background: Theme.text;
-                animate width { duration: 300ms; easing: ease-out; }
+                animate width { duration: Theme.ms(300ms); easing: ease-out; }
             }
         }
         Rectangle { vertical-stretch: 1; }
@@ -332,15 +332,16 @@ component SummaryCard inherits Card {
 
 component ProfileButton inherits Rectangle {
     in property <string> id;
+    in property <bool> compact;
     accessible-role: button;
     accessible-label: Tr.t("profile." + root.id + ".name");
     accessible-description: Tr.t("profile." + root.id + ".desc");
     accessible-enabled: !Tweaks.busy && !Tweaks.loading;
     accessible-action-default => { if (!Tweaks.busy && !Tweaks.loading) { Tweaks.profile(root.id); } }
-    height: 52px;
+    height: root.compact ? 40px : 52px;
     border-radius: 14px;
     background: touch.has-hover && !Tweaks.busy && !Tweaks.loading ? Theme.hover : Theme.raised;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         enabled: !Tweaks.busy && !Tweaks.loading;
         mouse-cursor: pointer;
@@ -379,25 +380,28 @@ component ProfileButton inherits Rectangle {
 }
 
 component ProfilesCard inherits Card {
+    // Найнижче вікно: тісніші кнопки без підказки, щоб підсумок над карткою теж умістився.
+    in property <bool> compact;
+    height: root.compact ? 246px : 330px;
     VerticalLayout {
         padding: 18px;
-        spacing: 8px;
+        spacing: root.compact ? 6px : 8px;
         Text {
             text: Tr.t("tweaks.profiles");
             color: Theme.text;
             font-size: 15px;
             font-weight: 600;
         }
-        Text {
+        if !root.compact : Text {
             text: Tr.t("tweaks.profiles_hint");
             color: Theme.text-3;
             font-size: 11px;
             wrap: word-wrap;
         }
-        ProfileButton { id: "gaming"; }
-        ProfileButton { id: "work"; }
-        ProfileButton { id: "laptop"; }
-        ProfileButton { id: "max"; }
+        ProfileButton { id: "gaming"; compact: root.compact; }
+        ProfileButton { id: "work"; compact: root.compact; }
+        ProfileButton { id: "laptop"; compact: root.compact; }
+        ProfileButton { id: "max"; compact: root.compact; }
         Rectangle { vertical-stretch: 1; }
     }
 }
@@ -410,7 +414,7 @@ export component TweaksPage inherits Rectangle {
             width: 320px;
             spacing: Theme.gap;
             SummaryCard { vertical-stretch: 1; }
-            ProfilesCard { height: 330px; }
+            ProfilesCard { compact: root.height < 640px; }
         }
     }
 }

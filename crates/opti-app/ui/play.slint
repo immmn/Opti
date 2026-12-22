@@ -50,6 +50,9 @@ export global Play {
     in property <[SceneTile]> scenes;
     in property <[GameRow]> games;
     in property <[GameRow]> candidates;
+    // Програми, позначені «не гра»; список розгортається клацанням.
+    in property <[GameRow]> excluded;
+    in-out property <bool> excluded-open;
 
     in property <bool> enabled;
     in property <bool> priority;
@@ -123,6 +126,7 @@ export global Play {
     callback reject-game(string);
     callback forget-game(string);
     callback add-game();
+    callback end-game();
     callback set-auto-enabled(bool);
     callback set-auto-over-scenes(bool);
     callback open-rules();
@@ -183,7 +187,7 @@ component SceneCard inherits Rectangle {
 
     border-radius: 16px;
     background: root.item.active ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
-    animate background { duration: 150ms; }
+    animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -295,10 +299,12 @@ component ScenesCard inherits Card {
 component GameLine inherits Rectangle {
     in property <GameRow> item;
     in property <bool> candidate;
+    // Позначена «не гра»: єдина дія — повернути.
+    in property <bool> excluded;
     height: 52px;
     border-radius: 12px;
     background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea { }
     HorizontalLayout {
         padding-left: 10px;
@@ -353,7 +359,15 @@ component GameLine inherits Rectangle {
                 }
             }
         }
-        if !root.candidate : VerticalLayout {
+        if root.excluded : VerticalLayout {
+            alignment: center;
+            PillButton {
+                height: 28px;
+                text: Tr.t("play.restore");
+                clicked => { Play.confirm-game(root.item.path); }
+            }
+        }
+        if !root.candidate && !root.excluded : VerticalLayout {
             alignment: center;
             IconButton {
                 diameter: 28px;
@@ -378,6 +392,50 @@ component SectionLabel inherits HorizontalLayout {
         font-size: 11px;
         font-weight: 600;
         vertical-alignment: bottom;
+    }
+}
+
+// «Не ігри: 3»: клацання розгортає список.
+component ExcludedToggle inherits Rectangle {
+    accessible-role: button;
+    accessible-label: label.text;
+    accessible-expandable: true;
+    accessible-expanded: Play.excluded-open;
+    accessible-action-default => { Play.excluded-open = !Play.excluded-open; }
+    height: 36px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            Play.excluded-open = !Play.excluded-open;
+        }
+    }
+    kb := FocusRing {
+        radius: root.border-radius;
+        activate => { Play.excluded-open = !Play.excluded-open; }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 8px;
+        alignment: start;
+        label := Text {
+            text: Tr.t("play.excluded") + ": " + Play.excluded.length;
+            color: Theme.text-3;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: Play.excluded-open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                width: 14px;
+                height: 14px;
+                colorize: Theme.text-3;
+            }
+        }
     }
 }
 
@@ -426,6 +484,11 @@ component GamesCard inherits Card {
                         wrap: word-wrap;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                    if Play.excluded.length > 0 : ExcludedToggle { }
+                    for g in (Play.excluded-open ? Play.excluded : []) : GameLine {
+                        item: g;
+                        excluded: true;
                     }
                 }
             }
@@ -507,7 +570,7 @@ component GameModeCard inherits Card {
             background: Theme.raised;
             VerticalLayout {
                 padding: 14px;
-                spacing: 4px;
+                spacing: Play.now-title != "" ? 6px : 4px;
                 HorizontalLayout {
                     spacing: 8px;
                     VerticalLayout {
@@ -519,6 +582,22 @@ component GameModeCard inherits Card {
                         text: Play.now-title != "" ? Tr.t("play.now") : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
                         color: Theme.text-2;
                         font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    // Вища за рядок, але картку не розсуває: заходить на її поля.
+                    if Play.now-title != "" : Rectangle {
+                        width: end.preferred-width;
+                        height: 15px;
+                        end := PillButton {
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            height: 26px;
+                            // Картка залита тим самим `raised`, що й кнопка: видно її лише за обведенням.
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            text: Tr.t("play.end");
+                            clicked => { Play.end-game(); }
+                        }
                     }
                 }
                 Text {
@@ -1069,7 +1148,7 @@ component RuleLine inherits Rectangle {
     height: RuleMetrics.row;
     border-radius: 12px;
     background: root.lifted ? Theme.hover : root.hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 6px;
@@ -1373,12 +1452,29 @@ export component PlayPage inherits Rectangle {
             PinCard { }
             GamesCard { vertical-stretch: 1; }
         }
-        VerticalLayout {
+        // У низькому вікні картки не вміщаються: стовпець гортається коліщатком.
+        Rectangle {
             width: 320px;
-            spacing: Theme.gap;
-            GameModeCard { }
-            if Play.sound-available : AutoCard { vertical-stretch: 1; }
-            if !Play.sound-available : EngineHintCard { vertical-stretch: 1; }
+            side := Flickable {
+                interactive: false;
+                content-width: self.width;
+                content-height: max(self.height, cards.preferred-height);
+                cards := VerticalLayout {
+                    height: side.content-height;
+                    spacing: Theme.gap;
+                    GameModeCard { }
+                    if Play.sound-available : AutoCard { vertical-stretch: 1; }
+                    if !Play.sound-available : EngineHintCard { vertical-stretch: 1; }
+                }
+            }
+            if side.content-height > side.height : Rectangle {
+                x: parent.width - 5px;
+                y: -side.content-y / side.content-height * parent.height;
+                width: 3px;
+                height: max(24px, side.height / side.content-height * parent.height);
+                border-radius: 1.5px;
+                background: Theme.text-3.with-alpha(0.55);
+            }
         }
     }
     if Play.rules-open : Scrim {

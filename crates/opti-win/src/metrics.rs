@@ -136,6 +136,9 @@ pub struct Pdh {
     query: PDH_HQUERY,
     gpu: PDH_HCOUNTER,
     gpu_added: Instant,
+    /// The fresh counter that takes the place of `gpu` at the next sample (null — none): it gives a
+    /// value only from its second collection.
+    next: PDH_HCOUNTER,
 }
 
 // SAFETY: дескриптори PDH не прив'язані до потоку; Pdh використовується з одного потоку за раз.
@@ -151,7 +154,7 @@ impl Pdh {
         if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
             return None;
         }
-        let mut pdh = Pdh { query, gpu: null_mut(), gpu_added: Instant::now() };
+        let mut pdh = Pdh { query, gpu: null_mut(), gpu_added: Instant::now(), next: null_mut() };
         pdh.gpu = pdh.add(GPU_PATH).unwrap_or(null_mut());
         // Відносні лічильники дають значення лише з другого збору.
         // SAFETY: запит чинний.
@@ -168,10 +171,12 @@ impl Pdh {
 
     /// Graphics card load, %. `None` — no such counter (old Windows, a virtual machine).
     pub fn sample(&mut self) -> Option<f64> {
-        if !self.gpu.is_null() && self.gpu_added.elapsed() >= GPU_REFRESH {
+        if !self.next.is_null() {
             // SAFETY: лічильник належить цьому запиту.
             unsafe { PdhRemoveCounter(self.gpu) };
-            self.gpu = self.add(GPU_PATH).unwrap_or(null_mut());
+            self.gpu = std::mem::replace(&mut self.next, null_mut());
+        } else if !self.gpu.is_null() && self.gpu_added.elapsed() >= GPU_REFRESH {
+            self.next = self.add(GPU_PATH).unwrap_or(null_mut());
             self.gpu_added = Instant::now();
         }
         // SAFETY: запит чинний.
@@ -273,6 +278,21 @@ mod tests {
         let drives = fixed_drives();
         assert!(drives.iter().any(|d| d.system), "{drives:?}");
         assert!(drives.iter().all(|d| d.free <= d.total));
+    }
+
+    #[test]
+    fn renewing_the_gpu_counter_loses_no_sample() {
+        fn sample(pdh: &mut Pdh) -> Option<f64> {
+            std::thread::sleep(Duration::from_millis(100));
+            pdh.sample()
+        }
+        let Some(mut pdh) = Pdh::open() else { return };
+        if sample(&mut pdh).is_none() {
+            return; // no such counter here (a virtual machine)
+        }
+        pdh.gpu_added = Instant::now() - GPU_REFRESH;
+        assert!(sample(&mut pdh).is_some() && !pdh.next.is_null(), "the old counter answers, the new one warms up");
+        assert!(sample(&mut pdh).is_some() && pdh.next.is_null(), "the new counter took over");
     }
 
     #[test]

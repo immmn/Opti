@@ -20,7 +20,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
 };
 
 /// Дескриптор, який закривається сам.
@@ -85,6 +86,16 @@ pub struct Foreground {
     pub fullscreen: bool,
 }
 
+/// Чи закриває вікно весь монітор. Звичайне розгорнуте вікно (`maximized`, з рамкою) — не гра на весь
+/// екран: без панелі завдань на моніторі його рамка теж виходить за край.
+fn fills_screen(window: &RECT, screen: &RECT, maximized: bool) -> bool {
+    !maximized
+        && window.left <= screen.left
+        && window.top <= screen.top
+        && window.right >= screen.right
+        && window.bottom >= screen.bottom
+}
+
 /// Хто зараз на передньому плані. `hwnd` — вікно з події; `None` — запитати систему.
 /// Згорнуте вікно — `None`: повноекранна гра, згорнута через Alt+Tab, забирає собі фокус,
 /// а на екрані лишається інше вікно.
@@ -108,10 +119,8 @@ pub fn foreground(hwnd: Option<HWND>) -> Option<Foreground> {
         let mut info: MONITORINFO = zeroed();
         info.cbSize = size_of::<MONITORINFO>() as u32;
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let fullscreen = GetMonitorInfoW(monitor, &mut info) != 0 && {
-            let m = info.rcMonitor;
-            rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
-        };
+        let maximized = IsZoomed(hwnd) != 0 && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
+        let fullscreen = GetMonitorInfoW(monitor, &mut info) != 0 && fills_screen(&rect, &info.rcMonitor, maximized);
         Some(Foreground { pid, created, path, fullscreen })
     }
 }
@@ -172,6 +181,18 @@ pub fn running_in(all: &[(u32, String)], path_wanted: &str) -> Option<(u32, u64)
         opti_core::play::rules::same_app(&exe_of(&h)?, &low).then_some(())?;
         Some((pid, created_of(&h)?))
     })
+}
+
+/// Усі процеси саме цього exe серед уже отриманого `list()`.
+pub fn instances(all: &[(u32, String)], path_wanted: &str) -> Vec<(u32, u64)> {
+    let low = path_wanted.replace('/', "\\").to_lowercase();
+    let name = low.rsplit('\\').next().unwrap_or(&low);
+    let of = |pid| {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        (exe_of(&h)?.to_lowercase() == low).then_some(())?;
+        Some((pid, created_of(&h)?))
+    };
+    all.iter().filter(|(_, n)| n == name).filter_map(|(pid, _)| of(*pid)).collect()
 }
 
 /// Час створення процесу — щоб відрізнити його від нового з тим самим номером.
@@ -505,6 +526,24 @@ mod tests {
         // Список вікон не містить самої програми й системних програм.
         let windows = windowed();
         assert!(windows.iter().all(|p| !p.eq_ignore_ascii_case(&me)));
+    }
+
+    #[test]
+    fn every_process_of_the_exe_is_found() {
+        let me = std::env::current_exe().expect("шлях").to_string_lossy().to_uppercase();
+        let own = (std::process::id(), created(std::process::id()).expect("час"));
+        assert!(instances(&list(), &me).contains(&own));
+        assert!(instances(&list(), r"C:\no\such\program.exe").is_empty());
+    }
+
+    #[test]
+    fn an_ordinary_maximized_window_is_not_fullscreen() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let screen = rect(1920, 0, 3840, 1080);
+        // The second monitor without a taskbar: the frame of a maximized window goes past the edges.
+        assert!(!fills_screen(&rect(1912, -8, 3848, 1088), &screen, true));
+        assert!(fills_screen(&screen, &screen, false), "a borderless game");
+        assert!(!fills_screen(&rect(1920, 0, 3840, 1040), &screen, false));
     }
 
     #[test]

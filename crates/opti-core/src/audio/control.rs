@@ -219,6 +219,24 @@ pub fn perform(
     Ok(switched)
 }
 
+/// Повертає в конфіг Opti пресети з бібліотеки, якщо там щось інше: чернетка редактора, що
+/// лишилася після вимкнення ПК посеред редагування. Пресет, якого вже немає, замінює останній
+/// увімкнений або «без обробки». Чужий конфіг і налаштування не змінює. `true` — конфіг переписано.
+pub fn restore(engine: &Engine, library: &Library, sound: &SoundSettings, devices: Devices) -> Result<bool, Failure> {
+    let Some(current) = engine.current_checked().map_err(Failure::Io)? else { return Ok(false) };
+    let general = library
+        .get(&current)
+        .or_else(|| library.get(sound.last_preset.as_deref()?))
+        .or(library.get(FLAT))
+        .ok_or(Failure::Unknown)?;
+    let layout = build_layout(library, sound, devices, general, None, None)?;
+    if engine.plays(&layout).map_err(Failure::Io)? {
+        return Ok(false);
+    }
+    engine.apply_layout(&layout).map_err(Failure::Io)?;
+    Ok(true)
+}
+
 /// Виконує дію над мікрофоном і записує конфіг разом із закріпленим виводом.
 /// Повертає пресет, що тепер грає на мікрофоні. Без Equalizer APO на вводі або коли Opti
 /// не керує конфігом — `Unknown`: чужий конфіг не перебираємо, інакше вивід став би «flat».
@@ -535,6 +553,57 @@ mod tests {
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("custom_draft"));
         assert_eq!(rig.written(SPEAKERS).as_deref(), Some("bass"));
         assert_eq!(rig.engine().current().as_deref(), Some("warm"));
+    }
+
+    impl Rig {
+        fn restore(&self) -> bool {
+            let devices = Devices { all: &self.all, ..Default::default() };
+            restore(&self.engine(), &self.library, &self.sound, devices).expect("відновлення")
+        }
+
+        fn preview(&self, draft: &Preset, target: Target) {
+            let devices = Devices { all: &self.all, ..Default::default() };
+            preview(&self.engine(), &self.library, &self.sound, draft, devices, &target).expect("запис");
+        }
+    }
+
+    #[test]
+    fn a_draft_left_in_the_config_is_replaced_by_the_library() {
+        let mut rig = Rig::new();
+        let clean = rig.config();
+        assert!(!rig.restore(), "усе на місці — конфіг не чіпаємо");
+        // Нового пресета в бібліотеці немає — грає останній увімкнений.
+        rig.preview(&draft(), Target::General);
+        assert!(rig.restore());
+        assert_eq!((rig.engine().current().as_deref(), rig.config()), (Some("warm"), clean.clone()));
+        // Чернетка наявного пресета має той самий ідентифікатор, але інші фільтри.
+        let mut warm = rig.library.get("warm").expect("є").clone();
+        warm.filters[0].gain -= 3.0;
+        rig.preview(&warm, Target::General);
+        assert!(rig.restore());
+        // Чернетка на закріпленому пристрої.
+        rig.preview(&draft(), Target::Device(SPEAKERS.into()));
+        assert!(rig.restore());
+        assert_eq!(rig.config(), clean);
+        // Те саме без закріплень: фільтри лежать лише у файлі пресета.
+        rig.sound.devices.clear();
+        rig.act(Move::Apply("warm".into()), None).expect("запис");
+        rig.preview(&warm, Target::General);
+        assert!(rig.restore());
+        assert!(!rig.restore());
+    }
+
+    #[test]
+    fn restoring_leaves_foreign_configs_and_added_lines_alone() {
+        let rig = Rig::new();
+        let path = rig.dir.join("config.txt");
+        let added = rig.config().replace('\n', "\r\n") + "# mine\r\nInclude: mine.txt\r\n";
+        fs::write(&path, &added).expect("запис");
+        assert!(!rig.restore());
+        assert_eq!(rig.config(), added);
+        fs::write(&path, "Include: peace.txt\n").expect("запис");
+        assert!(!rig.restore());
+        assert_eq!(rig.config(), "Include: peace.txt\n");
     }
 
     #[test]

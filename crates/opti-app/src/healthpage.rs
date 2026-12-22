@@ -57,9 +57,18 @@ struct Page {
     collected: Option<Instant>,
     details: Option<Details>,
     collecting: bool,
+    /// Скільки разів детальне мінялося: старіша відповідь не затирає новішої.
+    details_no: u32,
     /// Процес з правами або створення точки триває: кнопки «Показати детальніше» й «Створити» вимкнені.
     elevating: bool,
     status: Option<Status<Tone>>,
+}
+
+impl Page {
+    fn set_details(&mut self, details: Details) {
+        self.details = Some(details);
+        self.details_no += 1;
+    }
 }
 
 thread_local! {
@@ -68,6 +77,7 @@ thread_local! {
             snapshot: None,
             collected: None,
             details: None,
+            details_no: 0,
             collecting: false,
             elevating: false,
             status: None,
@@ -91,14 +101,24 @@ fn with_page<R>(f: impl FnOnce(&mut Page) -> R) -> R {
 pub fn open() {
     let stale = with_page(|p| !p.collecting && p.collected.is_none_or(|at| at.elapsed() >= FRESH_FOR));
     if stale {
-        collect();
+        collect(with_page(|p| p.details.is_none()));
     }
 }
 
-/// Кнопка «Оновити»: зібрати основне наново (детальне з UAC лишається, рішення 3 розробки).
+/// Вкладку закрили: підсумок дії вже побачили, наступного разу там знову підзаголовок.
+pub fn leave() {
+    with_page(|p| {
+        if !p.elevating {
+            p.status = None;
+        }
+    });
+}
+
+/// Кнопка «Оновити»: зібрати наново основне, а з правами й детальне (детальне з UAC лишається,
+/// рішення 3 розробки).
 fn refresh() {
     if !with_page(|p| p.collecting) {
-        collect();
+        collect(true);
     }
 }
 
@@ -121,13 +141,15 @@ fn claim(flag: &'static AtomicBool) -> Option<AliveGuard> {
     (!flag.swap(true, Ordering::SeqCst)).then(|| AliveGuard(flag))
 }
 
-/// Збір основного у фоновому потоці, а з правами адміністратора — ще й детального (без UAC), окремим
-/// оновленням: основне видно одразу. Детальне вже є — «Оновити» його не збирає знову.
-fn collect() {
+/// Збір основного у фоновому потоці, а з правами адміністратора й `details` — ще й детального
+/// (без UAC), окремим оновленням: основне видно одразу.
+fn collect(details: bool) {
     let Some(basic) = claim(&BASIC_ALIVE) else { return };
-    let wanted = system::is_admin() && with_page(|p| p.details.is_none());
-    let details_stage = if wanted { claim(&DETAILS_ALIVE) } else { None };
-    with_page(|p| p.collecting = true);
+    let details_stage = if details && system::is_admin() { claim(&DETAILS_ALIVE) } else { None };
+    let asked = with_page(|p| {
+        p.collecting = true;
+        p.details_no
+    });
     // A thread that does not start drops the closure, and with it both guards.
     let spawned = std::thread::Builder::new().name("opti-health".into()).spawn(move || {
         let snapshot = health::collect();
@@ -144,7 +166,10 @@ fn collect() {
             let details = health::details();
             let _ = slint::invoke_from_event_loop(move || {
                 with_page(|p| {
-                    p.details.get_or_insert(details);
+                    // Тим часом створили точку — її детальне новіше.
+                    if p.details_no == asked {
+                        p.set_details(details);
+                    }
                 });
                 crate::ui::refresh_health();
             });
@@ -283,7 +308,7 @@ fn finish(result: Elevated, point: bool) {
             Elevated::Failed => Some(Status::new("health.more_failed", Tone::Warn)),
             Elevated::Got(details) => {
                 let status = if point { Some(point_status(details.created)) } else { None };
-                p.details = Some(details);
+                p.set_details(details);
                 status
             }
         };

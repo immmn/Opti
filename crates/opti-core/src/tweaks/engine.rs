@@ -34,6 +34,8 @@ pub enum Reason {
     HasBluetooth,
     HasBiometric,
     TestMode,
+    /// У цій Windows зміна вже нічого не дає (Copilot став окремою програмою).
+    Obsolete,
 }
 
 impl Reason {
@@ -47,6 +49,7 @@ impl Reason {
             Reason::HasBluetooth => "reason.has_bluetooth",
             Reason::HasBiometric => "reason.has_biometric",
             Reason::TestMode => "reason.test_mode",
+            Reason::Obsolete => "reason.obsolete",
         }
     }
 }
@@ -76,6 +79,10 @@ pub fn available(t: &Tweak, sys: &dyn Sys, env: &Env) -> std::result::Result<(),
         // На Windows 10 — «лише для Windows 11»; на старішій Windows 11 — «потрібна новіша версія».
         return Err(if t.min_build >= WIN11 && env.build < WIN11 { Reason::Win11Only } else { Reason::NewerWindows });
     }
+    // Застосоване раніше можна повернути й тут.
+    if env.build >= t.obsolete_from && !is_applied(t, sys, env) {
+        return Err(Reason::Obsolete);
+    }
     if needs_commands(t) && !env.commands {
         return Err(Reason::TestMode);
     }
@@ -104,7 +111,7 @@ pub fn available(t: &Tweak, sys: &dyn Sys, env: &Env) -> std::result::Result<(),
 pub fn is_applied(t: &Tweak, sys: &dyn Sys, _env: &Env) -> bool {
     match t.kind {
         Kind::Reg(vals) | Kind::Ucpd(vals) => {
-            vals.iter().all(|v| sys.read(v.hive, v.key, v.name).is_some_and(|cur| cur.matches(&v.on)))
+            vals.iter().all(|v| sys.read(v.hive, v.key, v.name).map_or(v.on_when_missing, |cur| cur.matches(&v.on)))
         }
         Kind::PowerPlan => false,
         Kind::Services(list, _) => {
@@ -149,16 +156,15 @@ fn validate_backup(t: &Tweak, journal: &Journal) -> Result<()> {
     }
     let Some(saved) = journal.get(t.id) else { return Ok(()) };
     let valid = match t.kind {
+        // Записів може бути менше, ніж значень: оптимізація доросла в новій версії Opti.
         Kind::Reg(vals) | Kind::Ucpd(vals) => saved.as_array().is_some_and(|entries| {
-            entries.len() == vals.len()
-                && vals.iter().all(|v| {
-                    entries.iter().any(|e| {
-                        own_entry(v, e)
-                            && e.get("value").is_some_and(|value| {
-                                value.is_null() || serde_json::from_value::<RegValue>(value.clone()).is_ok()
-                            })
-                    })
-                })
+            let readable = |e: &Value| {
+                e.get("value")
+                    .is_some_and(|value| value.is_null() || serde_json::from_value::<RegValue>(value.clone()).is_ok())
+            };
+            !entries.is_empty()
+                && entries.iter().all(|e| readable(e) && vals.iter().any(|v| own_entry(v, e)))
+                && vals.iter().all(|v| entries.iter().filter(|e| own_entry(v, e)).count() <= 1)
         }),
         Kind::Services(list, _) => saved.as_object().is_some_and(|map| {
             !map.is_empty()
@@ -246,9 +252,8 @@ const ALREADY_RUNNING: i32 = 1056;
 
 // ---------------------------------------------------------------- реєстр
 
-fn saved_entry(v: &V, sys: &dyn Sys) -> Result<Value> {
-    let cur = sys.read_checked(v.hive, v.key, v.name).map_err(err)?;
-    Ok(json!({ "hive": v.hive, "key": v.key, "name": v.name, "value": cur }))
+fn saved_entry(v: &V, value: &Option<RegValue>) -> Value {
+    json!({ "hive": v.hive, "key": v.key, "name": v.name, "value": value })
 }
 
 /// Чи це запис самої оптимізації: той самий вулик, ключ і значення, що в каталозі. Журнал лежить
@@ -285,14 +290,21 @@ fn reg_write(sys: &mut dyn Sys, v: &V, value: &RegValue, via_secedit: bool) -> s
 }
 
 fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, via_secedit: bool) -> Result<()> {
-    // Повторна спроба має власний знімок для відкату, а в журналі лишається перший.
-    let saved: Vec<Value> = vals.iter().map(|v| saved_entry(v, sys)).collect::<Result<_>>()?;
-    let first = !journal.has(t.id);
-    if first {
-        journal.backup(t.id, Value::Array(saved.clone()))?;
-    }
+    let current: Vec<Option<RegValue>> =
+        vals.iter().map(|v| sys.read_checked(v.hive, v.key, v.name).map_err(err)).collect::<Result<_>>()?;
+    // Повторна спроба має власний знімок для відкату.
+    let saved: Vec<Value> = vals.iter().zip(&current).map(|(v, cur)| saved_entry(v, cur)).collect();
+    // У журналі перший запис лишається, поки значення — наше. Змінене відтоді користувачем
+    // зберігаємо наново: повертати треба до нього.
+    let previous = journal.get(t.id).cloned();
+    let backup = vals.iter().zip(&current).zip(&saved).map(|((v, cur), now)| {
+        let ours = cur.as_ref().is_some_and(|c| c.matches(&v.on));
+        let old = previous.as_ref().and_then(Value::as_array).and_then(|a| a.iter().find(|e| own_entry(v, e)));
+        old.filter(|_| ours).unwrap_or(now).clone()
+    });
+    journal.backup(t.id, backup.collect())?;
     for (done, v) in vals.iter().enumerate() {
-        if let Err(e) = reg_write(sys, v, &v.on.value(), via_secedit) {
+        if let Err(e) = reg_write(sys, v, &v.on.value(current[done].as_ref()), via_secedit) {
             let mut failures = Vec::new();
             for entry in saved[..done].iter().rev() {
                 if let Err(error) = restore_entry(sys, entry, via_secedit) {
@@ -302,8 +314,9 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
             if !failures.is_empty() {
                 return Err(format!("{e}; rollback: {}", failures.join(", ")));
             }
-            if first {
-                journal.remove(t.id);
+            match previous {
+                Some(old) => journal.set(t.id, old),
+                None => journal.remove(t.id),
             }
             return Err(err(e));
         }
@@ -327,7 +340,7 @@ fn reg_revert(
     if saved.is_empty() || is_applied(t, sys, env) {
         for v in vals {
             match v.default {
-                Some(d) => reg_write(sys, v, &d.value(), via_secedit).map_err(err)?,
+                Some(d) => reg_write(sys, v, &d.value(None), via_secedit).map_err(err)?,
                 None => match sys.delete(v.hive, v.key, v.name) {
                     Err(SysError::Denied) if via_secedit => {
                         secedit_write(sys, v.hive, v.key, v.name, &RegValue::dword(1))
@@ -458,7 +471,8 @@ fn power_list(sys: &mut dyn Sys) -> Result<Vec<String>> {
 fn power_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
     let previous = active_scheme(sys)?;
     let listing = power_list(sys)?;
-    if !journal.has(t.id) {
+    // Схему, яку користувач вибрав уже після Opti, теж треба пам'ятати.
+    if !journal.has(t.id) || !high_plans(journal).contains(&previous) {
         journal.backup(t.id, json!({ "previous": previous }))?;
     }
     let created = created_plans(journal);
@@ -631,11 +645,11 @@ fn services_revert(
 const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Power";
 
 fn hibernate_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
-    if !journal.has(t.id) {
-        let was = read_dword(sys, POWER_KEY, "HibernateEnabled")?;
-        if was.is_some_and(|v| v > 1) {
-            return Err("HibernateEnabled".into());
-        }
+    let was = read_dword(sys, POWER_KEY, "HibernateEnabled")?;
+    if was.is_some_and(|v| v > 1) {
+        return Err("HibernateEnabled".into());
+    }
+    if !journal.has(t.id) || was == Some(1) {
         journal.backup(t.id, json!({ "was": was }))?;
     }
     run_ok(sys, "powercfg", &["/hibernate", "off"]).map(|_| ())
@@ -670,8 +684,8 @@ fn dx_read(sys: &dyn Sys) -> Result<Vec<(String, String)>> {
 /// Змінюється лише свій параметр; інші (Auto HDR, VRR) лишаються.
 fn dx_apply(t: &Tweak, setting: &str, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
     let mut pairs = dx_read(sys)?;
-    if !journal.has(t.id) {
-        let had = pairs.iter().find(|(k, _)| k == setting).map(|(_, v)| v.clone());
+    let had = pairs.iter().find(|(k, _)| k == setting).map(|(_, v)| v.clone());
+    if !journal.has(t.id) || had.as_deref() != Some("1") {
         journal.backup(t.id, json!({ "had": had.is_some(), "value": had }))?;
     }
     match pairs.iter_mut().find(|(k, _)| k == setting) {

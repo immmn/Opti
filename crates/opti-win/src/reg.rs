@@ -326,6 +326,17 @@ pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) ->
     Ok(())
 }
 
+/// Deletes the value `name` of `path` in one registry view.
+pub(crate) fn delete_value_view(hive: Hive, path: &str, name: &str, view32: bool) -> Result<(), u32> {
+    let key = open_view(hive, path, KEY_SET_VALUE, view32)?;
+    let name = wide(name);
+    // SAFETY: the key is open with the right used; the string is live.
+    match unsafe { RegDeleteValueW(key.0, name.as_ptr()) } {
+        ERROR_SUCCESS => Ok(()),
+        status => Err(status),
+    }
+}
+
 /// Moves the subkey `name` of `from`, with everything in it, under `to` (created when missing), in
 /// one registry view. A key of that name already under `to` is never overwritten: `Err(183)`.
 /// On a failed delete, discard the copy only if the original tree still has the same size.
@@ -386,7 +397,7 @@ fn tree_size(hive: Hive, path: &str, view32: bool) -> Result<u64, u32> {
     Ok(size)
 }
 
-fn delete_tree_view(hive: Hive, parent: &str, leaf: &str, view32: bool) -> Result<(), u32> {
+pub(crate) fn delete_tree_view(hive: Hive, parent: &str, leaf: &str, view32: bool) -> Result<(), u32> {
     let key = open_view(hive, parent, KEY_READ | KEY_SET_VALUE | DELETE, view32)?;
     let leaf = wide(leaf);
     // SAFETY: the key is open with delete rights; the string is live.
@@ -426,11 +437,19 @@ pub(crate) fn utf16_string(data: &[u8]) -> String {
 impl Key {
     /// Усі значення ключа: (ім'я, значення).
     pub fn values(&self) -> Vec<(String, Value)> {
-        decode_values(self.raw_values().unwrap_or_default())
+        // Для показу назва з пошкодженим UTF-16 читається приблизно: одна така не ховає решти ключа.
+        decode_values(self.enum_values(|name| Ok(String::from_utf16_lossy(name))).unwrap_or_default())
     }
 
-    /// Лише кінець переліку означає, що прочитали весь ключ.
+    /// Лише кінець переліку означає, що прочитали весь ключ. Пошкоджена назва — помилка: копія з
+    /// приблизною назвою не відновила б значення.
     pub(crate) fn raw_values(&self) -> Result<Vec<RawValue>, u32> {
+        self.enum_values(|name| {
+            String::from_utf16(name).map_err(|_| windows_sys::Win32::Foundation::ERROR_INVALID_DATA)
+        })
+    }
+
+    fn enum_values(&self, read_name: impl Fn(&[u16]) -> Result<String, u32>) -> Result<Vec<RawValue>, u32> {
         let mut out = Vec::new();
         let mut name = vec![0u16; 16_384];
         let mut data = vec![0u8; 64 * 1024];
@@ -455,8 +474,7 @@ impl Key {
                 ERROR_MORE_DATA if data_len as usize > data.len() => data.resize(data_len as usize, 0),
                 windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS => return Ok(out),
                 ERROR_SUCCESS => {
-                    let name = String::from_utf16(&name[..name_len as usize])
-                        .map_err(|_| windows_sys::Win32::Foundation::ERROR_INVALID_DATA)?;
+                    let name = read_name(&name[..name_len as usize])?;
                     out.push((name, kind, data[..data_len as usize].to_vec()));
                 }
                 code => return Err(code),
@@ -578,6 +596,28 @@ mod tests {
     fn reads_a_value_every_windows_has() {
         let key = open(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false).expect("є завжди");
         assert!(key.string("CurrentBuild").is_some_and(|b| b.parse::<u32>().is_ok()));
+    }
+
+    #[test]
+    fn a_broken_value_name_does_not_hide_the_other_values() {
+        let path = format!(r"Software\Opti\test-name-{}", std::process::id());
+        set_binary(Hive::CurrentUser, &path, "good", &[1]).expect("запис");
+        let key = create(Hive::CurrentUser, &path).expect("ключ");
+        let broken = [0xD800u16, 0];
+        // SAFETY: назва закінчується нулем, дані живі; ключ закривається тут же.
+        let written = unsafe {
+            let status = RegSetValueExW(key, broken.as_ptr(), 0, REG_BINARY, [2u8].as_ptr(), 1);
+            RegCloseKey(key);
+            status
+        };
+        let key = open(Hive::CurrentUser, &path, false).expect("ключ є");
+        let (shown, strict) = (key.values(), key.raw_values());
+        drop(key);
+        delete_tree(Hive::CurrentUser, &path).expect("прибирання");
+        assert_eq!(written, ERROR_SUCCESS);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().any(|(name, _)| name == "good"));
+        assert!(strict.is_err(), "копія для відкату лишається суворою");
     }
 
     #[test]

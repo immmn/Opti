@@ -179,6 +179,15 @@ impl PlayState {
         now
     }
 
+    /// The user chose the power plan themselves (the optimization on the «Оптимізація» page): nothing
+    /// that ends later may take it back, even when it is the very plan a game or scene had set.
+    pub fn forget_power(&mut self) {
+        let sessions = [self.game.as_mut().map(|g| &mut g.undo), self.scene.as_mut().map(|s| &mut s.undo)];
+        for undo in sessions.into_iter().flatten().chain([&mut self.pending]) {
+            undo.power = None;
+        }
+    }
+
     /// Rules of «Звук за програмами» wait while a scene or game mode with its own sound is on,
     /// unless they outrank them (`over_scenes`). A scene or game without its own sound never
     /// stops them.
@@ -604,6 +613,20 @@ mod tests {
             sim.rule(None);
             assert_eq!(sim.sound(), Some("p0"), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_plan_chosen_by_the_user_is_not_taken_back() {
+        let sound = Some(Change { before: Some("flat".into()), after: Some("steps".into()) });
+        let mut state = PlayState {
+            game: Some(game(1, Undo { sound: sound.clone(), ..power("balanced", "high") })),
+            scene: Some(scene(2, power("high", "high"))),
+            pending: power("saver", "balanced"),
+            ..PlayState::default()
+        };
+        state.forget_power();
+        assert_eq!(state.game.expect("гра").undo, Undo { sound, power: None }, "the sound still returns");
+        assert!(state.scene.expect("сцена").undo.is_empty() && state.pending.is_empty());
     }
 
     #[test]

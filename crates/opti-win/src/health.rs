@@ -80,6 +80,7 @@ pub fn collect() -> Snapshot {
         activated: activated(),
         reboot: reboot_pending(),
         battery: battery(),
+        support: support(),
     };
     let wmi = wmi.recv_timeout(WMI_DEADLINE).unwrap_or_default();
     snapshot.security.antivirus = wmi.antivirus;
@@ -154,11 +155,35 @@ fn dword(path: &str, name: &str) -> Option<u32> {
 }
 
 fn firewall_profiles() -> Vec<(Profile, bool)> {
-    const BASE: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
-    [("DomainProfile", Profile::Domain), ("StandardProfile", Profile::Private), ("PublicProfile", Profile::Public)]
-        .into_iter()
-        .filter_map(|(key, profile)| Some((profile, dword(&format!(r"{BASE}\{key}"), "EnableFirewall")? != 0)))
-        .collect()
+    const LOCAL: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
+    // Групова політика (MS-GPFAS) сильніша за локальні параметри.
+    const POLICY: &str = r"SOFTWARE\Policies\Microsoft\WindowsFirewall";
+    const SERVICE_DISABLED: u32 = 4;
+    let service_off = dword(r"SYSTEM\CurrentControlSet\Services\mpssvc", "Start") == Some(SERVICE_DISABLED);
+    // Старий профіль політики «Standard» діє на приватні й загальнодоступні мережі, поки нових немає.
+    let old_policy = !["PrivateProfile", "PublicProfile"]
+        .iter()
+        .any(|key| reg::key_exists(Hive::LocalMachine, &format!(r"{POLICY}\{key}")));
+    [
+        (Profile::Domain, "DomainProfile", "DomainProfile"),
+        (Profile::Private, "StandardProfile", if old_policy { "StandardProfile" } else { "PrivateProfile" }),
+        (Profile::Public, "PublicProfile", if old_policy { "StandardProfile" } else { "PublicProfile" }),
+    ]
+    .into_iter()
+    .filter_map(|(profile, local, policy)| {
+        let policy = dword(&format!(r"{POLICY}\{policy}"), "EnableFirewall");
+        let local = dword(&format!(r"{LOCAL}\{local}"), "EnableFirewall");
+        Some((profile, firewall_on(service_off, policy, local)?))
+    })
+    .collect()
+}
+
+/// Чи працює брандмауер у профілі: без служби — ні, інакше вирішує політика, а без неї — локальне значення.
+fn firewall_on(service_off: bool, policy: Option<u32>, local: Option<u32>) -> Option<bool> {
+    if service_off {
+        return Some(false);
+    }
+    policy.or(local).map(|on| on != 0)
 }
 
 fn reboot_pending() -> bool {
@@ -168,6 +193,19 @@ fn reboot_pending() -> bool {
     ]
     .iter()
     .any(|path| reg::key_exists(Hive::LocalMachine, path))
+}
+
+/// До коли Microsoft підтримує цю версію Windows.
+fn support() -> Option<model::Support> {
+    let key = reg::open(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false)?;
+    let build = key.string("CurrentBuild")?.parse().ok()?;
+    // SAFETY: структура — локальна.
+    let today = unsafe {
+        let mut now: SYSTEMTIME = zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now);
+        (now.wYear, now.wMonth as u8, now.wDay as u8)
+    };
+    model::support(build, &key.string("EditionID")?, today)
 }
 
 // ---- Безпека ----
@@ -298,12 +336,43 @@ fn points(session: &Session) -> Option<Vec<Point>> {
             Some(Point {
                 sequence: u32::try_from(row.int("SequenceNumber")?).ok()?,
                 description: row.text("Description").unwrap_or_default().to_string(),
-                created: row.text("CreationTime").and_then(model::wmi_date).unwrap_or_default(),
+                created: row.text("CreationTime").and_then(wmi_date).unwrap_or_default(),
             })
         })
         .collect();
     points.sort_by_key(|p| std::cmp::Reverse(p.sequence));
     Some(points)
+}
+
+/// «20261117133005.000000-000» → «17.11.2026 15:30» (місцевий час). Останнє в тексті — зсув від UTC
+/// у хвилинах; точки відновлення Windows записує в UTC.
+fn wmi_date(text: &str) -> Option<String> {
+    const MINUTE: i64 = 60 * 10_000_000; // у тактах FILETIME
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<u16>().ok();
+    let written = SYSTEMTIME {
+        wYear: number(0..4)?,
+        wMonth: number(4..6)?,
+        wDayOfWeek: 0,
+        wDay: number(6..8)?,
+        wHour: number(8..10)?,
+        wMinute: number(10..12)?,
+        wSecond: number(12..14)?,
+        wMilliseconds: 0,
+    };
+    let offset = text.get(21..).and_then(|offset| offset.parse::<i64>().ok()).unwrap_or(0);
+    // SAFETY: усі структури — локальні.
+    let (ok, universal) = unsafe {
+        let (mut file, mut universal): (FILETIME, SYSTEMTIME) = (zeroed(), zeroed());
+        let read = windows_sys::Win32::System::Time::SystemTimeToFileTime(&written, &mut file) != 0;
+        let ticks = (i64::from(file.dwHighDateTime) << 32 | i64::from(file.dwLowDateTime)) - offset * MINUTE;
+        file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        (read && windows_sys::Win32::System::Time::FileTimeToSystemTime(&file, &mut universal) != 0, universal)
+    };
+    if ok {
+        local_text(&universal)
+    } else {
+        None
+    }
 }
 
 // ---- SetupAPI ----
@@ -396,9 +465,10 @@ impl Drop for DeviceSet {
 }
 
 /// Чи код проблеми пристрою — справжня помилка: 0 — немає, 22 — вимкнено користувачем,
-/// 24 і 45 — пристрою немає або він не підключений; усе це не помилки.
+/// 24 і 45 — пристрою немає або він не підключений, 29 — вимкнено в BIOS, 47 — безпечно вилучено,
+/// але ще в порту; усе це не помилки.
 fn is_problem(code: u32) -> bool {
-    !matches!(code, 0 | 22 | 24 | 45)
+    !matches!(code, 0 | 22 | 24 | 29 | 45 | 47)
 }
 
 /// Пристрої з помилкою.
@@ -646,10 +716,15 @@ fn local_time(utc: &str) -> Option<String> {
         wSecond: number(17..19)?,
         wMilliseconds: 0,
     };
+    local_text(&universal)
+}
+
+/// Час у UTC → «17.11.2026 15:30» (місцевий час).
+fn local_text(universal: &SYSTEMTIME) -> Option<String> {
     // SAFETY: часовий пояс null — поточний; обидві структури локальні.
     let (ok, local) = unsafe {
         let mut local: SYSTEMTIME = zeroed();
-        (windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(null(), &universal, &mut local), local)
+        (windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(null(), universal, &mut local), local)
     };
     (ok != 0).then(|| {
         format!("{:02}.{:02}.{} {:02}:{:02}", local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute)
@@ -678,11 +753,33 @@ mod tests {
 
     #[test]
     fn absent_and_disabled_devices_are_not_problems() {
-        for code in [0, 22, 24, 45] {
+        for code in [0, 22, 24, 29, 45, 47] {
             assert!(!is_problem(code), "{code}");
         }
         for code in [28, 43] {
             assert!(is_problem(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_firewall_needs_its_service_and_obeys_the_policy() {
+        assert_eq!(firewall_on(true, Some(1), Some(1)), Some(false));
+        assert_eq!(firewall_on(false, Some(0), Some(1)), Some(false));
+        assert_eq!(firewall_on(false, Some(1), Some(0)), Some(true));
+        assert_eq!(firewall_on(false, None, Some(1)), Some(true));
+        assert_eq!(firewall_on(false, None, None), None);
+    }
+
+    #[test]
+    fn wmi_date_becomes_local_time() {
+        let local = local_time("2026-11-17T23:30:05Z");
+        assert!(local.is_some());
+        assert_eq!(wmi_date("20261117233005.000000-000"), local);
+        // Той самий момент, записаний зі зсувом: дата теж переходить.
+        assert_eq!(wmi_date("20261118013005.000000+120"), local);
+        assert_eq!(wmi_date("20261117183005.000000-300"), local);
+        for bad in ["", "сміття", "20261399000000.000000-000"] {
+            assert_eq!(wmi_date(bad), None, "{bad}");
         }
     }
 

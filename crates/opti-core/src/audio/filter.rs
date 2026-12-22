@@ -3,8 +3,9 @@
 //! Коефіцієнти — за «Audio EQ Cookbook» (R. Bristow-Johnson): ті самі формули
 //! використовує Equalizer APO, тож намальована крива збігається з тим, що чути.
 
+use super::edit::MAX_FC;
 use serde::{Deserialize, Serialize};
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 
 /// Частота дискретизації, для якої рахуємо криву. На чутному діапазоні різниця
 /// між 44,1 і 48 кГц непомітна.
@@ -45,6 +46,13 @@ fn default_q() -> f64 {
 impl Filter {
     pub fn new(kind: FilterKind, fc: f64, gain: f64, q: f64) -> Self {
         Self { kind, fc, gain, q }
+    }
+
+    /// Добротність смуги завширшки `octaves` октав — те саме, що `BW Oct` в Equalizer APO.
+    /// Множник `w0 / sin w0` враховує, як цифровий фільтр звужує смугу на високих частотах.
+    pub fn q_of_bandwidth(fc: f64, octaves: f64) -> f64 {
+        let w0 = 2.0 * PI * fc.min(MAX_FC) / SAMPLE_RATE;
+        1.0 / (2.0 * (LN_2 / 2.0 * octaves * w0 / w0.sin()).sinh())
     }
 
     /// Чи має фільтр підсилення (зрізи — ні).

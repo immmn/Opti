@@ -84,6 +84,7 @@ impl RegValue {
         match want {
             Want::Dword(n) => self.as_dword() == Some(*n) || text.as_deref() == Some(n.to_string().as_str()),
             Want::Sz(s) => text.as_deref() == Some(*s),
+            Want::ClearBits(bits, _) => text.and_then(|t| t.parse::<u32>().ok()).is_some_and(|n| n & bits == 0),
         }
     }
 }
@@ -93,13 +94,21 @@ impl RegValue {
 pub enum Want {
     Dword(u32),
     Sz(&'static str),
+    /// Число рядком, у якому знімаються ці біти, а решта лишаються користувачеві.
+    /// Другим іде значення на випадок, коли числа ще немає.
+    ClearBits(u32, &'static str),
 }
 
 impl Want {
-    pub fn value(&self) -> RegValue {
+    /// Що записати, коли зараз у реєстрі `current`.
+    pub fn value(&self, current: Option<&RegValue>) -> RegValue {
         match self {
             Want::Dword(n) => RegValue::dword(*n),
             Want::Sz(s) => RegValue::sz(s),
+            Want::ClearBits(bits, missing) => {
+                let flags = current.and_then(RegValue::as_string).and_then(|t| t.trim().parse::<u32>().ok());
+                RegValue::sz(&flags.map_or(missing.to_string(), |n| (n & !bits).to_string()))
+            }
         }
     }
 }

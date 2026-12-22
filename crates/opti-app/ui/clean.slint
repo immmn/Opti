@@ -58,7 +58,7 @@ component Row inherits Rectangle {
     height: 62px;
     border-radius: 14px;
     background: touch.has-hover && !root.locked ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         enabled: !root.locked && !root.item.disabled;
         mouse-cursor: pointer;
@@ -119,7 +119,7 @@ component Row inherits Rectangle {
                     height: parent.height;
                     border-radius: 1.5px;
                     background: root.item.checked ? Theme.text : Theme.text-3;
-                    animate width { duration: 250ms; easing: ease-out; }
+                    animate width { duration: Theme.ms(250ms); easing: ease-out; }
                 }
             }
         }
@@ -238,7 +238,7 @@ component SummaryCard inherits Card {
                 height: parent.height;
                 border-radius: 3px;
                 background: Theme.text;
-                animate width { duration: 200ms; easing: ease-out; }
+                animate width { duration: Theme.ms(200ms); easing: ease-out; }
             }
         }
         if Clean.result != "" : Text {
@@ -294,7 +294,7 @@ component DriveCard inherits Card {
                 height: parent.height;
                 border-radius: 5px;
                 background: Theme.text;
-                animate width { duration: 300ms; easing: ease-out; }
+                animate width { duration: Theme.ms(300ms); easing: ease-out; }
             }
         }
         Text {

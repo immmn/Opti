@@ -85,17 +85,24 @@ pub fn set_left(hwnd: isize, left: u32) {
 /// asked to be `h` high inside (winit counts the system caption) is `h + taken_height` high once
 /// it has its strip.
 pub fn taken_height(hwnd: isize) -> i32 {
-    // SAFETY: plain queries; a stale handle gives the system DPI.
-    let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(hwnd as HWND)) };
-    caption + frame(hwnd as HWND)
+    // SAFETY: a plain query; a stale handle gives 0.
+    taken_at(unsafe { GetDpiForWindow(hwnd as HWND) })
+}
+
+/// `taken_height` for a window not made yet, by the DPI of its monitor.
+pub(crate) fn taken_at(dpi: u32) -> i32 {
+    // SAFETY: a plain query.
+    unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + frame_at(dpi) }
 }
 
 fn frame(hwnd: HWND) -> i32 {
-    // SAFETY: plain queries; a stale handle gives the system DPI or 0.
-    unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-    }
+    // SAFETY: a plain query; a stale handle gives 0.
+    frame_at(unsafe { GetDpiForWindow(hwnd) })
+}
+
+pub(crate) fn frame_at(dpi: u32) -> i32 {
+    // SAFETY: plain queries.
+    unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) }
 }
 
 /// Sizes of a strip in physical pixels, for `hit`.

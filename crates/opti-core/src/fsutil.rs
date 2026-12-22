@@ -106,19 +106,31 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<(
 pub struct FileEntry {
     pub path: PathBuf,
     pub size: u64,
-    pub modified: SystemTime,
+    /// Коли файл з'явився тут або востаннє змінився — що пізніше: розпаковане з архіву має стару
+    /// дату зміни, але свіжу дату створення.
+    pub touched: SystemTime,
+}
+
+/// Див. [`FileEntry::touched`]; для тек — так само.
+pub fn touched(meta: &fs::Metadata) -> Option<SystemTime> {
+    let modified = meta.modified().ok()?;
+    Some(meta.created().map_or(modified, |created| created.max(modified)))
 }
 
 #[cfg(windows)]
-pub fn is_reparse_point(path: &Path) -> bool {
+fn is_link(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
+fn is_link(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 pub fn is_reparse_point(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|m| is_link(&m))
 }
 
 pub(crate) fn has_link(path: &Path) -> bool {
@@ -154,8 +166,8 @@ fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnM
         return 0;
     }
     if meta.is_file() {
-        if let Ok(modified) = meta.modified() {
-            on_file(FileEntry { path: root.to_path_buf(), size: meta.len(), modified });
+        if let Some(touched) = touched(&meta) {
+            on_file(FileEntry { path: root.to_path_buf(), size: meta.len(), touched });
         }
         return 0;
     }
@@ -174,7 +186,8 @@ fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnM
             }
         };
         for entry in entries {
-            let read = entry.and_then(|e| fs::symlink_metadata(e.path()).map(|meta| (e.path(), meta)));
+            // `metadata` запису Windows уже дала разом з переліком: файли не відкриваються по одному.
+            let read = entry.and_then(|e| e.metadata().map(|meta| (e.path(), meta)));
             let (path, meta) = match read {
                 Ok(read) => read,
                 Err(e) => {
@@ -182,14 +195,14 @@ fn visit(root: &Path, on_file: &mut impl FnMut(FileEntry), on_dir: &mut impl FnM
                     continue;
                 }
             };
-            if meta.file_type().is_symlink() || is_reparse_point(&path) {
+            if is_link(&meta) {
                 continue;
             }
             if meta.is_dir() {
                 stack.push(path.clone());
                 on_dir(path);
-            } else if let Ok(modified) = meta.modified() {
-                on_file(FileEntry { path, size: meta.len(), modified });
+            } else if let Some(touched) = touched(&meta) {
+                on_file(FileEntry { path, size: meta.len(), touched });
             }
         }
     }

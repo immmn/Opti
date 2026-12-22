@@ -17,7 +17,7 @@ use std::path::Path;
 #[serde(default)]
 pub struct Settings {
     pub language: String,
-    /// `dark` або `light`.
+    /// `dark`, `light` or `auto` (as in Windows, see `is_light`).
     pub theme: String,
     pub sound: SoundSettings,
     /// Позначені категорії очищення; `None` — типовий вибір.
@@ -172,10 +172,10 @@ impl Default for PinSettings {
 pub enum Motion {
     /// Без анімації.
     Off,
-    /// Лише переходи у відповідь на дію.
+    /// Лише переходи у відповідь на дію. The old "live" level reads as this one: the pages with live
+    /// animation are gone.
+    #[serde(alias = "live")]
     Transitions,
-    /// Переходи й жива анімація.
-    Live,
 }
 
 /// Невідоме значення (`"fast"`, `"Live"`) — це `None`, а не помилка всього файлу налаштувань.
@@ -190,12 +190,19 @@ fn lenient_splash<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Er
     Ok(value.as_bool().unwrap_or(true))
 }
 
-/// Чинний рівень: явно заданий; без нього — `Off` на рівні Lite, інакше `Transitions`.
-pub fn effective_motion(setting: Option<Motion>, tier: Tier) -> Motion {
+/// Чинний рівень: явно заданий; без нього — `Off` на рівні Lite чи коли анімації вимкнено у Windows
+/// (`system_animates`), інакше `Transitions`.
+pub fn effective_motion(setting: Option<Motion>, tier: Tier, system_animates: bool) -> Motion {
     setting.unwrap_or(match tier {
-        Tier::Lite => Motion::Off,
-        Tier::Standard | Tier::Max => Motion::Transitions,
+        Tier::Standard | Tier::Max if system_animates => Motion::Transitions,
+        _ => Motion::Off,
     })
+}
+
+/// Whether the saved `theme` is light now; `system_light` (the mode of Windows apps) is asked only
+/// for `auto`. Anything unknown is dark.
+pub fn is_light(theme: &str, system_light: impl FnOnce() -> bool) -> bool {
+    theme == "light" || (theme == "auto" && system_light())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -608,11 +615,21 @@ mod tests {
 
     #[test]
     fn motion_defaults_to_tier() {
-        assert_eq!(effective_motion(None, Tier::Lite), Motion::Off);
-        assert_eq!(effective_motion(None, Tier::Standard), Motion::Transitions);
-        assert_eq!(effective_motion(None, Tier::Max), Motion::Transitions);
-        assert_eq!(effective_motion(Some(Motion::Live), Tier::Lite), Motion::Live);
-        assert_eq!(effective_motion(Some(Motion::Off), Tier::Max), Motion::Off);
+        assert_eq!(effective_motion(None, Tier::Lite, true), Motion::Off);
+        assert_eq!(effective_motion(None, Tier::Standard, true), Motion::Transitions);
+        assert_eq!(effective_motion(None, Tier::Max, true), Motion::Transitions);
+        assert_eq!(effective_motion(None, Tier::Max, false), Motion::Off, "animations are off in Windows");
+        assert_eq!(effective_motion(Some(Motion::Transitions), Tier::Lite, false), Motion::Transitions);
+        assert_eq!(effective_motion(Some(Motion::Off), Tier::Max, true), Motion::Off);
+    }
+
+    #[test]
+    fn windows_is_asked_only_for_the_auto_theme() {
+        assert!(is_light("light", || unreachable!()));
+        assert!(!is_light("dark", || unreachable!()));
+        assert!(!is_light("purple", || unreachable!()));
+        assert!(is_light("auto", || true));
+        assert!(!is_light("auto", || false));
     }
 
     #[test]
@@ -625,10 +642,13 @@ mod tests {
             let loaded: Settings = serde_json::from_str(&json).expect("файл читається");
             assert_eq!((loaded.motion, loaded.theme.as_str()), (None, "light"), "{bad}");
         }
-        let live = Settings { motion: Some(Motion::Live), ..Settings::default() };
-        let json = serde_json::to_string(&live).expect("запис");
-        assert!(json.contains(r#""motion":"live""#), "{json}");
-        assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").motion, Some(Motion::Live));
+        let off = Settings { motion: Some(Motion::Off), ..Settings::default() };
+        let json = serde_json::to_string(&off).expect("запис");
+        assert!(json.contains(r#""motion":"off""#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("читається").motion, Some(Motion::Off));
+        // The level the settings of older versions may still hold.
+        let old: Settings = serde_json::from_str(r#"{ "motion": "live" }"#).expect("читається");
+        assert_eq!(old.motion, Some(Motion::Transitions));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 //! Windows, the splash).
 //!
 //! Every choice is saved and applied at once (`ui::refresh`): the whole window is the preview.
-//! Pages that read the motion level (Disk, the network graph) take the new one on their next fill.
 
 use crate::{state, ui, Appearance, MainWindow, ThemeTile};
 use opti_core::settings::{Motion, NavMode};
@@ -10,12 +9,8 @@ use opti_core::{i18n, themes};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 /// Motion choices in the order of the page's pills; "auto" leaves the level to the PC tier.
-const MOTIONS: [(&str, Option<Motion>); 4] = [
-    ("auto", None),
-    ("off", Some(Motion::Off)),
-    ("transitions", Some(Motion::Transitions)),
-    ("live", Some(Motion::Live)),
-];
+const MOTIONS: [(&str, Option<Motion>); 3] =
+    [("auto", None), ("off", Some(Motion::Off)), ("transitions", Some(Motion::Transitions))];
 
 fn motion_id(motion: Option<Motion>) -> &'static str {
     MOTIONS.iter().find(|(_, m)| *m == motion).map_or("auto", |(id, _)| id)
@@ -44,7 +39,7 @@ pub fn connect(ui: &MainWindow) {
             change(|s| s.palette = id.to_string());
         }
     });
-    page.on_set_dark(ui::set_dark);
+    page.on_set_theme(|theme| ui::set_theme(&theme));
     // Standard theme and menu; the light or dark mode and the language stay.
     page.on_reset(|| {
         change(|s| {
@@ -69,11 +64,15 @@ pub fn connect(ui: &MainWindow) {
         }
         ui::refresh();
     });
+    page.set_version(concat!("Opti ", env!("CARGO_PKG_VERSION")).into());
+    page.on_open_folder(|| {
+        opti_win::system::open(&state::data_dir().to_string_lossy());
+    });
 }
 
 pub fn fill(ui: &MainWindow) {
     let settings = state::app().settings().clone();
-    let dark = settings.theme != "light";
+    let dark = !ui::light_theme();
     let tiles: Vec<ThemeTile> = themes::THEMES
         .iter()
         .map(|id| {
@@ -96,7 +95,11 @@ pub fn fill(ui: &MainWindow) {
     let palette =
         if themes::THEMES.contains(&settings.palette.as_str()) { settings.palette.as_str() } else { "standard" };
     page.set_palette(palette.into());
-    page.set_dark(dark);
+    let mode = match settings.theme.as_str() {
+        "light" | "auto" => settings.theme.as_str(),
+        _ => "dark",
+    };
+    page.set_mode(mode.into());
     let nav = settings.nav().id();
     page.set_nav_mode(nav.into());
     page.set_nav_note(i18n::t(&format!("appearance.menu.{nav}.note")).into());

@@ -42,8 +42,6 @@ export global Shell {
     // a click outside or Esc.
     in property <string> nav-mode: "hover";
     in-out property <bool> nav-open;
-    // The width animates (the motion level is not "off").
-    in property <bool> nav-motion: true;
     out property <bool> nav-docked: Theme.window-width >= 1180px;
     out property <bool> nav-hidden: nav-mode == "hidden";
     // The menu lies beside the page rather than over it.
@@ -101,7 +99,7 @@ component RailRow inherits Rectangle {
     // Collapsed: a light plate under the active icon; expanded: the accent "pill".
     background: root.active ? (root.wide ? Theme.rail-pill : Theme.rail-active)
         : touch.has-hover ? Theme.rail-active.with-alpha(0.5) : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     // Зона наведення закриває й проміжки між кнопками (по 4 px згори й знизу при кроці 48 px):
     // з кнопки на кнопку курсор не виходить «нікуди», і підказка перемикається одразу, без нової затримки.
     touch := TouchArea {
@@ -128,7 +126,7 @@ component RailRow inherits Rectangle {
         width: 18px;
         height: 18px;
         colorize: !root.active ? root.tint : root.wide ? Theme.rail-pill-text : Theme.rail-text;
-        animate colorize { duration: 120ms; }
+        animate colorize { duration: Theme.ms(120ms); }
     }
     if root.wide : Rectangle {
         clip: true;
@@ -202,7 +200,7 @@ component NavButton inherits RailRow {
         height: root.active && !root.wide ? 18px : 0px;
         border-radius: 1.5px;
         background: Theme.rail-text;
-        animate height { duration: 150ms; easing: ease-out; }
+        animate height { duration: Theme.ms(150ms); easing: ease-out; }
     }
 }
 
@@ -232,7 +230,7 @@ component Rail inherits Card {
                 // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
                 // Under the cursor it moves a step towards the text colour.
                 property <color> tile: eye-touch.has-hover ? Theme.rail-tile.mix(Theme.rail-text, 0.9) : Theme.rail-tile;
-                animate tile { duration: 120ms; }
+                animate tile { duration: Theme.ms(120ms); }
                 Rectangle {
                     x: 0px;
                     y: 0px;
@@ -449,7 +447,7 @@ export component MainWindow inherits Window {
     preferred-width: 1120px;
     preferred-height: 720px;
     min-width: 980px;
-    min-height: 680px;
+    min-height: 600px;
     background: Theme.bg;
     default-font-family: "Segoe UI";
     default-font-size: 13px;
@@ -465,7 +463,7 @@ export component MainWindow inherits Window {
     property <length> menu-w: 208px;
     property <length> rail-w: Shell.nav-wide || Shell.nav-hidden ? root.menu-w : 60px;
     animate rail-w {
-        duration: Shell.nav-motion ? 200ms : 0ms;
+        duration: Theme.ms(200ms);
         easing: ease-out;
     }
     // Width the layout keeps for the rail. Docked, the page changes its width once per motion: the
@@ -480,7 +478,7 @@ export component MainWindow inherits Window {
     // The hidden menu slides in from past the left edge, its shadow too.
     property <length> hide-dx: Shell.nav-hidden && !Shell.nav-open ? root.menu-w + Theme.window-pad + 30px : 0px;
     animate hide-dx {
-        duration: Shell.nav-motion ? 200ms : 0ms;
+        duration: Theme.ms(200ms);
         easing: ease-out;
     }
     // The rail covers part of the page.

@@ -2,7 +2,7 @@
 // Every choice applies at once: the whole window is the preview.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, FocusRing, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
+import { Card, Chip, FocusRing, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
 
 // One theme on the page: the colours of its mini window in the current mode.
 export struct ThemeTile {
@@ -20,11 +20,12 @@ export struct ThemeTile {
 export global Appearance {
     in property <[ThemeTile]> tiles;
     in property <string> palette: "standard";
-    in property <bool> dark: true;
+    // "light", "dark" or "auto" (as in Windows).
+    in property <string> mode: "dark";
     // "hover", "hidden" or "open" (`Shell.nav-mode`); the note says what the chosen one does.
     in property <string> nav-mode: "hover";
     in property <string> nav-note;
-    // "auto", "off", "transitions" or "live"; the note says what the chosen level means.
+    // "auto", "off" or "transitions"; the note says what the chosen level means.
     in property <string> motion: "auto";
     in property <string> motion-note;
     in property <string> lang: "uk";
@@ -32,13 +33,16 @@ export global Appearance {
     // Windows starts Opti in the tray at sign-in (read from the registry, not from the settings).
     in property <bool> autostart;
     callback pick-theme(string);
-    callback set-dark(bool);
+    callback set-theme(string);
     callback reset();
     callback set-nav-mode(string);
     callback set-motion(string);
     callback set-lang(string);
     callback set-splash(bool);
     callback set-autostart(bool);
+    // "Opti 3.0.0" and the folder with the settings and the log.
+    in property <string> version;
+    callback open-folder();
 }
 
 // One global combination in the hotkeys window. `id`: 0–3 the sound actions, 5 "always on top",
@@ -166,7 +170,7 @@ component Tile inherits Rectangle {
     border-radius: 14px;
     border-width: 2px;
     border-color: root.selected ? Theme.text : touch.has-hover ? Theme.outline : transparent;
-    animate border-color { duration: 150ms; }
+    animate border-color { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -263,7 +267,7 @@ component ThemeCard inherits Card {
     property <length> mini-h: self.tile-w * 0.6;
     property <length> tile-h: self.mini-h + 32px;
     property <length> column-gap: (self.grid-w - 3 * self.tile-w) / 2;
-    min-height: 300px;
+    min-height: 210px;
 
     for t[i] in Appearance.tiles : Tile {
         x: 20px + Math.mod(i, 3) * (root.tile-w + root.column-gap);
@@ -302,14 +306,20 @@ component ThemeCard inherits Card {
             spacing: 6px;
             TabPill {
                 text: Tr.t("appearance.light");
-                selected: !Appearance.dark;
-                clicked => { Appearance.set-dark(false); }
+                selected: Appearance.mode == "light";
+                clicked => { Appearance.set-theme("light"); }
             }
             TabPill {
                 text: Tr.t("appearance.dark");
-                selected: Appearance.dark;
-                clicked => { Appearance.set-dark(true); }
+                selected: Appearance.mode == "dark";
+                clicked => { Appearance.set-theme("dark"); }
             }
+        }
+        TabPill {
+            width: root.panel;
+            text: Tr.t("appearance.windows");
+            selected: Appearance.mode == "auto";
+            clicked => { Appearance.set-theme("auto"); }
         }
         PillButton {
             height: 32px;
@@ -555,7 +565,7 @@ export component AppearancePage inherits Rectangle {
                     title: Tr.t("appearance.motion");
                     sub: Tr.t("appearance.motion.sub");
                     note: Appearance.motion-note;
-                    for m in ["auto", "off", "transitions", "live"] : TabPill {
+                    for m in ["auto", "off", "transitions"] : TabPill {
                         text: Tr.t("appearance.motion." + m);
                         selected: Appearance.motion == m;
                         clicked => { Appearance.set-motion(m); }
@@ -624,6 +634,23 @@ export component AppearancePage inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+        // The program itself, straight on the backdrop.
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 6px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: Appearance.version;
+                color: Theme.bg-text-2;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Chip {
+                text: Tr.t("appearance.folder");
+                clicked => { Appearance.open-folder(); }
             }
         }
     }

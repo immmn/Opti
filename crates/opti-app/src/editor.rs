@@ -12,7 +12,7 @@ use opti_core::audio::{apo as apo_format, edit, Filter, Preset, FLAT};
 use opti_core::i18n;
 use opti_win::dialogs;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -35,6 +35,8 @@ struct Draft {
 
 thread_local! {
     static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
+    /// Точка під коліщатком і прокрутка, якої ще не вистачило на крок.
+    static WHEEL: Cell<(i32, f32)> = const { Cell::new((0, 0.0)) };
     static HANDLES: Rc<VecModel<HandleRow>> = Rc::new(VecModel::default());
 }
 
@@ -117,6 +119,7 @@ fn begin(preset: Preset, is_new: bool) {
     if flow == Flow::Capture && !crate::ui::mic_allowed() {
         return;
     }
+    crate::ui::clear_status();
     let (target, restore) = current_active(flow);
     DRAFT.with(|d| {
         *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new, restore, target, previewed: Arc::default(), flow })
@@ -180,6 +183,7 @@ fn restore_sound(draft: &Draft, skip: Option<&str>) {
 
 pub fn cancel() {
     let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
+    crate::ui::clear_status();
     std::mem::drop(state::app().stop_previews());
     if draft.previewed.load(Ordering::SeqCst) {
         restore_sound(&draft, None);
@@ -268,9 +272,30 @@ pub fn drop() {
     preview();
 }
 
+/// Прокрутка на одну поділку коліщатка (стільки дає Slint).
+const NOTCH: f32 = 60.0;
+
+/// Кроки за прокрутку `delta`. Тачпад шле багато дрібних подій: залишок чекає в `rest`, доки
+/// набереться поділка; зміна напрямку починає відлік заново.
+fn wheel_steps(rest: &mut f32, delta: f32) -> i32 {
+    if *rest * delta < 0.0 {
+        *rest = 0.0;
+    }
+    *rest += delta;
+    let steps = (*rest / NOTCH).trunc();
+    *rest -= steps * NOTCH;
+    steps as i32
+}
+
 pub fn wheel(index: i32, delta: f32) {
+    let (last, rest) = WHEEL.get();
+    let mut rest = if last == index { rest } else { 0.0 };
+    let steps = wheel_steps(&mut rest, delta);
+    WHEEL.set((index, rest));
+    if steps == 0 {
+        return;
+    }
     with_draft(|d| d.selected = index.max(0) as usize);
-    let steps = if delta > 0.0 { 1 } else { -1 };
     change_selected(true, |f| Filter { q: edit::step_q(f.q, steps), ..f });
 }
 
@@ -499,6 +524,20 @@ mod tests {
     use opti_core::audio::control::Devices;
     use opti_core::audio::{Engine, Library};
     use opti_core::settings::SoundSettings;
+
+    #[test]
+    fn wheel_moves_by_whole_notches() {
+        let mut rest = 0.0;
+        // Горизонтальна прокрутка тачпада: вертикальної немає — нічого не змінюється.
+        assert_eq!(wheel_steps(&mut rest, 0.0), 0);
+        assert_eq!(wheel_steps(&mut rest, 60.0), 1);
+        assert_eq!(wheel_steps(&mut rest, -120.0), -2);
+        // Дрібні події складаються в один крок.
+        let steps: Vec<i32> = (0..5).map(|_| wheel_steps(&mut rest, 15.0)).collect();
+        assert_eq!(steps, [0, 0, 0, 1, 0]);
+        // Назад — з нуля, а не від залишку.
+        assert_eq!(wheel_steps(&mut rest, -60.0), -1);
+    }
 
     #[test]
     fn draft_started_on_input_previews_the_mic() {

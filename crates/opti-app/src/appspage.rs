@@ -114,7 +114,8 @@ fn refresh_later() {
     let _ = slint::invoke_from_event_loop(crate::ui::refresh);
 }
 
-/// The page opens: a fresh check if the last one is older than a few minutes.
+/// The page opens: a fresh check if the last one is older than a few minutes; the built-in programs
+/// are read again too (Opti sits in the tray for weeks, they come and go without it).
 pub fn open() {
     let stale = {
         let mut w = work();
@@ -124,6 +125,7 @@ pub fn open() {
     if stale {
         check();
     }
+    removal().loaded = false;
     if crate::ui::window().is_some_and(|ui| ui.global::<Apps>().get_tab() == "builtin") {
         load_builtin();
     }
@@ -488,7 +490,7 @@ fn update_row(u: &Upgrade, w: &Work, selected: bool) -> UpdateRow {
 fn load_builtin() {
     {
         let mut r = removal();
-        if r.loaded || r.loading {
+        if r.loaded || r.loading || r.removing {
             return;
         }
         r.loading = true;
@@ -499,12 +501,18 @@ fn load_builtin() {
         {
             let mut r = removal();
             r.incomplete = incomplete;
-            r.found = found;
+            r.found = keep_marks(&r.found, found);
             r.loaded = true;
             r.loading = false;
         }
         refresh_later();
     });
+}
+
+/// Rows that stay keep the user's marks.
+fn keep_marks(old: &[Found], new: Vec<Found>) -> Vec<Found> {
+    let mark = |f: &Found| old.iter().find(|o| o.entry.key == f.entry.key).map_or(f.checked, |o| o.checked);
+    new.into_iter().map(|f| Found { checked: mark(&f), ..f }).collect()
 }
 
 /// The list entries present on this PC: for this user or in the system image.
@@ -592,12 +600,8 @@ fn remove() {
         {
             let mut r = removal();
             r.incomplete = incomplete;
-            // Rows that stay keep the user's marks.
-            let marks: HashMap<&str, bool> = r.found.iter().map(|f| (f.entry.key, f.checked)).collect();
-            r.found = found
-                .into_iter()
-                .map(|f| Found { checked: marks.get(f.entry.key).copied().unwrap_or(f.checked), ..f })
-                .collect();
+            r.found = keep_marks(&r.found, found);
+            r.loaded = true;
             r.removing = false;
             r.status = status;
         }
@@ -658,6 +662,7 @@ pub fn fill(ui: &MainWindow) {
         g.set_updates_found(found_ids(pending.clone(), &query).len() as i32);
         g.set_checking(w.checking);
         g.set_updating(w.running);
+        g.set_waiting(!w.running && !w.queue.is_empty());
         g.set_stopping(w.running && w.cancel);
         g.set_missing(w.missing);
         let at = if checked.at == 0 {
@@ -683,7 +688,8 @@ pub fn fill(ui: &MainWindow) {
     g.set_sort(sort.into());
     g.set_not_found(missing_text.into());
     BUILTIN.with(|m| bind(m, rows, || g.get_builtin(), |v| g.set_builtin(v)));
-    g.set_builtin_loading(r.loading || !r.loaded);
+    // Read again: the rows from the last time stay on screen meanwhile.
+    g.set_builtin_loading((r.loading || !r.loaded) && total == 0);
     g.set_removing(r.removing);
     g.set_builtin_incomplete(r.incomplete);
     g.set_builtin_status(r.status.text().into());
@@ -821,6 +827,20 @@ mod tests {
         assert!(!builtin_packages(Ok(vec![]), Ok(vec![])).1);
         assert!(!builtin_packages(Ok(vec![]), Err(ACCESS_DENIED)).1, "без прав образ не видно завжди");
         assert!(builtin_packages(Err(ACCESS_DENIED), Ok(vec![])).1);
+    }
+
+    #[test]
+    fn reading_the_builtin_list_again_keeps_the_marks() {
+        let found = |key: &str, checked| Found {
+            entry: builtin::LIST.iter().find(|b| b.key == key).expect("entry"),
+            names: Vec::new(),
+            mine: Vec::new(),
+            checked,
+        };
+        let old = [found("news", false), found("weather", true), found("tips", true)];
+        let new = vec![found("news", true), found("weather", false), found("candy", true)];
+        let marks: Vec<_> = keep_marks(&old, new).iter().map(|f| (f.entry.key, f.checked)).collect();
+        assert_eq!(marks, [("news", false), ("weather", true), ("candy", true)]);
     }
 
     #[test]

@@ -35,6 +35,8 @@ export global Apps {
     // The update queue runs.
     in property <bool> updating;
     in property <bool> stopping;
+    // Programs wait in the queue for the check to end.
+    in property <bool> waiting;
     // No winget on this PC.
     in property <bool> missing;
     in property <string> checked-at;
@@ -106,7 +108,7 @@ component LinkButton inherits Rectangle {
     height: 30px;
     border-radius: 15px;
     background: touch.has-hover && root.enabled ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
@@ -151,7 +153,7 @@ component UpdateLine inherits Rectangle {
     height: 58px;
     border-radius: 14px;
     background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         mouse-cursor: root.pickable ? pointer : default;
         clicked => {
@@ -256,7 +258,7 @@ component BuiltinLine inherits Rectangle {
     height: 58px;
     border-radius: 14px;
     background: touch.has-hover && !Apps.removing ? Theme.raised : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.ms(120ms); }
     touch := TouchArea {
         enabled: !Apps.removing;
         mouse-cursor: pointer;
@@ -484,8 +486,8 @@ component UpdatesCard inherits Card {
             text: Tr.t("apps.clear_selection");
             clicked => { Apps.clear-select(); }
         }
-        if Apps.updating : PillButton {
-            primary: true;
+        if Apps.updating || Apps.waiting : PillButton {
+            primary: Apps.updating;
             enabled: !Apps.stopping;
             text: Tr.t("apps.cancel");
             clicked => { Apps.cancel(); }

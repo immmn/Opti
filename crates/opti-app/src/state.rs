@@ -138,6 +138,8 @@ pub struct SoundView {
 /// Рядок «на який пристрій діє перемикання» для сторінки «Звук».
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceRow {
+    /// Пристрій, про який рядок: «Зняти» діє саме на нього, навіть якщо грає вже інший.
+    pub id: String,
     pub text: String,
     /// Пристрій, що грає, закріплений: кнопка знімає закріплення.
     pub pinned: bool,
@@ -154,7 +156,8 @@ fn with_name(key: &str, name: &str) -> String {
 /// Складає рядок пристрою з того, що грає (`None` — невідомо), і закріплень.
 pub fn device_row(playing: Option<&devices::Device>, sound: &SoundSettings) -> DeviceRow {
     let any_pinned = !sound.devices.is_empty();
-    let row = |text: String, pinned, can_pin| DeviceRow { text, pinned, can_pin, any_pinned };
+    let id = playing.map(|d| d.id.clone()).unwrap_or_default();
+    let row = |text: String, pinned, can_pin| DeviceRow { id, text, pinned, can_pin, any_pinned };
     match playing {
         None => row(i18n::t(if any_pinned { "dev.unknown" } else { "dev.all" }), false, false),
         Some(device) => {
@@ -673,6 +676,28 @@ impl App {
         }
     }
 
+    /// На старті програми: якщо в конфігу Opti лишилася чернетка редактора (ПК вимкнули посеред
+    /// редагування), вмикає замість неї пресет із бібліотеки. Чужий конфіг не чіпає.
+    pub fn restore_library_sound(&self) {
+        let Some(engine) = self.engine() else { return };
+        let _turn = self.stop_previews();
+        let library = self.library();
+        let settings = self.settings();
+        // Налаштування чи файл пресета не прочиталися — у конфігу правильніше, ніж у пам'яті.
+        let unread = |id: &str| library.get(id).is_none() && self.presets_dir.join(format!("{id}.json")).exists();
+        let pinned = settings.sound.devices.iter().map(|d| d.preset.clone());
+        if !self.settings_writable.load(Ordering::SeqCst)
+            || engine.current().into_iter().chain(pinned).any(|id| unread(&id))
+        {
+            return;
+        }
+        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
+        match control::restore(&engine, &library, &settings.sound, known.devices()) {
+            Ok(false) => {}
+            result => log(&format!("start: the config differed from the library, restored: {result:?}")),
+        }
+    }
+
     /// Пристрій, що грає, — лише коли є що закріплювати.
     fn playing_device(settings: &Settings) -> Option<String> {
         if settings.sound.devices.is_empty() {
@@ -719,20 +744,29 @@ impl App {
         outcome
     }
 
-    /// Знімає закріплення з пристрою, що грає: далі він грає загальний пресет.
-    pub fn unpin_playing_device(&self) -> Outcome {
-        let playing = devices::playing().ok_or(Failure::Unknown)?;
-        self.unpin_device(&playing, &self.engine().ok_or(Failure::NoEngine)?)
+    /// Знімає закріплення з пристрою: далі він грає загальний пресет.
+    pub fn unpin(&self, id: &str) -> Outcome {
+        self.unpin_device(id, &self.engine().ok_or(Failure::NoEngine)?)
     }
 
-    fn unpin_device(&self, playing: &str, engine: &Engine) -> Outcome {
+    fn unpin_device(&self, id: &str, engine: &Engine) -> Outcome {
         let _turn = self.stop_previews();
         let library = self.library();
         let mut settings = self.settings();
-        settings.sound.device(playing).ok_or(Failure::Unknown)?;
+        settings.sound.device(id).ok_or(Failure::Unknown)?;
         let mut next = settings.sound.clone();
-        next.unpin(playing);
-        let general = engine.current().unwrap_or_else(|| FLAT.to_string());
+        next.unpin(id);
+        let general = match engine.current_checked() {
+            Ok(Some(general)) => general,
+            // Конфіг не наш: закріплення прибираємо лише в налаштуваннях, конфіг користувача не чіпаємо.
+            Ok(None) if !engine.is_managed() => {
+                settings.sound = next;
+                self.save_settings(&settings);
+                return Ok(None);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Failure::from_io(error)),
+            _ => FLAT.to_string(),
+        };
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
         control::perform(engine, &library, &mut next, &Move::ApplyGeneral(general.clone()), known.devices()).map_err(
             |e| match e {
@@ -1154,6 +1188,19 @@ mod tests {
     }
 
     #[test]
+    fn unpinning_after_detach_leaves_the_users_config_alone() {
+        let dir = crate::tweakstate::tests::TempDir::new("unpin-detached");
+        let config = dir.0.join("config.txt");
+        std::fs::write(&config, "Include: peace.txt\n").expect("запис");
+        let app = App::load(dir.0.clone());
+        app.update_settings(|s| s.sound.pin(HEADPHONES, "Навушники", "bass"));
+        let engine = Engine::new(&dir.0);
+        assert_eq!(app.unpin_device(HEADPHONES, &engine), Ok(None));
+        assert_eq!(std::fs::read_to_string(&config).expect("конфіг"), "Include: peace.txt\n");
+        assert!(App::load(dir.0.clone()).settings().sound.devices.is_empty());
+    }
+
+    #[test]
     fn a_failed_preview_is_undone_only_if_it_could_change_the_config() {
         let io = |kind| Err(control::Failure::Io(io::Error::from(kind)));
         assert!(may_be_heard(&Ok(())));
@@ -1209,7 +1256,7 @@ mod tests {
     #[test]
     fn row_for_a_pinned_playing_device_names_it_and_offers_to_unpin() {
         let row = device_row(Some(&device(true)), &pinned());
-        assert_eq!(row.text, with_name("dev.pinned", "Навушники"));
+        assert_eq!((row.id.as_str(), row.text), (HEADPHONES, with_name("dev.pinned", "Навушники")));
         assert!((row.pinned, row.can_pin, row.any_pinned) == (true, false, true));
     }
 

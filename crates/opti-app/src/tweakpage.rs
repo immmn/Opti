@@ -244,9 +244,10 @@ pub fn fill(ui: &MainWindow) {
         let (on, off) = p.pending.values().fold((0, 0), |(a, b), v| if *v { (a + 1, b) } else { (a, b + 1) });
         g.set_pending_on(on);
         g.set_pending_off(off);
-        g.set_pending_admin(
-            p.pending.keys().any(|id| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin)) && !admin,
-        );
+        // Точку відновлення теж створює виконавець з правами, навіть коли самим змінам вони не потрібні.
+        let needs_admin = |id: &str| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin);
+        let elevated = !p.pending.is_empty() && (p.restore_point || p.pending.keys().any(|id| needs_admin(id)));
+        g.set_pending_admin(elevated && !admin);
         g.set_loading(p.loading && p.states.is_empty());
         g.set_busy(p.busy);
         g.set_restore_point(p.restore_point);

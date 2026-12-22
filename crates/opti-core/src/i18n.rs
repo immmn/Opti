@@ -42,6 +42,18 @@ pub fn normalize(lang: &str) -> &'static str {
         .unwrap_or(DEFAULT_LANG)
 }
 
+/// The language for the first start, by the display language of Windows (its LANGID): Ukrainian on a
+/// Ukrainian Windows, English on any other.
+pub fn for_windows(langid: u16) -> &'static str {
+    const LANG_UKRAINIAN: u16 = 0x22;
+    // The low ten bits are the language, the rest is the country.
+    if langid & 0x3ff == LANG_UKRAINIAN {
+        "uk"
+    } else {
+        "en"
+    }
+}
+
 pub fn set_language(lang: &str) {
     *current().write().unwrap_or_else(|e| e.into_inner()) = normalize(lang);
 }
@@ -78,6 +90,13 @@ mod tests {
         let only_uk: Vec<_> = uk.difference(&en).collect();
         let only_en: Vec<_> = en.difference(&uk).collect();
         assert!(only_uk.is_empty() && only_en.is_empty(), "лише в uk: {only_uk:?}; лише в en: {only_en:?}");
+    }
+
+    #[test]
+    fn the_first_language_follows_windows() {
+        assert_eq!(for_windows(0x0422), "uk");
+        assert_eq!(for_windows(0x0409), "en");
+        assert_eq!(for_windows(0x0407), "en", "German Windows: a language Opti does not have");
     }
 
     #[test]

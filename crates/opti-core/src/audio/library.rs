@@ -86,11 +86,13 @@ impl Preset {
     /// Те саме, плюс скільки фільтрів з тексту не потрапило в пресет.
     pub fn from_apo_counted(id: &str, name: &str, text: &str) -> Result<(Self, usize), &'static str> {
         let parsed = apo::parse(text);
+        if parsed.per_channel {
+            return Err("edit.import_channels");
+        }
         let parsed_count = parsed.filters.len();
         let filters = sanitize_filters(parsed.filters)?;
         let skipped = parsed.skipped + parsed_count - filters.len();
-        let gain =
-            parsed.preamp.filter(|db| db.is_finite()).map_or(0.0, |db| edit::clamp_volume(db - auto_preamp(&filters)));
+        let gain = parsed.preamp.map_or(0.0, |db| edit::clamp_volume(db - auto_preamp(&filters)));
         let preset = Preset {
             id: sanitize_id(id),
             category: Category::Custom,
@@ -171,6 +173,7 @@ impl Library {
             .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
             .collect();
         files.sort();
+        let mut copies = Vec::new();
         for path in files {
             let Ok(text) = fs::read_to_string(&path) else { continue };
             let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
@@ -183,11 +186,22 @@ impl Library {
             preset.gain = edit::clamp_volume(preset.gain);
             preset.category = Category::Custom;
             preset.builtin = false;
-            if lib.get(&preset.id).is_none() {
-                lib.presets.push(preset);
+            // Правки пишуться в `<id>.json`, тож копія з іншим іменем («custom_1 - Copy.json»)
+            // не має стати на місце свіжішого файла.
+            if path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(&preset.id)) {
+                lib.add_missing(preset);
+            } else {
+                copies.push(preset);
             }
         }
+        copies.into_iter().for_each(|preset| lib.add_missing(preset));
         lib
+    }
+
+    fn add_missing(&mut self, preset: Preset) {
+        if self.get(&preset.id).is_none() {
+            self.presets.push(preset);
+        }
     }
 
     pub fn all(&self) -> &[Preset] {
@@ -537,6 +551,26 @@ mod tests {
         assert!(lib.get("p21").is_none());
         assert_eq!(fs::read_to_string(dir.join("p21.json")).expect("файл"), original);
         fs::remove_dir_all(dir).expect("прибирання");
+    }
+
+    #[test]
+    fn a_copied_file_does_not_replace_the_edited_preset() {
+        let dir = crate::testutil::TempDir::new("opti-lib-copy");
+        save_custom(dir.path(), &custom("custom_1", 1.0), true).expect("запис");
+        fs::copy(dir.path().join("custom_1.json"), dir.path().join("custom_1 - Copy.json")).expect("копія");
+        save_custom(dir.path(), &custom("custom_1", 5.0), false).expect("правка");
+        let lib = Library::with_custom(dir.path());
+        assert_eq!(lib.get("custom_1").expect("є").filters[0].gain, 5.0);
+        // Файл з іншим іменем, але вільним ідентифікатором, вантажиться й далі.
+        fs::remove_file(dir.path().join("custom_1.json")).expect("видалення");
+        assert_eq!(Library::with_custom(dir.path()).get("custom_1").expect("є").filters[0].gain, 1.0);
+    }
+
+    #[test]
+    fn import_refuses_filters_of_single_channels() {
+        let text =
+            "Channel: L\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\nChannel: R\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\n";
+        assert_eq!(import("x", "x", text).err(), Some("edit.import_channels"));
     }
 
     #[test]

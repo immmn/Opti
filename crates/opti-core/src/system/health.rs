@@ -136,6 +136,57 @@ pub struct Snapshot {
     pub activated: Option<bool>,
     pub reboot: bool,
     pub battery: Option<Battery>,
+    /// `None` — збірка чи редакція невідома.
+    #[serde(default)]
+    pub support: Option<Support>,
+}
+
+/// Коли закінчується (чи закінчилася) підтримка цієї версії Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Support {
+    /// Рік, місяць, день.
+    pub end: (u16, u8, u8),
+    /// Скільки днів лишилося; від'ємне — вже минуло.
+    pub days_left: i64,
+}
+
+/// Підтримка збірки `build` редакції `edition` (`EditionID` з реєстру) на день `today`.
+/// `None` — невідома збірка, LTSC, сервер тощо: здогадів не показуємо.
+pub fn support(build: u32, edition: &str, today: (u16, u8, u8)) -> Option<Support> {
+    let home = edition.starts_with("Core") || edition.starts_with("Professional");
+    let work = matches!(edition, "Enterprise" | "EnterpriseN" | "Education" | "EducationN");
+    if !home && !work {
+        return None;
+    }
+    // Останній день за learn.microsoft.com/lifecycle (Home і Pro; Enterprise і Education).
+    let (for_home, for_work) = match build {
+        17763 => ((2020, 11, 10), None),
+        18362 => ((2020, 12, 8), None),
+        18363 => ((2021, 5, 11), None),
+        19041 => ((2021, 12, 14), None),
+        19042 => ((2022, 5, 10), None),
+        19043 => ((2022, 12, 13), None),
+        19044 => ((2023, 6, 13), None),
+        19045 => ((2025, 10, 14), Some((2025, 10, 14))),
+        22000 => ((2023, 10, 10), Some((2024, 10, 8))),
+        22621 => ((2024, 10, 8), Some((2025, 10, 14))),
+        22631 => ((2025, 11, 11), Some((2026, 11, 10))),
+        26100 => ((2026, 10, 13), Some((2027, 10, 12))),
+        26200 => ((2027, 10, 12), Some((2028, 10, 10))),
+        28000 => ((2028, 3, 14), Some((2029, 3, 13))),
+        26300 => ((2028, 10, 10), Some((2029, 10, 9))),
+        _ => return None,
+    };
+    let end = if home { for_home } else { for_work? };
+    Some(Support { end, days_left: day_number(end) - day_number(today) })
+}
+
+/// Порядковий номер дня: різниця двох таких чисел — дні між датами.
+fn day_number((year, month, day): (u16, u8, u8)) -> i64 {
+    // Рік рахуємо від березня: високосний день тоді останній.
+    let month = i64::from(month);
+    let (y, m) = if month > 2 { (i64::from(year), month - 3) } else { (i64::from(year) - 1, month + 9) };
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + i64::from(day)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,20 +263,6 @@ pub fn created(
         (Ok(()), Ok(before), Ok(after)) if after == before => Created::Skipped,
         (Ok(()), Ok(_), Ok(Some(_))) => Created::Done,
     }
-}
-
-/// «20261117153005.000000+120» → «17.11.2026 15:30».
-pub fn wmi_date(text: &str) -> Option<String> {
-    let digits = text.get(..12)?;
-    if !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let part = |range: std::ops::Range<usize>| digits[range].parse::<u32>().ok();
-    let (year, month, day, hour, minute) = (part(0..4)?, part(4..6)?, part(6..8)?, part(8..10)?, part(10..12)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
-        return None;
-    }
-    Some(format!("{day:02}.{month:02}.{year} {hour:02}:{minute:02}"))
 }
 
 /// «03.05.2025».
@@ -350,9 +387,10 @@ fn chip(mut f: Finding, chip: &'static str) -> Finding {
     f
 }
 
-/// `productState` Центру безпеки: біт 0x1000 — увімкнено.
+/// `productState` Центру безпеки: стан — усе поле 0xF000. 0x1000 — увімкнено, 0x2000 — призупинено,
+/// 0x3000 — прострочено (біт 0x1000 є й там).
 fn product_on(state: u32) -> bool {
-    state & 0x1000 != 0
+    state & 0xF000 == 0x1000
 }
 
 /// Біт 0x10 — бази застарілі.
@@ -497,6 +535,9 @@ fn devices(problems: Option<&[Problem]>, out: &mut Vec<Finding>) {
     });
 }
 
+/// За скільки днів до кінця підтримки Windows попереджати.
+const SUPPORT_SOON: i64 = 60;
+
 fn system(snapshot: &Snapshot, out: &mut Vec<Finding>) {
     let c = Card::System;
     out.push(match snapshot.activated {
@@ -504,6 +545,16 @@ fn system(snapshot: &Snapshot, out: &mut Vec<Finding>) {
         Some(false) => finding(c, Level::Warn, "health.not_activated_t", ""),
         None => finding(c, Level::Unknown, "health.activation_unknown_t", ""),
     });
+    if let Some(support) = snapshot.support {
+        let f = match support.days_left {
+            ..0 => chip(finding(c, Level::Warn, "health.support_over_t", "health.support_x"), "health.support_over_c"),
+            0..=SUPPORT_SOON => {
+                chip(finding(c, Level::Warn, "health.support_soon_t", "health.support_x"), "health.support_soon_c")
+            }
+            _ => finding(c, Level::Ok, "health.support_t", ""),
+        };
+        out.push(with(f, "date", date_text(support.end)));
+    }
     if snapshot.reboot {
         out.push(finding(c, Level::Warn, "health.reboot_t", ""));
     }
@@ -543,6 +594,7 @@ mod tests {
             activated: Some(true),
             reboot: false,
             battery: None,
+            support: None,
         }
     }
 
@@ -616,6 +668,53 @@ mod tests {
         let mut s = healthy();
         s.security.antivirus = Some(vec![product(0x1000 | 0x10)]);
         assert_eq!(level_of(&s, "health.av_title"), Level::Warn);
+    }
+
+    #[test]
+    fn expired_or_snoozed_protection_is_not_on() {
+        let mut s = healthy();
+        for state in [0x2000, 0x3000, 0x43000] {
+            s.security.antivirus = Some(vec![product(state)]);
+            assert_eq!(level_of(&s, "health.av_off_t"), Level::Bad, "{state:#x}");
+        }
+        s.security.firewall_products = vec![product(0x3000)];
+        s.security.firewall_profiles = vec![(Profile::Public, false)];
+        assert_eq!(level_of(&s, "health.fw_win_t"), Level::Bad);
+    }
+
+    #[test]
+    fn end_of_windows_support_warns_from_sixty_days_before() {
+        let mut s = healthy();
+        let title = |s: &Snapshot| {
+            let findings = evaluate(s, None);
+            findings.iter().find(|f| f.title.starts_with("health.support")).map(|f| (f.title, f.level))
+        };
+        assert_eq!(title(&s), None);
+        for (today, expected) in [
+            ((2026, 8, 13), ("health.support_t", Level::Ok)), // 61 день
+            ((2026, 8, 14), ("health.support_soon_t", Level::Warn)),
+            ((2026, 10, 13), ("health.support_soon_t", Level::Warn)), // останній день
+            ((2026, 10, 14), ("health.support_over_t", Level::Warn)),
+        ] {
+            s.support = support(26100, "Professional", today);
+            assert_eq!(title(&s), Some(expected), "{today:?}");
+        }
+    }
+
+    #[test]
+    fn support_depends_on_the_edition_and_unknown_builds_are_silent() {
+        let today = (2026, 12, 22);
+        let days = |build, edition| support(build, edition, today).map(|s| s.days_left);
+        assert_eq!(days(26100, "Core"), Some(-70));
+        assert_eq!(days(26100, "Enterprise"), Some(294));
+        assert_eq!(support(26300, "Professional", today).map(|s| s.end), Some((2028, 10, 10)));
+        for (build, edition) in
+            [(99999, "Core"), (26100, "EnterpriseS"), (26100, "ServerStandard"), (19044, "Enterprise")]
+        {
+            assert_eq!(days(build, edition), None, "{build} {edition}");
+        }
+        assert_eq!(day_number((2028, 3, 1)) - day_number((2028, 2, 28)), 2);
+        assert_eq!(day_number((2027, 1, 1)) - day_number((2026, 12, 31)), 1);
     }
 
     #[test]
@@ -871,13 +970,6 @@ mod tests {
         d.created = Some(Created::Unconfirmed);
         let text = serde_json::to_string(&d).expect("серіалізація");
         assert_eq!(parse_details(&text), Some(d));
-    }
-
-    #[test]
-    fn wmi_date_is_readable() {
-        assert_eq!(wmi_date("20261117153005.000000+120").as_deref(), Some("17.11.2026 15:30"));
-        assert_eq!(wmi_date("сміття"), None);
-        assert_eq!(wmi_date(""), None);
     }
 
     #[test]

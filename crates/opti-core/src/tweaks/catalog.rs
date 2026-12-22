@@ -84,14 +84,16 @@ pub struct V {
     pub name: &'static str,
     pub on: Want,
     pub default: Option<Want>,
+    /// Без значення Windows поводиться так, ніби `on` уже стоїть.
+    pub on_when_missing: bool,
 }
 
 const fn cu(key: &'static str, name: &'static str, on: Want, default: Option<Want>) -> V {
-    V { hive: Hive::CurrentUser, key, name, on, default }
+    V { hive: Hive::CurrentUser, key, name, on, default, on_when_missing: false }
 }
 
 const fn lm(key: &'static str, name: &'static str, on: Want, default: Option<Want>) -> V {
-    V { hive: Hive::LocalMachine, key, name, on, default }
+    V { hive: Hive::LocalMachine, key, name, on, default, on_when_missing: false }
 }
 
 /// Режим запуску служби, до якого повертати, якщо в журналі запису немає.
@@ -123,6 +125,8 @@ pub struct Tweak {
     pub rec: Rec,
     pub note: Option<Note>,
     pub min_build: u32,
+    /// Від цієї збірки Windows зміна вже нічого не дає.
+    pub obsolete_from: u32,
     pub kind: Kind,
 }
 
@@ -136,13 +140,18 @@ impl Tweak {
 }
 
 const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const WU: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
 
-use Want::{Dword as D, Sz as S};
+use Want::{ClearBits, Dword as D, Sz as S};
+
+/// «Комбінація клавіш увімкнена» у прапорцях залипання, перемикачів і фільтрації клавіш.
+const HOTKEY_ACTIVE: u32 = 0x4;
 
 const fn t(id: &'static str, category: Category, kind: Kind) -> Tweak {
-    Tweak { id, category, admin: false, rec: Rec::No, note: None, min_build: 0, kind }
+    Tweak { id, category, admin: false, rec: Rec::No, note: None, min_build: 0, obsolete_from: u32::MAX, kind }
 }
 
 const fn rec(mut tw: Tweak) -> Tweak {
@@ -171,12 +180,11 @@ pub const TWEAKS: &[Tweak] = &[
     rec(t(
         "startup_delay",
         Category::Perf,
-        Kind::Reg(&[cu(
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
-            "StartupDelayInMSec",
-            D(0),
-            None,
-        )]),
+        Kind::Reg(&[
+            cu(SERIALIZE, "StartupDelayInMSec", D(0), None),
+            // Windows 11: не чекати, поки ПК «заспокоїться» після входу.
+            cu(SERIALIZE, "WaitForIdleState", D(0), None),
+        ]),
     )),
     note(
         rec(t(
@@ -186,15 +194,16 @@ pub const TWEAKS: &[Tweak] = &[
         )),
         Note::Logoff,
     ),
+    // `HKCU\Software\Policies` користувач може лише читати: пише туди виконавець з правами.
     note(
-        rec(t(
+        rec(admin(t(
             "web_search",
             Category::Perf,
             Kind::Reg(&[
                 cu(r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", D(1), None),
                 cu(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", D(0), None),
             ]),
-        )),
+        ))),
         Note::Explorer,
     ),
     note(
@@ -225,7 +234,10 @@ pub const TWEAKS: &[Tweak] = &[
     rec(t(
         "game_mode",
         Category::Games,
-        Kind::Reg(&[cu(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", D(1), None)]),
+        Kind::Reg(&[V {
+            on_when_missing: true,
+            ..cu(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", D(1), Some(D(0)))
+        }]),
     )),
     note(
         t(
@@ -261,6 +273,10 @@ pub const TWEAKS: &[Tweak] = &[
             cu(CDM, "SubscribedContent-338389Enabled", D(0), Some(D(1))),
             cu(CDM, "SubscribedContent-353694Enabled", D(0), Some(D(1))),
             cu(CDM, "SubscribedContent-353696Enabled", D(0), Some(D(1))),
+            cu(CDM, "SubscribedContent-338393Enabled", D(0), Some(D(1))),
+            cu(CDM, "SubscribedContent-310093Enabled", D(0), Some(D(1))),
+            cu(ADVANCED, "Start_IrisRecommendations", D(0), None),
+            cu(ADVANCED, "ShowSyncProviderNotifications", D(0), None),
             cu(
                 r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
                 "ScoobeSystemSettingEnabled",
@@ -274,25 +290,29 @@ pub const TWEAKS: &[Tweak] = &[
         Category::Clean,
         Kind::Reg(&[cu(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", D(0), Some(D(1)))]),
     )),
-    note(
-        rec(t(
-            "copilot",
-            Category::Clean,
-            Kind::Reg(&[cu(
-                r"Software\Policies\Microsoft\Windows\WindowsCopilot",
-                "TurnOffWindowsCopilot",
-                D(1),
-                None,
-            )]),
-        )),
-        Note::Explorer,
-    ),
+    // Від 24H2 Copilot — окрема програма, і ця політика її не стосується.
+    Tweak {
+        obsolete_from: 26_100,
+        ..note(
+            rec(admin(t(
+                "copilot",
+                Category::Clean,
+                Kind::Reg(&[cu(
+                    r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+                    "TurnOffWindowsCopilot",
+                    D(1),
+                    None,
+                )]),
+            ))),
+            Note::Explorer,
+        )
+    },
     build(
-        rec(t(
+        rec(admin(t(
             "recall",
             Category::Clean,
             Kind::Reg(&[cu(r"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", D(1), None)]),
-        )),
+        ))),
         26_100,
     ),
     build(
@@ -315,12 +335,14 @@ pub const TWEAKS: &[Tweak] = &[
     rec(admin(t(
         "wu_no_reboot",
         Category::Updates,
-        Kind::Reg(&[lm(
-            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
-            "NoAutoRebootWithLoggedOnUsers",
-            D(1),
-            None,
-        )]),
+        Kind::Reg(&[
+            // Сама ця політика діє лише разом з `AUOptions=4`, тож головне — години нижче.
+            lm(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoRebootWithLoggedOnUsers", D(1), None),
+            lm(WU, "SetActiveHours", D(1), None),
+            lm(WU, "ActiveHoursStart", D(8), None),
+            // 18 годин — найбільше, що дозволяє Windows.
+            lm(WU, "ActiveHoursEnd", D(2), None),
+        ]),
     ))),
     admin(t("wu_no_drivers", Category::Updates, Kind::Reg(&[lm(WU, "ExcludeWUDriversInQualityUpdate", D(1), None)]))),
     admin(t(
@@ -371,9 +393,14 @@ pub const TWEAKS: &[Tweak] = &[
             "sticky_keys",
             Category::Games,
             Kind::Reg(&[
-                cu(r"Control Panel\Accessibility\StickyKeys", "Flags", S("506"), Some(S("510"))),
-                cu(r"Control Panel\Accessibility\ToggleKeys", "Flags", S("58"), Some(S("62"))),
-                cu(r"Control Panel\Accessibility\Keyboard Response", "Flags", S("122"), Some(S("126"))),
+                cu(r"Control Panel\Accessibility\StickyKeys", "Flags", ClearBits(HOTKEY_ACTIVE, "506"), Some(S("510"))),
+                cu(r"Control Panel\Accessibility\ToggleKeys", "Flags", ClearBits(HOTKEY_ACTIVE, "58"), Some(S("62"))),
+                cu(
+                    r"Control Panel\Accessibility\Keyboard Response",
+                    "Flags",
+                    ClearBits(HOTKEY_ACTIVE, "122"),
+                    Some(S("126")),
+                ),
             ]),
         )),
         Note::Logoff,
@@ -530,10 +557,11 @@ mod tests {
     }
 
     #[test]
-    fn machine_wide_registry_changes_need_admin() {
+    fn machine_wide_and_policy_registry_changes_need_admin() {
         for t in TWEAKS {
             if let Kind::Reg(vals) | Kind::Ucpd(vals) = t.kind {
-                if vals.iter().any(|v| v.hive == Hive::LocalMachine) {
+                let policy = |v: &V| v.key.to_lowercase().starts_with(r"software\policies");
+                if vals.iter().any(|v| v.hive == Hive::LocalMachine || policy(v)) {
                     assert!(t.admin, "{}", t.id);
                 }
             }

@@ -103,7 +103,7 @@ impl Advice {
 pub fn recommendations(s: &Snapshot) -> Vec<Advice> {
     let mut out = Vec::new();
     for d in &s.drives {
-        if d.total > 0 && (d.free < 15 * GB || d.free_ratio() < 0.10) {
+        if d.low() {
             out.push(Advice::LowDisk { letter: d.letter, free: d.free });
         }
     }
@@ -180,6 +180,20 @@ mod tests {
             r,
             vec![Advice::LowDisk { letter: 'D', free: 50 * GB }, Advice::LowDisk { letter: 'E', free: 9 * GB }]
         );
+    }
+
+    #[test]
+    fn small_empty_and_huge_drives_are_not_low() {
+        let drive = |total: u64, free: u64| {
+            let mut s = calm();
+            s.drives =
+                vec![Drive { letter: 'D', label: String::new(), total: total * GB, free: free * GB, system: false }];
+            recommendations(&s)
+        };
+        assert_eq!(drive(10, 9), vec![Advice::AllGood]);
+        assert_eq!(drive(4000, 380), vec![Advice::AllGood]);
+        assert_eq!(drive(4000, 60), vec![Advice::LowDisk { letter: 'D', free: 60 * GB }]);
+        assert_eq!(drive(100, 14), vec![Advice::LowDisk { letter: 'D', free: 14 * GB }]);
     }
 
     #[test]

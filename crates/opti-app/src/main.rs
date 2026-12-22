@@ -54,6 +54,7 @@ mod generated {
 }
 pub use generated::*;
 
+use opti_core::i18n;
 use opti_core::tray::Command;
 use opti_win::bg::{self, Event};
 use opti_win::system;
@@ -124,6 +125,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     system::init_dpi();
     let app = state::init();
+    if !args.iter().any(|a| a == "--screenshot" || a == "--quit") {
+        follow_windows_at_first();
+    }
 
     if let Some(target) = value_of("--preset") {
         let action = match target.as_str() {
@@ -166,9 +170,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Окремий `let`: захисник `settings()` не має дожити до `spawn`.
-    let light = ui::light_theme();
+    let light = ui::start_mode();
     // Ярлики користувача на цей exe — до поточної теми (у фоні, запуск не гальмує).
     opti_win::shortcut::retheme_in_background(light);
+    // The exe was renamed or moved: autostart follows it (test runs on their own data do not).
+    if std::env::var_os("OPTI_DATA_DIR").is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            if opti_win::startup::repair_self(&exe.to_string_lossy()) {
+                state::log("autostart: the old exe is gone, the entry starts this one now");
+            }
+        }
+    }
+    rotate_log(&state::data_dir());
+    app.restore_library_sound();
     let service = bg::spawn(ICONS, light, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
@@ -191,11 +205,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Запуск у треї: після старту віддаємо системі все, що знадобилося лише для ініціалізації.
         slint::Timer::single_shot(std::time::Duration::from_secs(2), system::trim_memory);
     } else {
-        // Окремий `let`: захисник `settings()` не має дожити до `launch`, інакше `show()` блокує той самий м'ютекс.
-        let splash_setting = app.settings().splash;
-        ui::launch(opti_core::splash::wanted(tray, screenshot_mode, splash_setting));
+        ui::launch(opti_core::splash::wanted(tray, screenshot_mode, ui::splash_on()));
     }
     slint::run_event_loop_until_quit()?;
+    finish();
+    if let Some(handle) = service {
+        handle.shutdown();
+    }
+    // Тема могла змінитись перед самим виходом — ярлик, що саме пишеться, дописуємо.
+    opti_win::shortcut::wait_idle(std::time::Duration::from_secs(1));
+    Ok(())
+}
+
+/// The last things before Opti ends, on the UI thread: on "Quit" and when the Windows session ends.
+fn finish() {
     // Quit from the tray or `--quit` leaves the window as it was: its place is saved here.
     ui::save_place();
 
@@ -206,12 +229,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     play::shutdown();
     // Without Opti nothing could release the windows it pinned.
     pin::release_all();
-    if let Some(handle) = service {
-        handle.shutdown();
+}
+
+/// How long the end of the Windows session waits for `finish`: Windows gives a program about 5 s.
+const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The first start, before there are settings: the language of Windows and its light or dark mode.
+fn follow_windows_at_first() {
+    if !matches!(state::data_dir().join("settings.json").try_exists(), Ok(false)) {
+        return;
     }
-    // Тема могла змінитись перед самим виходом — ярлик, що саме пишеться, дописуємо.
-    opti_win::shortcut::wait_idle(std::time::Duration::from_secs(1));
-    Ok(())
+    let language = i18n::for_windows(system::ui_language());
+    i18n::set_language(language);
+    state::app().update_settings(|s| {
+        s.language = language.into();
+        s.theme = "auto".into();
+    });
+}
+
+/// Keeps the log small: past 1 MB it becomes `opti.old.log` (the one before is dropped) and a new
+/// one is begun.
+fn rotate_log(dir: &std::path::Path) {
+    const LIMIT: u64 = 1024 * 1024;
+    let log = dir.join("opti.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > LIMIT) {
+        let _ = std::fs::rename(&log, dir.join("opti.old.log"));
+    }
 }
 
 /// Події трея й гарячих клавіш. Викликається в потоці фонової служби.
@@ -283,6 +326,43 @@ fn on_event(event: Event) {
         Event::SettingChanged => {
             let _ = slint::invoke_from_event_loop(ui::setting_changed);
         }
+        Event::SessionEnding => {
+            // Windows ends the process once this returns: wait for the UI thread, but not for ever.
+            let (done, finished) = std::sync::mpsc::channel();
+            let _ = slint::invoke_from_event_loop(move || {
+                finish();
+                let _ = done.send(());
+            });
+            let ok = finished.recv_timeout(SESSION_END_WAIT).is_ok();
+            state::log(&format!("session end: finished={ok}"));
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_big_log_makes_room_for_a_new_one() {
+        let dir = tweakstate::tests::TempDir::new("log-rotation");
+        let (log, old) = (dir.0.join("opti.log"), dir.0.join("opti.old.log"));
+        std::fs::write(&log, "short").expect("write");
+        rotate_log(&dir.0);
+        assert!(log.exists() && !old.exists());
+        std::fs::write(&old, "older").expect("write");
+        std::fs::write(&log, vec![b'x'; 1024 * 1024 + 1]).expect("write");
+        rotate_log(&dir.0);
+        assert!(!log.exists());
+        assert_eq!(std::fs::metadata(&old).expect("the old log").len(), 1024 * 1024 + 1);
+    }
+
+    #[test]
+    fn the_exe_resource_has_the_version_of_the_program() {
+        let version = env!("CARGO_PKG_VERSION").split('-').next().unwrap_or_default();
+        let resource = include_str!("../assets/opti.rc");
+        assert!(resource.contains(&format!("\"ProductVersion\", \"{version}\"")));
+        assert!(resource.contains(&format!("PRODUCTVERSION {},0", version.replace('.', ","))));
     }
 }

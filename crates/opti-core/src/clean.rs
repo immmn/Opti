@@ -6,7 +6,7 @@
 //! - свіжі файли (молодші за `min_age` категорії) пропускаються — вони можуть бути в роботі;
 //! - зайнятий файл — не помилка: його пропускаємо й рахуємо.
 
-use crate::fsutil::{for_each_file, has_link, is_reparse_point, walk, FileEntry};
+use crate::fsutil::{for_each_file, has_link, is_reparse_point, touched, walk, FileEntry};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -155,6 +155,9 @@ fn apps(e: &Env) -> Vec<PathBuf> {
         }
     }
     paths.extend([
+        // Завантажені раз інсталятори розширень VS Code і скомпільований код самої програми.
+        e.roaming.join(r"Code\CachedExtensionVSIXs"),
+        e.roaming.join(r"Code\CachedData"),
         e.local.join(r"Spotify\Data"),
         e.local.join(r"Steam\htmlcache"),
         e.local.join(r"pip\cache"),
@@ -165,9 +168,11 @@ fn apps(e: &Env) -> Vec<PathBuf> {
 }
 
 fn crash(e: &Env) -> Vec<PathBuf> {
+    vec![e.local.join("CrashDumps"), e.local.join(r"Microsoft\Windows\WER")]
+}
+
+fn system_dumps(e: &Env) -> Vec<PathBuf> {
     vec![
-        e.local.join("CrashDumps"),
-        e.local.join(r"Microsoft\Windows\WER"),
         e.progdata.join(r"Microsoft\Windows\WER\ReportArchive"),
         e.progdata.join(r"Microsoft\Windows\WER\ReportQueue"),
         e.windir.join("Minidump"),
@@ -191,6 +196,19 @@ fn launchers(e: &Env) -> Vec<PathBuf> {
         paths.push(steam.join("logs"));
     }
     paths
+}
+
+/// Усе, крім теки Outlook: змінене там вкладення може існувати лише в ній.
+fn inet(e: &Env) -> Vec<PathBuf> {
+    children(&e.local.join(r"Microsoft\Windows\INetCache"), |n| !n.eq_ignore_ascii_case("Content.Outlook"))
+}
+
+fn shaders(e: &Env) -> Vec<PathBuf> {
+    let low = e.profile.join(r"AppData\LocalLow");
+    let local = [r"D3DSCache", r"NVIDIA\DXCache", r"NVIDIA\GLCache", r"AMD\DxCache", r"AMD\DxcCache", r"AMD\VkCache"];
+    // Новіші драйвери NVIDIA й Intel тримають кеш у LocalLow.
+    let moved = [r"NVIDIA\DXCache", r"NVIDIA\PerDriverVersion\DXCache", r"Intel\ShaderCache"];
+    local.iter().map(|p| e.local.join(p)).chain(moved.iter().map(|p| low.join(p))).collect()
 }
 
 fn thumbs(e: &Env) -> Vec<PathBuf> {
@@ -226,14 +244,7 @@ pub const CATEGORIES: &[Category] = &[
         paths: browsers,
     },
     Category { key: "apps", default_on: true, admin: false, min_age: Duration::ZERO, kind: Kind::Files, paths: apps },
-    Category {
-        key: "inet",
-        default_on: true,
-        admin: false,
-        min_age: Duration::ZERO,
-        kind: Kind::Files,
-        paths: |e| vec![e.local.join(r"Microsoft\Windows\INetCache")],
-    },
+    Category { key: "inet", default_on: true, admin: false, min_age: Duration::ZERO, kind: Kind::Files, paths: inet },
     Category {
         key: "thumbs",
         default_on: true,
@@ -243,6 +254,14 @@ pub const CATEGORIES: &[Category] = &[
         paths: thumbs,
     },
     Category { key: "crash", default_on: true, admin: false, min_age: Duration::ZERO, kind: Kind::Files, paths: crash },
+    Category {
+        key: "sysdumps",
+        default_on: true,
+        admin: true,
+        min_age: Duration::ZERO,
+        kind: Kind::Files,
+        paths: system_dumps,
+    },
     Category {
         key: "update",
         default_on: true,
@@ -293,12 +312,7 @@ pub const CATEGORIES: &[Category] = &[
         admin: false,
         min_age: Duration::ZERO,
         kind: Kind::Files,
-        paths: |e| {
-            [r"D3DSCache", r"NVIDIA\DXCache", r"NVIDIA\GLCache", r"AMD\DxCache", r"AMD\DxcCache", r"AMD\VkCache"]
-                .iter()
-                .map(|p| e.local.join(p))
-                .collect()
-        },
+        paths: shaders,
     },
     Category {
         key: "recycle",
@@ -349,7 +363,7 @@ pub fn on_system_drive(cat: &Category, env: &Env) -> bool {
 }
 
 fn single_file(cat: &Category, root: &Path) -> bool {
-    cat.key == "thumbs" || (cat.key == "crash" && root.ends_with("MEMORY.DMP"))
+    cat.key == "thumbs" || (cat.key == "sysdumps" && root.ends_with("MEMORY.DMP"))
 }
 
 /// Де `path` лежить насправді; `None` — чистити там не можна. Теку над кешем могли перенести на інший
@@ -384,12 +398,12 @@ pub fn unique_paths(cat: &Category, env: &Env) -> Vec<PathBuf> {
 }
 
 fn old_enough(file: &FileEntry, min_age: Duration, now: SystemTime) -> bool {
-    min_age.is_zero() || now.duration_since(file.modified).is_ok_and(|age| age >= min_age)
+    min_age.is_zero() || now.duration_since(file.touched).is_ok_and(|age| age >= min_age)
 }
 
 fn is_old_folder(dir: &Path, min_age: Duration, now: SystemTime) -> bool {
-    let modified = fs::symlink_metadata(dir).and_then(|m| m.modified());
-    modified.is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age >= min_age))
+    let touched = fs::symlink_metadata(dir).ok().and_then(|m| touched(&m));
+    touched.is_some_and(|time| now.duration_since(time).is_ok_and(|age| age >= min_age))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -410,11 +424,7 @@ pub fn scan(cat: &Category, env: &Env, now: SystemTime) -> Found {
                 found.files += 1;
             }
         });
-        // Без прав Windows завжди ховає деякі свої теки (LiveKernelReports): попереджати про це щоразу
-        // немає сенсу. Категорії, яким права потрібні, питають їх самі.
-        if cat.admin || !root.starts_with(&env.windir) {
-            found.unreadable += unreadable;
-        }
+        found.unreadable += unreadable;
     }
     found
 }
@@ -545,7 +555,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn closed_folders_are_reported_except_those_windows_always_hides() {
+    fn closed_folders_are_reported() {
         use crate::testutil::set_readable;
         let sb = Sandbox::new();
         let unreadable = |key: &str, file: &str| {
@@ -557,7 +567,7 @@ mod tests {
         };
         assert_eq!(unreadable("temp", r"Local\Temp\closed\a.tmp"), 1);
         assert_eq!(unreadable("logs", r"Windows\Logs\closed\a.log"), 1);
-        assert_eq!(unreadable("crash", r"Windows\LiveKernelReports\a.dmp"), 0);
+        assert_eq!(unreadable("sysdumps", r"Windows\LiveKernelReports\a.dmp"), 1);
     }
 
     /// Теку, яку щойно створив інсталятор, не чіпаємо; спорожнілу стару — прибираємо.
@@ -578,7 +588,7 @@ mod tests {
     fn every_category_has_a_unique_key() {
         let keys: HashSet<_> = CATEGORIES.iter().map(|c| c.key).collect();
         assert_eq!(keys.len(), CATEGORIES.len());
-        assert_eq!(CATEGORIES.len(), 14);
+        assert_eq!(CATEGORIES.len(), 15);
         assert!(category("recycle").is_some_and(|c| c.kind == Kind::RecycleBin && !c.default_on));
     }
 
@@ -626,7 +636,7 @@ mod tests {
     fn single_file_category_never_walks_a_replacement_folder() {
         let sb = Sandbox::new();
         sb.file(r"Windows\MEMORY.DMP\keep", 1);
-        assert_eq!(scan(category("crash").expect("є"), &sb.env(), later(2)), Found::default());
+        assert_eq!(scan(category("sysdumps").expect("є"), &sb.env(), later(2)), Found::default());
     }
 
     #[test]
@@ -704,9 +714,32 @@ mod tests {
     fn single_file_paths_are_handled() {
         let sb = Sandbox::new();
         sb.file(r"Windows\MEMORY.DMP", 1000);
-        let cat = category("crash").expect("є");
+        let cat = category("sysdumps").expect("є");
         assert_eq!(scan(cat, &sb.env(), SystemTime::now()), Found { bytes: 1000, files: 1, unreadable: 0 });
         assert_eq!(clean(cat, &sb.env(), SystemTime::now()).freed, 1000);
+    }
+
+    /// Розпаковане з архіву має давню дату зміни, але щойно з'явилося: ним може користуватися інсталятор.
+    #[test]
+    fn a_fresh_file_with_an_old_date_stays() {
+        let sb = Sandbox::new();
+        let path = sb.file(r"Local\Temp\setup\data.cab", 10);
+        let file = fs::OpenOptions::new().write(true).open(&path).expect("файл");
+        file.set_modified(SystemTime::now() - DAY * 300).expect("дата");
+        drop(file);
+        let temp = category("temp").expect("є");
+        assert_eq!(scan(temp, &sb.env(), SystemTime::now()), Found::default());
+        assert_eq!(scan(temp, &sb.env(), later(2)).files, 1);
+    }
+
+    #[test]
+    fn attachments_edited_from_outlook_are_kept() {
+        let sb = Sandbox::new();
+        let edited = sb.file(r"Local\Microsoft\Windows\INetCache\Content.Outlook\AB12\report.docx", 10);
+        sb.file(r"Local\Microsoft\Windows\INetCache\IE\x.js", 5);
+        let result = clean(category("inet").expect("є"), &sb.env(), later(2));
+        assert_eq!(result, Cleaned { freed: 5, deleted: 1, skipped: 0 });
+        assert!(edited.exists());
     }
 
     #[test]

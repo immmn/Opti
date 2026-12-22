@@ -5,9 +5,10 @@
 
 use crate::fxdevices::{self, Change, Outcome, Task, ERR_LEGACY, ERR_WRITE};
 use crate::models::bind;
-use crate::{state, FxDeviceRow, Sound};
+use crate::{state, FxDeviceRow, FxPinRow, Sound};
 use opti_core::audio::fx::Flow;
 use opti_core::i18n;
+use opti_core::settings::DeviceSound;
 use opti_win::devices::{self, FlowDevice};
 use opti_win::{apo, system};
 use slint::VecModel;
@@ -33,6 +34,8 @@ enum Note {
     Working,
     /// DeviceSelector is not in the Equalizer APO folder.
     NoSelector,
+    /// Unpinning a device failed; the key of the reason.
+    Failed(&'static str),
     /// How the last "Apply" went.
     Applied(Outcome),
     /// The same right after Equalizer APO got installed.
@@ -45,6 +48,7 @@ impl Note {
         match self {
             Note::Working => (i18n::tl(lang, "fx.working"), true),
             Note::NoSelector => (i18n::tl(lang, "fx.err.selector"), false),
+            Note::Failed(key) => (i18n::tl(lang, key), false),
             Note::Applied(outcome) => summary_in(lang, outcome, devices),
             Note::Installed(outcome) => {
                 let (text, ok) = summary_in(lang, outcome, devices);
@@ -58,6 +62,7 @@ impl Note {
 thread_local! {
     static DIALOG: RefCell<Dialog> = RefCell::new(Dialog::default());
     static ROWS: Rc<VecModel<FxDeviceRow>> = Rc::new(VecModel::default());
+    static PINS: Rc<VecModel<FxPinRow>> = Rc::new(VecModel::default());
 }
 
 fn with<R>(f: impl FnOnce(&mut Dialog) -> R) -> R {
@@ -120,6 +125,13 @@ pub fn forget() {
             d.open = None;
         }
     });
+}
+
+/// Закріплення не знялося: у відкритому вікні про це каже рядок під списком.
+pub fn note_failure(outcome: &state::Outcome) {
+    if let Err(failure) = outcome {
+        with(|d| d.status = Some(Note::Failed(failure.message_key())));
+    }
 }
 
 /// Позначає пристрій або знімає позначку.
@@ -233,6 +245,8 @@ pub fn fill(sound: &Sound) {
         sound.set_fx_title(i18n::t(title_key(flow)).into());
         let rows = rows(&d.devices, &d.marked);
         ROWS.with(|m| bind(m, rows, || sound.get_fx_devices(), |v| sound.set_fx_devices(v)));
+        let pins = if flow == Flow::Render { pins() } else { Vec::new() };
+        PINS.with(|m| bind(m, pins, || sound.get_fx_pins(), |v| sound.set_fx_pins(v)));
         sound.set_fx_busy(d.busy);
         sound.set_fx_changed(!d.marked.is_empty());
         sound.set_fx_mic_effects(warns_mic_effects(flow, &d.devices, &d.marked));
@@ -240,6 +254,18 @@ pub fn fill(sound: &Sound) {
         sound.set_fx_status(text.into());
         sound.set_fx_status_ok(ok);
     });
+}
+
+/// Усі закріплені пристрої, зокрема від'єднані: на сторінці видно лише той, що грає.
+fn pins() -> Vec<FxPinRow> {
+    let app = state::app();
+    let devices = app.settings().sound.devices.clone();
+    let row = |d: &DeviceSound| FxPinRow {
+        id: d.id.as_str().into(),
+        name: d.name.as_str().into(),
+        preset: app.name_of(&d.preset).into(),
+    };
+    devices.iter().map(row).collect()
 }
 
 /// Рядки списку. Перемикач показує, чи пресети на пристрої діють ([`FlowDevice::works`]):

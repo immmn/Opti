@@ -36,8 +36,9 @@ impl Power {
     }
 
     /// GUID схеми з тих, що є в системі (`available` — у нижньому регістрі). «Висока»
-    /// без стандартної схеми (на ноутбуках її часто ховають) — «Максимальна», якщо є.
-    pub fn scheme(self, available: &[String]) -> Option<String> {
+    /// без стандартної схеми (на ноутбуках її часто ховають) — «Максимальна», а без неї —
+    /// копія «Високої», яку створила оптимізація Opti (`copies`).
+    pub fn scheme(self, available: &[String], copies: &[String]) -> Option<String> {
         let has = |guid: &str| available.iter().any(|g| g == guid);
         let wanted: &[&str] = match self {
             Power::Keep => &[],
@@ -45,7 +46,8 @@ impl Power {
             Power::Balanced => &[BALANCED],
             Power::High => &[HIGH, ULTIMATE],
         };
-        wanted.iter().find(|g| has(g)).map(|g| g.to_string())
+        let copies = if self == Power::High { copies } else { &[] };
+        wanted.iter().copied().chain(copies.iter().map(String::as_str)).find(|g| has(g)).map(String::from)
     }
 }
 
@@ -121,12 +123,23 @@ mod tests {
         let both = vec![HIGH.to_string(), ULTIMATE.to_string(), BALANCED.to_string()];
         let ultimate_only = vec![ULTIMATE.to_string(), BALANCED.to_string()];
         let balanced_only = vec![BALANCED.to_string()];
-        assert_eq!(Power::High.scheme(&both).as_deref(), Some(HIGH));
-        assert_eq!(Power::High.scheme(&ultimate_only).as_deref(), Some(ULTIMATE));
-        assert_eq!(Power::High.scheme(&balanced_only), None);
-        assert_eq!(Power::Keep.scheme(&both), None);
+        assert_eq!(Power::High.scheme(&both, &[]).as_deref(), Some(HIGH));
+        assert_eq!(Power::High.scheme(&ultimate_only, &[]).as_deref(), Some(ULTIMATE));
+        assert_eq!(Power::High.scheme(&balanced_only, &[]), None);
+        assert_eq!(Power::Keep.scheme(&both, &[]), None);
         assert_eq!(Power::from_key("saver"), Power::Saver);
         assert_eq!(Power::from_key("??"), Power::Keep);
+    }
+
+    #[test]
+    fn high_power_takes_the_copy_opti_made_when_windows_hides_the_plan() {
+        let copy = vec!["11111111-2222-3333-4444-555555555555".to_string()];
+        let mut plans = vec![BALANCED.to_string(), copy[0].clone()];
+        assert_eq!(Power::High.scheme(&plans, &copy).as_ref(), Some(&copy[0]));
+        assert_eq!(Power::Saver.scheme(&plans, &copy), None, "the copy is a high performance plan only");
+        plans.push(HIGH.to_string());
+        assert_eq!(Power::High.scheme(&plans, &copy).as_deref(), Some(HIGH), "the standard plan comes first");
+        assert_eq!(Power::High.scheme(&[BALANCED.to_string()], &copy), None, "the copy was deleted");
     }
 
     #[test]

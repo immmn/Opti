@@ -443,3 +443,83 @@ fn power_plan_without_a_known_previous_scheme_can_be_reverted() {
     revert(t("power_plan"), &mut sys, &env(), &mut j).expect("відкат");
     assert_eq!(sys.active_scheme, BALANCED);
 }
+
+#[test]
+fn a_value_the_user_changed_after_opti_is_what_revert_returns() {
+    let (hive, key) = (Hive::CurrentUser, r"Control Panel\Desktop");
+    let mut sys = FakeSys::new();
+    sys.set(hive, key, "MenuShowDelay", RegValue::sz("400"));
+    let mut j = Journal::default();
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("1");
+    sys.set(hive, key, "MenuShowDelay", RegValue::sz("200"));
+    apply(t("menu_delay"), &mut sys, &env(), &mut j).expect("2");
+    revert(t("menu_delay"), &mut sys, &env(), &mut j).expect("відкат");
+    assert_eq!(sys.get(hive, key, "MenuShowDelay"), Some(&RegValue::sz("200")));
+
+    let saver = "a1841308-3541-4fab-bc81-f71556f20b4a";
+    sys.schemes.push(saver.into());
+    apply(t("power_plan"), &mut sys, &env(), &mut j).expect("1");
+    sys.active_scheme = saver.into();
+    apply(t("power_plan"), &mut sys, &env(), &mut j).expect("2");
+    revert(t("power_plan"), &mut sys, &env(), &mut j).expect("відкат");
+    assert_eq!(sys.active_scheme, saver);
+}
+
+#[test]
+fn a_journal_from_before_the_tweak_grew_still_works() {
+    let key = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
+    let name = "NoAutoRebootWithLoggedOnUsers";
+    let old = json!([{ "hive": "HKLM", "key": key, "name": name, "value": null }]);
+    let tw = t("wu_no_reboot");
+    for again in [false, true] {
+        let mut sys = FakeSys::new();
+        sys.set(Hive::LocalMachine, key, name, RegValue::dword(1));
+        let mut j = Journal::default();
+        j.set(tw.id, old.clone());
+        assert!(!is_applied(tw, &sys, &env()), "нових значень ще немає");
+        if again {
+            apply(tw, &mut sys, &env(), &mut j).expect("доповнено");
+            assert!(is_applied(tw, &sys, &env()));
+        }
+        revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+        assert!(sys.snapshot().is_empty(), "{:?}", sys.snapshot());
+    }
+}
+
+#[test]
+fn only_the_hotkey_bit_of_sticky_keys_changes() {
+    let (hive, key) = (Hive::CurrentUser, r"Control Panel\Accessibility\StickyKeys");
+    let mut sys = FakeSys::new();
+    sys.set(hive, key, "Flags", RegValue::sz("511")); // залипанням користуються
+    let mut j = Journal::default();
+    let tw = t("sticky_keys");
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    assert_eq!(sys.get(hive, key, "Flags"), Some(&RegValue::sz("507")));
+    assert!(is_applied(tw, &sys, &env()));
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    assert_eq!(sys.get(hive, key, "Flags"), Some(&RegValue::sz("511")));
+}
+
+#[test]
+fn game_mode_is_on_by_default_and_really_turns_off() {
+    let mut sys = FakeSys::new();
+    let tw = t("game_mode");
+    assert!(is_applied(tw, &sys, &env()));
+    revert(tw, &mut sys, &env(), &mut Journal::default()).expect("вимкнено");
+    assert!(!is_applied(tw, &sys, &env()));
+}
+
+#[test]
+fn copilot_policy_is_offered_only_where_it_works() {
+    let mut sys = FakeSys::new();
+    let tw = t("copilot");
+    assert_eq!(available(tw, &sys, &env()), Err(Reason::Obsolete));
+    assert_eq!(available(tw, &sys, &Env { build: 22_631, ..env() }), Ok(()));
+    sys.set(
+        Hive::CurrentUser,
+        r"Software\Policies\Microsoft\Windows\WindowsCopilot",
+        "TurnOffWindowsCopilot",
+        RegValue::dword(1),
+    );
+    assert_eq!(available(tw, &sys, &env()), Ok(()), "поставлене раніше можна зняти");
+}

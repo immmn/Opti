@@ -100,16 +100,9 @@ impl Engine {
         let preset = self.path(PRESET_FILE);
         let previous = read_bytes(&preset)?;
         write_atomic(&preset, apo::render(layout.general))?;
-        let sections = apo::render_layout(layout);
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
-        let text = if sections.is_empty() {
-            CONFIG_TEXT.to_string()
-        } else {
-            // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
-            format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}")
-        };
-        if let Err(error) = write_atomic(&self.path(CONFIG_FILE), text) {
+        if let Err(error) = write_atomic(&self.path(CONFIG_FILE), config_text(layout)) {
             let rollback = match previous {
                 Some(bytes) => write_atomic(&preset, bytes),
                 None => fs::remove_file(&preset),
@@ -120,6 +113,22 @@ impl Engine {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Чи грає в конфігу Opti саме ця розкладка. Рядки, які користувач дописав після неї, не
+    /// рахуються; а фільтр одразу після останньої секції — рахується: він діяв би разом із нею.
+    pub fn plays(&self, layout: &Layout) -> io::Result<bool> {
+        let read = |name: &str| {
+            let bytes = read_bytes(&self.path(name))?.unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+            io::Result::Ok(text.trim_start_matches('\u{feff}').to_string())
+        };
+        let (config, expected) = (read(CONFIG_FILE)?, config_text(layout));
+        let sections = expected != CONFIG_TEXT;
+        let config_same = config
+            .split_once(&expected)
+            .is_some_and(|(_, tail)| !(sections && tail.trim_start().starts_with("Filter:")));
+        Ok(config_same && read(PRESET_FILE)? == apo::render(layout.general))
     }
 
     /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
@@ -151,6 +160,17 @@ impl Engine {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+}
+
+/// Вміст `config.txt` для розкладки.
+fn config_text(layout: &Layout) -> String {
+    let sections = apo::render_layout(layout);
+    if sections.is_empty() {
+        CONFIG_TEXT.to_string()
+    } else {
+        // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
+        format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}")
     }
 }
 
