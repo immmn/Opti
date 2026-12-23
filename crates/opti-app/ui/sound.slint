@@ -159,7 +159,8 @@ export global Sound {
     callback bypass();
     callback compare();
     callback detach();
-    callback pin-device();
+    // Ідентифікатор пристрою, для якого показано кнопку.
+    callback pin-device(string);
     // Ідентифікатор пристрою, з якого знімають закріплення.
     callback unpin-device(string);
     callback filter-changed();
@@ -937,7 +938,7 @@ component QuickCard inherits Card {
             if Sound.device-can-pin && !Sound.editing : Chip {
                 compact: true;
                 text: Tr.t("dev.pin");
-                clicked => { Sound.pin-device(); }
+                clicked => { Sound.pin-device(Sound.device-id); }
             }
             if Sound.device-pinned && !Sound.editing : Chip {
                 compact: true;

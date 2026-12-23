@@ -25,6 +25,8 @@ const CONFIG_HEAD: &str = "# Managed by Opti. Your previous settings are kept in
 pub(crate) const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
                            # \"Restore my config\" in Opti brings them back.\n\
                            Include: opti-preset.txt\n";
+/// Рядок у `config.txt`: там чернетка редактора, а не пресети з бібліотеки.
+const DRAFT_MARKER: &str = "# Opti draft";
 const DETACHED_TEXT: &str = "# Opti preset is off\n";
 
 /// Тека `config` Equalizer APO, з якою працює Opti.
@@ -87,13 +89,25 @@ impl Engine {
     /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
     /// Без закріплених пристроїв конфіг виходить таким самим, як після [`Engine::apply`].
     pub fn apply_layout(&self, layout: &Layout) -> io::Result<()> {
+        self.write_layout(layout, config_text(layout))
+    }
+
+    /// Те саме для чернетки редактора: конфіг позначено, щоб після збою живлення її прибрати.
+    /// Позначку знімає наступний [`Engine::apply_layout`].
+    pub fn apply_draft(&self, layout: &Layout) -> io::Result<()> {
+        // Одразу після заголовка: `Device:` і рядок із його пристроєм лишаються поруч.
+        let config = config_text(layout).replacen(CONFIG_HEAD, &format!("{CONFIG_HEAD}{DRAFT_MARKER}\n"), 1);
+        self.write_layout(layout, config)
+    }
+
+    fn write_layout(&self, layout: &Layout, text: String) -> io::Result<()> {
         // Конфіг читаємо один раз: і рішення «наш чи ні», і копія — з тих самих байтів. Друге читання
         // могло б дати інше (файл саме зайняли) і затерти копію конфігу користувача нашим конфігом.
         // Якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
         let config = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
-        // Самі нулі лишає збій живлення посеред запису: наявна копія цінніша.
-        let zeroed = !config.is_empty() && config.iter().all(|&b| b == 0);
-        if !managed(&config) && !(zeroed && self.path(BACKUP_FILE).exists()) {
+        // Порожній файл чи самі нулі лишає збій живлення посеред запису: наявна копія цінніша.
+        let blank = config.iter().all(|&b| b == 0);
+        if !managed(&config) && !(blank && self.path(BACKUP_FILE).exists()) {
             // Конфіг не наш — отже, це найсвіжіший конфіг користувача: Opti підключається вперше
             // або його переписала інша програма (Peace). Копіюємо байти як є, з будь-яким кодуванням і BOM.
             write_atomic(&self.path(BACKUP_FILE), &config)?;
@@ -105,7 +119,7 @@ impl Engine {
         write_atomic(&preset, apo::render(layout.general))?;
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
-        if let Err(error) = write_atomic(&self.path(CONFIG_FILE), config_text(layout)) {
+        if let Err(error) = write_atomic(&self.path(CONFIG_FILE), text) {
             let rollback = match previous {
                 Some(bytes) => write_atomic(&preset, bytes),
                 None => fs::remove_file(&preset),
@@ -118,20 +132,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Чи грає в конфігу Opti саме ця розкладка. Рядки, які користувач дописав після неї, не
-    /// рахуються; а фільтр одразу після останньої секції — рахується: він діяв би разом із нею.
-    pub fn plays(&self, layout: &Layout) -> io::Result<bool> {
-        let read = |name: &str| {
-            let bytes = read_bytes(&self.path(name))?.unwrap_or_default();
-            let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-            io::Result::Ok(text.trim_start_matches('\u{feff}').to_string())
-        };
-        let (config, expected) = (read(CONFIG_FILE)?, config_text(layout));
-        let sections = expected != CONFIG_TEXT;
-        let config_same = config
-            .split_once(&expected)
-            .is_some_and(|(_, tail)| !(sections && tail.trim_start().starts_with("Filter:")));
-        Ok(config_same && read(PRESET_FILE)? == apo::render(layout.general))
+    /// Чи лишилася в конфігу чернетка редактора (див. [`Engine::apply_draft`]).
+    pub fn has_draft(&self) -> io::Result<bool> {
+        let bytes = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&bytes).lines().any(|l| l.trim() == DRAFT_MARKER))
     }
 
     /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
@@ -382,6 +386,33 @@ mod tests {
         engine.apply(warm).expect("увімкнено знову");
         assert_eq!(fs::read_to_string(&copy).expect("копія"), "Include: peace.txt\n");
         assert_eq!(engine.current().as_deref(), Some("warm"));
+    }
+
+    /// Порожній чи зниклий `config.txt` — теж не конфіг користувача, коли копія вже є.
+    #[test]
+    fn an_empty_or_missing_config_does_not_replace_the_users_copy() {
+        for missing in [false, true] {
+            let (dir, lib) = (TempDir::new(), Library::builtin());
+            fs::write(dir.0.join(CONFIG_FILE), "Include: peace.txt\n").expect("запис");
+            dir.engine().apply(lib.get("bass").expect("є")).expect("увімкнено");
+            if missing {
+                fs::remove_file(dir.0.join(CONFIG_FILE)).expect("видалення");
+            } else {
+                fs::write(dir.0.join(CONFIG_FILE), "").expect("запис");
+            }
+            dir.engine().apply(lib.get("rock").expect("є")).expect("увімкнено знову");
+            assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n", "{missing}");
+            dir.engine().detach().expect("від'єднання");
+            assert_eq!(dir.read(CONFIG_FILE), "Include: peace.txt\n", "{missing}");
+        }
+    }
+
+    #[test]
+    fn attaching_to_an_empty_folder_can_be_undone() {
+        let (dir, lib) = (TempDir::new(), Library::builtin());
+        dir.engine().apply(lib.get("bass").expect("є")).expect("увімкнено");
+        dir.engine().detach().expect("від'єднання");
+        assert_eq!(dir.read(CONFIG_FILE), "");
     }
 
     #[test]

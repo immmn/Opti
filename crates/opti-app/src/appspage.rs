@@ -10,7 +10,7 @@ use opti_core::i18n;
 use opti_core::listview;
 use opti_core::system::format;
 use opti_win::{appx, system};
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -575,12 +575,15 @@ fn remove() {
     // While searching, only the marked rows the search shows (the card counts the same rows).
     let query = crate::ui::window().map(|ui| ui.global::<Apps>().get_query().to_string()).unwrap_or_default();
     let query = listview::Query::new(&query);
+    let shown: Vec<String> = crate::ui::window()
+        .map(|ui| ui.global::<Apps>().get_builtin().iter().map(|row| row.key.to_string()).collect())
+        .unwrap_or_default();
     let chosen: Vec<Found> = {
         let mut r = removal();
         if r.removing {
             return;
         }
-        let chosen: Vec<Found> = r.found.iter().filter(|f| f.checked && builtin_shown(f, &query)).cloned().collect();
+        let chosen = chosen(&r.found, &query, &shown);
         if chosen.is_empty() {
             return;
         }
@@ -607,6 +610,14 @@ fn remove() {
         }
         refresh_later();
     });
+}
+
+/// What "Remove" takes: the marked programs the search shows, of those whose rows (`shown` — their
+/// keys) are in the window now. The list may have been read again since the window was drawn, and a
+/// new recommended program comes marked: the user has not seen it yet.
+fn chosen(found: &[Found], query: &listview::Query, shown: &[String]) -> Vec<Found> {
+    let in_window = |f: &Found| shown.iter().any(|key| key == f.entry.key);
+    found.iter().filter(|f| f.checked && in_window(f) && builtin_shown(f, query)).cloned().collect()
 }
 
 /// Whether the search shows this built-in program (the same fields as `view_builtin`).
@@ -829,14 +840,28 @@ mod tests {
         assert!(builtin_packages(Err(ACCESS_DENIED), Ok(vec![])).1);
     }
 
-    #[test]
-    fn reading_the_builtin_list_again_keeps_the_marks() {
-        let found = |key: &str, checked| Found {
+    fn found(key: &str, checked: bool) -> Found {
+        Found {
             entry: builtin::LIST.iter().find(|b| b.key == key).expect("entry"),
             names: Vec::new(),
             mine: Vec::new(),
             checked,
+        }
+    }
+
+    #[test]
+    fn remove_takes_only_marked_programs_the_window_shows() {
+        let list = [found("news", true), found("weather", false), found("candy", true)];
+        let shown = ["news".to_string(), "weather".into()];
+        let keys = |query: &str| -> Vec<&str> {
+            chosen(&list, &listview::Query::new(query), &shown).iter().map(|f| f.entry.key).collect()
         };
+        assert_eq!(keys(""), ["news"], "candy was found after the window was drawn");
+        assert!(keys("no such program").is_empty());
+    }
+
+    #[test]
+    fn reading_the_builtin_list_again_keeps_the_marks() {
         let old = [found("news", false), found("weather", true), found("tips", true)];
         let new = vec![found("news", true), found("weather", false), found("candy", true)];
         let marks: Vec<_> = keep_marks(&old, new).iter().map(|f| (f.entry.key, f.checked)).collect();

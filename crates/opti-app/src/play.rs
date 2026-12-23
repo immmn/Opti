@@ -6,7 +6,7 @@
 
 use crate::state::{self, Action};
 use opti_core::audio::FLAT;
-use opti_core::fsutil::{load_json_patiently, Load};
+use opti_core::fsutil::{load_json, load_json_patiently, Load};
 use opti_core::play::games::{self, library_title, Lists, Verdict, BACKGROUND};
 use opti_core::play::rules;
 use opti_core::play::scenes;
@@ -30,6 +30,9 @@ use tests::{power, sound_now, switch_sound};
 
 struct Runtime {
     state: PlayState,
+    /// `play.json` є, але на старті не прочитався (зайнятий). У ньому — що повернути після
+    /// незавершеного сеансу, тож до вдалого читання його не можна ні писати, ні видаляти.
+    unread: bool,
     watcher: Option<Watcher>,
     /// Запущені програми, чию сцену користувач вимкнув сам: до їх закриття вона сама не вмикається.
     scene_off: Vec<(u32, u64)>,
@@ -50,23 +53,49 @@ static RT: OnceLock<Mutex<Runtime>> = OnceLock::new();
 
 fn rt() -> MutexGuard<'static, Runtime> {
     RT.get_or_init(|| {
-        Mutex::new(Runtime { state: load_state(), watcher: None, scene_off: Vec::new(), game_off: Vec::new() })
+        let (state, unread) = load_state();
+        Mutex::new(Runtime { state, unread, watcher: None, scene_off: Vec::new(), game_off: Vec::new() })
     })
     .lock()
     .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Стан із попереднього сеансу. Зайнятий файл читаємо ще кілька разів: порожній стан у пам'яті
-/// при першому ж збереженні затер би те, що треба повернути після незавершеної гри.
-fn load_state() -> PlayState {
+/// Стан із попереднього сеансу й чи лишився файл непрочитаним (`Runtime::unread`). Зайнятий файл
+/// читаємо ще кілька разів, а потім — перед кожною новою дією (`reread_state`).
+fn load_state() -> (PlayState, bool) {
     match load_json_patiently(&state_path()) {
-        Load::Ok(state) => state,
-        Load::Missing => PlayState::default(),
+        Load::Ok(state) => (state, false),
+        Load::Missing => (PlayState::default(), false),
         Load::Broken => {
             state::log("play: play.json could not be read at startup, starting empty");
-            PlayState::default()
+            (PlayState::default(), !moved_aside())
         }
     }
+}
+
+/// Зіпсований `play.json` відкладено поруч: на його місці можна писати.
+fn moved_aside() -> bool {
+    matches!(state_path().try_exists(), Ok(false))
+}
+
+/// Ще одна спроба прочитати файл, зайнятий на старті; `true` — стан із нього вже в пам'яті.
+/// Поки в пам'яті є своя сесія, файл не чіпаємо: дві сесії разом не звести.
+fn reread_state() -> bool {
+    let mut guard = rt();
+    if !guard.unread || !guard.state.is_empty() {
+        return false;
+    }
+    match load_json(&state_path()) {
+        Load::Ok(state) => {
+            guard.state = state;
+            guard.unread = false;
+            state::log("play: play.json read after all");
+            return true;
+        }
+        Load::Missing => guard.unread = false,
+        Load::Broken => guard.unread = !moved_aside(),
+    }
+    false
 }
 
 /// Дії ігрового режиму, сцен і правил виконуються по одній. Кожна спершу дивиться, що зараз
@@ -97,7 +126,18 @@ impl Drop for PlayGuard {
     }
 }
 
+/// Бере `PLAY_LOCK`. Якщо `play.json` на старті був зайнятий, а тепер прочитався, спершу
+/// повертає те, що лишилося від попереднього сеансу: нова дія починає вже з цього.
 fn play_lock() -> PlayGuard {
+    let guard = lock_only();
+    // Лише найзовніший виклик: вкладені застали б стан посеред дії.
+    if guard._lock.is_some() && reread_state() {
+        resume_late();
+    }
+    guard
+}
+
+fn lock_only() -> PlayGuard {
     let depth = DEPTH.with(Cell::get);
     let guard = (depth == 0).then(|| PLAY_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
     DEPTH.with(|d| d.set(depth + 1));
@@ -127,6 +167,10 @@ pub fn now() -> u64 {
 }
 
 fn save(rt: &Runtime) {
+    if rt.unread {
+        state::log("play: state not saved: play.json has not been read yet");
+        return;
+    }
     if let Err(e) = rt.state.save(&state_path()) {
         state::log(&format!("play: state not saved: {e}"));
     }
@@ -143,6 +187,30 @@ pub fn snapshot() -> PlayState {
 /// потреби вмикає стеження.
 pub fn init() {
     let _one = play_lock();
+    restore_leftovers();
+    sync_watcher();
+    if auto_wanted() || rt().state.auto.is_some() {
+        auto_changed();
+    }
+}
+
+/// Те саме, що `init`, коли `play.json` прочитався вже посеред роботи. Під `PLAY_LOCK`.
+fn resume_late() {
+    restore_leftovers();
+    sync_watcher();
+    // Стеження могло працювати й до цього: про сесії з файлу воно ще не знає.
+    let (game, scene) = {
+        let guard = rt();
+        let game = guard.state.game.as_ref().map(|g| (g.pid, g.created));
+        (game, guard.state.scene.as_ref().and_then(|s| s.by_app))
+    };
+    game.into_iter().chain(scene).for_each(|(pid, created)| watch_exit(pid, created));
+    recheck_rules();
+    crate::ui::request_fill();
+}
+
+/// Повертає те, що лишилося від попереднього сеансу, крім гри й сцени, програма яких ще працює.
+fn restore_leftovers() {
     let pending = std::mem::take(&mut rt().state.pending);
     if !pending.is_empty() {
         undo(&pending);
@@ -174,10 +242,6 @@ pub fn init() {
         .is_some_and(|(pid, created)| procs::created(pid) != Some(created));
     if stale {
         deactivate_scene();
-    }
-    sync_watcher();
-    if auto_wanted() || rt().state.auto.is_some() {
-        auto_changed();
     }
 }
 
@@ -397,9 +461,15 @@ fn undo_sound(change: &Change<Option<String>>) -> bool {
     let Some(current) = sound_now() else { return false };
     if let Some(back) = change.back(&current) {
         let action = match back {
-            // Пресет видалили, поки він чекав: «без обробки», а не застряглий пресет гри чи сцени.
-            Some(id) if state::app().preset(&id).is_none() => Action::ApplyGeneral(FLAT.to_string()),
-            Some(id) => Action::ApplyGeneral(id),
+            Some(id) => match state::app().preset_exists(&id) {
+                Ok(true) => Action::ApplyGeneral(id),
+                // Пресет видалили, поки він чекав: «без обробки», а не застряглий пресет гри чи сцени.
+                Ok(false) => Action::ApplyGeneral(FLAT.to_string()),
+                Err(e) => {
+                    state::log(&format!("play: preset {id} could not be read, its sound waits: {e}"));
+                    return false;
+                }
+            },
             None => Action::Detach,
         };
         return switch_sound(action).is_some();
@@ -451,10 +521,17 @@ fn undo_power(change: &Change<String>) -> bool {
 /// Користувач сам змінив схему живлення оптимізацією: гра чи сцена, що закінчиться згодом, її вже
 /// не повертає. Викликати після успішної зміни, з фонового потоку.
 pub fn power_chosen_by_user() {
-    let _one = play_lock();
-    let mut guard = rt();
-    guard.state.forget_power();
-    save(&guard);
+    // Не `play_lock`: стан, прочитаний аж тепер, теж спершу має забути живлення.
+    let _one = lock_only();
+    let late = reread_state();
+    {
+        let mut guard = rt();
+        guard.state.forget_power();
+        save(&guard);
+    }
+    if late {
+        resume_late();
+    }
 }
 
 fn undo(u: &Undo) {
@@ -684,7 +761,12 @@ pub fn toggle_scene(id: &str) {
         decline_scene(id);
         deactivate_scene();
     } else {
+        let replaced = active_scene().is_some();
         activate_scene(id, None);
+        // Нова сцена могла лишитися без свого звуку: правила знову діють.
+        if replaced {
+            recheck_rules();
+        }
     }
 }
 
@@ -1020,6 +1102,14 @@ mod tests {
         Scene { id: id.into(), name: None, sound: Some(sound.into()), power, apps: Vec::new(), hotkey: None }
     }
 
+    /// Opti запустилася знову: стан — з файлу.
+    fn restart() {
+        let (state, unread) = load_state();
+        let mut guard = rt();
+        guard.state = state;
+        guard.unread = unread;
+    }
+
     /// Дві сцени, звук «flat», живлення «Збалансована», жодної сесії.
     fn setup() -> MutexGuard<'static, ()> {
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1032,6 +1122,7 @@ mod tests {
         {
             let mut guard = rt();
             guard.state = PlayState::default();
+            guard.unread = false;
             guard.scene_off.clear();
             guard.game_off.clear();
         }
@@ -1112,7 +1203,7 @@ mod tests {
             if manual {
                 switch_sound(Action::ApplyGeneral("voice".into()));
             }
-            rt().state = load_state();
+            restart();
             assert!(active_scene().is_none());
             init();
             assert_eq!(current_sound().as_deref(), Some(if manual { "voice" } else { "flat" }));
@@ -1445,6 +1536,109 @@ mod tests {
         toggle_scene("movie");
         assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some(FLAT), Some(BALANCED)));
         assert!(rt().state.pending.is_empty());
+    }
+
+    /// Файл, який тримає інша програма: ні прочитати, ні змінити.
+    fn lock(path: &std::path::Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(path).expect("замок")
+    }
+
+    #[test]
+    fn a_preset_whose_file_is_busy_waits_instead_of_being_replaced() {
+        let _serial = setup();
+        state::app().update_settings(|s| {
+            s.game.enabled = false;
+            s.auto.enabled = false;
+        });
+        let presets = state::data_dir().join("presets");
+        let preset = opti_core::audio::Preset::from_apo("custom_405", "test", "Preamp: -2 dB").expect("пресет");
+        // У бібліотеці його немає: файл був зайнятий і на старті.
+        let path = opti_core::audio::library::save_custom(&presets, &preset, true).expect("запис");
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("custom_405".into());
+        toggle_scene("movie");
+        let busy = lock(&path);
+        toggle_scene("movie");
+        let (sound, waits) = (current_sound(), rt().state.pending.sound.is_some());
+        drop(busy);
+        init();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((sound.as_deref(), waits), (Some("movie"), true));
+        assert_eq!(current_sound().as_deref(), Some("custom_405"));
+        assert!(rt().state.pending.is_empty());
+    }
+
+    #[test]
+    fn a_state_file_busy_at_startup_is_kept_and_resumed_later() {
+        let _serial = setup();
+        game_settings();
+        state::app().update_settings(|s| (s.game.enabled, s.auto.enabled) = (false, false));
+        // Гра, якої вже немає: звук «steps» і живлення «Висока» лишилися після збою Opti.
+        start_game(1, 1, "test.exe");
+        let saved = std::fs::read_to_string(state_path()).expect("стан");
+        let busy = lock(&state_path());
+        restart();
+        toggle_scene("work");
+        drop(busy);
+        toggle_scene("work");
+        assert_eq!(std::fs::read_to_string(state_path()).ok(), Some(saved), "непрочитаний файл не чіпаємо");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("steps"), Some(HIGH)));
+        // Тепер файл читається: спершу повертається те, що було до гри, потім вмикається сцена.
+        toggle_scene("work");
+        assert!(rt().state.game.is_none());
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("voice"), Some(SAVER)));
+        assert_eq!(PlayState::load(&state_path()), rt().state);
+        toggle_scene("work");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
+        assert!(!state_path().exists());
+    }
+
+    #[test]
+    fn a_state_file_that_is_gone_or_broken_no_longer_blocks_saving() {
+        for broken in [false, true] {
+            let _serial = setup();
+            std::fs::write(state_path(), "{").expect("запис");
+            let busy = lock(&state_path());
+            restart();
+            drop(busy);
+            if !broken {
+                std::fs::remove_file(state_path()).expect("видалення");
+            }
+            toggle_scene("work");
+            assert_eq!(PlayState::load(&state_path()), rt().state, "broken: {broken}");
+            toggle_scene("work");
+            assert!(!state_path().exists());
+        }
+    }
+
+    #[test]
+    fn a_plan_chosen_before_a_late_read_stays() {
+        let _serial = setup();
+        game_settings();
+        state::app().update_settings(|s| (s.game.enabled, s.auto.enabled) = (false, false));
+        start_game(1, 1, "test.exe");
+        let busy = lock(&state_path());
+        restart();
+        drop(busy);
+        power_chosen_by_user();
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(HIGH)));
+        assert!(!state_path().exists());
+    }
+
+    #[test]
+    fn rules_are_decided_again_after_one_scene_replaces_another() {
+        let _serial = setup();
+        rule_for_x(false);
+        state::app().update_settings(|s| s.scenes[0].sound = None);
+        front_x();
+        toggle_scene("movie");
+        auto_decide(None);
+        toggle_scene("work");
+        assert_eq!(current_sound().as_deref(), Some("bass"), "back to the rule whose program is gone");
+        let asked = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).0.take_due(Instant::now() + AUTO_DELAY);
+        assert_eq!(asked, Some(None), "the front window is asked when the time comes");
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("flat"));
     }
 
     #[test]

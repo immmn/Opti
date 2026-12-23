@@ -216,13 +216,16 @@ pub fn save(name: &str) {
 }
 
 pub fn delete() {
-    let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
+    let Some((id, is_new)) = with_draft(|d| (d.preset.id.clone(), d.is_new)) else { return };
     std::mem::drop(state::app().stop_previews());
-    if !draft.is_new {
-        if let Err(failure) = state::app().delete_preset(&draft.preset.id) {
+    if !is_new {
+        // Файл лишився — редактор теж: чернетка ще грає, і звук поверне «Скасувати».
+        if let Err(failure) = state::app().delete_preset(&id) {
             crate::ui::set_status(failure.message_key(), false);
+            return;
         }
     }
+    let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return };
     if draft.previewed.load(Ordering::SeqCst) {
         restore_sound(&draft, Some(&draft.preset.id));
     }
@@ -584,6 +587,32 @@ mod tests {
             assert_eq!(back_move(flow, &target, Some("custom_9".into()), None, exists), Back::Nothing);
             assert_eq!(back_move(flow, &target, Some("custom_3".into()), Some("custom_3"), exists), Back::Nothing);
         }
+    }
+
+    #[test]
+    fn a_draft_stays_open_when_its_file_cannot_be_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let presets = state::use_test_data_dir().join("presets");
+        let preset = Preset::from_apo("custom_406", "test", "Preamp: -2 dB").expect("пресет");
+        let path = library::save_custom(&presets, &preset, true).expect("запис");
+        let draft = Draft {
+            preset: preset.clone(),
+            selected: 0,
+            is_new: false,
+            restore: Some("voice".into()),
+            target: Target::General,
+            previewed: Arc::new(AtomicBool::new(true)),
+            flow: Flow::Render,
+        };
+        DRAFT.with(|d| *d.borrow_mut() = Some(draft));
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("замок");
+        delete();
+        std::mem::drop(lock);
+        let left = DRAFT.with(|d| d.borrow_mut().take());
+        let _ = std::fs::remove_file(&path);
+        // «Скасувати» ще має що повернути: чернетка грає.
+        let left = left.map(|d| (d.preset, d.restore, d.previewed.load(Ordering::SeqCst)));
+        assert_eq!(left, Some((preset, Some("voice".into()), true)));
     }
 
     #[test]

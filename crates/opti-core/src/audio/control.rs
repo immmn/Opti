@@ -155,7 +155,7 @@ pub fn preview(
         }
     };
     let layout = build_layout(library, sound, devices, general, device_draft, None)?;
-    engine.apply_layout(&layout).map_err(Failure::Io)
+    engine.apply_draft(&layout).map_err(Failure::Io)
 }
 
 /// Виконує дію: вирішує, що ввімкнути, оновлює пам'ять перемикання в `sound`
@@ -219,20 +219,21 @@ pub fn perform(
     Ok(switched)
 }
 
-/// Повертає в конфіг Opti пресети з бібліотеки, якщо там щось інше: чернетка редактора, що
-/// лишилася після вимкнення ПК посеред редагування. Пресет, якого вже немає, замінює останній
-/// увімкнений або «без обробки». Чужий конфіг і налаштування не змінює. `true` — конфіг переписано.
+/// Повертає в конфіг Opti пресети з бібліотеки, якщо там чернетка редактора, що лишилася після
+/// вимкнення ПК посеред редагування. Без чернетки не чіпає нічого: рядки в конфіг міг дописати
+/// користувач. Пресет, якого вже немає, замінює останній увімкнений або «без обробки». Чужий
+/// конфіг і налаштування не змінює. `true` — конфіг переписано.
 pub fn restore(engine: &Engine, library: &Library, sound: &SoundSettings, devices: Devices) -> Result<bool, Failure> {
     let Some(current) = engine.current_checked().map_err(Failure::Io)? else { return Ok(false) };
+    if !engine.has_draft().map_err(Failure::Io)? {
+        return Ok(false);
+    }
     let general = library
         .get(&current)
         .or_else(|| library.get(sound.last_preset.as_deref()?))
         .or(library.get(FLAT))
         .ok_or(Failure::Unknown)?;
     let layout = build_layout(library, sound, devices, general, None, None)?;
-    if engine.plays(&layout).map_err(Failure::Io)? {
-        return Ok(false);
-    }
     engine.apply_layout(&layout).map_err(Failure::Io)?;
     Ok(true)
 }
@@ -291,7 +292,7 @@ pub fn preview_mic(
     let general_id = engine.current().filter(|_| devices.mic_apo).ok_or(Failure::Unknown)?;
     let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
     let layout = build_layout(library, sound, devices, general, None, Some(draft))?;
-    engine.apply_layout(&layout).map_err(Failure::Io)
+    engine.apply_draft(&layout).map_err(Failure::Io)
 }
 
 #[cfg(test)]
@@ -607,6 +608,26 @@ mod tests {
     }
 
     #[test]
+    fn a_line_inserted_inside_the_opti_block_survives_a_restore() {
+        let mut rig = Rig::new();
+        for pinned in [true, false] {
+            if !pinned {
+                rig.sound.devices.clear();
+                rig.act(Move::Apply("warm".into()), None).expect("запис");
+            }
+            // Після проби й звичайного ввімкнення чернетки в конфігу вже немає.
+            rig.preview(&draft(), Target::General);
+            rig.act(Move::ApplyGeneral("warm".into()), None).expect("запис");
+            let place = if pinned { "Device: " } else { "Include: " };
+            let edited = rig.config().replacen(place, &format!("Copy: L=R\n{place}"), 1);
+            assert_ne!(edited, rig.config());
+            fs::write(rig.dir.join("config.txt"), &edited).expect("запис");
+            assert!(!rig.restore(), "{edited}");
+            assert_eq!(rig.config(), edited);
+        }
+    }
+
+    #[test]
     fn previewing_on_an_unpinned_device_changes_the_general_preset() {
         let rig = Rig::new();
         let devices = Devices { playing: Some(MONITOR), all: &rig.all, ..Default::default() };
@@ -785,6 +806,18 @@ mod tests {
         assert_eq!(rig.engine().mic_current().as_deref(), Some("custom_mic"));
         assert_eq!(rig.sound, before);
         assert_eq!(rig.written(HEADPHONES).as_deref(), Some("voice"));
+    }
+
+    #[test]
+    fn a_mic_draft_left_in_the_config_is_replaced_by_the_library() {
+        let mut rig = Rig::new();
+        rig.mic_act(MicMove::Apply("mic_clean".into())).expect("запис");
+        let clean = rig.config();
+        preview_mic(&rig.engine(), &rig.library, &rig.sound, &draft(), rig.mic_devices(None)).expect("запис");
+        let run = || restore(&rig.engine(), &rig.library, &rig.sound, rig.mic_devices(None)).expect("відновлення");
+        assert!(run());
+        assert_eq!(rig.config(), clean);
+        assert!(!run());
     }
 
     #[test]

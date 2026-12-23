@@ -189,6 +189,11 @@ pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
             if on {
                 return reg::move_key(*hive, &off, parent, name, *view32);
             }
+            // Turning off may have stopped half-way through the delete: then the copy is the whole
+            // entry, and what is still active is only a part of it. The copy stays, the part goes.
+            if reg::tree_within(*hive, &format!(r"{parent}\{name}"), &format!(r"{off}\{name}"), *view32)? {
+                return reg::delete_tree_view(*hive, parent, name, *view32);
+            }
             replacing(
                 || reg::move_key(*hive, parent, &off, name, *view32),
                 || reg::delete_tree_view(*hive, &off, name, *view32),
@@ -731,6 +736,25 @@ mod tests {
         // Turning on never overwrites what the program has written since.
         reg::set_value(hive, &run, "OptiTest", 1, &sz("newest")).expect("value");
         assert_eq!(set_enabled(&entry_at(value, false), true), Err(183));
+    }
+
+    #[test]
+    fn what_a_half_done_turning_off_left_never_replaces_the_full_copy() {
+        let sandbox = Sandbox::new("half");
+        let hive = Hive::CurrentUser;
+        let parent = format!(r"{}\Handlers", sandbox.0);
+        let (active, copy) = (format!(r"{parent}\OptiTest"), format!(r"{parent}\{DISABLED}\OptiTest"));
+        // The delete stopped half-way: the copy is whole, the active key lost its subkey.
+        reg::set_value(hive, &copy, "", 1, &sz("{class}")).expect("copy");
+        reg::set_value(hive, &format!(r"{copy}\Inner"), "Deep", 1, &sz("kept")).expect("copy's subkey");
+        reg::set_value(hive, &active, "", 1, &sz("{class}")).expect("leftover");
+        let place = Place::Key { hive, parent, view32: false, name: "OptiTest".into() };
+
+        set_enabled(&entry_at(place, true), false).expect("off");
+        let read = |path: &str, name: &str| reg::open(hive, path, false).and_then(|k| k.string(name));
+        assert_eq!(read(&format!(r"{copy}\Inner"), "Deep").as_deref(), Some("kept"));
+        assert_eq!(read(&copy, "").as_deref(), Some("{class}"));
+        assert!(!reg::key_exists(hive, &active));
     }
 
     #[test]

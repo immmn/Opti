@@ -2,7 +2,6 @@
 
 use super::super::catalog::tweak;
 use super::super::fake::FakeSys;
-use super::super::Want;
 use super::*;
 
 #[test]
@@ -484,6 +483,121 @@ fn a_journal_from_before_the_tweak_grew_still_works() {
         revert(tw, &mut sys, &env(), &mut j).expect("відкат");
         assert!(sys.snapshot().is_empty(), "{:?}", sys.snapshot());
     }
+}
+
+/// Реєстр і журнал, які лишила стара версія Opti: діють лише перші `known` значень.
+fn turned_on_by_an_older_opti(tw: &Tweak, known: usize) -> (FakeSys, Journal) {
+    let (Kind::Reg(vals) | Kind::Ucpd(vals)) = tw.kind else { panic!("{}: не реєстр", tw.id) };
+    let (mut sys, mut j) = (FakeSys::new(), Journal::default());
+    for v in &vals[..known] {
+        sys.set(v.hive, v.key, v.name, v.on.value(None));
+    }
+    j.set(tw.id, vals[..known].iter().map(|v| saved_entry(v, &None)).collect());
+    (sys, j)
+}
+
+#[test]
+fn a_tweak_turned_on_by_an_older_opti_is_shown_as_partly_on() {
+    for (id, known) in [("wu_no_reboot", 1), ("startup_delay", 1), ("ads", 7)] {
+        let tw = t(id);
+        let (mut sys, mut j) = turned_on_by_an_older_opti(tw, known);
+        assert!(!is_applied(tw, &sys, &env()), "{id}: нових значень ще немає");
+        assert!(state(tw, &mut sys, &env(), &j), "{id}: старі значення діють");
+        assert!(is_partial(tw, &sys, &env(), true));
+
+        // Доповнено: журнал охоплює все, і далі стан визначає лише реєстр.
+        apply(tw, &mut sys, &env(), &mut j).expect("доповнено");
+        assert!(state(tw, &mut sys, &env(), &j));
+        assert!(!is_partial(tw, &sys, &env(), true));
+        let (Kind::Reg(vals) | Kind::Ucpd(vals)) = tw.kind else { unreachable!() };
+        let last = vals.last().expect("є значення");
+        sys.delete(last.hive, last.key, last.name).expect("прибрано");
+        assert!(!state(tw, &mut sys, &env(), &j), "{id}: повний журнал");
+
+        // Старе значення вже змінив користувач — оптимізація не діє.
+        let (mut sys, j) = turned_on_by_an_older_opti(tw, known);
+        sys.set(vals[0].hive, vals[0].key, vals[0].name, RegValue::dword(77));
+        assert!(!state(tw, &mut sys, &env(), &j), "{id}: старе значення змінено");
+    }
+}
+
+#[test]
+fn reverting_an_older_tweak_leaves_the_new_values_alone() {
+    let tw = t("ads");
+    let Kind::Reg(vals) = tw.kind else { panic!("реєстр") };
+    let old = &vals[0];
+    let (mut sys, mut j) = turned_on_by_an_older_opti(tw, 1);
+    // До Opti старе значення вже було «оптимізованим», а нові користувач поставив сам.
+    j.set(tw.id, json!([saved_entry(old, &Some(RegValue::dword(0)))]));
+    for v in &vals[1..] {
+        sys.set(v.hive, v.key, v.name, RegValue::dword(0));
+    }
+    let mut expected = sys.snapshot();
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    assert!(!state(tw, &mut sys, &env(), &j));
+    for ((_, _, name), value) in &mut expected {
+        if name.eq_ignore_ascii_case(old.name) {
+            *value = RegValue::dword(1);
+        }
+    }
+    assert_eq!(sys.snapshot(), expected, "стандарт — лише для значення, яке ставив Opti");
+}
+
+/// Прапорці залипання клавіш після «застосувати → користувач змінив → відкотити».
+fn sticky_flags_after_revert(before: Option<&str>, user: &str, keep_journal: bool) -> Option<RegValue> {
+    let (hive, key) = (Hive::CurrentUser, r"Control Panel\Accessibility\StickyKeys");
+    let (mut sys, mut j) = (FakeSys::new(), Journal::default());
+    if let Some(flags) = before {
+        sys.set(hive, key, "Flags", RegValue::sz(flags));
+    }
+    let tw = t("sticky_keys");
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    sys.set(hive, key, "Flags", RegValue::sz(user));
+    if !keep_journal {
+        j = Journal::default();
+    }
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    sys.get(hive, key, "Flags").cloned()
+}
+
+#[test]
+fn revert_gives_back_only_the_hotkey_bit() {
+    let sz = |text| Some(RegValue::sz(text));
+    // Після Opti користувач увімкнув саме залипання (біт 1).
+    assert_eq!(sticky_flags_after_revert(Some("510"), "507", true), sz("511"));
+    assert_eq!(sticky_flags_after_revert(Some("510"), "507", false), sz("511"), "без журналу");
+    // Значення до Opti не було: біт беремо зі стандарту Windows.
+    assert_eq!(sticky_flags_after_revert(None, "507", true), sz("511"));
+    assert_eq!(sticky_flags_after_revert(None, "506", true), None, "лишилося тільки наше");
+    // Нічого не змінено або число не читається — повертаємо записане.
+    assert_eq!(sticky_flags_after_revert(Some(" 510 "), "506", true), sz(" 510 "));
+    assert_eq!(sticky_flags_after_revert(Some("510"), "abc", true), sz("510"));
+}
+
+#[test]
+fn default_flags_keep_the_other_bits_of_the_user() {
+    let tw = t("sticky_keys");
+    let Kind::Reg(vals) = tw.kind else { panic!("реєстр") };
+    let (mut sys, mut j) = (FakeSys::new(), Journal::default());
+    // Комбінації були вимкнені ще до Opti, тож відкат бере біт зі стандарту.
+    for (v, flags) in vals.iter().zip(["506", "58", "122"]) {
+        sys.set(v.hive, v.key, v.name, RegValue::sz(flags));
+    }
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    sys.set(vals[0].hive, vals[0].key, vals[0].name, RegValue::sz("507"));
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    let flags: Vec<_> = vals.iter().map(|v| sys.get(v.hive, v.key, v.name).and_then(RegValue::as_string)).collect();
+    assert_eq!(flags, [Some("511".to_string()), Some("62".into()), Some("126".into())]);
+}
+
+#[test]
+fn a_failed_apply_restores_the_exact_flags() {
+    let (hive, key) = (Hive::CurrentUser, r"Control Panel\Accessibility\StickyKeys");
+    let mut sys = FakeSys::new();
+    sys.set(hive, key, "Flags", RegValue::sz(" 511 "));
+    sys.denied.insert((hive, r"control panel\accessibility\togglekeys".into(), "flags".into()));
+    assert!(apply(t("sticky_keys"), &mut sys, &env(), &mut Journal::default()).is_err());
+    assert_eq!(sys.get(hive, key, "Flags"), Some(&RegValue::sz(" 511 ")));
 }
 
 #[test]

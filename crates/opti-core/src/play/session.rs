@@ -239,9 +239,14 @@ impl PlayState {
         }
     }
 
+    /// Жодної сесії й нічого повертати.
+    pub fn is_empty(&self) -> bool {
+        self.game.is_none() && self.scene.is_none() && self.auto.is_none() && self.pending.is_empty()
+    }
+
     /// Порожній стан не тримаємо на диску.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if self.game.is_none() && self.scene.is_none() && self.auto.is_none() && self.pending.is_empty() {
+        if self.is_empty() {
             return match std::fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),

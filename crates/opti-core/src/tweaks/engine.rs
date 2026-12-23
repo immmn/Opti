@@ -1,7 +1,7 @@
 //! Стан, доступність, застосування й відкат оптимізацій.
 
 use super::catalog::{Kind, Needs, Rec, StartMode, Tweak, V, WIN11};
-use super::{Hive, Journal, RegValue, Sys, SysError};
+use super::{Hive, Journal, RegValue, Sys, SysError, Want};
 use serde_json::{json, Value};
 
 /// Умови цього комп'ютера.
@@ -106,13 +106,16 @@ pub fn available(t: &Tweak, sys: &dyn Sys, env: &Env) -> std::result::Result<(),
     Ok(())
 }
 
+/// Чи стоїть у реєстрі значення оптимізації.
+fn value_is_on(v: &V, sys: &dyn Sys) -> bool {
+    sys.read(v.hive, v.key, v.name).map_or(v.on_when_missing, |cur| cur.matches(&v.on))
+}
+
 /// Чи діє зміна — за реєстром. Схему живлення так не прочитати (потрібен запуск
 /// `powercfg`), тому для неї тут завжди `false`; повний стан дає [`state`].
 pub fn is_applied(t: &Tweak, sys: &dyn Sys, _env: &Env) -> bool {
     match t.kind {
-        Kind::Reg(vals) | Kind::Ucpd(vals) => {
-            vals.iter().all(|v| sys.read(v.hive, v.key, v.name).map_or(v.on_when_missing, |cur| cur.matches(&v.on)))
-        }
+        Kind::Reg(vals) | Kind::Ucpd(vals) => vals.iter().all(|v| value_is_on(v, sys)),
         Kind::PowerPlan => false,
         Kind::Services(list, _) => {
             let present = present_services(list, sys);
@@ -132,13 +135,29 @@ pub fn power_state(sys: &mut dyn Sys, journal: &Journal) -> bool {
     active_scheme(sys).is_ok_and(|g| high_plans(journal).contains(&g))
 }
 
+/// Чи діє оптимізація, яку ввімкнула стара версія Opti: журнал охоплює лише частину значень
+/// каталогу, і всі вони досі стоять. Повний журнал сюди не підходить — там вирішує [`is_applied`].
+fn older_values_are_on(t: &Tweak, vals: &[V], sys: &dyn Sys, journal: &Journal) -> bool {
+    let Some(saved) = journal.get(t.id).and_then(Value::as_array) else { return false };
+    saved.len() < vals.len()
+        && validate_backup(t, journal).is_ok()
+        && vals.iter().filter(|v| saved.iter().any(|e| own_entry(v, e))).all(|v| value_is_on(v, sys))
+}
+
 /// Стан будь-якої оптимізації, включно зі схемою живлення.
 pub fn state(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &Journal) -> bool {
     match t.kind {
         Kind::PowerPlan => env.commands && power_state(sys, journal),
         Kind::Services(list, _) if journal.has(t.id) => list.iter().any(|(s, _)| service_start(sys, s) == Some(4)),
+        Kind::Reg(vals) | Kind::Ucpd(vals) => is_applied(t, sys, env) || older_values_are_on(t, vals, sys, journal),
         _ => is_applied(t, sys, env),
     }
+}
+
+/// Чи діє оптимізація лише частково: частину служб не вдалося вимкнути або її ввімкнула стара
+/// версія Opti, що знала менше значень. `applied` — відповідь [`state`].
+pub fn is_partial(t: &Tweak, sys: &dyn Sys, env: &Env, applied: bool) -> bool {
+    applied && matches!(t.kind, Kind::Services(..) | Kind::Reg(_) | Kind::Ucpd(_)) && !is_applied(t, sys, env)
 }
 
 fn validate_backup(t: &Tweak, journal: &Journal) -> Result<()> {
@@ -289,6 +308,17 @@ fn reg_write(sys: &mut dyn Sys, v: &V, value: &RegValue, via_secedit: bool) -> s
     }
 }
 
+/// Що записати, коли оптимізація знімала лише біти, а число відтоді змінив користувач: його число
+/// з цими бітами від `old` (без нього — від стандарту). `None` — повертати `old` цілком: у реєстрі
+/// досі рівно те, що записав Opti, або котресь із чисел не читається.
+fn bits_back(v: &V, sys: &dyn Sys, old: Option<&RegValue>) -> Option<RegValue> {
+    let Want::ClearBits(bits, _) = v.on else { return None };
+    let current = sys.read(v.hive, v.key, v.name).filter(|cur| *cur != v.on.value(old))?;
+    let flags = |value: &RegValue| value.as_string().and_then(|t| t.trim().parse::<u32>().ok());
+    let old = old.cloned().or_else(|| v.default.map(|d| d.value(None)))?;
+    Some(RegValue::sz(&((flags(&current)? & !bits) | (flags(&old)? & bits)).to_string()))
+}
+
 fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, via_secedit: bool) -> Result<()> {
     let current: Vec<Option<RegValue>> =
         vals.iter().map(|v| sys.read_checked(v.hive, v.key, v.name).map_err(err)).collect::<Result<_>>()?;
@@ -334,13 +364,25 @@ fn reg_revert(
 ) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
     for entry in &saved {
-        restore_entry(sys, entry, via_secedit).map_err(err)?;
+        let old = serde_json::from_value::<Option<RegValue>>(entry["value"].clone()).ok().flatten();
+        let merged =
+            vals.iter().find(|v| own_entry(v, entry)).and_then(|v| Some((v, bits_back(v, sys, old.as_ref())?)));
+        match merged {
+            Some((v, value)) => reg_write(sys, v, &value, via_secedit),
+            None => restore_entry(sys, entry, via_secedit),
+        }
+        .map_err(err)?;
     }
     // Журналу немає, або він уже містив «оптимізовані» значення — ставимо стандарт Windows.
+    // Значень, яких немає в журналі старої версії, Opti не змінював — їх не чіпаємо.
     if saved.is_empty() || is_applied(t, sys, env) {
-        for v in vals {
+        for v in vals.iter().filter(|v| saved.is_empty() || saved.iter().any(|e| own_entry(v, e))) {
             match v.default {
-                Some(d) => reg_write(sys, v, &d.value(None), via_secedit).map_err(err)?,
+                Some(d) => {
+                    let default = d.value(None);
+                    let value = bits_back(v, sys, Some(&default)).unwrap_or(default);
+                    reg_write(sys, v, &value, via_secedit).map_err(err)?
+                }
                 None => match sys.delete(v.hive, v.key, v.name) {
                     Err(SysError::Denied) if via_secedit => {
                         secedit_write(sys, v.hive, v.key, v.name, &RegValue::dword(1))

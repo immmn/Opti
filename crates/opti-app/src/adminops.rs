@@ -32,7 +32,9 @@ pub enum Task {
     /// The advanced startup list: turn the entry with this id (`autoruns::Place::id`) on or off,
     /// after a restore point when asked. No id — only the restore point (the entry is the user's
     /// own and is switched without rights). The entry is looked up in a fresh list here.
-    Autorun { id: Option<String>, enable: bool, restore_point: bool },
+    /// `user` — the SID of the one who asked: another administrator may sign in to UAC, and the
+    /// entries under HKCU are not theirs. Made by [`autorun_task`].
+    Autorun { id: Option<String>, enable: bool, restore_point: bool, user: String },
     /// Remove built-in programs for every user and from the system image. Only package names that
     /// are on Opti's list and not protected are taken; the packages themselves are found here.
     RemoveAppx(Vec<String>),
@@ -54,7 +56,7 @@ pub struct Outcome {
     pub startup_error: Option<u32>,
     /// The user said no to UAC; nothing was done.
     pub cancelled: bool,
-    /// The helper did not answer (did not start, failed or wrote no result).
+    /// The helper did not answer (did not start, failed or wrote no result) or refused to act.
     pub failed: bool,
     /// Built-in programs: packages removed and packages that refused.
     #[serde(default)]
@@ -96,6 +98,12 @@ pub fn run(task: Task) -> Outcome {
     outcome_from(launch, result.as_deref())
 }
 
+/// The request to switch an entry of the advanced startup list for the user of this process.
+/// `None` — Windows did not say who that is: nothing may be asked of the helper then.
+pub fn autorun_task(id: Option<String>, enable: bool, restore_point: bool) -> Option<Task> {
+    Some(Task::Autorun { id, enable, restore_point, user: tweaksys::user_sid()? })
+}
+
 fn outcome_from(launch: system::Launch, result: Option<&str>) -> Outcome {
     if launch == system::Launch::Cancelled {
         return Outcome { cancelled: true, ..Default::default() };
@@ -114,10 +122,23 @@ pub fn run_helper(result_file: &str, request: &str) {
         return;
     };
     let Some(task) = helperfile::decode::<Task>(request) else { return };
-    let outcome = run_at(&helper_env(), &task, SystemTime::now());
+    let outcome = run_for_user(&task, tweaksys::use_registry_of, || run_at(&helper_env(), &task, SystemTime::now()));
     if let Ok(text) = serde_json::to_string(&outcome) {
         let _ = tweakstate::write_new(&dir.join(RESULT_FILE), &text);
     }
+}
+
+/// Only in the helper's own process: `redirect` makes its HKCU that of the user who asked, before
+/// the startup entries are listed. When it cannot, `act` does not run: better nothing than a change
+/// to another user's settings.
+fn run_for_user(task: &Task, redirect: impl FnOnce(&str) -> Result<(), u32>, act: impl FnOnce() -> Outcome) -> Outcome {
+    if let Task::Autorun { user, .. } = task {
+        if let Err(code) = redirect(user) {
+            state::log(&format!("admin: no registry of the user who asked: {code}, nothing changed"));
+            return Outcome { failed: true, autorun_error: Some(code), ..Default::default() };
+        }
+    }
+    act()
 }
 
 /// System folders for the helper. The Windows folder comes from the registry (only administrators
@@ -153,7 +174,7 @@ fn run_at(env: &Env, task: &Task, now: SystemTime) -> Outcome {
             };
             state::log(&format!("admin: startup {source} {name:?} -> {enable}: {:?}", outcome.startup_error));
         }
-        Task::Autorun { id, enable, restore_point } => {
+        Task::Autorun { id, enable, restore_point, .. } => {
             let mut point = None;
             if *restore_point {
                 let result = if tweaksys::sandbox() {
@@ -338,11 +359,48 @@ mod tests {
         let task = Task::Startup { source: "RunMachine".into(), name: "Shared".into(), enable: false };
         let text = serde_json::to_string(&task).expect("json");
         assert_eq!(serde_json::from_str::<Task>(&text).expect("back"), task);
-        let autorun = Task::Autorun { id: Some("service|x".into()), enable: false, restore_point: true };
+        let autorun = autorun_task(Some("service|x".into()), false, true).expect("SID");
         let text = serde_json::to_string(&autorun).expect("json");
         assert_eq!(serde_json::from_str::<Task>(&text).expect("back"), autorun);
+        let user = tweaksys::user_sid().expect("SID");
+        assert_eq!(
+            text,
+            format!(r#"{{"Autorun":{{"id":"service|x","enable":false,"restore_point":true,"user":"{user}"}}}}"#),
+            "who asked, no commands"
+        );
+        let nobody = r#"{"Autorun":{"id":"service|x","enable":false,"restore_point":true}}"#;
+        assert!(serde_json::from_str::<Task>(nobody).is_err(), "a request must say whose HKCU it means");
         let clean = serde_json::to_string(&Task::Clean(vec!["logs".into()])).expect("json");
         assert_eq!(clean, r#"{"Clean":["logs"]}"#, "no paths");
+    }
+
+    #[test]
+    fn helper_switches_startup_entries_only_in_the_registry_of_the_one_who_asked() {
+        use std::cell::RefCell;
+        let task = |user: &str| Task::Autorun { id: None, enable: false, restore_point: false, user: user.into() };
+        // No such user, so HKCU of the tests is never redirected: nothing runs.
+        let refused = run_for_user(&task("S-1-5-21-0-0-0-1"), tweaksys::use_registry_of, || {
+            panic!("a change in the registry of another user")
+        });
+        assert!(refused.failed);
+        assert_eq!(refused.autorun_error, Some(ERROR_FILE_NOT_FOUND));
+        assert_eq!(refused.restore, None);
+
+        let steps = RefCell::new(Vec::new());
+        let run = |task: &Task| {
+            let redirect = |user: &str| {
+                steps.borrow_mut().push(user.to_string());
+                Ok(())
+            };
+            run_for_user(task, redirect, || {
+                steps.borrow_mut().push("act".into());
+                Outcome::default()
+            })
+        };
+        assert_eq!(run(&task("S-1")), Outcome::default());
+        assert_eq!(steps.take(), ["S-1", "act"], "first whose registry, then the change");
+        assert_eq!(run(&Task::Clean(Vec::new())), Outcome::default());
+        assert_eq!(steps.take(), ["act"], "the other tasks do not touch HKCU");
     }
 
     #[test]

@@ -382,14 +382,42 @@ fn move_key_with(
     })
 }
 
+/// Names of the subkeys, all of them or an error.
+fn all_subkeys(key: &Key) -> Result<Vec<String>, u32> {
+    let (count, _) = key.counts()?;
+    let names = key.subkeys();
+    if names.len() == count as usize {
+        Ok(names)
+    } else {
+        Err(windows_sys::Win32::Foundation::ERROR_RETRY)
+    }
+}
+
+/// Everything in the key `path` is in the key `copy` too: every value with its type and data, and
+/// so in every subkey. No `copy` — `false`. What cannot be read whole is an error, not an answer.
+pub(crate) fn tree_within(hive: Hive, path: &str, copy: &str, view32: bool) -> Result<bool, u32> {
+    let key = open_view(hive, path, KEY_READ, view32)?;
+    let kept = match open_view(hive, copy, KEY_READ, view32) {
+        Ok(kept) => kept.raw_values()?,
+        Err(ERROR_FILE_NOT_FOUND) => return Ok(false),
+        Err(code) => return Err(code),
+    };
+    if !key.raw_values()?.iter().all(|value| kept.contains(value)) {
+        return Ok(false);
+    }
+    for child in all_subkeys(&key)? {
+        if !tree_within(hive, &format!(r"{path}\{child}"), &format!(r"{copy}\{child}"), view32)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Count every subkey and value. An incomplete enumeration cannot prove the tree is intact.
 fn tree_size(hive: Hive, path: &str, view32: bool) -> Result<u64, u32> {
     let key = open_view(hive, path, KEY_READ, view32)?;
     let (subkeys, values) = key.counts()?;
-    let children = key.subkeys();
-    if children.len() != subkeys as usize {
-        return Err(windows_sys::Win32::Foundation::ERROR_RETRY);
-    }
+    let children = all_subkeys(&key)?;
     let mut size = u64::from(subkeys) + u64::from(values);
     for child in children {
         size += tree_size(hive, &format!(r"{path}\{child}"), view32)?;
@@ -712,6 +740,48 @@ mod tests {
         assert!(!leftover);
         assert_eq!(retry, Err(5));
         assert_eq!(copy, Some((REG_BINARY, vec![7])));
+    }
+
+    #[test]
+    fn a_tree_is_within_its_copy_only_with_every_value_and_subkey() {
+        let hive = Hive::CurrentUser;
+        let base = format!(r"Software\Opti\test-within-{}", std::process::id());
+        let (part, full) = (format!(r"{base}\part"), format!(r"{base}\full"));
+        let within = |path: &str, copy: &str| tree_within(hive, path, copy, false);
+        set_binary(hive, &format!(r"{full}\a\b"), "n", &[7]).expect("запис");
+        set_binary(hive, &full, "extra", &[1]).expect("запис");
+        set_binary(hive, &format!(r"{part}\a\b"), "n", &[7]).expect("запис");
+        let smaller = (within(&part, &full), within(&full, &part), within(&part, &format!(r"{base}\none")));
+        set_binary(hive, &format!(r"{part}\a\b"), "n", &[8]).expect("запис");
+        let other_data = within(&part, &full);
+        set_value(hive, &format!(r"{part}\a\b"), "n", REG_SZ, &[7]).expect("запис");
+        let other_type = within(&part, &full);
+        set_binary(hive, &format!(r"{part}\a\b"), "n", &[7]).expect("запис");
+        create_key(hive, &format!(r"{part}\a\new")).expect("ключ");
+        let new_subkey = within(&part, &full);
+        delete_tree(hive, &base).expect("прибирання");
+        assert_eq!(smaller, (Ok(true), Ok(false), Ok(false)));
+        assert_eq!((other_data, other_type, new_subkey), (Ok(false), Ok(false), Ok(false)));
+    }
+
+    #[test]
+    fn a_tree_that_cannot_be_read_whole_is_not_compared() {
+        let hive = Hive::CurrentUser;
+        let base = format!(r"Software\Opti\test-unread-{}", std::process::id());
+        let (part, full) = (format!(r"{base}\part"), format!(r"{base}\full"));
+        create_key(hive, &full).expect("ключ");
+        let key = create(hive, &part).expect("ключ");
+        let broken = [0xD800u16, 0];
+        // SAFETY: назва закінчується нулем, дані живі; ключ закривається тут же.
+        let written = unsafe {
+            let status = RegSetValueExW(key, broken.as_ptr(), 0, REG_BINARY, [2u8].as_ptr(), 1);
+            RegCloseKey(key);
+            status
+        };
+        let (active, copy) = (tree_within(hive, &part, &full, false), tree_within(hive, &full, &part, false));
+        delete_tree(hive, &base).expect("прибирання");
+        assert_eq!(written, ERROR_SUCCESS);
+        assert!(active.is_err() && copy.is_err());
     }
 
     #[test]

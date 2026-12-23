@@ -4,7 +4,7 @@ use crate::keycapture;
 use crate::models::bind;
 use crate::{play, state};
 use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
-use opti_core::audio::FLAT;
+use opti_core::audio::{Preset, FLAT};
 use opti_core::play::games::normalize;
 use opti_core::play::{rules, scenes, AppRule, GameLog, Power, Scene, When};
 use opti_core::{hotkey, i18n, listview, system::format};
@@ -69,6 +69,12 @@ fn show_clicked(ui: &MainWindow) {
             model.set_row_data(i, tile);
         }
     }
+}
+
+/// Пресети для вибору: як на вкладці «Вивід», без мікрофонних. Уже вибраний лишається в списку,
+/// хоч який: видно, що стоїть, і його можна замінити.
+fn choosable<'a>(presets: &'a [Preset], selected: Option<&'a str>) -> impl Iterator<Item = &'a Preset> {
+    presets.iter().filter(move |p| state::listed(state::TAB_OUTPUT, p) || selected == Some(p.id.as_str()))
 }
 
 fn app_name(path: &str) -> String {
@@ -679,7 +685,7 @@ pub fn fill(ui: &MainWindow) {
         } else {
             vec![Choice { id: "".into(), name: i18n::t("play.keep_sound").into(), selected: selected.is_none() }]
         };
-        choices.extend(app.library().all().iter().map(|p| Choice {
+        choices.extend(choosable(app.library().all(), selected.as_deref()).map(|p| Choice {
             id: p.id.as_str().into(),
             name: app.preset_name(p).into(),
             selected: selected.as_deref() == Some(p.id.as_str()),
@@ -693,7 +699,20 @@ pub fn fill(ui: &MainWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{nth_shown, shown_state};
+    use super::{choosable, nth_shown, shown_state};
+    use opti_core::audio::{Library, FLAT};
+
+    #[test]
+    fn mic_presets_are_not_offered_unless_one_is_already_set() {
+        let library = Library::builtin();
+        let ids = |selected| choosable(library.all(), selected).map(|p| p.id.as_str()).collect::<Vec<_>>();
+        let offered = ids(Some("voice"));
+        assert!(offered.contains(&FLAT) && offered.contains(&"voice"));
+        assert!(!offered.contains(&"mic_quiet") && !offered.contains(&"mic_clean"), "{offered:?}");
+        assert_eq!(ids(None), offered);
+        let set = ids(Some("mic_quiet"));
+        assert!(set.contains(&"mic_quiet") && !set.contains(&"mic_clean"), "{set:?}");
+    }
 
     #[test]
     fn a_shown_row_maps_to_its_place_in_the_whole_list() {

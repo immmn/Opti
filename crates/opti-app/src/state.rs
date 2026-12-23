@@ -361,6 +361,10 @@ pub fn use_test_data_dir() -> PathBuf {
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("opti-app-test-{}", std::process::id()));
         std::env::set_var("OPTI_DATA_DIR", &dir);
+        // Без цього тест знайшов би справжній Equalizer APO й писав би в конфіг користувача.
+        let apo = dir.join("apo").join("config");
+        std::fs::create_dir_all(&apo).expect("підставна тека Equalizer APO");
+        std::env::set_var(apo::OVERRIDE_ENV, apo);
         // SAFETY: `remove` is a plain function with the C calling convention that never unwinds.
         unsafe { atexit(remove) };
         dir
@@ -484,6 +488,22 @@ impl App {
         self.library().get(id).cloned()
     }
 
+    /// Чи є такий пресет. Немає в бібліотеці — ще не видалений: його файл міг бути зайнятий, коли
+    /// бібліотеку читали на старті. Тоді читаємо його тепер; `Err` — він зайнятий і досі.
+    pub fn preset_exists(&self, id: &str) -> io::Result<bool> {
+        if self.library().get(id).is_some() {
+            return Ok(true);
+        }
+        // Поки файл відкрито тут, ніхто не забере його лише собі, і бібліотека його прочитає.
+        let _open = match std::fs::File::open(self.presets_dir.join(format!("{id}.json"))) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            file => file?,
+        };
+        let Some(preset) = Library::with_custom(&self.presets_dir).get(id).cloned() else { return Ok(false) };
+        log(&format!("preset loaded late: {id}"));
+        Ok(self.library.write().unwrap_or_else(|e| e.into_inner()).upsert(preset))
+    }
+
     /// Останній відомий стан рушія без перевірки на диску: для частих оновлень (головна щосекунди).
     /// Справжню перевірку робить `sound_available`.
     pub fn engine_seen(&self) -> bool {
@@ -491,6 +511,8 @@ impl App {
     }
 
     pub fn engine(&self) -> Option<Engine> {
+        #[cfg(test)]
+        use_test_data_dir();
         apo::locate().map(Engine::new)
     }
 
@@ -729,19 +751,42 @@ impl App {
         device_row(playing.as_ref(), &sound)
     }
 
-    /// Закріплює за пристроєм, що грає, пресет, який грає на ньому зараз.
-    pub fn pin_playing_device(&self) -> Outcome {
-        let list = devices::list();
-        let playing = devices::playing().ok_or(Failure::Unknown)?;
-        let device =
-            list.iter().find(|d| d.apo && d.id.eq_ignore_ascii_case(&playing)).ok_or(Failure::Unknown)?.clone();
-        let preset = self.engine().and_then(|e| e.current()).unwrap_or_else(|| FLAT.to_string());
-        self.update_settings(|s| s.sound.pin(&device.id, &device.name, &preset));
-        let outcome = self.perform(Action::Apply(preset));
-        if outcome.is_err() {
-            self.update_settings(|s| s.sound.unpin(&device.id));
-        }
+    /// Закріплює за пристроєм `id` загальний пресет. Саме за тим, для якого показано кнопку: поки
+    /// вікно її показувало, звук міг перейти на інший.
+    pub fn pin_device(&self, id: &str) -> Outcome {
+        let outcome = match self.engine() {
+            Some(engine) => self.pin_listed(id, &devices::list(), &engine),
+            None => Err(Failure::NoEngine),
+        };
+        log(&format!("pin {id} -> {outcome:?}"));
         outcome
+    }
+
+    fn pin_listed(&self, id: &str, list: &[devices::Device], engine: &Engine) -> Outcome {
+        let _turn = self.stop_previews();
+        let device = list.iter().find(|d| d.apo && d.id.eq_ignore_ascii_case(id)).ok_or(Failure::Unknown)?;
+        let library = self.library();
+        let mut settings = self.settings();
+        if let Some(pinned) = settings.sound.device(id) {
+            return Ok(Some(pinned.preset.clone()));
+        }
+        let general = match engine.current_checked() {
+            Ok(general) => general.unwrap_or_else(|| FLAT.to_string()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Failure::from_io(error)),
+            Err(_) => FLAT.to_string(),
+        };
+        // Усе на копії: не вдасться записати конфіг — налаштування лишаться, як були.
+        let mut next = settings.clone();
+        next.sound.pin(&device.id, &device.name, &general);
+        let known = Self::device_snapshot(&next, next.sound.mic.denoise);
+        let step = Move::ApplyTo(control::Target::Device(device.id.clone()), general.clone());
+        control::perform(engine, &library, &mut next.sound, &step, known.devices()).map_err(|e| match e {
+            control::Failure::Io(error) => Failure::from_io(error),
+            _ => Failure::Unknown,
+        })?;
+        *settings = next;
+        self.save_settings(&settings);
+        Ok(Some(general))
     }
 
     /// Знімає закріплення з пристрою: далі він грає загальний пресет.
@@ -1200,6 +1245,78 @@ mod tests {
         assert!(App::load(dir.0.clone()).settings().sound.devices.is_empty());
     }
 
+    /// Колонки із закріпленим «voice» і навушники, за якими нічого не закріплено; загальний — «warm».
+    fn speakers_and_headphones(test: &str) -> (crate::tweakstate::tests::TempDir, App, Engine, [devices::Device; 2]) {
+        let dir = crate::tweakstate::tests::TempDir::new(test);
+        let app = App::load(dir.0.clone());
+        app.update_settings(|s| s.sound.pin(SPEAKERS, "Колонки", "voice"));
+        let engine = Engine::new(&dir.0);
+        engine.apply(&app.preset("warm").expect("пресет")).expect("запис");
+        let speakers = devices::Device { id: SPEAKERS.into(), name: "Колонки".into(), ..device(true) };
+        (dir, app, engine, [speakers, device(true)])
+    }
+
+    #[test]
+    fn pinning_acts_on_the_asked_device_and_leaves_the_others() {
+        let (dir, app, engine, list) = speakers_and_headphones("pin");
+        // Регістр літер в ідентифікаторі неважливий.
+        assert_eq!(app.pin_listed(&HEADPHONES.to_uppercase(), &list, &engine), Ok(Some("warm".into())));
+        let sound = App::load(dir.0.clone()).settings().sound.clone();
+        assert_eq!(sound, app.settings().sound);
+        let pins: Vec<_> = sound.devices.iter().map(|d| (d.id.as_str(), d.preset.as_str())).collect();
+        assert_eq!(pins, [(SPEAKERS, "voice"), (HEADPHONES, "warm")]);
+        assert_eq!(engine.current().as_deref(), Some("warm"));
+        // Уже закріплений — його пресет не міняється на загальний.
+        assert_eq!(app.pin_listed(SPEAKERS, &list, &engine), Ok(Some("voice".into())));
+        assert_eq!(app.settings().sound, sound);
+    }
+
+    #[test]
+    fn failed_pin_leaves_the_settings_as_they_were() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, app, engine, list) = speakers_and_headphones("pin-failed");
+        let before = app.settings().sound.clone();
+        let config = dir.0.join("config.txt");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&config).expect("замок");
+        assert!(app.pin_listed(HEADPHONES, &list, &engine).is_err());
+        drop(lock);
+        assert_eq!(app.settings().sound, before);
+        assert_eq!(App::load(dir.0.clone()).settings().sound, before);
+    }
+
+    #[test]
+    fn pinning_a_device_that_is_gone_changes_nothing() {
+        let (dir, app, engine, [speakers, headphones]) = speakers_and_headphones("pin-gone");
+        let before = app.settings().sound.clone();
+        let config = std::fs::read_to_string(dir.0.join("config.txt")).expect("конфіг");
+        let no_apo = devices::Device { apo: false, ..headphones };
+        for list in [vec![speakers.clone()], vec![speakers, no_apo]] {
+            assert_eq!(app.pin_listed(HEADPHONES, &list, &engine), Err(Failure::Unknown));
+            assert_eq!(app.settings().sound, before);
+        }
+        assert_eq!(std::fs::read_to_string(dir.0.join("config.txt")).expect("конфіг"), config);
+    }
+
+    #[test]
+    fn a_preset_whose_file_was_busy_at_startup_still_exists() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::tweakstate::tests::TempDir::new("preset-exists");
+        let presets = dir.folder("presets");
+        let preset = Preset::from_apo("custom_1", "test", "Preamp: -2 dB").expect("пресет");
+        let path = save_custom(&presets, &preset, true).expect("запис");
+        std::fs::write(presets.join("custom_2.json"), "{").expect("запис");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("замок");
+        let app = App::load(dir.0.clone());
+        assert!(app.preset("custom_1").is_none());
+        assert!(app.preset_exists("custom_1").is_err(), "зайнятий файл — не видалений пресет");
+        drop(lock);
+        assert_eq!(app.preset_exists("custom_1").ok(), Some(true));
+        assert!(app.preset("custom_1").is_some(), "прочитаний пресет тепер у бібліотеці");
+        assert_eq!(app.preset_exists("voice").ok(), Some(true));
+        assert_eq!(app.preset_exists("custom_2").ok(), Some(false), "зіпсований файл");
+        assert_eq!(app.preset_exists("custom_3").ok(), Some(false), "файла немає");
+    }
+
     #[test]
     fn a_failed_preview_is_undone_only_if_it_could_change_the_config() {
         let io = |kind| Err(control::Failure::Io(io::Error::from(kind)));
@@ -1241,7 +1358,14 @@ mod tests {
         assert_eq!(Settings::load_checked(&path).expect("налаштування").language, "en");
     }
 
+    #[test]
+    fn tests_never_find_the_real_equalizer_apo() {
+        let dir = use_test_data_dir();
+        assert!(app().engine().is_some_and(|engine| engine.dir().starts_with(&dir)));
+    }
+
     const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
+    const SPEAKERS: &str = "{0.0.0.00000000}.{11111111-6aaa-4767-bc2c-a0b124f6a944}";
 
     fn device(apo: bool) -> devices::Device {
         devices::Device { id: HEADPHONES.into(), name: "Навушники".into(), apo, effects_off: false }

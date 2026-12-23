@@ -32,7 +32,7 @@ struct Page {
 impl Page {
     fn prune_pending(&mut self) {
         self.pending.retain(|id, want| {
-            self.states.iter().any(|s| s.tweak.id == *id && s.applied != *want && (!*want || s.available.is_ok()))
+            self.states.iter().any(|s| s.tweak.id == *id && s.needs_change(*want) && (!*want || s.available.is_ok()))
         });
     }
 }
@@ -104,10 +104,10 @@ pub fn use_profile(id: &str) {
             if let Some(s) =
                 p.states.iter().find(|s| s.tweak.id == tid && (s.available.is_ok() || (!want && s.applied)))
             {
-                if s.applied == want {
-                    p.pending.remove(s.tweak.id);
-                } else {
+                if s.needs_change(want) {
                     p.pending.insert(s.tweak.id, want);
+                } else {
+                    p.pending.remove(s.tweak.id);
                 }
             }
         }
@@ -200,6 +200,16 @@ fn summary_in(lang: &str, o: &Outcome) -> (String, bool) {
     (text, o.errors.is_empty() && !o.cancelled && o.restore_error.is_none())
 }
 
+/// Ключ тексту під назвою зміни.
+fn note_key(s: &TweakState) -> Option<&'static str> {
+    match (&s.available, s.tweak.note) {
+        _ if s.is_from_older_opti() => Some("tweaks.partial_values"),
+        _ if s.partial => Some("tweaks.partial_services"),
+        (Err(r), _) => Some(r.key()),
+        (Ok(()), n) => n.map(|n| n.key()),
+    }
+}
+
 pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Tweaks>();
     PAGE.with(|p| {
@@ -216,18 +226,12 @@ pub fn fill(ui: &MainWindow) {
             for s in items {
                 let t = s.tweak;
                 let want = p.pending.get(t.id).copied().unwrap_or(s.applied);
-                let note = match (&s.available, t.note) {
-                    _ if s.partial => i18n::t("tweaks.partial_services"),
-                    (Err(r), _) => i18n::t(r.key()),
-                    (Ok(()), Some(n)) => i18n::t(n.key()),
-                    _ => String::new(),
-                };
                 rows.push(TweakRow {
                     header: false,
                     id: t.id.into(),
                     title: i18n::t(&t.name_key()).into(),
                     desc: i18n::t(&t.desc_key()).into(),
-                    note: note.into(),
+                    note: note_key(s).map(i18n::t).unwrap_or_default().into(),
                     blocked: s.available.is_err() && !s.applied,
                     on: want,
                     changed: p.pending.contains_key(t.id),
@@ -281,6 +285,60 @@ mod tests {
         page.pending.insert(t.id, false);
         page.prune_pending();
         assert_eq!(page.pending.get(t.id), Some(&false));
+    }
+
+    /// Сторінка з однією доступною зміною, що діє частково.
+    fn show_partial(id: &str) -> &'static str {
+        let tweak = opti_core::tweaks::catalog::tweak(id).expect("є в каталозі");
+        with(|p| {
+            *p = Page::default();
+            p.states.push(TweakState { tweak, applied: true, partial: true, available: Ok(()), recommended: true });
+        });
+        tweak.id
+    }
+
+    fn pending(id: &str) -> Option<bool> {
+        with(|p| {
+            p.prune_pending();
+            p.pending.get(id).copied()
+        })
+    }
+
+    #[test]
+    fn a_tweak_from_an_older_opti_can_be_completed_or_turned_off() {
+        for id in ["wu_no_reboot", "ads", "startup_delay"] {
+            let id = show_partial(id);
+            use_profile("max");
+            assert_eq!(pending(id), Some(true), "{id}: профіль доповнює");
+            toggle(id, false);
+            assert_eq!(pending(id), Some(false), "{id}: вимикання");
+            toggle(id, true);
+            assert_eq!(pending(id), None, "{id}: лишаємо як є");
+            // Після застосування зміна діє вся — позначати нічого.
+            use_profile("max");
+            with(|p| p.states[0].partial = false);
+            assert_eq!(pending(id), None);
+        }
+    }
+
+    #[test]
+    fn a_partly_disabled_service_group_is_only_turned_off() {
+        let id = show_partial("svc_rare");
+        use_profile("max");
+        assert_eq!(pending(id), None);
+        toggle(id, false);
+        assert_eq!(pending(id), Some(false));
+    }
+
+    #[test]
+    fn the_note_says_why_a_tweak_is_partial() {
+        for (id, key) in [("ads", "tweaks.partial_values"), ("svc_rare", "tweaks.partial_services")] {
+            show_partial(id);
+            assert_eq!(with(|p| note_key(&p.states[0])), Some(key));
+            for lang in i18n::LANGUAGES {
+                assert_ne!(i18n::tl(lang, key), key, "{lang}");
+            }
+        }
     }
 
     #[test]

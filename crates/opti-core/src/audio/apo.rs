@@ -180,6 +180,9 @@ pub struct Parsed {
     /// Щось діє не на всі канали (`Channel: L`): у пресеті Opti каналів немає, і фільтри обох
     /// каналів склалися б в один подвійний.
     pub per_channel: bool,
+    /// Діють фільтри чи `Preamp` різних секцій (`Device:`, `Stage:`): пресет Opti один, і вони
+    /// склалися б у звук, якого немає на жодному пристрої.
+    pub per_device: bool,
 }
 
 /// Значення, що стоїть після слова `name` (наприклад, `Fc 100` → 100): `Ok(None)` — слова немає,
@@ -194,6 +197,10 @@ fn value_after(tokens: &[&str], name: &str) -> Result<Option<f64>, ()> {
 pub fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
     let mut all_channels = true;
+    // Вибір пристроїв і етапів. Без `Device:` діє на всі, без `Stage:` — на post-mix і capture.
+    let mut scope = ("all".to_string(), "post-mix".to_string());
+    // Секція першого рядка, що справді змінює звук.
+    let mut acted: Option<(String, String)> = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -204,11 +211,24 @@ pub fn parse(text: &str) -> Parsed {
         let tokens: Vec<&str> = body.split_whitespace().collect();
         if head == "channel" {
             all_channels = tokens.iter().any(|t| t.eq_ignore_ascii_case("all"));
+        } else if head == "device" {
+            scope.0 = body.trim().to_lowercase();
+        } else if head == "stage" {
+            // На виводі «post-mix capture» — те саме, що post-mix.
+            let mut stages: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+            if stages.iter().any(|s| s == "post-mix") {
+                stages.retain(|s| s != "capture");
+            }
+            stages.sort();
+            scope.1 = stages.join(" ");
         } else if head == "preamp" {
             let db = tokens.first().and_then(|t| t.replace(',', ".").parse::<f64>().ok()).filter(|db| db.is_finite());
             if let Some(db) = db {
                 parsed.preamp = Some(parsed.preamp.unwrap_or(0.0) + db);
                 parsed.per_channel |= !all_channels;
+                if db != 0.0 {
+                    parsed.per_device |= *acted.get_or_insert_with(|| scope.clone()) != scope;
+                }
             }
         } else if head == "filter" || head.starts_with("filter ") {
             match tokens.as_slice() {
@@ -217,6 +237,7 @@ pub fn parse(text: &str) -> Parsed {
                 [state, kind, ..] if state.eq_ignore_ascii_case("ON") && kind.eq_ignore_ascii_case("None") => {}
                 [state, kind, rest @ ..] if state.eq_ignore_ascii_case("ON") => {
                     parsed.per_channel |= !all_channels;
+                    parsed.per_device |= *acted.get_or_insert_with(|| scope.clone()) != scope;
                     let filter = kind_of(kind).and_then(|kind| {
                         let fc = value_after(rest, "Fc").ok()??;
                         let gain = value_after(rest, "Gain").ok()?.unwrap_or(0.0);
@@ -584,6 +605,29 @@ mod tests {
             (format!("Channel: L\nChannel: all\n{filter}"), false),
         ] {
             assert_eq!(parse(&text).per_channel, per_channel, "{text}");
+        }
+    }
+
+    #[test]
+    fn filters_of_different_devices_or_stages_are_noticed() {
+        let filter = "Filter: ON PK Fc 100 Hz Gain 3 dB Q 1\n";
+        for (text, per_device) in [
+            (format!("Device: Speakers\n{filter}Device: Headphones\n{filter}"), true),
+            (format!("{filter}Device: Headphones\nPreamp: -3 dB\n"), true),
+            (format!("{filter}Stage: capture\n{filter}"), true),
+            (format!("Stage: pre-mix\n{filter}Stage: post-mix\n{filter}"), true),
+            (format!("Device: Speakers\n{filter}"), false),
+            (format!("{filter}Device: ALL\n{filter}"), false),
+            (format!("Device: Speakers\n{filter}Device:  speakers \n{filter}"), false),
+            // Без `Stage:` Equalizer APO діє на post-mix і capture; для виводу це те саме, що post-mix.
+            (format!("{filter}Stage: post-mix\n{filter}Stage: Capture Post-Mix\n{filter}"), false),
+            // Секція, що нічого не змінює: так Opti пише рівний мікрофон.
+            (
+                format!("{filter}Device: all\nStage: capture\nPreamp: 0 dB\nFilter: OFF PK Fc 100 Hz Gain 3 dB Q 1\n"),
+                false,
+            ),
+        ] {
+            assert_eq!(parse(&text).per_device, per_device, "{text}");
         }
     }
 

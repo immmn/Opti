@@ -89,6 +89,9 @@ impl Preset {
         if parsed.per_channel {
             return Err("edit.import_channels");
         }
+        if parsed.per_device {
+            return Err("edit.import_devices");
+        }
         let parsed_count = parsed.filters.len();
         let filters = sanitize_filters(parsed.filters)?;
         let skipped = parsed.skipped + parsed_count - filters.len();
@@ -163,38 +166,9 @@ impl Library {
         Self::with_custom_report(dir, |_| {})
     }
 
-    pub fn with_custom_report(dir: &Path, mut oversized: impl FnMut(&Path)) -> Self {
+    pub fn with_custom_report(dir: &Path, oversized: impl FnMut(&Path)) -> Self {
         let mut lib = Self::builtin();
-        let Ok(entries) = fs::read_dir(dir) else {
-            return lib;
-        };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
-            .collect();
-        files.sort();
-        let mut copies = Vec::new();
-        for path in files {
-            let Ok(text) = fs::read_to_string(&path) else { continue };
-            let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
-            preset.id = sanitize_id(&preset.id);
-            let Ok(filters) = sanitize_filters(preset.filters) else {
-                oversized(&path);
-                continue;
-            };
-            preset.filters = filters;
-            preset.gain = edit::clamp_volume(preset.gain);
-            preset.category = Category::Custom;
-            preset.builtin = false;
-            // Правки пишуться в `<id>.json`, тож копія з іншим іменем («custom_1 - Copy.json»)
-            // не має стати на місце свіжішого файла.
-            if path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(&preset.id)) {
-                lib.add_missing(preset);
-            } else {
-                copies.push(preset);
-            }
-        }
-        copies.into_iter().for_each(|preset| lib.add_missing(preset));
+        custom_files(dir, oversized).into_iter().for_each(|(_, preset)| lib.add_missing(preset));
         lib
     }
 
@@ -248,12 +222,59 @@ impl Library {
     }
 }
 
-/// Зберігає власний пресет у `dir/<id>.json`.
+/// Власні пресети з теки разом із файлами. З кількох файлів одного пресета діє перший.
+fn custom_files(dir: &Path, mut oversized: impl FnMut(&Path)) -> Vec<(PathBuf, Preset)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+        .collect();
+    files.sort();
+    let (mut presets, mut copies) = (Vec::new(), Vec::new());
+    for path in files {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Ok(mut preset) = serde_json::from_str::<Preset>(&text) else { continue };
+        preset.id = sanitize_id(&preset.id);
+        let Ok(filters) = sanitize_filters(preset.filters) else {
+            oversized(&path);
+            continue;
+        };
+        preset.filters = filters;
+        preset.gain = edit::clamp_volume(preset.gain);
+        preset.category = Category::Custom;
+        preset.builtin = false;
+        // Правки пишуться в `<id>.json`, тож копія з іншим іменем («custom_1 - Copy.json»)
+        // не має стати на місце свіжішого файла.
+        if path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(&preset.id)) {
+            presets.push((path, preset));
+        } else {
+            copies.push((path, preset));
+        }
+    }
+    presets.append(&mut copies);
+    presets
+}
+
+/// Файл, з якого бібліотека бере пресет `id`. Немає такого — `<id>.json`.
+fn custom_file(dir: &Path, id: &str) -> PathBuf {
+    let id = sanitize_id(id);
+    let own = dir.join(format!("{id}.json"));
+    // Зайнятий файл — не привід узяти копію: після перезапуску знову діяв би він, без правки.
+    if fs::read(&own).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
+        return own;
+    }
+    let loaded = custom_files(dir, |_| {}).into_iter().find(|(_, preset)| preset.id == id);
+    loaded.map_or(own, |(path, _)| path)
+}
+
+/// Зберігає власний пресет: новий — у `dir/<id>.json`, наявний — у файл, з якого його взято.
 pub fn save_custom(dir: &Path, preset: &Preset, is_new: bool) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.json", sanitize_id(&preset.id)));
     if is_new {
         use std::io::Write;
+        let path = dir.join(format!("{}.json", sanitize_id(&preset.id)));
         let text = serde_json::to_string_pretty(preset).map_err(io::Error::other)?;
         let mut file = fs::File::create_new(&path)?;
         if let Err(error) = file.write_all(text.as_bytes()) {
@@ -261,15 +282,17 @@ pub fn save_custom(dir: &Path, preset: &Preset, is_new: bool) -> io::Result<Path
             let _ = fs::remove_file(&path);
             return Err(error);
         }
+        Ok(path)
     } else {
+        let path = custom_file(dir, &preset.id);
         crate::fsutil::write_json(&path, preset)?;
+        Ok(path)
     }
-    Ok(path)
 }
 
-/// Видаляє файл власного пресета. Відсутній файл — не помилка.
+/// Видаляє файл, з якого взято власний пресет; інші його копії лишає. Відсутній файл — не помилка.
 pub fn delete_custom(dir: &Path, id: &str) -> io::Result<()> {
-    match fs::remove_file(dir.join(format!("{}.json", sanitize_id(id)))) {
+    match fs::remove_file(custom_file(dir, id)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -566,11 +589,83 @@ mod tests {
         assert_eq!(Library::with_custom(dir.path()).get("custom_1").expect("є").filters[0].gain, 1.0);
     }
 
+    /// Тека, де `custom_1.json` зіпсований, а пресет узято з копії з іншим іменем.
+    fn broken_original_with_a_copy(name: &str) -> (crate::testutil::TempDir, PathBuf, PathBuf) {
+        let dir = crate::testutil::TempDir::new(name);
+        let (original, copy) = (dir.path().join("custom_1.json"), dir.path().join("custom_1 - Copy.json"));
+        fs::write(&original, "{ \"id\": \"custom_1\", ").expect("запис");
+        fs::write(&copy, serde_json::to_string(&custom("custom_1", 1.0)).expect("json")).expect("запис");
+        (dir, original, copy)
+    }
+
+    #[test]
+    fn an_edit_goes_to_the_file_the_preset_came_from() {
+        let (dir, original, copy) = broken_original_with_a_copy("opti-lib-edit-copy");
+        let before = fs::read(&original).expect("файл");
+        let saved = save_custom(dir.path(), &custom("custom_1", 5.0), false).expect("правка");
+        assert_eq!(saved, copy);
+        assert_eq!(fs::read(&original).expect("файл"), before);
+        assert_eq!(Library::with_custom(dir.path()).get("custom_1").expect("є").filters[0].gain, 5.0);
+    }
+
+    #[test]
+    fn a_deleted_preset_does_not_come_back_from_a_copy_it_was_loaded_from() {
+        let (dir, original, copy) = broken_original_with_a_copy("opti-lib-delete-copy");
+        delete_custom(dir.path(), "custom_1").expect("видалення");
+        assert!(Library::with_custom(dir.path()).get("custom_1").is_none());
+        assert!(original.exists() && !copy.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_file_is_not_passed_over_for_its_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::testutil::TempDir::new("opti-lib-busy");
+        let original = save_custom(dir.path(), &custom("custom_1", 1.0), true).expect("запис");
+        let copy = dir.path().join("custom_1 - Copy.json");
+        fs::copy(&original, &copy).expect("копія");
+        let before = fs::read(&copy).expect("файл");
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&original).expect("замок");
+        assert!(save_custom(dir.path(), &custom("custom_1", 5.0), false).is_err());
+        assert!(delete_custom(dir.path(), "custom_1").is_err());
+        drop(lock);
+        assert_eq!(fs::read(&copy).expect("копія на місці"), before);
+    }
+
+    #[test]
+    fn deleting_leaves_the_users_other_copies() {
+        let dir = crate::testutil::TempDir::new("opti-lib-copies");
+        let original = save_custom(dir.path(), &custom("custom_1", 1.0), true).expect("запис");
+        let copy = dir.path().join("custom_1 - Copy.json");
+        fs::copy(&original, &copy).expect("копія");
+        delete_custom(dir.path(), "custom_1").expect("видалення");
+        assert!(!original.exists() && copy.exists());
+    }
+
     #[test]
     fn import_refuses_filters_of_single_channels() {
         let text =
             "Channel: L\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\nChannel: R\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\n";
         assert_eq!(import("x", "x", text).err(), Some("edit.import_channels"));
+    }
+
+    #[test]
+    fn import_refuses_filters_of_different_devices() {
+        let lib = Library::builtin();
+        let get = |id: &str| lib.get(id).expect("є");
+        let mic = Some(apo::Mic { preset: get(FLAT), plugin: None });
+        let layout = |pinned| apo::render_layout(&apo::Layout { general: get("rock"), pinned, rest: &[], mic });
+        let device = |n: u8| format!("{{0.0.0.00000000}}.{{2671aa9f-6aaa-4767-bc2c-a0b124f6a94{n}}}");
+        let (first, second) = (device(1), device(2));
+        let two = layout(vec![(first.as_str(), get("bass")), (second.as_str(), get("voice"))]);
+        assert_eq!(import("x", "x", &two).err(), Some("edit.import_devices"));
+        // Одна секція, що діє, і рівний мікрофон — звичайний пресет.
+        let one = import("x", "x", &layout(vec![(first.as_str(), get("bass"))])).expect("пресет");
+        assert_eq!(one.filters.len(), get("bass").filters.len());
+        assert!(import("x", "x", &layout(vec![])).is_ok());
+        // Про канали кажемо першими.
+        let both = format!("Channel: L\n{two}");
+        assert_eq!(import("x", "x", &both).err(), Some("edit.import_channels"));
     }
 
     #[test]

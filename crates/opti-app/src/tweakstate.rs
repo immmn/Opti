@@ -5,7 +5,7 @@
 //! пачку, і лише на час застосування: сама програма працює без прав.
 
 use crate::{helperfile, state};
-use opti_core::tweaks::catalog::Tweak;
+use opti_core::tweaks::catalog::{Kind, Tweak};
 use opti_core::tweaks::engine::{self, is_recommended};
 use opti_core::tweaks::{Env, Journal, Reason, TWEAKS};
 use opti_win::{system, tweaksys};
@@ -24,6 +24,18 @@ pub struct TweakState {
     pub recommended: bool,
 }
 
+impl TweakState {
+    /// Увімкнена старою версією Opti, що знала менше значень реєстру: її можна доповнити.
+    pub fn is_from_older_opti(&self) -> bool {
+        self.partial && matches!(self.tweak.kind, Kind::Reg(_) | Kind::Ucpd(_))
+    }
+
+    /// Чи є що робити, щоб дійти до стану `want`.
+    pub fn needs_change(&self, want: bool) -> bool {
+        self.applied != want || (want && self.is_from_older_opti())
+    }
+}
+
 pub fn journal_path() -> PathBuf {
     state::data_dir().join(if tweaksys::sandbox() { "backup-sandbox.json" } else { "backup.json" })
 }
@@ -38,13 +50,10 @@ pub fn scan() -> (Env, Vec<TweakState>) {
         .iter()
         .map(|t| {
             let applied = engine::state(t, sys.as_mut(), &env, &journal);
-            let partial = applied
-                && matches!(t.kind, opti_core::tweaks::catalog::Kind::Services(..))
-                && !engine::is_applied(t, sys.as_ref(), &env);
             TweakState {
                 tweak: t,
                 applied,
-                partial,
+                partial: engine::is_partial(t, sys.as_ref(), &env, applied),
                 available: engine::available(t, sys.as_ref(), &env),
                 recommended: is_recommended(t, &env),
             }

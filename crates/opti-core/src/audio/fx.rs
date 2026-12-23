@@ -266,7 +266,8 @@ pub fn uninstall(_flow: Flow, s: &Snapshot) -> Result<Vec<Op>, Refusal> {
                 if fx_has(s, name) {
                     ops.push(delete(Key::Fx, name));
                 }
-            } else if !original.is_empty() {
+            } else if !original.is_empty() || fx_has(s, name) {
+                // Порожній рядок теж повертаємо, але зайвого місця з ним не створюємо.
                 ops.push(set(Key::Fx, name, original));
             }
         }
@@ -753,6 +754,22 @@ mod tests {
         // Прапорець є, але нульовий — Windows нічого не обходить: уже ввімкнено.
         s.effects_off = false;
         assert_eq!(install(Flow::Render, &s), Err(Refusal::AlreadyInstalled));
+    }
+
+    #[test]
+    fn an_empty_driver_slot_is_put_back() {
+        let before = snap(&[(LFX, "")], &[]);
+        let mut s = before.clone();
+        let ops = install(Flow::Render, &s).expect("план увімкнення");
+        apply(&mut s, &ops);
+        assert!(installed(Flow::Render, &s));
+        let ops = uninstall(Flow::Render, &s).expect("план вимкнення");
+        apply(&mut s, &ops);
+        assert_eq!(s, before);
+        // Місця, якого зараз немає, не створюємо.
+        let mut s = this_pc_speakers();
+        s.child.as_mut().expect("запис").insert(LFX.to_string(), String::new());
+        assert!(!touches_fx(&uninstall(Flow::Render, &s).expect("план вимкнення"), LFX));
     }
 
     #[test]

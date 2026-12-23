@@ -218,7 +218,8 @@ fn apply(entry: Entry, on: bool, restore_point: bool) {
 /// point; an entry of the user's own is switched here, after the helper made the point.
 fn switch(entry: &Entry, on: bool, restore_point: bool) -> Done {
     let helper = |id: Option<String>, restore_point: bool| {
-        let outcome = adminops::run(adminops::Task::Autorun { id, enable: on, restore_point });
+        let Some(task) = adminops::autorun_task(id, on, restore_point) else { return Done::Failed };
+        let outcome = adminops::run(task);
         if outcome.cancelled {
             Done::Cancelled
         } else if outcome.failed {

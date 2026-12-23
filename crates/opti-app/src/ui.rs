@@ -979,9 +979,9 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             act(Action::Detach);
         }
     });
-    sound.on_pin_device(|| {
+    sound.on_pin_device(|id| {
         if !editor::active() {
-            finish(state::app().pin_playing_device());
+            finish(state::app().pin_device(&id));
         }
     });
     sound.on_unpin_device(|id| {
