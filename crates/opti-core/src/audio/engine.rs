@@ -9,7 +9,7 @@
 //! оновлення програми лишається активним.
 
 use super::apo::{self, Layout, LAYOUT_MARKER, MARKER};
-use super::library::{canonical_id, Preset};
+use super::library::{canonical_id, Preset, FLAT};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,7 +27,26 @@ pub(crate) const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings 
                            Include: opti-preset.txt\n";
 /// Рядок у `config.txt`: там чернетка редактора, а не пресети з бібліотеки.
 const DRAFT_MARKER: &str = "# Opti draft";
+/// Рядок у файлі пресета з чернеткою: який загальний пресет був до неї або [`USER_CONFIG`].
+const DRAFT_OVER: &str = "# Opti draft over: ";
+/// Opti конфігом не керувала. Пробіл — щоб не сплутати з ідентифікатором пресета.
+const USER_CONFIG: &str = "user config";
 const DETACHED_TEXT: &str = "# Opti preset is off\n";
+
+/// Що було в конфігу до чернетки редактора.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Before {
+    /// Загальний пресет.
+    Preset(String),
+    /// Конфіг користувача: Opti ним не керувала.
+    UserConfig,
+}
+
+/// Файли теки `config`, з якими працює Opti (див. [`Engine::snapshot`]).
+pub struct Snapshot {
+    managed: bool,
+    files: [(&'static str, Option<Vec<u8>>); 3],
+}
 
 /// Тека `config` Equalizer APO, з якою працює Opti.
 #[derive(Debug, Clone)]
@@ -63,14 +82,16 @@ impl Engine {
         if !read_bytes(&self.path(CONFIG_FILE))?.is_some_and(|bytes| managed(&bytes)) {
             return Ok(None);
         }
-        let text = fs::read_to_string(self.path(PRESET_FILE))?;
-        let id = text
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix(MARKER))
-            .map(str::trim);
-        Ok(id.filter(|s| !s.is_empty()).map(|s| canonical_id(s).to_string()))
+        Ok(preset_id(&fs::read_to_string(self.path(PRESET_FILE))?))
+    }
+
+    /// Те саме, але замість чернетки редактора — те, що було до неї.
+    pub fn settled(&self) -> io::Result<Option<String>> {
+        match self.draft()? {
+            Some(Before::Preset(id)) => Ok(Some(id)),
+            Some(Before::UserConfig) => Ok(None),
+            None => self.current_checked(),
+        }
     }
 
     /// Чи може програма писати в теку без прав адміністратора.
@@ -89,18 +110,17 @@ impl Engine {
     /// Вмикає розкладку: загальний пресет і власні пресети закріплених пристроїв.
     /// Без закріплених пристроїв конфіг виходить таким самим, як після [`Engine::apply`].
     pub fn apply_layout(&self, layout: &Layout) -> io::Result<()> {
-        self.write_layout(layout, config_text(layout))
+        self.write_layout(layout, false)
     }
 
-    /// Те саме для чернетки редактора: конфіг позначено, щоб після збою живлення її прибрати.
-    /// Позначку знімає наступний [`Engine::apply_layout`].
+    /// Те саме для чернетки редактора: обидва файли позначено, щоб після збою живлення її прибрати.
+    /// Файл пресета ще й пам'ятає, що було до першої чернетки. Позначки знімає наступний
+    /// [`Engine::apply_layout`].
     pub fn apply_draft(&self, layout: &Layout) -> io::Result<()> {
-        // Одразу після заголовка: `Device:` і рядок із його пристроєм лишаються поруч.
-        let config = config_text(layout).replacen(CONFIG_HEAD, &format!("{CONFIG_HEAD}{DRAFT_MARKER}\n"), 1);
-        self.write_layout(layout, config)
+        self.write_layout(layout, true)
     }
 
-    fn write_layout(&self, layout: &Layout, text: String) -> io::Result<()> {
+    fn write_layout(&self, layout: &Layout, draft: bool) -> io::Result<()> {
         // Конфіг читаємо один раз: і рішення «наш чи ні», і копія — з тих самих байтів. Друге читання
         // могло б дати інше (файл саме зайняли) і затерти копію конфігу користувача нашим конфігом.
         // Якщо прочитати не вдалося (файл зайнятий), нічого не перезаписуємо.
@@ -116,7 +136,19 @@ impl Engine {
         // Opti (і стара Python-версія) впізнає, який пресет активний.
         let preset = self.path(PRESET_FILE);
         let previous = read_bytes(&preset)?;
-        write_atomic(&preset, apo::render(layout.general))?;
+        let (mut preset_text, mut text) = (apo::render(layout.general), config_text(layout));
+        if draft {
+            let over = if managed(&config) {
+                before_draft(&String::from_utf8_lossy(previous.as_deref().unwrap_or_default()))
+            } else {
+                USER_CONFIG.to_string()
+            };
+            // Після першого рядка: за ним упізнають активний пресет.
+            preset_text = preset_text.replacen('\n', &format!("\n{DRAFT_OVER}{over}\n"), 1);
+            // Одразу після заголовка: `Device:` і рядок із його пристроєм лишаються поруч.
+            text = text.replacen(CONFIG_HEAD, &format!("{CONFIG_HEAD}{DRAFT_MARKER}\n"), 1);
+        }
+        write_atomic(&preset, preset_text)?;
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
         if let Err(error) = write_atomic(&self.path(CONFIG_FILE), text) {
@@ -132,10 +164,44 @@ impl Engine {
         Ok(())
     }
 
-    /// Чи лишилася в конфігу чернетка редактора (див. [`Engine::apply_draft`]).
-    pub fn has_draft(&self) -> io::Result<bool> {
-        let bytes = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
-        Ok(String::from_utf8_lossy(&bytes).lines().any(|l| l.trim() == DRAFT_MARKER))
+    /// Що було до чернетки редактора, яка грає зараз (див. [`Engine::apply_draft`]); `None` — чернетки
+    /// немає. Файл пресета пишеться першим, тож після збою між двома записами правда — в ньому.
+    pub fn draft(&self) -> io::Result<Option<Before>> {
+        let config = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
+        if !managed(&config) {
+            return Ok(None);
+        }
+        let preset = read_bytes(&self.path(PRESET_FILE))?.unwrap_or_default();
+        let preset = String::from_utf8_lossy(&preset);
+        // Попередня версія Opti позначала лише `config.txt`.
+        let marked = String::from_utf8_lossy(&config).lines().any(|l| l.trim() == DRAFT_MARKER);
+        Ok((marked || draft_over(&preset).is_some()).then(|| match before_draft(&preset) {
+            over if over == USER_CONFIG => Before::UserConfig,
+            id => Before::Preset(id),
+        }))
+    }
+
+    /// Запам'ятовує файли, щоб повернути їх через [`Engine::put_back`], коли решта дії не вдасться.
+    pub fn snapshot(&self) -> io::Result<Snapshot> {
+        let read = |name| Ok::<_, io::Error>((name, read_bytes(&self.path(name))?));
+        let files = [read(CONFIG_FILE)?, read(PRESET_FILE)?, read(BACKUP_FILE)?];
+        Ok(Snapshot { managed: files[0].1.as_deref().is_some_and(managed), files })
+    }
+
+    /// Повертає файли, якими вони були. Конфіг користувача весь час є на диску: спершу пишеться
+    /// файл, що його тримає, — `config.txt`, а коли ним керувала Opti, то копія.
+    pub fn put_back(&self, snapshot: &Snapshot) -> io::Result<()> {
+        let mut files: Vec<_> = snapshot.files.iter().collect();
+        if snapshot.managed {
+            files.reverse();
+        }
+        for (name, bytes) in files {
+            match bytes {
+                Some(bytes) => write_atomic(&self.path(name), bytes)?,
+                None => remove(&self.path(name))?,
+            }
+        }
+        Ok(())
     }
 
     /// Закріплені пристрої в чинному конфігу: (пристрій, пресет). Порожньо, якщо Opti
@@ -163,11 +229,26 @@ impl Engine {
         let before = fs::read(self.path(BACKUP_FILE))?;
         write_atomic(&self.path(CONFIG_FILE), &before)?;
         write_atomic(&self.path(PRESET_FILE), DETACHED_TEXT)?;
-        match fs::remove_file(self.path(BACKUP_FILE)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        remove(&self.path(BACKUP_FILE))
     }
+}
+
+/// Ідентифікатор із першого рядка файла пресета.
+fn preset_id(text: &str) -> Option<String> {
+    let line = text.trim_start_matches('\u{feff}').lines().next()?;
+    let id = line.strip_prefix(MARKER)?.trim();
+    (!id.is_empty()).then(|| canonical_id(id).to_string())
+}
+
+/// Запис про те, що було до чернетки, у файлі пресета.
+fn draft_over(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.strip_prefix(DRAFT_OVER)).map(str::trim)
+}
+
+/// Що було до чернетки, за файлом пресета в конфігу Opti: запис про це, інакше сам пресет.
+/// Без файла пресета Equalizer APO нічого не обробляє.
+fn before_draft(text: &str) -> String {
+    draft_over(text).map(str::to_string).or_else(|| preset_id(text)).unwrap_or_else(|| FLAT.to_string())
 }
 
 /// Вміст `config.txt` для розкладки.
@@ -202,6 +283,14 @@ fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// Видаляє файл; відсутній — не помилка.
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 

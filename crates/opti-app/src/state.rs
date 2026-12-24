@@ -4,9 +4,10 @@
 use crate::previews::{Previews, Turn};
 use opti_core::audio::control::{self, Devices, MicMove, Move};
 use opti_core::audio::denoise::{self, Level};
+use opti_core::audio::engine::{self, Before, Snapshot};
 use opti_core::audio::fx::Flow;
-use opti_core::audio::library::{delete_custom, save_custom, Category};
-use opti_core::audio::{engine, switch, Engine, Library, Preset, FLAT};
+use opti_core::audio::library::{delete_custom, own_file, save_custom, Category};
+use opti_core::audio::{switch, Engine, Library, Preset, FLAT};
 use opti_core::fsutil::{load_json_patiently, Load};
 use opti_core::settings::{Settings, SoundSettings};
 use opti_core::tray::{self, Command};
@@ -87,9 +88,20 @@ pub enum Failure {
     NoCompare,
     Unknown,
     Io(String),
+    /// Не вдалося записати settings.json; звук лишився, як був.
+    Settings,
 }
 
 impl Failure {
+    fn from_control(failure: control::Failure) -> Self {
+        match failure {
+            control::Failure::NoFavorites => Failure::NoFavorites,
+            control::Failure::NoCompare => Failure::NoCompare,
+            control::Failure::Unknown => Failure::Unknown,
+            control::Failure::Io(error) => Failure::from_io(error),
+        }
+    }
+
     fn from_io(error: io::Error) -> Self {
         if error.kind() == io::ErrorKind::PermissionDenied {
             Failure::Denied
@@ -107,6 +119,7 @@ impl Failure {
             Failure::NoCompare => "sound.err.nocompare",
             Failure::Unknown => "sound.err.unknown",
             Failure::Io(_) => "sound.err.io",
+            Failure::Settings => "settings.unsaved",
         }
     }
 
@@ -117,7 +130,7 @@ impl Failure {
             Failure::Denied => "osd.denied",
             Failure::NoFavorites => "osd.nofav",
             Failure::NoCompare => "osd.nocompare",
-            Failure::Unknown | Failure::Io(_) => "osd.error",
+            Failure::Unknown | Failure::Io(_) | Failure::Settings => "osd.error",
         }
     }
 }
@@ -299,6 +312,13 @@ impl Known {
     }
 }
 
+/// Повертає файли Equalizer APO після дії, яку не вдалося довести до кінця.
+fn put_back(engine: &Engine, before: &Snapshot) {
+    if let Err(error) = engine.put_back(before) {
+        log(&format!("sound: the config could not be put back: {error}"));
+    }
+}
+
 /// Номер пункту-заголовка в меню трею: не команда, тому `Command::from_id` його не знає.
 const TRAY_DEVICE_HEADER: u32 = 7;
 
@@ -372,6 +392,19 @@ pub fn use_test_data_dir() -> PathBuf {
     .clone()
 }
 
+/// Підставний Equalizer APO без конфігу. Він один на процес, тож тести, що пишуть у нього, ідуть по
+/// одному — доки живе перше значення.
+#[cfg(test)]
+pub fn test_apo() -> (MutexGuard<'static, ()>, Engine) {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = app().engine().expect("підставна тека");
+    for file in std::fs::read_dir(engine.dir()).expect("тека").flatten() {
+        std::fs::remove_file(file.path()).expect("прибирання");
+    }
+    (guard, engine)
+}
+
 /// Дописує рядок у журнал `opti.log` у теці даних. Журнал не має ламати програму,
 /// тому помилки запису мовчки пропускаються.
 pub fn log(message: &str) {
@@ -437,6 +470,13 @@ impl App {
 
     /// Змінює налаштування й одразу зберігає їх на диск.
     pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) {
+        let mut settings = self.fresh_settings();
+        change(&mut settings);
+        self.save_settings(&settings);
+    }
+
+    /// Налаштування перед зміною. Якщо на старті файл не прочитався, спершу пробує ще раз.
+    fn fresh_settings(&self) -> MutexGuard<'_, Settings> {
         let mut settings = self.settings();
         if !self.settings_writable.load(Ordering::SeqCst) {
             if let Some(saved) = Settings::load_checked(&self.settings_path) {
@@ -444,8 +484,7 @@ impl App {
                 self.settings_writable.store(true, Ordering::SeqCst);
             }
         }
-        change(&mut settings);
-        self.save_settings(&settings);
+        settings
     }
 
     pub fn settings_unsaved(&self) -> bool {
@@ -453,6 +492,11 @@ impl App {
     }
 
     fn save_settings(&self, settings: &Settings) {
+        let saved = self.write_settings(settings);
+        self.note_unsaved(!saved);
+    }
+
+    fn write_settings(&self, settings: &Settings) -> bool {
         let result = if self.settings_writable.load(Ordering::SeqCst) {
             settings.save(&self.settings_path)
         } else {
@@ -461,9 +505,33 @@ impl App {
         if let Err(error) = &result {
             log(&format!("settings: save failed: {error}"));
         }
-        if self.settings_unsaved.swap(result.is_err(), Ordering::SeqCst) != result.is_err() {
+        result.is_ok()
+    }
+
+    /// Чи є в пам'яті зміни, яких немає на диску: про це каже вікно.
+    fn note_unsaved(&self, unsaved: bool) {
+        if self.settings_unsaved.swap(unsaved, Ordering::SeqCst) != unsaved {
             crate::ui::request_fill();
         }
+    }
+
+    /// Закріплення на диску мусить збігатися з конфігом: зберігає `next`, а як не вдалося — повертає
+    /// файли Equalizer APO (`undo`) й лишає налаштування, як були.
+    fn save_pins(
+        &self,
+        settings: &mut Settings,
+        next: Settings,
+        undo: Option<(&Engine, Snapshot)>,
+    ) -> Result<(), Failure> {
+        if self.write_settings(&next) {
+            *settings = next;
+            self.note_unsaved(false);
+            return Ok(());
+        }
+        if let Some((engine, before)) = undo {
+            put_back(engine, &before);
+        }
+        Err(Failure::Settings)
     }
 
     /// Перечитує налаштування з диска (їх могла змінити інша копія програми).
@@ -606,15 +674,8 @@ impl App {
         let library = self.library();
         let mut settings = self.settings();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
-        let switched =
-            control::perform(&engine, &library, &mut settings.sound, &step, known.devices()).map_err(|failure| {
-                match failure {
-                    control::Failure::NoFavorites => Failure::NoFavorites,
-                    control::Failure::NoCompare => Failure::NoCompare,
-                    control::Failure::Unknown => Failure::Unknown,
-                    control::Failure::Io(error) => Failure::from_io(error),
-                }
-            })?;
+        let switched = control::perform(&engine, &library, &mut settings.sound, &step, known.devices())
+            .map_err(Failure::from_control)?;
         self.save_settings(&settings);
         Ok(Some(switched.preset))
     }
@@ -691,9 +752,10 @@ impl App {
 
     /// Переписує конфіг тими самими пресетами — після зміни пристроїв: з'явився чи зник
     /// мікрофон з Equalizer APO (секція мікрофона), новий вивід має отримати загальний пресет.
-    /// Поки Opti не керує конфігом, нічого не робить.
+    /// Поки Opti не керує конфігом, нічого не робить. Чернетка редактора — не вибір: замість неї
+    /// повертається те, що було до неї, а наступна проба звучить уже поверх.
     pub fn rewrite_config(&self) {
-        if let Some(general) = self.engine().and_then(|e| e.current()) {
+        if let Some(general) = self.engine().and_then(|e| e.settled().ok().flatten()) {
             let _ = self.perform(Action::ApplyGeneral(general));
         }
     }
@@ -708,9 +770,11 @@ impl App {
         // Налаштування чи файл пресета не прочиталися — у конфігу правильніше, ніж у пам'яті.
         let unread = |id: &str| library.get(id).is_none() && self.presets_dir.join(format!("{id}.json")).exists();
         let pinned = settings.sound.devices.iter().map(|d| d.preset.clone());
-        if !self.settings_writable.load(Ordering::SeqCst)
-            || engine.current().into_iter().chain(pinned).any(|id| unread(&id))
-        {
+        let before = match engine.draft() {
+            Ok(Some(Before::Preset(id))) => Some(id),
+            _ => None,
+        };
+        if !self.settings_writable.load(Ordering::SeqCst) || before.into_iter().chain(pinned).any(|id| unread(&id)) {
             return;
         }
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
@@ -718,6 +782,20 @@ impl App {
             Ok(false) => {}
             result => log(&format!("start: the config differed from the library, restored: {result:?}")),
         }
+    }
+
+    /// Закриття редактора: повертає звук, який грав до чернетки. `false` — чернетка вже не грає
+    /// (звук перемкнули клавішею, сценою чи правилом), і новіший вибір лишається.
+    pub fn undo_draft(&self) -> Result<bool, Failure> {
+        let _turn = self.stop_previews();
+        let engine = self.engine().ok_or(Failure::NoEngine)?;
+        let library = self.library();
+        let settings = self.settings();
+        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
+        let result =
+            control::restore(&engine, &library, &settings.sound, known.devices()).map_err(Failure::from_control);
+        log(&format!("draft undone -> {result:?}"));
+        result
     }
 
     /// Пристрій, що грає, — лише коли є що закріплювати.
@@ -766,16 +844,17 @@ impl App {
         let _turn = self.stop_previews();
         let device = list.iter().find(|d| d.apo && d.id.eq_ignore_ascii_case(id)).ok_or(Failure::Unknown)?;
         let library = self.library();
-        let mut settings = self.settings();
+        let mut settings = self.fresh_settings();
         if let Some(pinned) = settings.sound.device(id) {
             return Ok(Some(pinned.preset.clone()));
         }
-        let general = match engine.current_checked() {
+        let general = match engine.settled() {
             Ok(general) => general.unwrap_or_else(|| FLAT.to_string()),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Failure::from_io(error)),
             Err(_) => FLAT.to_string(),
         };
-        // Усе на копії: не вдасться записати конфіг — налаштування лишаться, як були.
+        // Усе на копії: не вдасться записати конфіг чи налаштування — лишиться, як було.
+        let before = engine.snapshot().map_err(Failure::from_io)?;
         let mut next = settings.clone();
         next.sound.pin(&device.id, &device.name, &general);
         let known = Self::device_snapshot(&next, next.sound.mic.denoise);
@@ -784,8 +863,7 @@ impl App {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,
         })?;
-        *settings = next;
-        self.save_settings(&settings);
+        self.save_pins(&mut settings, next, Some((engine, before)))?;
         Ok(Some(general))
     }
 
@@ -797,30 +875,28 @@ impl App {
     fn unpin_device(&self, id: &str, engine: &Engine) -> Outcome {
         let _turn = self.stop_previews();
         let library = self.library();
-        let mut settings = self.settings();
+        let mut settings = self.fresh_settings();
         settings.sound.device(id).ok_or(Failure::Unknown)?;
-        let mut next = settings.sound.clone();
-        next.unpin(id);
-        let general = match engine.current_checked() {
+        let mut next = settings.clone();
+        next.sound.unpin(id);
+        let general = match engine.settled() {
             Ok(Some(general)) => general,
             // Конфіг не наш: закріплення прибираємо лише в налаштуваннях, конфіг користувача не чіпаємо.
             Ok(None) if !engine.is_managed() => {
-                settings.sound = next;
-                self.save_settings(&settings);
+                self.save_pins(&mut settings, next, None)?;
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Failure::from_io(error)),
             _ => FLAT.to_string(),
         };
+        let before = engine.snapshot().map_err(Failure::from_io)?;
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
-        control::perform(engine, &library, &mut next, &Move::ApplyGeneral(general.clone()), known.devices()).map_err(
-            |e| match e {
-                control::Failure::Io(error) => Failure::from_io(error),
-                _ => Failure::Unknown,
-            },
-        )?;
-        settings.sound = next;
-        self.save_settings(&settings);
+        let step = Move::ApplyGeneral(general.clone());
+        control::perform(engine, &library, &mut next.sound, &step, known.devices()).map_err(|e| match e {
+            control::Failure::Io(error) => Failure::from_io(error),
+            _ => Failure::Unknown,
+        })?;
+        self.save_pins(&mut settings, next, Some((engine, before)))?;
         Ok(Some(general))
     }
 
@@ -876,9 +952,9 @@ impl App {
     /// Зберігає власний пресет на диск і в бібліотеку. Новий одразу стає обраним (коли
     /// `favorite`): для того його й створюють — щоб перемикатися на нього. Обрані — пресети
     /// виводу, тож пресет, створений для мікрофона, туди не додається.
-    pub fn save_preset(&self, preset: Preset, favorite: bool, is_new: bool) -> Result<(), Failure> {
+    pub fn save_preset(&self, mut preset: Preset, favorite: bool, is_new: bool) -> Result<(), Failure> {
         let id = preset.id.clone();
-        save_custom(&self.presets_dir, &preset, is_new).map_err(Failure::from_io)?;
+        preset.file = Some(save_custom(&self.presets_dir, &preset, is_new).map_err(Failure::from_io)?);
         if !self.library.write().unwrap_or_else(|e| e.into_inner()).upsert(preset) {
             return Err(Failure::Unknown); // ідентифікатор вбудованого пресета
         }
@@ -893,23 +969,42 @@ impl App {
         Ok(())
     }
 
-    /// Видаляє власний пресет. Якщо він грав — вмикає «без обробки», щоб у конфігу
-    /// не лишилося посилання на неіснуючий пресет.
+    /// Видаляє власний пресет. Якщо він чи його чернетка грає — спершу прибирає їх із конфігу (див.
+    /// [`control::take_out`]). Не вдалося щось одне — не змінюється нічого.
     pub fn delete_preset(&self, id: &str) -> Result<(), Failure> {
-        delete_custom(&self.presets_dir, id).map_err(Failure::from_io)?;
+        let turn = self.stop_previews();
+        let undo = match self.engine() {
+            Some(engine) => self.take_out(id, &engine)?.map(|before| (engine, before)),
+            None => None,
+        };
+        let file = self.preset(id).and_then(|p| p.file).unwrap_or_else(|| own_file(&self.presets_dir, id));
+        if let Err(error) = delete_custom(&file) {
+            if let Some((engine, before)) = undo {
+                put_back(&engine, &before);
+            }
+            return Err(Failure::from_io(error));
+        }
         self.library.write().unwrap_or_else(|e| e.into_inner()).remove(id);
         self.update_settings(|s| s.forget_preset(id));
-        // Конфіг переписуємо, якщо Opti ним керує: видалений пресет міг грати як загальний
-        // (тоді вмикається «без обробки») або на закріпленому пристрої.
-        if let Some(current) = self.engine().and_then(|e| e.current()) {
-            let general = if current == id { FLAT.to_string() } else { current };
-            let _ = self.perform(Action::ApplyGeneral(general));
-        }
+        drop(turn);
         log(&format!("preset deleted: {id}"));
         // Правила з цим пресетом прибрано, а сесія правила, що діє, ще пам'ятає його: рішення
-        // ухвалюється заново (без жодних замків тут — `auto_changed` бере їх сама).
+        // ухвалюється заново (без жодних замків тут — `auto_changed` бере їх сама). У тестах — ні:
+        // потік, який вона запускає, втрутився б у тести `play`.
+        #[cfg(not(test))]
         crate::play::auto_changed();
         Ok(())
+    }
+
+    /// Прибирає пресет із конфігу; повертає, яким той був, якщо його змінено.
+    fn take_out(&self, id: &str, engine: &Engine) -> Result<Option<Snapshot>, Failure> {
+        let library = self.library();
+        let mut next = self.settings().clone();
+        next.forget_preset(id);
+        let before = engine.snapshot().map_err(Failure::from_io)?;
+        let known = Self::device_snapshot(&next, next.sound.mic.denoise);
+        let changed = control::take_out(engine, &library, &next.sound, id, known.devices());
+        Ok(changed.map_err(Failure::from_control)?.then_some(before))
     }
 
     // ------------------------------------------------------------ фонова служба
@@ -1295,6 +1390,216 @@ mod tests {
             assert_eq!(app.settings().sound, before);
         }
         assert_eq!(std::fs::read_to_string(dir.0.join("config.txt")).expect("конфіг"), config);
+    }
+
+    /// Файл, відкритий іншою програмою: `share` — що вона дозволяє решті (1 — лише читати, 0 — нічого).
+    fn hold(path: &std::path::Path, share: u32) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(share).open(path).expect("замок")
+    }
+
+    /// Файли теки Equalizer APO з їхнім вмістом.
+    fn files(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let names = ["config.txt", "opti-preset.txt", "config.before-opti.txt"];
+        names.iter().filter_map(|n| Some((n.to_string(), std::fs::read(dir.join(n)).ok()?))).collect()
+    }
+
+    /// Робить так, що settings.json більше не записати.
+    fn block_settings(dir: &std::path::Path) {
+        let path = dir.join("settings.json");
+        std::fs::remove_file(&path).expect("прибрати файл");
+        std::fs::create_dir(&path).expect("перешкода для запису");
+    }
+
+    #[test]
+    fn a_pin_that_cannot_be_saved_puts_the_config_back() {
+        for foreign in [false, true] {
+            let (dir, app, engine, list) = speakers_and_headphones("pin-unsaved");
+            if foreign {
+                std::fs::write(dir.0.join("config.txt"), "Include: peace.txt\n").expect("запис");
+                std::fs::remove_file(dir.0.join("config.before-opti.txt")).expect("копії ще немає");
+            }
+            let (before, sound) = (files(&dir.0), app.settings().sound.clone());
+            block_settings(&dir.0);
+            assert_eq!(app.pin_listed(HEADPHONES, &list, &engine), Err(Failure::Settings));
+            assert!(!app.settings_unsaved(), "у пам'яті те саме, що на диску");
+            assert_eq!(app.settings().sound, sound);
+            assert_eq!(files(&dir.0), before);
+            std::fs::remove_dir(dir.0.join("settings.json")).expect("дозволити запис");
+            app.pin_listed(HEADPHONES, &list, &engine).expect("закріплення");
+        }
+    }
+
+    #[test]
+    fn an_unpin_that_cannot_be_saved_puts_the_config_back() {
+        for foreign in [false, true] {
+            let (dir, app, engine, list) = speakers_and_headphones("unpin-unsaved");
+            app.pin_listed(HEADPHONES, &list, &engine).expect("закріплення");
+            if foreign {
+                std::fs::write(dir.0.join("config.txt"), "Include: peace.txt\n").expect("запис");
+            }
+            let (before, sound) = (files(&dir.0), app.settings().sound.clone());
+            block_settings(&dir.0);
+            assert_eq!(app.unpin_device(SPEAKERS, &engine), Err(Failure::Settings));
+            assert_eq!(app.settings().sound, sound);
+            assert_eq!(files(&dir.0), before);
+        }
+    }
+
+    /// Програма з пресетом `custom_1`, обраним і згаданим у правилі, та підставний Equalizer APO.
+    fn app_with_custom(test: &str) -> (crate::tweakstate::tests::TempDir, App, PathBuf) {
+        let dir = crate::tweakstate::tests::TempDir::new(test);
+        let app = App::load(dir.0.clone());
+        let preset = Preset::from_apo("custom_1", "test", "Preamp: -2 dB").expect("пресет");
+        app.save_preset(preset, true, true).expect("запис");
+        app.update_settings(|s| {
+            s.auto.rules.push(opti_core::play::AppRule {
+                path: r"C:\x.exe".into(),
+                preset: "custom_1".into(),
+                when: Default::default(),
+            })
+        });
+        let file = dir.0.join("presets").join("custom_1.json");
+        (dir, app, file)
+    }
+
+    #[test]
+    fn a_playing_preset_is_deleted_only_after_the_sound_moved_off_it() {
+        let (_apo, engine) = test_apo();
+        let (_dir, app, file) = app_with_custom("delete-playing");
+        app.perform(Action::Apply("custom_1".into())).expect("увімкнено");
+        let (config, settings) = (files(engine.dir()), app.settings().clone());
+
+        let lock = hold(&engine.dir().join("config.txt"), 1);
+        assert!(app.delete_preset("custom_1").is_err());
+        drop(lock);
+        assert!(file.exists() && app.preset("custom_1").is_some());
+        assert_eq!((files(engine.dir()), app.settings().clone()), (config.clone(), settings.clone()));
+
+        // Конфіг записати вдалося, а файл пресета зайнятий: грає далі те саме.
+        let lock = hold(&file, 0);
+        assert!(app.delete_preset("custom_1").is_err());
+        drop(lock);
+        assert!(file.exists() && app.preset("custom_1").is_some());
+        assert_eq!((files(engine.dir()), app.settings().clone()), (config, settings));
+
+        app.delete_preset("custom_1").expect("видалення");
+        assert!(!file.exists() && app.preset("custom_1").is_none());
+        assert_eq!(engine.current().as_deref(), Some(FLAT));
+        let settings = app.settings().clone();
+        assert!(!settings.sound.is_favorite("custom_1") && settings.auto.rules.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_preset_drops_its_draft_from_the_users_config() {
+        let (_apo, engine) = test_apo();
+        let (_dir, app, file) = app_with_custom("delete-draft");
+        std::fs::write(engine.dir().join("config.txt"), "Include: peace.txt\n").expect("запис");
+        let (preset, sound) = (app.preset("custom_1").expect("пресет"), app.settings().sound.clone());
+        let (devices, target) = (Devices::default(), control::Target::General);
+        control::preview(&engine, &app.library(), &sound, &preset, devices, &target).expect("чернетка");
+        let draft = files(engine.dir());
+
+        let lock = hold(&file, 0);
+        assert!(app.delete_preset("custom_1").is_err());
+        drop(lock);
+        assert_eq!(files(engine.dir()), draft, "чернетка грає далі");
+
+        app.delete_preset("custom_1").expect("видалення");
+        let config = std::fs::read_to_string(engine.dir().join("config.txt")).expect("конфіг");
+        assert_eq!(config, "Include: peace.txt\n");
+    }
+
+    #[test]
+    fn deleting_a_preset_moves_the_pinned_device_off_it() {
+        let (_apo, engine) = test_apo();
+        let (_dir, app, _) = app_with_custom("delete-pinned");
+        app.update_settings(|s| s.sound.pin(HEADPHONES, "Навушники", "custom_1"));
+        app.perform(Action::ApplyGeneral("warm".into())).expect("увімкнено");
+        assert_eq!(engine.device_presets(), [(HEADPHONES.to_string(), "custom_1".to_string())]);
+        app.delete_preset("custom_1").expect("видалення");
+        assert_eq!(engine.device_presets(), [(HEADPHONES.to_string(), FLAT.to_string())]);
+        assert_eq!(engine.current().as_deref(), Some("warm"));
+        assert_eq!(app.settings().sound.device(HEADPHONES).map(|d| d.preset.clone()).as_deref(), Some(FLAT));
+    }
+
+    /// Редагують `custom_1`, а грав інший пресет: зміна пристроїв не робить чернетку вибором.
+    #[test]
+    fn a_draft_is_not_taken_for_the_chosen_preset() {
+        let (_apo, engine) = test_apo();
+        let (_dir, app, _) = app_with_custom("draft-not-chosen");
+        let hear = |app: &App, engine: &Engine, id: &str| {
+            let (preset, sound) = (app.preset(id).expect("пресет"), app.settings().sound.clone());
+            let target = control::Target::General;
+            control::preview(engine, &app.library(), &sound, &preset, Devices::default(), &target).expect("чернетка");
+        };
+        app.perform(Action::Apply("voice".into())).expect("увімкнено");
+        hear(&app, &engine, "custom_1");
+        app.rewrite_config();
+        assert_eq!(engine.current().as_deref(), Some("voice"));
+
+        let (_dir, app, engine, list) = speakers_and_headphones("pin-draft");
+        hear(&app, &engine, "rock");
+        assert_eq!(app.pin_listed(HEADPHONES, &list, &engine), Ok(Some("warm".into())));
+        hear(&app, &engine, "rock");
+        assert_eq!(app.unpin_device(HEADPHONES, &engine), Ok(Some("warm".into())));
+    }
+
+    #[test]
+    fn a_preset_that_does_not_play_is_deleted_even_if_the_config_is_busy() {
+        let (_apo, engine) = test_apo();
+        for managed in [true, false] {
+            let (_dir, app, file) = app_with_custom("delete-idle");
+            let config = engine.dir().join("config.txt");
+            if managed {
+                app.perform(Action::Apply("warm".into())).expect("увімкнено");
+            } else {
+                std::fs::write(&config, "Include: peace.txt\n").expect("запис");
+            }
+            let before = files(engine.dir());
+            let lock = hold(&config, 1);
+            app.delete_preset("custom_1").expect("видалення");
+            drop(lock);
+            assert!(!file.exists() && app.preset("custom_1").is_none());
+            assert_eq!(files(engine.dir()), before);
+        }
+    }
+
+    #[test]
+    fn a_preset_is_saved_and_deleted_only_in_the_file_it_came_from() {
+        let _apo = test_apo();
+        let dir = crate::tweakstate::tests::TempDir::new("preset-source");
+        let presets = dir.folder("presets");
+        // Два файли з одним ідентифікатором; `custom_1.json` немає, тож діє перший.
+        let write = |name: &str, preamp: &str| {
+            let preset = Preset::from_apo("custom_1", name, preamp).expect("пресет");
+            let path = presets.join(name);
+            std::fs::write(&path, serde_json::to_string(&preset).expect("json")).expect("запис");
+            path
+        };
+        let (first, second) = (write("A.json", "Preamp: -2 dB"), write("B.json", "Preamp: -5 dB"));
+        let app = App::load(dir.0.clone());
+        let other = std::fs::read(&second).expect("файл");
+        let mut edited = app.preset("custom_1").expect("пресет");
+        assert_eq!(edited.gain, -2.0);
+        edited.gain = 3.0;
+
+        let lock = hold(&first, 0);
+        assert!(app.save_preset(edited.clone(), false, false).is_err());
+        assert!(app.delete_preset("custom_1").is_err());
+        drop(lock);
+        assert_eq!(app.preset("custom_1").expect("пресет").gain, -2.0);
+        assert_eq!(std::fs::read(&second).expect("файл"), other);
+
+        // Після збереження шлях той самий.
+        for gain in [3.0, 4.0] {
+            edited.gain = gain;
+            app.save_preset(edited.clone(), false, false).expect("зміна");
+            assert_eq!(App::load(dir.0.clone()).preset("custom_1").expect("пресет").gain, gain);
+        }
+        app.delete_preset("custom_1").expect("видалення");
+        assert!(!first.exists());
+        assert_eq!(std::fs::read(&second).expect("файл"), other);
     }
 
     #[test]

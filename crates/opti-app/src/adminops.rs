@@ -15,6 +15,7 @@ use opti_core::system::health::Created;
 use opti_win::startup::{self, Item};
 use opti_win::{appx, autoruns, fsdelete, system, tweaksys};
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -83,18 +84,15 @@ pub fn run(task: Task) -> Outcome {
     let _turn = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = state::data_dir();
     let result_file = dir.join(RESULT_FILE);
-    let _ = std::fs::remove_file(&result_file);
-    let launch = match helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
+    let (launch, result) = match helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
         Some(arg) => {
             let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
             state::log(&format!("admin: elevated {task:?}"));
-            system::launch_elevated(&exe, &params, system::WAIT_FOREVER)
+            tweakstate::ask_helper(&result_file, || system::launch_elevated(&exe, &params, system::WAIT_FOREVER))
         }
         None => return Outcome { failed: true, ..Default::default() },
     };
-    let result = std::fs::read_to_string(&result_file).ok();
-    let _ = std::fs::remove_file(&result_file);
     outcome_from(launch, result.as_deref())
 }
 
@@ -115,17 +113,15 @@ fn outcome_from(launch: system::Launch, result: Option<&str>) -> Outcome {
 }
 
 /// Body of the helper (`Opti.exe --admin-ops <result file> <request>`) started with administrator
-/// rights.
-pub fn run_helper(result_file: &str, request: &str) {
+/// rights. `Err` — no result was written: the process ends with an error.
+pub fn run_helper(result_file: &str, request: &str) -> std::io::Result<()> {
     let Some(dir) = tweakstate::helper_dir(Path::new(result_file), RESULT_FILE, &state::data_dir()) else {
         state::log(&format!("admin: helper refused a result file outside the data folder: {result_file}"));
-        return;
+        return Err(ErrorKind::PermissionDenied.into());
     };
-    let Some(task) = helperfile::decode::<Task>(request) else { return };
+    let Some(task) = helperfile::decode::<Task>(request) else { return Err(ErrorKind::InvalidInput.into()) };
     let outcome = run_for_user(&task, tweaksys::use_registry_of, || run_at(&helper_env(), &task, SystemTime::now()));
-    if let Ok(text) = serde_json::to_string(&outcome) {
-        let _ = tweakstate::write_new(&dir.join(RESULT_FILE), &text);
-    }
+    tweakstate::write_new(&dir.join(RESULT_FILE), &serde_json::to_string(&outcome)?)
 }
 
 /// Only in the helper's own process: `redirect` makes its HKCU that of the user who asked, before
@@ -401,6 +397,19 @@ mod tests {
         assert_eq!(steps.take(), ["S-1", "act"], "first whose registry, then the change");
         assert_eq!(run(&Task::Clean(Vec::new())), Outcome::default());
         assert_eq!(steps.take(), ["act"], "the other tasks do not touch HKCU");
+    }
+
+    #[test]
+    fn helper_fails_when_it_cannot_write_the_result() {
+        let temp = TempDir::new("admin-helper-write");
+        let file = temp.folder(r"Opti\v3").join(RESULT_FILE);
+        let request = helperfile::encode(&Task::Clean(Vec::new())).expect("request");
+        let held = tweakstate::tests::locked(&file, "old");
+        assert!(run_helper(&file.to_string_lossy(), &request).is_err());
+        drop(held);
+        assert!(run_helper(&file.to_string_lossy(), &request).is_ok());
+        let text = std::fs::read_to_string(&file).expect("result");
+        assert_eq!(serde_json::from_str::<Outcome>(&text).expect("json"), Outcome::default());
     }
 
     #[test]

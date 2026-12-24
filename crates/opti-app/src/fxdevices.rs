@@ -11,6 +11,7 @@ use opti_core::audio::fx::{self, Flow, Refusal};
 use opti_win::fxreg::{self, Root};
 use opti_win::{apo, hash, procs, services, system};
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -99,18 +100,17 @@ pub fn run(task: Task) -> Outcome {
 
 /// Тіло виконавця (`Opti.exe --fx-devices <файл результату> <запит>`), запущеного з правами
 /// адміністратора. Запит — у командному рядку (див. [`helperfile::encode`]).
-pub fn run_helper(result_file: &str, request: &str) {
+/// `Err` — результату не записано: процес завершується з помилкою.
+pub fn run_helper(result_file: &str, request: &str) -> std::io::Result<()> {
     let Some((dir, result)) = helper_paths(Path::new(result_file), &state::data_dir()) else {
         state::log(&format!("fx: helper refused a result file outside the data folder: {result_file}"));
-        return;
+        return Err(ErrorKind::PermissionDenied.into());
     };
-    let Some(task) = helperfile::decode::<Task>(request) else { return };
+    let Some(task) = helperfile::decode::<Task>(request) else { return Err(ErrorKind::InvalidInput.into()) };
     // Тека даних — тека файлу результату: у виконавця з іншим обліковим записом `state::data_dir()` інша.
     // Теку Equalizer APO — лише з реєстру: `OPTI_APO_DIR` виконавцеві з правами не указ.
     let outcome = run_at(&Root::current(), &dir, apo::registered_install_dir().as_deref(), &task);
-    if let Ok(text) = serde_json::to_string(&outcome) {
-        let _ = tweakstate::write_new(&result, &text);
-    }
+    tweakstate::write_new(&result, &serde_json::to_string(&outcome)?)
 }
 
 /// Тека даних і файл результату для виконавця: лише в теці даних (див. [`tweakstate::helper_dir`]).
@@ -136,24 +136,22 @@ fn needs_uac(task: &Task, root: &Root, apo_override: bool, admin: bool) -> bool 
 fn run_elevated(task: Task) -> Outcome {
     let dir = state::data_dir();
     let result_file = dir.join(RESULT_FILE);
-    let _ = std::fs::remove_file(&result_file);
     let asked = match &task {
         Task::Devices(changes) => changes.clone(),
         Task::InstallPlugin { .. } | Task::InstallApo { .. } => Vec::new(),
     };
-    let launch = if let Some(arg) = helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
-        state::log(&format!("fx: elevated {task:?}"));
-        // Без обмеження, як у виконавця оптимізацій: інакше інтерфейс сказав би про результат,
-        // поки виконавець ще працює.
-        system::launch_elevated(&exe, &params, system::WAIT_FOREVER)
-    } else {
-        // Запит не записався — те саме, що виконавець, який нічого не сказав.
-        system::Launch::Failed(1)
-    };
-    let result = std::fs::read_to_string(&result_file).ok();
-    let _ = std::fs::remove_file(&result_file);
+    let (launch, result) =
+        if let Some(arg) = helperfile::encode(&task).filter(|_| std::fs::create_dir_all(&dir).is_ok()) {
+            let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let params = format!("{FLAG} \"{}\" {arg}", result_file.to_string_lossy());
+            state::log(&format!("fx: elevated {task:?}"));
+            // Без обмеження, як у виконавця оптимізацій: інакше інтерфейс сказав би про результат,
+            // поки виконавець ще працює.
+            tweakstate::ask_helper(&result_file, || system::launch_elevated(&exe, &params, system::WAIT_FOREVER))
+        } else {
+            // Запит не записався — те саме, що виконавець, який нічого не сказав.
+            (system::Launch::Failed(1), None)
+        };
     let mut outcome = outcome_from(launch, result.as_deref(), &asked);
     if let Task::InstallPlugin { from } = &task {
         if !outcome.cancelled && outcome.done.is_empty() && outcome.errors.is_empty() {
@@ -547,6 +545,19 @@ mod tests {
         let link = temp.junction(r"evil\AppData\Local\Opti\v3", &temp.folder("target"));
         assert!(helper_paths(&link.join(RESULT_FILE), &data).is_none());
         assert!(helper_paths(&link.join(RESULT_FILE), &link).is_none());
+    }
+
+    #[test]
+    fn helper_fails_when_it_cannot_write_the_result() {
+        let temp = TempDir::new("fx-helper-write");
+        let file = temp.folder(r"Opti\v3").join(RESULT_FILE);
+        // Жодного пристрою: виконавець нічого не змінює, лише пише результат.
+        let request = helperfile::encode(&Task::Devices(Vec::new())).expect("запит");
+        let held = tweakstate::tests::locked(&file, "старий");
+        assert!(run_helper(&file.to_string_lossy(), &request).is_err());
+        drop(held);
+        assert!(run_helper(&file.to_string_lossy(), &request).is_ok());
+        assert!(serde_json::from_str::<Outcome>(&std::fs::read_to_string(&file).expect("результат")).is_ok());
     }
 
     #[test]

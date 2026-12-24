@@ -455,7 +455,7 @@
   "tweaks.uac": "Opti will ask for administrator permission — one prompt for all changes.",
   "restore.unconfirmed": "Could not confirm a new restore point. Nothing changed.",
   "tweaks.partial_services": "Some services were disabled. Turn this off to restore their previous settings.",
-  "tweaks.partial_values": "Turned on by an older Opti, only part of it works. The “Maximum” profile completes it; turning it off restores the previous settings.",
+  "tweaks.partial_values": "Only part of it works. Turning it off restores the previous settings; the “Maximum” profile completes it if it is recommended.",
   "tweaks.rollback_failed": "Change failed ({change}). Rollback also failed ({rollback}). The backup was kept.",
   "tweaks.restore": "Restore point before changes",
   "tweaks.reset": "Cancel",

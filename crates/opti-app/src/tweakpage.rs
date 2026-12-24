@@ -203,7 +203,7 @@ fn summary_in(lang: &str, o: &Outcome) -> (String, bool) {
 /// Ключ тексту під назвою зміни.
 fn note_key(s: &TweakState) -> Option<&'static str> {
     match (&s.available, s.tweak.note) {
-        _ if s.is_from_older_opti() => Some("tweaks.partial_values"),
+        _ if s.has_partial_values() => Some("tweaks.partial_values"),
         _ if s.partial => Some("tweaks.partial_services"),
         (Err(r), _) => Some(r.key()),
         (Ok(()), n) => n.map(|n| n.key()),

@@ -186,16 +186,22 @@ pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
         }
         Place::Key { hive, parent, view32, name } => {
             let off = format!(r"{parent}\{DISABLED}");
+            let mark = unfinished(name);
+            let unmark = || {
+                let _ = reg::delete_value_view(*hive, &off, &mark, *view32);
+            };
             if on {
-                return reg::move_key(*hive, &off, parent, name, *view32);
+                return reg::move_key(*hive, &off, parent, name, *view32).inspect(|()| unmark());
             }
             // Turning off may have stopped half-way through the delete: then the copy is the whole
             // entry, and what is still active is only a part of it. The copy stays, the part goes.
-            if reg::tree_within(*hive, &format!(r"{parent}\{name}"), &format!(r"{off}\{name}"), *view32)? {
-                return reg::delete_tree_view(*hive, parent, name, *view32);
+            // Without the mark a smaller active entry is a newer version, written by its program.
+            let marked = reg::open(*hive, &off, *view32).is_some_and(|k| k.dword(&mark).is_some());
+            if marked && reg::tree_within(*hive, &format!(r"{parent}\{name}"), &format!(r"{off}\{name}"), *view32)? {
+                return reg::delete_tree_view(*hive, parent, name, *view32).inspect(|()| unmark());
             }
             replacing(
-                || reg::move_key(*hive, parent, &off, name, *view32),
+                || reg::move_key_marked(*hive, parent, &off, name, *view32, &mark),
                 || reg::delete_tree_view(*hive, &off, name, *view32),
             )
         }
@@ -203,6 +209,12 @@ pub fn set_enabled(entry: &Entry, on: bool) -> Result<(), u32> {
         Place::Service { name, start, .. } => services::set_enabled(name, *start, on),
         Place::Shown => Err(ERROR_NOT_SUPPORTED),
     }
+}
+
+/// The value of `AutorunsDisabled` that is there while the key `name` is being turned off (see
+/// [`reg::move_key_marked`]).
+fn unfinished(name: &str) -> String {
+    format!("OptiUnfinished:{name}")
 }
 
 /// Moves, and when the place is taken removes what is there and moves again.
@@ -748,13 +760,58 @@ mod tests {
         reg::set_value(hive, &copy, "", 1, &sz("{class}")).expect("copy");
         reg::set_value(hive, &format!(r"{copy}\Inner"), "Deep", 1, &sz("kept")).expect("copy's subkey");
         reg::set_value(hive, &active, "", 1, &sz("{class}")).expect("leftover");
+        let off = format!(r"{parent}\{DISABLED}");
+        reg::set_value(hive, &off, &unfinished("OptiTest"), 4, &1u32.to_le_bytes()).expect("mark");
         let place = Place::Key { hive, parent, view32: false, name: "OptiTest".into() };
 
         set_enabled(&entry_at(place, true), false).expect("off");
+        assert_eq!(mark_at(&off), None, "finished");
         let read = |path: &str, name: &str| reg::open(hive, path, false).and_then(|k| k.string(name));
         assert_eq!(read(&format!(r"{copy}\Inner"), "Deep").as_deref(), Some("kept"));
         assert_eq!(read(&copy, "").as_deref(), Some("{class}"));
         assert!(!reg::key_exists(hive, &active));
+    }
+
+    fn mark_at(off: &str) -> Option<u32> {
+        reg::open(Hive::CurrentUser, off, false).and_then(|k| k.dword(&unfinished("OptiTest")))
+    }
+
+    #[test]
+    fn a_smaller_entry_written_by_an_update_replaces_the_old_copy() {
+        let sandbox = Sandbox::new("smaller");
+        let hive = Hive::CurrentUser;
+        let parent = format!(r"{}\Handlers", sandbox.0);
+        let (active, off) = (format!(r"{parent}\OptiTest"), format!(r"{parent}\{DISABLED}"));
+        let place = Place::Key { hive, parent: parent.clone(), view32: false, name: "OptiTest".into() };
+        reg::set_value(hive, &active, "", 1, &sz("{class}")).expect("default");
+        reg::set_value(hive, &active, "Obsolete", 1, &sz("old")).expect("obsolete");
+        set_enabled(&entry_at(place.clone(), true), false).expect("off");
+        assert_eq!(mark_at(&off), None);
+        // The update registers the same class without the obsolete value.
+        reg::set_value(hive, &active, "", 1, &sz("{class}")).expect("updated");
+        set_enabled(&entry_at(place.clone(), true), false).expect("off again");
+        set_enabled(&entry_at(place, false), true).expect("on");
+        let read = |name: &str| reg::open(hive, &active, false).and_then(|k| k.string(name));
+        assert_eq!((read("").as_deref(), read("Obsolete")), (Some("{class}"), None));
+        assert!(reg::open(hive, &off, false).is_some_and(|k| k.is_empty()), "nothing of ours is left");
+    }
+
+    #[test]
+    fn a_stale_mark_is_not_listed_and_goes_when_the_entry_is_turned_on() {
+        let sandbox = Sandbox::new("stale");
+        let hive = Hive::CurrentUser;
+        let parent = format!(r"{}\Handlers", sandbox.0);
+        let off = format!(r"{parent}\{DISABLED}");
+        reg::set_value(hive, &format!(r"{off}\OptiTest"), "", 1, &sz("{class}")).expect("copy");
+        reg::set_value(hive, &off, &unfinished("OptiTest"), 4, &1u32.to_le_bytes()).expect("mark");
+        let mut found = Vec::new();
+        subkeys(&mut found, Category::Explorer, hive, &parent, false, |sub, _| {
+            Some((sub.to_string(), String::new(), String::new()))
+        });
+        values(&mut found, Category::Explorer, hive, &parent, false, &[]);
+        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.enabled)).collect::<Vec<_>>(), [("OptiTest", false)]);
+        set_enabled(&found[0], true).expect("on");
+        assert_eq!(mark_at(&off), None);
     }
 
     #[test]

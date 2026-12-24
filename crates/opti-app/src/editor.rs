@@ -88,6 +88,7 @@ pub fn start(id: &str) {
             desc: None,
             gain: source.gain,
             builtin: false,
+            file: None,
             filters: source.filters.clone(),
         }
     } else {
@@ -108,6 +109,7 @@ pub fn start_new() {
         desc: None,
         gain: 0.0,
         builtin: false,
+        file: None,
         filters: edit::graphic_eq(),
     };
     begin(draft, true);
@@ -175,9 +177,15 @@ fn report(outcome: &Outcome) {
     }
 }
 
-/// Повертає звук, який грав до редагування, на вкладці чернетки.
+/// Повертає звук, який грав до чернетки, якщо вона ще грає. Коли прочитати конфіг не вдалося й цього
+/// не видно, повертає те, що грало до редагування, на вкладці чернетки.
 fn restore_sound(draft: &Draft, skip: Option<&str>) {
     let app = state::app();
+    if !app.engine().is_some_and(|engine| engine.draft().is_err()) {
+        let undone = app.undo_draft().map(|_| app.sound_view().preset);
+        app.announce(&undone, false);
+        return report(&undone);
+    }
     report(&play(back_move(draft.flow, &draft.target, draft.restore.clone(), skip, |id| app.preset(id).is_some())));
 }
 
@@ -592,6 +600,7 @@ mod tests {
     #[test]
     fn a_draft_stays_open_when_its_file_cannot_be_deleted() {
         use std::os::windows::fs::OpenOptionsExt;
+        let _apo = state::test_apo();
         let presets = state::use_test_data_dir().join("presets");
         let preset = Preset::from_apo("custom_406", "test", "Preamp: -2 dB").expect("пресет");
         let path = library::save_custom(&presets, &preset, true).expect("запис");
@@ -613,6 +622,158 @@ mod tests {
         // «Скасувати» ще має що повернути: чернетка грає.
         let left = left.map(|d| (d.preset, d.restore, d.previewed.load(Ordering::SeqCst)));
         assert_eq!(left, Some((preset, Some("voice".into()), true)));
+    }
+
+    const HEADPHONES: &str = "{0.0.0.00000000}.{2671aa9f-6aaa-4767-bc2c-a0b124f6a944}";
+
+    /// Відкритий редактор із чернеткою `custom_407`, якої ще немає в бібліотеці.
+    struct Editing {
+        engine: Engine,
+        _apo: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Editing {
+        /// `before` — що грає до редагування; `None` — у конфігу чужі налаштування.
+        fn start(before: Option<&str>, pinned: Option<&str>, flow: Flow) -> Self {
+            let (apo, engine) = state::test_apo();
+            let app = state::app();
+            app.update_settings(|s| {
+                s.sound = SoundSettings::default();
+                if let Some(preset) = pinned {
+                    s.sound.pin(HEADPHONES, "Навушники", preset);
+                }
+            });
+            std::fs::write(engine.dir().join("config.txt"), "Include: peace.txt\n").expect("запис");
+            if let Some(id) = before {
+                app.perform(Action::ApplyGeneral(id.into())).expect("увімкнено");
+            }
+            let mut preset = app.preset("bass").expect("вбудований");
+            (preset.id, preset.builtin, preset.category) = ("custom_407".into(), false, Category::Custom);
+            let (target, restore) = match pinned {
+                Some(id) => (Target::Device(HEADPHONES.into()), Some(id.to_string())),
+                None => (Target::General, before.map(str::to_string)),
+            };
+            let restore = restore.filter(|_| before.is_some());
+            let previewed = Arc::default();
+            DRAFT.with(|d| {
+                *d.borrow_mut() = Some(Draft { preset, selected: 0, is_new: true, restore, target, previewed, flow })
+            });
+            Editing { engine, _apo: apo }
+        }
+
+        /// Вмикає чернетку й чекає, доки вона зазвучить.
+        fn hear(&self) {
+            preview();
+            for _ in 0..500 {
+                let on_device = self.engine.device_presets().iter().any(|(_, id)| id == "custom_407");
+                if on_device || self.engine.current().as_deref() == Some("custom_407") {
+                    // Запис закінчено, коли звільнилася черга.
+                    std::mem::drop(state::app().stop_previews());
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("чернетка не зазвучала");
+        }
+
+        /// Загальний пресет і пресет закріплених навушників у конфігу.
+        fn playing(&self) -> (Option<String>, Option<String>) {
+            (self.engine.current(), self.engine.device_presets().pop().map(|(_, id)| id))
+        }
+
+        fn switch(&self, target: Target, id: &str) {
+            state::app().perform(Action::ApplyTo(target, id.into())).expect("перемикання");
+        }
+    }
+
+    impl std::ops::Drop for Editing {
+        fn drop(&mut self) {
+            DRAFT.with(|d| d.borrow_mut().take());
+            state::app().update_settings(|s| s.sound = SoundSettings::default());
+        }
+    }
+
+    fn general(id: &str) -> (Option<String>, Option<String>) {
+        (Some(id.into()), None)
+    }
+
+    #[test]
+    fn closing_the_editor_returns_the_sound_only_while_the_draft_plays() {
+        for close in [cancel, delete] {
+            let editing = Editing::start(Some("voice"), None, Flow::Render);
+            editing.hear();
+            close();
+            assert_eq!(editing.playing(), general("voice"));
+            std::mem::drop(editing);
+
+            // Пресет, увімкнений клавішею після проби, лишається.
+            let editing = Editing::start(Some("voice"), None, Flow::Render);
+            editing.hear();
+            editing.switch(Target::General, "rock");
+            close();
+            assert_eq!(editing.playing(), general("rock"));
+            std::mem::drop(editing);
+
+            // Після неї ще одна проба: повертається вибір клавіші, а не початок редагування.
+            let editing = Editing::start(Some("voice"), None, Flow::Render);
+            editing.hear();
+            editing.switch(Target::General, FLAT);
+            editing.hear();
+            close();
+            assert_eq!(editing.playing(), general(FLAT));
+        }
+    }
+
+    #[test]
+    fn deleting_a_saved_preset_returns_the_sound_only_while_its_draft_plays() {
+        for newer in [None, Some("rock")] {
+            let editing = Editing::start(Some("voice"), None, Flow::Render);
+            let app = state::app();
+            app.save_preset(with_draft(|d| d.preset.clone()).expect("чернетка"), false, true).expect("запис");
+            with_draft(|d| d.is_new = false);
+            editing.hear();
+            if let Some(id) = newer {
+                editing.switch(Target::General, id);
+            }
+            delete();
+            assert!(!active() && app.preset("custom_407").is_none());
+            assert_eq!(editing.playing(), general(newer.unwrap_or("voice")));
+        }
+    }
+
+    #[test]
+    fn closing_the_editor_keeps_a_newer_choice_on_a_pinned_device() {
+        let device = || Target::Device(HEADPHONES.into());
+        let both = |general: &str, own: &str| (Some(general.to_string()), Some(own.to_string()));
+        for again in [false, true] {
+            let editing = Editing::start(Some("voice"), Some("bass"), Flow::Render);
+            editing.hear();
+            editing.switch(device(), "rock");
+            if again {
+                editing.hear();
+            }
+            cancel();
+            assert_eq!(editing.playing(), both("voice", "rock"), "{again}");
+        }
+        // Сцена міняє загальний пресет, поки чернетка грає на навушниках.
+        let editing = Editing::start(Some("voice"), Some("bass"), Flow::Render);
+        editing.hear();
+        state::app().perform(Action::ApplyGeneral("steps".into())).expect("сцена");
+        editing.hear();
+        cancel();
+        assert_eq!(editing.playing(), both("steps", "bass"));
+    }
+
+    #[test]
+    fn closing_the_editor_brings_back_the_users_config() {
+        for pinned in [None, Some("bass")] {
+            let editing = Editing::start(None, pinned, Flow::Render);
+            editing.hear();
+            editing.hear();
+            cancel();
+            let config = std::fs::read_to_string(editing.engine.dir().join("config.txt")).expect("конфіг");
+            assert_eq!(config, "Include: peace.txt\n");
+        }
     }
 
     #[test]

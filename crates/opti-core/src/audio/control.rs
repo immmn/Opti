@@ -7,6 +7,7 @@
 
 use super::apo::{Layout, Mic};
 use super::denoise::Level;
+use super::engine::Before;
 use super::{switch, Engine, Library, Preset, FLAT};
 use crate::settings::{DeviceSound, SoundSettings};
 use std::io;
@@ -206,8 +207,9 @@ pub fn perform(
             if let Some(device) = next.device_mut(device) {
                 device.play(&preset.id);
             }
-            // Opti ще не керувала конфігом — решта пристроїв лишається без обробки.
-            general_now.unwrap_or_else(|| FLAT.to_string())
+            // Замість чернетки загального пресета — те, що було до неї. Opti ще не керувала
+            // конфігом — решта пристроїв лишається без обробки.
+            engine.settled().ok().flatten().unwrap_or_else(|| FLAT.to_string())
         }
     };
     let general = library.get(&general_id).or(library.get(FLAT)).ok_or(Failure::Unknown)?;
@@ -219,20 +221,54 @@ pub fn perform(
     Ok(switched)
 }
 
-/// Повертає в конфіг Opti пресети з бібліотеки, якщо там чернетка редактора, що лишилася після
-/// вимкнення ПК посеред редагування. Без чернетки не чіпає нічого: рядки в конфіг міг дописати
-/// користувач. Пресет, якого вже немає, замінює останній увімкнений або «без обробки». Чужий
-/// конфіг і налаштування не змінює. `true` — конфіг переписано.
+/// Прибирає з конфігу чернетку редактора: повертає загальний пресет, що був до неї, і пресети
+/// пристроїв та мікрофона з налаштувань, а якщо Opti тоді конфігом не керувала — конфіг користувача.
+/// Без чернетки не чіпає нічого: звук уже перемкнули, а рядки в конфіг міг дописати користувач.
+/// Пресет, якого вже немає, замінює останній увімкнений або «без обробки». Чужий конфіг і
+/// налаштування не змінює. `true` — конфіг переписано.
 pub fn restore(engine: &Engine, library: &Library, sound: &SoundSettings, devices: Devices) -> Result<bool, Failure> {
-    let Some(current) = engine.current_checked().map_err(Failure::Io)? else { return Ok(false) };
-    if !engine.has_draft().map_err(Failure::Io)? {
-        return Ok(false);
-    }
+    let before = match engine.draft().map_err(Failure::Io)? {
+        None => return Ok(false),
+        Some(Before::UserConfig) => return engine.detach().map(|()| true).map_err(Failure::Io),
+        Some(Before::Preset(id)) => id,
+    };
     let general = library
-        .get(&current)
+        .get(&before)
         .or_else(|| library.get(sound.last_preset.as_deref()?))
         .or(library.get(FLAT))
         .ok_or(Failure::Unknown)?;
+    let layout = build_layout(library, sound, devices, general, None, None)?;
+    engine.apply_layout(&layout).map_err(Failure::Io)?;
+    Ok(true)
+}
+
+/// Прибирає з конфігу пресет `id`, який зараз видалять, разом із чернеткою редактора: там, де він
+/// грав, — «без обробки». `sound` — налаштування вже без нього. `false` — пресет не грає, конфіг
+/// не змінено.
+pub fn take_out(
+    engine: &Engine,
+    library: &Library,
+    sound: &SoundSettings,
+    id: &str,
+    devices: Devices,
+) -> Result<bool, Failure> {
+    let draft = engine.draft().map_err(Failure::Io)?;
+    if draft == Some(Before::UserConfig) {
+        return engine.detach().map(|()| true).map_err(Failure::Io);
+    }
+    let general = match engine.settled() {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Failure::Io(e)),
+        general => general.ok().flatten(),
+    };
+    let plays = draft.is_some()
+        || general.as_deref() == Some(id)
+        || engine.device_presets().iter().any(|(_, preset)| preset == id)
+        || engine.mic_current().as_deref() == Some(id);
+    if !plays {
+        return Ok(false);
+    }
+    let general = general.filter(|general| general != id).and_then(|general| library.get(&general));
+    let general = general.or(library.get(FLAT)).ok_or(Failure::Unknown)?;
     let layout = build_layout(library, sound, devices, general, None, None)?;
     engine.apply_layout(&layout).map_err(Failure::Io)?;
     Ok(true)
@@ -591,6 +627,90 @@ mod tests {
         rig.act(Move::Apply("warm".into()), None).expect("запис");
         rig.preview(&warm, Target::General);
         assert!(rig.restore());
+        assert!(!rig.restore());
+    }
+
+    #[test]
+    fn a_draft_over_the_bypass_goes_back_to_the_bypass() {
+        let mut rig = Rig::new();
+        rig.sound.devices.clear();
+        rig.act(Move::Bypass, None).expect("обхід");
+        let clean = rig.config();
+        // Кожна наступна проба лежить уже поверх чернетки, а повертати треба те, що було до першої.
+        for _ in 0..2 {
+            rig.preview(&draft(), Target::General);
+        }
+        // Файл пресета й далі називає в першому рядку те, що грає; `settled` — те, що було.
+        let preset = fs::read_to_string(rig.dir.join("opti-preset.txt")).expect("пресет");
+        assert_eq!(preset.lines().next(), Some("# Opti: custom_draft"));
+        assert_eq!(rig.engine().settled().expect("читання").as_deref(), Some(FLAT));
+        assert!(rig.restore());
+        assert_eq!((rig.engine().current().as_deref(), rig.config()), (Some(FLAT), clean));
+    }
+
+    #[test]
+    fn a_draft_over_the_users_config_goes_back_to_that_config() {
+        let rig = Rig::new();
+        let mine = "Include: peace.txt\r\n";
+        for target in [Target::General, Target::Device(HEADPHONES.into())] {
+            fs::write(rig.dir.join("config.txt"), mine).expect("запис");
+            for _ in 0..2 {
+                rig.preview(&draft(), target.clone());
+            }
+            assert_eq!(rig.engine().settled().expect("читання"), None);
+            assert!(rig.restore());
+            assert_eq!(rig.config(), mine, "{target:?}");
+            assert!(!rig.restore());
+        }
+    }
+
+    #[test]
+    fn a_draft_is_noticed_when_only_the_preset_file_was_written() {
+        let mut rig = Rig::new();
+        rig.sound.devices.clear();
+        rig.act(Move::Apply("warm".into()), None).expect("запис");
+        let preset = rig.dir.join("opti-preset.txt");
+        let (config, clean) = (rig.config(), fs::read_to_string(&preset).expect("пресет"));
+        let mut warm = rig.library.get("warm").expect("є").clone();
+        warm.filters[0].gain -= 3.0;
+        rig.preview(&warm, Target::General);
+        // Живлення зникло між двома записами: config.txt ще старий, без позначки.
+        fs::write(rig.dir.join("config.txt"), &config).expect("запис");
+        assert!(rig.restore());
+        assert_eq!((rig.config(), fs::read_to_string(&preset).expect("пресет")), (config, clean));
+    }
+
+    #[test]
+    fn a_choice_whose_config_was_not_written_yet_wins_over_the_draft() {
+        let mut rig = Rig::new();
+        rig.preview(&draft(), Target::General);
+        let marked = rig.config();
+        rig.act(Move::ApplyGeneral("rock".into()), None).expect("запис");
+        fs::write(rig.dir.join("config.txt"), marked).expect("запис");
+        assert!(rig.restore());
+        assert_eq!(rig.engine().current().as_deref(), Some("rock"));
+    }
+
+    #[test]
+    fn a_draft_marked_by_an_older_opti_is_still_replaced() {
+        let mut rig = Rig::new();
+        rig.sound.devices.clear();
+        rig.act(Move::Apply("bass".into()), None).expect("запис");
+        let clean = rig.config();
+        // Позначка лише в config.txt, без згадки про те, що було до чернетки.
+        fs::write(rig.dir.join("config.txt"), clean.replacen("Include: ", "# Opti draft\nInclude: ", 1))
+            .expect("запис");
+        assert!(rig.restore());
+        assert_eq!((rig.engine().current().as_deref(), rig.config()), (Some("bass"), clean));
+    }
+
+    #[test]
+    fn switching_a_pinned_device_puts_the_general_preset_back_instead_of_the_draft() {
+        let mut rig = Rig::new();
+        rig.preview(&draft(), Target::General);
+        rig.act(Move::Apply("rock".into()), Some(HEADPHONES)).expect("запис");
+        assert_eq!(rig.engine().current().as_deref(), Some("warm"));
+        assert_eq!(rig.written(HEADPHONES).as_deref(), Some("rock"));
         assert!(!rig.restore());
     }
 

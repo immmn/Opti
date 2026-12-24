@@ -135,8 +135,9 @@ pub fn power_state(sys: &mut dyn Sys, journal: &Journal) -> bool {
     active_scheme(sys).is_ok_and(|g| high_plans(journal).contains(&g))
 }
 
-/// Чи діє оптимізація, яку ввімкнула стара версія Opti: журнал охоплює лише частину значень
-/// каталогу, і всі вони досі стоять. Повний журнал сюди не підходить — там вирішує [`is_applied`].
+/// Чи діє частина оптимізації: журнал охоплює не всі значення каталогу, і всі записані досі стоять.
+/// Так буває, коли її ввімкнула стара версія Opti або відкат зупинився посередині. Повний журнал
+/// сюди не підходить — там вирішує [`is_applied`].
 fn older_values_are_on(t: &Tweak, vals: &[V], sys: &dyn Sys, journal: &Journal) -> bool {
     let Some(saved) = journal.get(t.id).and_then(Value::as_array) else { return false };
     saved.len() < vals.len()
@@ -154,8 +155,8 @@ pub fn state(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &Journal) -> bool
     }
 }
 
-/// Чи діє оптимізація лише частково: частину служб не вдалося вимкнути або її ввімкнула стара
-/// версія Opti, що знала менше значень. `applied` — відповідь [`state`].
+/// Чи діє оптимізація лише частково: частину служб не вдалося вимкнути, частину значень — повернути,
+/// або її ввімкнула стара версія Opti, що знала менше значень. `applied` — відповідь [`state`].
 pub fn is_partial(t: &Tweak, sys: &dyn Sys, env: &Env, applied: bool) -> bool {
     applied && matches!(t.kind, Kind::Services(..) | Kind::Reg(_) | Kind::Ucpd(_)) && !is_applied(t, sys, env)
 }
@@ -363,37 +364,46 @@ fn reg_revert(
     via_secedit: bool,
 ) -> Result<()> {
     let saved = journal.get(t.id).and_then(Value::as_array).cloned().unwrap_or_default();
-    for entry in &saved {
-        let old = serde_json::from_value::<Option<RegValue>>(entry["value"].clone()).ok().flatten();
-        let merged =
-            vals.iter().find(|v| own_entry(v, entry)).and_then(|v| Some((v, bits_back(v, sys, old.as_ref())?)));
-        match merged {
-            Some((v, value)) => reg_write(sys, v, &value, via_secedit),
-            None => restore_entry(sys, entry, via_secedit),
-        }
-        .map_err(err)?;
-    }
+    restore_entries(t, vals, saved.clone(), sys, journal, via_secedit)?;
     // Журналу немає, або він уже містив «оптимізовані» значення — ставимо стандарт Windows.
     // Значень, яких немає в журналі старої версії, Opti не змінював — їх не чіпаємо.
     if saved.is_empty() || is_applied(t, sys, env) {
-        for v in vals.iter().filter(|v| saved.is_empty() || saved.iter().any(|e| own_entry(v, e))) {
-            match v.default {
-                Some(d) => {
-                    let default = d.value(None);
-                    let value = bits_back(v, sys, Some(&default)).unwrap_or(default);
-                    reg_write(sys, v, &value, via_secedit).map_err(err)?
-                }
-                None => match sys.delete(v.hive, v.key, v.name) {
-                    Err(SysError::Denied) if via_secedit => {
-                        secedit_write(sys, v.hive, v.key, v.name, &RegValue::dword(1))
-                    }
-                    other => other,
-                }
-                .map_err(err)?,
+        let ours = vals.iter().filter(|v| saved.is_empty() || saved.iter().any(|e| own_entry(v, e)));
+        let defaults = ours.map(|v| saved_entry(v, &v.default.map(|d| d.value(None)))).collect();
+        restore_entries(t, vals, defaults, sys, journal, via_secedit)?;
+    }
+    journal.remove(t.id);
+    // Збій запису журналу посеред відкату не зупиняв його; тут він стане помилкою, якщо не минув.
+    journal.flush()
+}
+
+/// Повертає значення із записів. Щойно значення перестає бути «оптимізованим», його запис зникає з
+/// журналу: після збою там лишається тільки неповернуте, зміна видна як часткова
+/// ([`older_values_are_on`]), і повторний відкат доводить справу до кінця.
+fn restore_entries(
+    t: &Tweak,
+    vals: &[V],
+    mut entries: Vec<Value>,
+    sys: &mut dyn Sys,
+    journal: &mut Journal,
+    via_secedit: bool,
+) -> Result<()> {
+    for entry in entries.clone() {
+        let Some(v) = vals.iter().find(|v| own_entry(v, &entry)) else { continue };
+        let old = serde_json::from_value::<Option<RegValue>>(entry["value"].clone()).ok().flatten();
+        match bits_back(v, sys, old.as_ref()) {
+            Some(value) => reg_write(sys, v, &value, via_secedit),
+            None => restore_entry(sys, &entry, via_secedit),
+        }
+        .map_err(err)?;
+        if !value_is_on(v, sys) {
+            entries.retain(|e| *e != entry);
+            if !entries.is_empty() {
+                journal.set(t.id, Value::Array(entries.clone()));
+                let _ = journal.flush();
             }
         }
     }
-    journal.remove(t.id);
     Ok(())
 }
 
@@ -610,7 +620,8 @@ fn services_apply(
             return Err(format!("{s}: Start {start}"));
         }
         present.push(s);
-        if saved.get(s).is_none() {
+        // Перший запис лишається, поки службу вимкнено. Увімкнену відтоді користувачем зберігаємо наново.
+        if saved.get(s).is_none() || start != 4 {
             saved[s] = json!({
                 "start": start,
                 "delayed": read_dword(sys, &key, "DelayedAutostart")? == Some(1),

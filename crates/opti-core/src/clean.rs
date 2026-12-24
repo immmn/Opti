@@ -198,9 +198,14 @@ fn launchers(e: &Env) -> Vec<PathBuf> {
     paths
 }
 
-/// Усе, крім теки Outlook: змінене там вкладення може існувати лише в ній.
+/// Усе, крім теки Outlook: змінене там вкладення може існувати лише в ній. Кеш, що сам є посиланням,
+/// не чіпаємо (як у [`real_root`]): його підтеки — чужі теки, а не кеш.
 fn inet(e: &Env) -> Vec<PathBuf> {
-    children(&e.local.join(r"Microsoft\Windows\INetCache"), |n| !n.eq_ignore_ascii_case("Content.Outlook"))
+    let cache = e.local.join(r"Microsoft\Windows\INetCache");
+    if is_reparse_point(&cache) {
+        return Vec::new();
+    }
+    children(&cache, |n| !n.eq_ignore_ascii_case("Content.Outlook"))
 }
 
 fn shaders(e: &Env) -> Vec<PathBuf> {
@@ -740,6 +745,29 @@ mod tests {
         let result = clean(category("inet").expect("є"), &sb.env(), later(2));
         assert_eq!(result, Cleaned { freed: 5, deleted: 1, skipped: 0 });
         assert!(edited.exists());
+    }
+
+    /// `INetCache`, що сам є з'єднанням, веде в чужу теку: її вміст — не кеш.
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_internet_cache_is_not_cleaned() {
+        let sb = Sandbox::new();
+        let report = sb.file(r"Scratch\Project\report.docx", 10);
+        let link = sb.0.join(r"Local\Microsoft\Windows\INetCache");
+        fs::create_dir_all(link.parent().expect("тека")).expect("тека");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(sb.0.join("Scratch"))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J не спрацював");
+        let inet = category("inet").expect("є");
+        let found = scan(inet, &sb.env(), later(2));
+        let result = clean(inet, &sb.env(), later(2));
+        fs::remove_dir(&link).expect("з'єднання прибрано");
+        assert_eq!((found, result), (Found::default(), Cleaned::default()));
+        assert!(report.exists());
     }
 
     #[test]

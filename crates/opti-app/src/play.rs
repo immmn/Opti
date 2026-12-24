@@ -18,7 +18,7 @@ use opti_core::{i18n, system::format};
 use opti_win::procs;
 use opti_win::watch::{Event, Watcher};
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,12 +80,18 @@ fn moved_aside() -> bool {
 
 /// Ще одна спроба прочитати файл, зайнятий на старті; `true` — стан із нього вже в пам'яті.
 /// Поки в пам'яті є своя сесія, файл не чіпаємо: дві сесії разом не звести.
-fn reread_state() -> bool {
-    let mut guard = rt();
-    if !guard.unread || !guard.state.is_empty() {
+fn reread_state(read: fn(&Path) -> Load<PlayState>) -> bool {
+    let wait = {
+        let guard = rt();
+        guard.unread && guard.state.is_empty()
+    };
+    if !wait {
         return false;
     }
-    match load_json(&state_path()) {
+    // Без замка `rt()`: читання може тривати пів секунди, а стан питає й потік вікна.
+    let loaded = read(&state_path());
+    let mut guard = rt();
+    match loaded {
         Load::Ok(state) => {
             guard.state = state;
             guard.unread = false;
@@ -98,8 +104,22 @@ fn reread_state() -> bool {
     false
 }
 
+/// Чи можна ввімкнути гру, сцену чи правило. Поки `play.json` не прочитано, записати, до чого
+/// повертатись, нікуди, тож нічого й не змінюємо. Викликати під `PLAY_LOCK` до рішень за станом:
+/// він міг щойно прочитатися з файлу.
+fn can_start() -> bool {
+    if reread_state(load_json_patiently) {
+        resume_late();
+    }
+    let ready = !rt().unread;
+    if !ready {
+        state::log("play: nothing turned on: play.json is still unread, the way back could not be saved");
+    }
+    ready
+}
+
 /// Дії ігрового режиму, сцен і правил виконуються по одній. Кожна спершу дивиться, що зараз
-/// діє, потім десятки мілісекунд змінює звук і живлення й лише тоді записує, до чого повертатись:
+/// діє, потім десятки мілісекунд змінює звук і живлення й записує, до чого повертатись:
 /// без замка дві одночасні (клавіша сцени й поява вікна гри) затирали б одна одній undo.
 /// Порядок замків: спершу цей, потім `rt()` чи налаштування — ніколи навпаки.
 /// Поки його тримають, не можна чекати на потік стеження (знищення `Watcher` — join: потік
@@ -131,7 +151,7 @@ impl Drop for PlayGuard {
 fn play_lock() -> PlayGuard {
     let guard = lock_only();
     // Лише найзовніший виклик: вкладені застали б стан посеред дії.
-    if guard._lock.is_some() && reread_state() {
+    if guard._lock.is_some() && reread_state(load_json) {
         resume_late();
     }
     guard
@@ -174,6 +194,24 @@ fn save(rt: &Runtime) {
     if let Err(e) = rt.state.save(&state_path()) {
         state::log(&format!("play: state not saved: {e}"));
     }
+}
+
+/// Записує стан `ahead` із новою сесією ще до зміни звуку й живлення: збій посеред неї не загубить,
+/// до чого повертатись. `false` — записати не вдалося, тоді змінювати нічого не можна.
+fn save_ahead(ahead: &PlayState) -> bool {
+    let mut saved = ahead.save(&state_path());
+    // Антивірус чи резервне копіювання тримає файл лише мить.
+    for _ in 1..10 {
+        if saved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        saved = ahead.save(&state_path());
+    }
+    if let Err(e) = &saved {
+        state::log(&format!("play: nothing turned on: the way back could not be saved: {e}"));
+    }
+    saved.is_ok()
 }
 
 /// Знімок стану для сторінки.
@@ -328,7 +366,11 @@ fn on_event(event: Event) {
             }
             let lists = Lists { extra: &settings.game.extra, excluded: &settings.game.excluded };
             match games::classify(&fg.path, fg.fullscreen, lists) {
-                Verdict::Game => start_game(fg.pid, fg.created, &fg.path),
+                Verdict::Game => {
+                    if can_start() && rt().state.game.is_none() {
+                        start_game(fg.pid, fg.created, &fg.path);
+                    }
+                }
                 Verdict::Candidate => {
                     let title = title_of(&fg.path);
                     if let Ok(true) = GameLog::update(&games_path(), |log| log.suggest(&fg.path, &title, now())) {
@@ -364,16 +406,19 @@ fn on_event(event: Event) {
 /// не вимкнув цю сам, поки програма працює.
 fn scene_of_front(fg: &procs::Foreground) {
     let process = (fg.pid, fg.created);
-    let free = {
+    let free = || {
         let guard = rt();
         guard.state.scene.is_none() && !guard.scene_off.contains(&process)
     };
-    if !free {
+    if !free() {
         return;
     }
     let scene = scenes::for_app(&state::app().settings().scenes, &fg.path).map(|s| s.id.clone());
     if let Some(id) = scene {
-        activate_scene(&id, Some(process));
+        // Разом із файлом могла повернутися сцена попереднього сеансу.
+        if can_start() && free() {
+            activate_scene(&id, Some(process));
+        }
     }
 }
 
@@ -422,7 +467,8 @@ fn sound_now() -> Option<Option<String>> {
     let Some(engine) = state::app().engine() else { return Some(None) };
     // Equalizer APO чи антивірус тримає файл лише мить.
     for _ in 0..10 {
-        match engine.current_checked() {
+        // Чернетку редактора ніде не збережено: повертатися можна лише до того, що було до неї.
+        match engine.settled() {
             Ok(current) => return Some(current),
             // Файла пресета немає зовсім: чекати нічого, перемикання створить його знову.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
@@ -440,17 +486,25 @@ fn switch_sound(action: Action) -> Option<Option<String>> {
     outcome.ok()
 }
 
-/// Сесія тримає свій пресет, навіть якщо його вже ввімкнула інша сесія.
-fn set_sound(id: &str) -> Option<Change<Option<String>>> {
+/// Зміна звуку на пресет `id`, поки лише задумана.
+fn plan_sound(id: &str) -> Option<Change<Option<String>>> {
+    // Файл пресета міг бути зайнятий на старті: тоді бібліотека дочитує його тепер.
+    let _ = state::app().preset_exists(id);
     // Не знаємо, що грало, — потім не було б до чого повертатись: звук лишаємо як є.
     let Some(before) = sound_now() else {
         state::log("play: the current sound could not be read, preset not switched");
         return None;
     };
-    if before.as_deref() == Some(id) {
-        return Some(Change { before: before.clone(), after: before });
+    Some(Change { before, after: Some(id.to_string()) })
+}
+
+/// Сесія тримає свій пресет, навіть якщо його вже ввімкнула інша сесія.
+fn set_sound(change: Change<Option<String>>) -> Option<Change<Option<String>>> {
+    if change.before == change.after {
+        return Some(change);
     }
-    switch_sound(Action::ApplyGeneral(id.to_string())).map(|after| Change { before, after })
+    let after = switch_sound(Action::ApplyGeneral(change.after?))?;
+    Some(Change { before: change.before, after })
 }
 
 fn undo_sound(change: &Change<Option<String>>) -> bool {
@@ -498,17 +552,18 @@ pub fn power_available(p: Power, schemes: &Schemes) -> bool {
     p == Power::Keep || p.scheme(&schemes.all, &schemes.copies).is_some()
 }
 
-fn set_power(p: Power) -> Option<Change<String>> {
+/// Зміна схеми живлення, поки лише задумана.
+fn plan_power(p: Power) -> Option<Change<String>> {
     if p == Power::Keep {
         return None;
     }
     let schemes = available_schemes();
-    let target = p.scheme(&schemes.all, &schemes.copies)?;
-    let before = power::active()?;
-    if before != target && !power::set_active(&target) {
-        return None;
-    }
-    Some(Change { before, after: target })
+    let after = p.scheme(&schemes.all, &schemes.copies)?;
+    Some(Change { before: power::active()?, after })
+}
+
+fn set_power(change: Change<String>) -> Option<Change<String>> {
+    (change.before == change.after || power::set_active(&change.after)).then_some(change)
 }
 
 fn undo_power(change: &Change<String>) -> bool {
@@ -523,7 +578,7 @@ fn undo_power(change: &Change<String>) -> bool {
 pub fn power_chosen_by_user() {
     // Не `play_lock`: стан, прочитаний аж тепер, теж спершу має забути живлення.
     let _one = lock_only();
-    let late = reread_state();
+    let late = reread_state(load_json);
     {
         let mut guard = rt();
         guard.state.forget_power();
@@ -545,6 +600,34 @@ fn undo(u: &Undo) {
             rt().state.pending.power = Some(c.clone());
         }
     }
+}
+
+/// Починає гру чи сцену, яку `put` кладе в стан `next`: записує її, змінює звук і живлення, як
+/// задумано в `planned`, і записує вже те, що справді змінилося (його й повертає). `under_rule` —
+/// звук чекає під правилом (`PlayState::under_rule`), його не перемикаємо. `None` — сесію не
+/// вдалося записати, і нічого не змінено.
+fn start_session(
+    mut next: PlayState,
+    planned: Undo,
+    under_rule: bool,
+    put: impl Fn(&mut PlayState, Undo),
+) -> Option<Undo> {
+    let (mut ahead, mut undo) = (next.clone(), planned.clone());
+    ahead.pending.pass_ahead(&mut undo);
+    put(&mut ahead, undo);
+    if !save_ahead(&ahead) {
+        return None;
+    }
+    let mut undo = Undo {
+        sound: if under_rule { planned.sound } else { planned.sound.and_then(set_sound) },
+        power: planned.power.and_then(set_power),
+    };
+    next.pending.pass_to(&mut undo);
+    put(&mut next, undo.clone());
+    let mut guard = rt();
+    guard.state = next;
+    save(&guard);
+    Some(undo)
 }
 
 // ------------------------------------------------------------ гра
@@ -581,43 +664,38 @@ fn start_game(pid: u32, created: u64, path: &str) {
     };
     // A rule that outranks game mode keeps the sound; the game's preset waits under it.
     let over_scenes = state::app().settings().auto.over_scenes;
-    let under = settings.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
-    let mut undo = Undo {
-        power: if settings.power { set_power(Power::High) } else { None },
-        sound: match &under {
-            Some((_, change)) => Some(change.clone()),
-            None => settings.sound.as_deref().and_then(set_sound),
-        },
+    let mut next = snapshot();
+    let under = settings.sound.as_deref().filter(|_| over_scenes).and_then(|id| next.under_rule(id));
+    let under_rule = under.is_some();
+    let (seq, sound) = match under {
+        Some((seq, change)) => (seq, Some(change)),
+        None => (next.next_seq(), settings.sound.as_deref().and_then(plan_sound)),
     };
-    rt().state.pending.pass_to(&mut undo);
+    let planned = Undo { sound, power: if settings.power { plan_power(Power::High) } else { None } };
     let session = GameSession {
         pid,
         created,
         path: path.to_string(),
         title: title.clone(),
         started: now(),
-        undo,
+        undo: Undo::default(),
         raised,
         lowered,
-        // Номер дається під час запису в стан.
-        seq: 0,
+        seq,
+    };
+    let put = |state: &mut PlayState, undo| state.game = Some(GameSession { undo, ..session.clone() });
+    let Some(undo) = start_session(next, planned, under_rule, put) else {
+        // Пріоритети вже змінено.
+        restore_game(&session);
+        return;
     };
     state::log(&format!(
         "play: game started: {title} ({path}), raised={}, lowered={}, power={}, sound={}",
         session.raised.is_some(),
         session.lowered.len(),
-        session.undo.power.is_some(),
-        session.undo.sound.is_some()
+        undo.power.is_some(),
+        undo.sound.is_some()
     ));
-    {
-        let mut guard = rt();
-        let seq = match under {
-            Some((seq, _)) => seq,
-            None => guard.state.next_seq(),
-        };
-        guard.state.game = Some(GameSession { seq, ..session });
-        save(&guard);
-    }
     watch_exit(pid, created);
     if settings.osd {
         state::app().show_osd(&i18n::t("osd.game_on"), &title);
@@ -754,7 +832,7 @@ pub fn active_scene() -> Option<String> {
 pub fn toggle_scene(id: &str) {
     let _one = play_lock();
     // Клавіша чи меню сцени під час виходу: нічого нового не вмикаємо.
-    if CLOSING.load(Ordering::SeqCst) {
+    if CLOSING.load(Ordering::SeqCst) || !can_start() {
         return;
     }
     if active_scene().as_deref() == Some(id) {
@@ -800,23 +878,19 @@ fn activate_scene(id: &str, by_app: Option<(u32, u64)>) {
     }
     // A rule that outranks scenes keeps the sound; the scene's preset waits under it.
     let over_scenes = state::app().settings().auto.over_scenes;
-    let under = scene.sound.as_deref().filter(|_| over_scenes).and_then(|id| rt().state.under_rule(id));
-    let mut undo = Undo {
-        sound: match &under {
-            Some((_, change)) => Some(change.clone()),
-            None => scene.sound.as_deref().and_then(set_sound),
-        },
-        power: set_power(scene.power),
+    let mut next = snapshot();
+    let under = scene.sound.as_deref().filter(|_| over_scenes).and_then(|id| next.under_rule(id));
+    let under_rule = under.is_some();
+    let (seq, sound) = match under {
+        Some((seq, change)) => (seq, Some(change)),
+        None => (next.next_seq(), scene.sound.as_deref().and_then(plan_sound)),
     };
-    {
-        let mut guard = rt();
-        let seq = match under {
-            Some((seq, _)) => seq,
-            None => guard.state.next_seq(),
-        };
-        guard.state.pending.pass_to(&mut undo);
-        guard.state.scene = Some(SceneSession { id: id.to_string(), by_app, undo, seq });
-        save(&guard);
+    let planned = Undo { sound, power: plan_power(scene.power) };
+    let put = |state: &mut PlayState, undo| state.scene = Some(SceneSession { id: id.to_string(), by_app, undo, seq });
+    if start_session(next, planned, under_rule, put).is_none() {
+        // Попередню сцену вже вимкнено.
+        crate::ui::request_fill();
+        return;
     }
     if let Some((pid, created)) = by_app {
         watch_exit(pid, created);
@@ -950,6 +1024,9 @@ fn auto_decide(front: Option<&procs::Foreground>) {
     let name = front.and_then(|f| f.path.rsplit(['\\', '/']).next());
     state::log(&format!("play: auto front = {}", name.unwrap_or("-")));
     let settings = state::app().settings().auto.clone();
+    if settings.enabled && !settings.rules.is_empty() && !can_start() {
+        return;
+    }
     // Сцена чи ігровий режим зі своїм звуком важливіші — поки вони діють, правила не чіпаємо.
     // Unless the rules outrank them (`over_scenes`); a scene without its own sound never pauses them.
     let target = if !settings.enabled || settings.rules.is_empty() {
@@ -972,7 +1049,7 @@ fn auto_decide(front: Option<&procs::Foreground>) {
             // Правило перестало діяти: гра чи сцена над ним тепер повертають туди, куди повернуло б воно.
             let now = rt().state.finish(s.seq, &Undo { sound: Some(s.change), power: None });
             undo(&now);
-            None
+            PlayState { auto: None, ..snapshot() }
         }
         (session, Some((rule, (pid, created)))) => {
             // Після оновлення програми процес може змінитися без зміни пресета.
@@ -994,27 +1071,38 @@ fn auto_decide(front: Option<&procs::Foreground>) {
             if same && current == wanted {
                 return;
             }
-            if current != wanted && switch_sound(Action::ApplyGeneral(rule.preset.clone())).is_none() {
-                return;
-            }
+            let mut next = snapshot();
             // The replaced rule session ends here: a scene or game above it now returns where
             // it would have (otherwise they would return to its preset and stay there).
             if let Some(s) = &session {
-                rt().state.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
+                next.hand_over(s.seq, &Undo { sound: Some(s.change.clone()), power: None });
             }
             let mut change = Change { before: base, after: wanted };
-            if let Some(pending) = rt().state.pending.sound.take() {
+            if let Some(pending) = next.pending.sound.take() {
                 pending.hand_over(&mut change);
             }
-            // Номер дається під час запису в стан.
-            Some(AutoSession { rule: rule.path.clone(), change, seq: 0 })
+            let seq = next.next_seq();
+            next.auto = Some(AutoSession { rule: rule.path.clone(), change: change.clone(), seq });
+            if current != change.after {
+                // Файл пресета міг бути зайнятий на старті: тоді бібліотека дочитує його тепер.
+                let _ = state::app().preset_exists(&rule.preset);
+                let mut ahead = next.clone();
+                ahead.pending.sound = change.if_not_made(&current);
+                if !save_ahead(&ahead) {
+                    return;
+                }
+                if switch_sound(Action::ApplyGeneral(rule.preset.clone())).is_none() {
+                    save(&rt());
+                    return;
+                }
+            }
+            next
         }
     };
-    state::log(&format!("play: auto sound -> {:?}", next.as_ref().map(|s| (&s.rule, &s.change.after))));
+    state::log(&format!("play: auto sound -> {:?}", next.auto.as_ref().map(|s| (&s.rule, &s.change.after))));
     {
         let mut guard = rt();
-        let next = next.map(|s| AutoSession { seq: guard.state.next_seq(), ..s });
-        guard.state.auto = next;
+        guard.state = next;
         save(&guard);
     }
     crate::ui::request_fill();
@@ -1046,6 +1134,8 @@ mod tests {
     static SOUND: Mutex<Option<String>> = Mutex::new(None);
     static FAIL_SOUND: AtomicBool = AtomicBool::new(false);
     static UNREADABLE: AtomicBool = AtomicBool::new(false);
+    /// `play.json`, яким він був, коли звук ще не перемкнувся: його застав би збій Opti.
+    static AT_SWITCH: Mutex<Option<String>> = Mutex::new(None);
     /// Тести спільно користуються станом ігор і сцен — виконуються по одному.
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -1061,6 +1151,7 @@ mod tests {
         if FAIL_SOUND.load(Ordering::SeqCst) {
             return None;
         }
+        *AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = std::fs::read_to_string(state_path()).ok();
         std::thread::sleep(STEP);
         let now = match action {
             Action::ApplyGeneral(id) => Some(id),
@@ -1568,6 +1659,30 @@ mod tests {
         assert!(rt().state.pending.is_empty());
     }
 
+    /// Перемикання знає лише пресети з бібліотеки в пам'яті.
+    #[test]
+    fn a_preset_busy_at_startup_is_loaded_when_a_scene_or_a_rule_needs_it() {
+        let _serial = setup();
+        rule_for_x(false);
+        let presets = state::data_dir().join("presets");
+        for (id, by_rule) in [("custom_717", false), ("custom_718", true)] {
+            let preset = opti_core::audio::Preset::from_apo(id, "test", "Preamp: -2 dB").expect("пресет");
+            let path = opti_core::audio::library::save_custom(&presets, &preset, true).expect("запис");
+            assert!(state::app().preset(id).is_none(), "на старті не прочитався");
+            if by_rule {
+                state::app().update_settings(|s| s.auto.rules[0].preset = id.into());
+                front_x();
+                auto_decide(None);
+            } else {
+                state::app().update_settings(|s| s.scenes[0].sound = Some(id.into()));
+                toggle_scene("work");
+                toggle_scene("work");
+            }
+            let _ = std::fs::remove_file(&path);
+            assert!(state::app().preset(id).is_some(), "{id}");
+        }
+    }
+
     #[test]
     fn a_state_file_busy_at_startup_is_kept_and_resumed_later() {
         let _serial = setup();
@@ -1579,8 +1694,8 @@ mod tests {
         let busy = lock(&state_path());
         restart();
         toggle_scene("work");
+        assert_eq!(active_scene(), None, "повернення сцени не було б де записати");
         drop(busy);
-        toggle_scene("work");
         assert_eq!(std::fs::read_to_string(state_path()).ok(), Some(saved), "непрочитаний файл не чіпаємо");
         assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("steps"), Some(HIGH)));
         // Тепер файл читається: спершу повертається те, що було до гри, потім вмикається сцена.
@@ -1591,6 +1706,154 @@ mod tests {
         toggle_scene("work");
         assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
         assert!(!state_path().exists());
+    }
+
+    #[test]
+    fn programs_start_nothing_while_the_state_file_is_unread() {
+        let _serial = setup();
+        game_settings();
+        rule_for_x(false);
+        let vlc = r"C:\vlc.exe";
+        state::app().update_settings(|s| s.scenes[0].apps = vec![vlc.into()]);
+        std::fs::write(state_path(), r#"{"last_seq":7}"#).expect("запис");
+        let busy = lock(&state_path());
+        restart();
+        let game = r"C:\Games\Busy\b.exe";
+        on_event(Event::Foreground(window(me(), game)));
+        on_event(Event::Foreground(window(me(), vlc)));
+        front_x();
+        let state = snapshot();
+        let system = (current_sound(), power::active());
+        drop(busy);
+        assert!(state.is_empty(), "{state:?}");
+        assert_eq!((system.0.as_deref(), system.1.as_deref()), (Some("flat"), Some(BALANCED)));
+        // Файл прочитався — усе знову вмикається.
+        on_event(Event::Foreground(window(me(), game)));
+        assert_eq!(rt().state.game.as_ref().map(|g| g.seq), Some(8));
+        finish_game(false, false);
+    }
+
+    #[test]
+    fn a_scene_from_the_late_file_is_not_replaced_by_a_program() {
+        let _serial = setup();
+        scene_app(r"C:\vlc.exe");
+        toggle_scene("work");
+        let busy = lock(&state_path());
+        restart();
+        // Файл звільняється, поки подія на нього чекає.
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(busy);
+        });
+        on_event(Event::Foreground(window(me(), r"C:\vlc.exe")));
+        free.join().expect("замок");
+        assert_eq!((active_scene().as_deref(), current_sound().as_deref()), (Some("work"), Some("voice")));
+        toggle_scene("work");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
+    }
+
+    #[test]
+    fn nothing_changes_when_the_new_session_cannot_be_written() {
+        let _serial = setup();
+        state::app().update_settings(|s| (s.game.enabled, s.auto.enabled) = (false, false));
+        toggle_scene("work");
+        game_settings();
+        let busy = lock(&state_path());
+        start_game(me().0, me().1, r"C:\Games\Unsaved\u.exe");
+        let game = rt().state.game.is_some();
+        let system = (current_sound(), power::active());
+        drop(busy);
+        assert!(!game);
+        assert_eq!((system.0.as_deref(), system.1.as_deref()), (Some("voice"), Some(SAVER)));
+        toggle_scene("work");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
+    }
+
+    /// Opti впала посеред увімкнення: `start` почався, але встиг змінити лише `sound` і `power`.
+    /// Наступний запуск усе одно повертає те, що було спочатку.
+    fn crash_while(what: &str, start: impl Fn(), sound: Option<&str>, power: Option<&str>) {
+        let _serial = setup();
+        state::app().update_settings(|s| (s.game.enabled, s.auto.enabled) = (false, false));
+        start();
+        let written = AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).take().expect("записано до перемикання");
+        std::fs::write(state_path(), written).expect("запис");
+        if let Some(sound) = sound {
+            *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(sound.into());
+        }
+        if let Some(power) = power {
+            *power::ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = power.into();
+        }
+        restart();
+        state::app().update_settings(|s| s.auto.enabled = false);
+        restore_leftovers();
+        auto_decide(None);
+        deactivate_scene();
+        let case = format!("{what}, {sound:?}, {power:?}");
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)), "{case}");
+        assert!(rt().state.is_empty(), "{case}");
+    }
+
+    #[test]
+    fn a_crash_in_the_middle_of_turning_on_loses_no_way_back() {
+        for power in [BALANCED, HIGH] {
+            for sound in ["flat", "movie"] {
+                crash_while("scene", || toggle_scene("movie"), Some(sound), Some(power));
+            }
+            for sound in ["flat", "steps"] {
+                let game = || {
+                    game_settings();
+                    start_game(1, 1, "test.exe");
+                };
+                crash_while("game", game, Some(sound), Some(power));
+            }
+        }
+        for sound in ["flat", "bass"] {
+            let rule = || {
+                rule_for_x(false);
+                front_x();
+            };
+            crash_while("rule", rule, Some(sound), None);
+        }
+        // Нове правило замість попереднього: пресет ще старий або вже новий.
+        for sound in ["bass", "voice"] {
+            let next_rule = || {
+                rule_for_x(false);
+                front_x();
+                state::app().update_settings(|s| s.auto.rules[0].preset = "voice".into());
+                front_x();
+            };
+            crash_while("next rule", next_rule, Some(sound), None);
+        }
+        // Попередня сцена звуку ще не повернула.
+        for sound in ["movie", "voice"] {
+            let after_failed_undo = || {
+                toggle_scene("movie");
+                FAIL_SOUND.store(true, Ordering::SeqCst);
+                toggle_scene("movie");
+                FAIL_SOUND.store(false, Ordering::SeqCst);
+                toggle_scene("work");
+            };
+            crash_while("after a failed undo", after_failed_undo, Some(sound), Some(BALANCED));
+        }
+    }
+
+    #[test]
+    fn a_failed_switch_leaves_the_saved_state_true() {
+        let _serial = setup();
+        rule_for_x(false);
+        front_x();
+        state::app().update_settings(|s| s.auto.rules[0].preset = "voice".into());
+        FAIL_SOUND.store(true, Ordering::SeqCst);
+        front_x();
+        let after_rule = PlayState::load(&state_path());
+        toggle_scene("movie");
+        FAIL_SOUND.store(false, Ordering::SeqCst);
+        assert_eq!(after_rule.auto.and_then(|a| a.change.after).as_deref(), Some("bass"));
+        assert_eq!(PlayState::load(&state_path()), rt().state);
+        assert!(rt().state.scene.as_ref().is_some_and(|s| s.undo.sound.is_none() && s.undo.power.is_some()));
+        toggle_scene("movie");
+        auto_decide(None);
+        assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(BALANCED)));
     }
 
     #[test]

@@ -97,28 +97,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Виконавець оптимізацій, запущений через UAC: застосовує запит і завершується.
     if args.first().map(String::as_str) == Some(tweakstate::FLAG) {
         if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
-            tweakstate::run_helper(result, request);
+            tweakstate::run_helper(result, request)?;
         }
         return Ok(());
     }
     // Cleanup and startup changes that need administrator rights, started through UAC.
     if args.first().map(String::as_str) == Some(adminops::FLAG) {
         if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
-            adminops::run_helper(result, request);
+            adminops::run_helper(result, request)?;
         }
         return Ok(());
     }
     // Виконавець змін Equalizer APO на пристроях, запущений через UAC.
     if args.first().map(String::as_str) == Some(fxdevices::FLAG) {
         if let (Some(result), Some(request)) = (args.get(1), args.get(2)) {
-            fxdevices::run_helper(result, request);
+            fxdevices::run_helper(result, request)?;
         }
         return Ok(());
     }
     // «Стан ПК»: детальне (і, за потреби, точка відновлення), запущене через UAC.
     if args.first().map(String::as_str) == Some(healthpage::FLAG) {
         if let Some(file) = args.get(1) {
-            healthpage::run_helper(file, args.iter().any(|a| a == healthpage::RESTORE_POINT));
+            healthpage::run_helper(file, args.iter().any(|a| a == healthpage::RESTORE_POINT))?;
         }
         return Ok(());
     }

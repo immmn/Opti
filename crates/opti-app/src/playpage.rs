@@ -93,10 +93,10 @@ fn add_rule(path: String) {
     // Правило вже є, хоч і зі старою текою версії: вибір відкриваємо саме для нього.
     let existing = rules::find(&state::app().settings().auto.rules, &path).map(|r| r.path.clone());
     if existing.is_none() {
-        // Для початку — пресет, що грає зараз (якщо це не «без обробки»).
+        // Для початку — пресет, що грає зараз (якщо це не «без обробки»), а не чернетка редактора.
         let preset = state::app()
             .engine()
-            .and_then(|e| e.current())
+            .and_then(|e| e.settled().ok().flatten())
             .filter(|id| id != FLAT)
             .unwrap_or_else(|| "balanced".to_string());
         state::app().update_settings(|s| s.auto.rules.push(AppRule { path: path.clone(), preset, when: When::Front }));
@@ -434,13 +434,20 @@ fn nth_shown(matching: impl IntoIterator<Item = bool>, shown: usize) -> Option<u
 /// Пресет чернетки сцени могли видалити на сторінці «Звук», поки редактор лишався відкритим:
 /// тоді звук сцени — «не змінювати», а не ідентифікатор неіснуючого пресета.
 fn drop_deleted_sound(draft: &mut Scene) {
-    if draft.sound.as_deref().is_some_and(|id| state::app().preset(id).is_none()) {
+    // Файл, який зараз зайнято, — ще не видалений.
+    if draft.sound.as_deref().is_some_and(|id| matches!(state::app().preset_exists(id), Ok(false))) {
         draft.sound = None;
     }
 }
 
+/// Назва пресета; того, чий файл був зайнятий на старті, бібліотека дочитує тепер.
+fn preset_name(id: &str) -> String {
+    let _ = state::app().preset_exists(id);
+    state::app().name_of(id)
+}
+
 fn sound_name(id: Option<&str>) -> String {
-    id.map(|id| state::app().name_of(id)).unwrap_or_else(|| i18n::t("play.keep_sound"))
+    id.map(preset_name).unwrap_or_else(|| i18n::t("play.keep_sound"))
 }
 
 /// Назва схеми; `short` — для вузьких плиток сцен.
@@ -630,7 +637,7 @@ pub fn fill(ui: &MainWindow) {
                 path: r.path.as_str().into(),
                 letter: letter(&name).into(),
                 name: name.into(),
-                preset: state::app().name_of(&r.preset).into(),
+                preset: preset_name(&r.preset).into(),
                 running: r.when == When::Running,
                 active: now_rule.as_ref().is_some_and(|(path, _)| normalize(path) == normalize(&r.path)),
             }
@@ -699,8 +706,39 @@ pub fn fill(ui: &MainWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{choosable, nth_shown, shown_state};
-    use opti_core::audio::{Library, FLAT};
+    use super::{choosable, drop_deleted_sound, nth_shown, shown_state, sound_name};
+    use crate::state;
+    use opti_core::audio::{library, Library, Preset, FLAT};
+    use opti_core::play::{Power, Scene};
+
+    #[test]
+    fn a_scene_loses_only_a_sound_that_is_really_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let presets = state::use_test_data_dir().join("presets");
+        let mut draft = Scene {
+            id: "work".into(),
+            name: None,
+            sound: Some("custom_716".into()),
+            power: Power::Keep,
+            apps: Vec::new(),
+            hotkey: None,
+        };
+        // Бібліотеку вже прочитано: пресета в ній немає, бо його файл був зайнятий.
+        assert!(state::app().preset("custom_716").is_none());
+        let preset = Preset::from_apo("custom_716", "Мій звук", "Preamp: -2 dB").expect("пресет");
+        let path = library::save_custom(&presets, &preset, true).expect("запис");
+        let busy = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("замок");
+        drop_deleted_sound(&mut draft);
+        assert_eq!(draft.sound.as_deref(), Some("custom_716"), "зайнятий — не видалений");
+        drop(busy);
+        assert_eq!(sound_name(draft.sound.as_deref()), "Мій звук");
+        drop_deleted_sound(&mut draft);
+        assert_eq!(draft.sound.as_deref(), Some("custom_716"));
+        std::fs::remove_file(&path).expect("видалення");
+        draft.sound = Some("custom_404".into());
+        drop_deleted_sound(&mut draft);
+        assert_eq!(draft.sound, None, "видалений");
+    }
 
     #[test]
     fn mic_presets_are_not_offered_unless_one_is_already_set() {

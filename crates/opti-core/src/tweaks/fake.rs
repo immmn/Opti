@@ -9,6 +9,8 @@ pub struct FakeSys {
     keys: HashSet<(Hive, String)>,
     /// Значення, запис яких відмовляє (як драйвер UCPD).
     pub denied: HashSet<(Hive, String, String)>,
+    /// Лише цей запис відмовляє: (ім'я значення, що пишуть).
+    pub denied_value: Option<(String, RegValue)>,
     pub unreadable: bool,
     pub fail_delete: bool,
     pub commands: Vec<String>,
@@ -65,7 +67,8 @@ impl Sys for FakeSys {
     }
 
     fn write(&mut self, hive: Hive, key: &str, name: &str, value: &RegValue) -> Result<(), SysError> {
-        if self.denied.contains(&(hive, k(key), k(name))) {
+        let refused = self.denied_value.as_ref().is_some_and(|(n, v)| n == name && v == value);
+        if refused || self.denied.contains(&(hive, k(key), k(name))) {
             return Err(SysError::Denied);
         }
         self.set(hive, key, name, value.clone());

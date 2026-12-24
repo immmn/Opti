@@ -358,6 +358,114 @@ fn partial_service_group_can_be_reverted() {
 }
 
 #[test]
+fn a_start_mode_the_user_changed_after_opti_is_what_revert_returns() {
+    let key = |s: &str| format!(r"SYSTEM\CurrentControlSet\Services\{s}");
+    let mut sys = FakeSys::new();
+    sys.service("Fax", 2);
+    sys.service("MapsBroker", 2);
+    sys.set(Hive::LocalMachine, &key("MapsBroker"), "DelayedAutostart", RegValue::dword(1));
+    sys.service("TrkWks", 4); // вимкнули ще до Opti
+    let mut j = Journal::default();
+    let tw = t("svc_rare");
+    apply(tw, &mut sys, &env(), &mut j).expect("1");
+    // Одну службу користувач повернув сам, решта лишилися вимкненими.
+    sys.service("Fax", 3);
+    apply(tw, &mut sys, &env(), &mut j).expect("2");
+    sys.commands.clear();
+    revert(tw, &mut sys, &env(), &mut j).expect("відкат");
+    assert_eq!(["Fax", "MapsBroker", "TrkWks"].map(|s| service_start(&sys, s)), [Some(3), Some(2), Some(4)]);
+    assert_eq!(service_value(&sys, "MapsBroker", "DelayedAutostart"), Some(1));
+    assert!(!sys.commands.iter().any(|c| c == "sc start Fax"), "{:?}", sys.commands);
+}
+
+/// Збій посеред відкату: зміна лишається частково ввімкненою, і повтор доводить відкат до кінця.
+#[test]
+fn an_interrupted_registry_revert_can_be_finished() {
+    let dir = crate::testutil::TempDir::new("revert-retry");
+    let path = dir.path().join("backup.json");
+    let search = r"Software\Microsoft\Windows\CurrentVersion\Search";
+    let tw = t("web_search");
+    let mut sys = FakeSys::new();
+    sys.set(Hive::CurrentUser, search, "BingSearchEnabled", RegValue::dword(7));
+    let before = sys.snapshot();
+    apply(tw, &mut sys, &env(), &mut Journal::load_checked(&path).expect("журнал")).expect("застосовано");
+    sys.denied.insert((Hive::CurrentUser, search.to_lowercase(), "bingsearchenabled".into()));
+    // Журнал щоразу з диска: Opti могли закрити одразу після збою.
+    for _ in 0..2 {
+        assert!(revert(tw, &mut sys, &env(), &mut Journal::load_checked(&path).expect("журнал")).is_err());
+        let j = Journal::load(&path);
+        assert!(state(tw, &mut sys, &env(), &j), "вимкнути можна ще раз");
+        assert!(is_partial(tw, &sys, &env(), true));
+    }
+    sys.denied.clear();
+    let mut j = Journal::load_checked(&path).expect("журнал");
+    revert(tw, &mut sys, &env(), &mut j).expect("повтор");
+    assert_eq!(sys.snapshot(), before);
+    assert!(!j.has(tw.id));
+    assert!(!state(tw, &mut sys, &env(), &j));
+}
+
+/// Одне зі значень стояло ще до Opti: збій посеред відкату не ховає решти, а повтор повертає все, як було.
+#[test]
+fn a_value_that_was_already_set_survives_an_interrupted_revert() {
+    let key = r"Control Panel\Mouse";
+    let tw = t("mouse_accel");
+    let mut sys = FakeSys::new();
+    for (name, value) in [("MouseSpeed", "0"), ("MouseThreshold1", "5"), ("MouseThreshold2", "9")] {
+        sys.set(Hive::CurrentUser, key, name, RegValue::sz(value));
+    }
+    let before = sys.snapshot();
+    let mut j = Journal::default();
+    apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+    sys.denied.insert((Hive::CurrentUser, key.to_lowercase(), "mousethreshold2".into()));
+    assert!(revert(tw, &mut sys, &env(), &mut j).is_err());
+    assert!(state(tw, &mut sys, &env(), &j));
+    sys.denied.clear();
+    revert(tw, &mut sys, &env(), &mut j).expect("повтор");
+    assert_eq!(sys.snapshot(), before);
+}
+
+/// Журнал не пишеться посеред відкату: значення однаково повертаються, а про журнал кажемо.
+#[test]
+fn an_unsaved_journal_does_not_stop_a_revert_halfway() {
+    let dir = crate::testutil::TempDir::new("revert-unsaved");
+    let path = dir.path().join("backup.json");
+    let mut j = Journal::load_checked(&path).expect("журнал");
+    let mut sys = FakeSys::new();
+    apply(t("mouse_accel"), &mut sys, &env(), &mut j).expect("застосовано");
+    std::fs::create_dir(dir.path().join("backup.json.tmp")).expect("тека");
+    assert!(revert(t("mouse_accel"), &mut sys, &env(), &mut j).is_err());
+    assert!(j.save_failed && sys.snapshot().is_empty());
+}
+
+/// Значення, що стояли ще до Opti (або без журналу), відкат замінює стандартом Windows — і після збою теж.
+#[test]
+fn an_interrupted_return_to_windows_defaults_can_be_finished() {
+    let tw = t("animations");
+    let Kind::Reg(vals) = tw.kind else { panic!("реєстр") };
+    for with_journal in [true, false] {
+        let (mut sys, mut j) = (FakeSys::new(), Journal::default());
+        for v in vals {
+            sys.set(v.hive, v.key, v.name, v.on.value(None));
+        }
+        if with_journal {
+            apply(tw, &mut sys, &env(), &mut j).expect("застосовано");
+        }
+        // Запис «як було» нічого не змінює, тож відмовляє лише запис стандарту.
+        let last = vals.last().expect("є значення");
+        sys.denied_value = Some((last.name.into(), last.default.expect("стандарт").value(None)));
+        assert!(revert(tw, &mut sys, &env(), &mut j).is_err());
+        assert!(state(tw, &mut sys, &env(), &j), "вимкнути можна ще раз ({with_journal})");
+        sys.denied_value = None;
+        revert(tw, &mut sys, &env(), &mut j).expect("повтор");
+        for v in vals {
+            assert_eq!(sys.get(v.hive, v.key, v.name).cloned(), v.default.map(|d| d.value(None)), "{}", v.name);
+        }
+        assert!(!j.has(tw.id));
+    }
+}
+
+#[test]
 fn malformed_backups_block_both_directions() {
     for id in ["svc_rare", "power_plan", "windowed_opt", "menu_delay", "hibernation", "classic_menu"] {
         let mut j = Journal::default();

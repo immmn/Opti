@@ -326,6 +326,16 @@ pub fn move_value(hive: Hive, from: &str, to: &str, name: &str, view32: bool) ->
     Ok(())
 }
 
+fn set_dword_view(hive: Hive, path: &str, name: &str, value: u32, view32: bool) -> Result<(), u32> {
+    let (key, _) = create_view(hive, path, KEY_SET_VALUE, view32)?;
+    let (name, data) = (wide(name), value.to_le_bytes());
+    // SAFETY: the key is open with the right used; the buffers are live and sized.
+    match unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, REG_DWORD, data.as_ptr(), data.len() as u32) } {
+        ERROR_SUCCESS => Ok(()),
+        status => Err(status),
+    }
+}
+
 /// Deletes the value `name` of `path` in one registry view.
 pub(crate) fn delete_value_view(hive: Hive, path: &str, name: &str, view32: bool) -> Result<(), u32> {
     let key = open_view(hive, path, KEY_SET_VALUE, view32)?;
@@ -342,6 +352,40 @@ pub(crate) fn delete_value_view(hive: Hive, path: &str, name: &str, view32: bool
 /// On a failed delete, discard the copy only if the original tree still has the same size.
 pub fn move_key(hive: Hive, from: &str, to: &str, name: &str, view32: bool) -> Result<(), u32> {
     move_key_with(hive, from, to, name, view32, || delete_tree_view(hive, from, name, view32))
+}
+
+/// [`move_key`] that shows when it stopped half-way: the value `mark` of `to` is there from the
+/// moment the copy is whole until the original is gone. After a failure or a crash it says that
+/// what is left at `from` is a part of the copy, not a newer version of it.
+pub(crate) fn move_key_marked(
+    hive: Hive,
+    from: &str,
+    to: &str,
+    name: &str,
+    view32: bool,
+    mark: &str,
+) -> Result<(), u32> {
+    move_key_marked_with(hive, from, to, name, view32, mark, || delete_tree_view(hive, from, name, view32))
+}
+
+fn move_key_marked_with(
+    hive: Hive,
+    from: &str,
+    to: &str,
+    name: &str,
+    view32: bool,
+    mark: &str,
+    delete: impl FnOnce() -> Result<(), u32>,
+) -> Result<(), u32> {
+    let moved = move_key_with(hive, from, to, name, view32, || {
+        set_dword_view(hive, to, mark, 1, view32)?;
+        delete()
+    });
+    // After a failed delete the copy stays only when a part of the original is gone.
+    if moved.is_ok() || open(hive, &format!(r"{to}\{name}"), view32).is_none() {
+        let _ = delete_value_view(hive, to, mark, view32);
+    }
+    moved
 }
 
 fn create_destination(hive: Hive, path: &str, view32: bool) -> Result<Key, u32> {
@@ -740,6 +784,29 @@ mod tests {
         assert!(!leftover);
         assert_eq!(retry, Err(5));
         assert_eq!(copy, Some((REG_BINARY, vec![7])));
+    }
+
+    #[test]
+    fn a_marked_move_leaves_its_mark_only_when_the_original_is_partly_gone() {
+        let hive = Hive::CurrentUser;
+        let base = format!(r"Software\Opti\test-mark-{}", std::process::id());
+        let (from, to) = (format!(r"{base}\from"), format!(r"{base}\to"));
+        let deep = format!(r"{from}\key\a");
+        let marked = || read_raw(hive, &to, "mark").is_some();
+        set_binary(hive, &deep, "n", &[7]).expect("запис");
+        let move_with = |delete: &dyn Fn() -> Result<(), u32>| {
+            move_key_marked_with(hive, &from, &to, "key", false, "mark", || {
+                assert!(marked(), "позначка є ще до видалення");
+                assert!(read_raw(hive, &format!(r"{to}\key\a"), "n").is_some(), "копія вже ціла");
+                delete()
+            })
+        };
+        let untouched = (move_with(&|| Err(5)), marked());
+        let partly = (move_with(&|| delete_value(hive, &deep, "n").and(Err(5))), marked());
+        delete_tree(hive, &format!(r"{to}\key")).expect("копія");
+        let whole = (move_key_marked(hive, &from, &to, "key", false, "mark"), marked());
+        delete_tree(hive, &base).expect("прибирання");
+        assert_eq!((untouched, partly, whole), ((Err(5), false), (Err(5), true), (Ok(()), false)));
     }
 
     #[test]

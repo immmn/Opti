@@ -10,6 +10,7 @@ use opti_core::tweaks::engine::{self, is_recommended};
 use opti_core::tweaks::{Env, Journal, Reason, TWEAKS};
 use opti_win::{system, tweaksys};
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const FLAG: &str = "--apply-tweaks";
@@ -25,14 +26,15 @@ pub struct TweakState {
 }
 
 impl TweakState {
-    /// Увімкнена старою версією Opti, що знала менше значень реєстру: її можна доповнити.
-    pub fn is_from_older_opti(&self) -> bool {
+    /// Діє лише частина значень реєстру: решти не знала стара версія Opti або відкат зупинився
+    /// посередині. Зміну можна й доповнити, і вимкнути.
+    pub fn has_partial_values(&self) -> bool {
         self.partial && matches!(self.tweak.kind, Kind::Reg(_) | Kind::Ucpd(_))
     }
 
     /// Чи є що робити, щоб дійти до стану `want`.
     pub fn needs_change(&self, want: bool) -> bool {
-        self.applied != want || (want && self.is_from_older_opti())
+        self.applied != want || (want && self.has_partial_values())
     }
 }
 
@@ -167,11 +169,32 @@ pub(crate) fn is_reparse_point(path: &Path) -> bool {
 /// а новий лише створюється — запис не піде за посиланням, підставленим замість файлу.
 pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    remove_result(path)?;
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(text.as_bytes())
+}
+
+/// Запускає виконавця з правами й читає його відповідь; файл відповіді прибирає до й після.
+/// Старий файл не прибирається — виконавця не запускаємо: давній успіх здався б новою відповіддю.
+pub(crate) fn ask_helper(
+    result_file: &Path,
+    launch: impl FnOnce() -> system::Launch,
+) -> (system::Launch, Option<String>) {
+    if let Err(e) = remove_result(result_file) {
+        state::log(&format!("helper not started, the old result stays: {result_file:?}: {e}"));
+        return (system::Launch::Failed(e.raw_os_error().unwrap_or_default() as u32), None);
+    }
+    let launch = launch();
+    let text = std::fs::read_to_string(result_file).ok();
+    let _ = remove_result(result_file);
+    (launch, text)
+}
+
+/// Прибирає файл результату; відсутній — не помилка.
+fn remove_result(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Журнал і файл результату для виконавця: лише в теці даних (див. [`helper_dir`]).
@@ -268,7 +291,6 @@ fn apply_batch(
 /// Виконавець сам бере журнал поруч із файлом результату (див. [`helper_paths`]), тобто `journal_path()`.
 fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome {
     let result_file = state::data_dir().join(RESULT_FILE);
-    let _ = std::fs::remove_file(&result_file);
     let ids: Vec<(String, bool)> = changes.clone();
     let failed = |text: &str| Outcome {
         errors: ids.iter().map(|(id, _)| (id.clone(), text.to_string())).collect(),
@@ -283,28 +305,24 @@ fn apply_elevated(changes: Vec<(String, bool)>, restore_point: bool) -> Outcome 
     state::log(&format!("tweaks: elevated {:?}", ids));
     // Без обмеження: інакше після тайм-ауту виконавець ще працював би, а інтерфейс уже вважав би все завершеним.
     // Викликається з фонового потоку (`tweakpage::apply`), тож інтерфейс не блокується.
-    match system::launch_elevated(&exe, &params, system::WAIT_FOREVER) {
+    let (launch, text) = ask_helper(&result_file, || system::launch_elevated(&exe, &params, system::WAIT_FOREVER));
+    match launch {
         system::Launch::Cancelled => Outcome { cancelled: true, ..Default::default() },
         system::Launch::Failed(_) | system::Launch::Exited(1..) => failed("helper"),
         system::Launch::Exited(0) => {
-            let outcome = std::fs::read_to_string(&result_file)
-                .ok()
-                .and_then(|t| serde_json::from_str::<Outcome>(&t).ok())
-                .unwrap_or_else(|| failed("no result"));
-            let _ = std::fs::remove_file(&result_file);
-            outcome
+            text.and_then(|t| serde_json::from_str::<Outcome>(&t).ok()).unwrap_or_else(|| failed("no result"))
         }
     }
 }
 
 /// Тіло виконавця (`Opti.exe --apply-tweaks <файл результату> <запит>`), запущеного з правами
-/// адміністратора.
-pub fn run_helper(result_file: &str, request: &str) {
+/// адміністратора. `Err` — результату не записано: процес завершується з помилкою.
+pub fn run_helper(result_file: &str, request: &str) -> std::io::Result<()> {
     let Some((journal, result)) = helper_paths(Path::new(result_file), &state::data_dir()) else {
         state::log(&format!("tweaks: helper refused a result file outside the data folder: {result_file}"));
-        return;
+        return Err(ErrorKind::PermissionDenied.into());
     };
-    let Some(request) = helperfile::decode::<Request>(request) else { return };
+    let Some(request) = helperfile::decode::<Request>(request) else { return Err(ErrorKind::InvalidInput.into()) };
     let outcome = match tweaksys::use_registry_of(&request.user) {
         Ok(()) => apply_here(&request.changes, request.restore_point, &journal),
         // Краще нічого не змінити, ніж змінити налаштування іншого користувача.
@@ -314,9 +332,7 @@ pub fn run_helper(result_file: &str, request: &str) {
             ..Default::default()
         },
     };
-    if let Ok(text) = serde_json::to_string(&outcome) {
-        let _ = write_new(&result, &text);
-    }
+    write_new(&result, &serde_json::to_string(&outcome)?)
 }
 
 #[cfg(test)]
@@ -412,6 +428,53 @@ pub(crate) mod tests {
         let link = temp.junction("link.json", &target);
         assert!(write_new(&link, "x").is_err());
         assert_eq!(std::fs::read_dir(&target).expect("тека").count(), 0);
+    }
+
+    /// Файл, який інша програма тримає відкритим і не дає видалити.
+    pub(crate) fn locked(path: &Path, text: &str) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        std::fs::write(path, text).expect("файл");
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).expect("відкрито")
+    }
+
+    #[test]
+    fn an_old_answer_is_never_taken_for_the_new_one() {
+        use system::Launch;
+        let temp = TempDir::new("tweak-ask");
+        let file = temp.0.join(RESULT_FILE);
+        let held = locked(&file, "старий");
+        let answer = ask_helper(&file, || panic!("старий результат лишився, а виконавця запущено"));
+        assert_eq!(answer, (Launch::Failed(32), None));
+        drop(held);
+        // Старий файл прибрано до запуску: виконавець, що нічого не записав, лишився без відповіді.
+        assert_eq!(ask_helper(&file, || Launch::Exited(0)), (Launch::Exited(0), None));
+        let write = || {
+            std::fs::write(&file, "новий").expect("запис");
+            Launch::Exited(0)
+        };
+        assert_eq!(ask_helper(&file, write), (Launch::Exited(0), Some("новий".into())));
+        assert!(!file.exists());
+        // Теки даних ще немає — не перешкода.
+        assert_eq!(ask_helper(&temp.0.join("none").join(RESULT_FILE), || Launch::Cancelled).0, Launch::Cancelled);
+    }
+
+    #[test]
+    fn helper_fails_when_it_cannot_write_the_result() {
+        let temp = TempDir::new("tweak-helper-write");
+        let file = temp.folder(r"Opti\v3").join(RESULT_FILE);
+        let path = file.to_string_lossy();
+        // Такого користувача немає: виконавець нічого не змінює, лише пише про це.
+        let user = "S-1-5-21-0-0-0-1".to_string();
+        let request = Request { changes: Vec::new(), restore_point: false, user };
+        let request = helperfile::encode(&request).expect("запит");
+        let held = locked(&file, "старий");
+        assert!(run_helper(&path, &request).is_err());
+        drop(held);
+        assert!(run_helper(&path, &request).is_ok());
+        assert!(serde_json::from_str::<Outcome>(&std::fs::read_to_string(&file).expect("результат")).is_ok());
+        assert!(run_helper(&path, "7b7d").is_err(), "не той запит");
+        assert!(run_helper(r"C:\Windows\tweak-result.json", &request).is_err(), "чужа тека");
     }
 
     #[test]

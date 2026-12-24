@@ -197,17 +197,16 @@ pub fn forget() {
 
 /// Тіло процесу з правами (`Opti.exe --health-elevated <файл> [--restore-point]`):
 /// за потреби створює точку відновлення, збирає детальне, пише JSON і виходить.
-pub fn run_helper(file: &str, restore_point: bool) {
+/// `Err` — результату не записано: процес завершується з помилкою.
+pub fn run_helper(file: &str, restore_point: bool) -> std::io::Result<()> {
     let path = Path::new(file);
     if !helperfile::helper_file_ok(path, PREFIX) {
         state::log(&format!("health: helper refused the file {file}"));
-        return;
+        return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     let created = restore_point.then(health::create_point);
     let details = Details { created, ..health::details() };
-    if let Ok(text) = serde_json::to_string(&details) {
-        let _ = tweakstate::write_new(path, &text);
-    }
+    tweakstate::write_new(path, &serde_json::to_string(&details)?)
 }
 
 /// Запускає процес з правами й чекає на нього. Блокує — лише з фонового потоку.
@@ -221,7 +220,6 @@ fn run_elevated(restore_point: bool) -> Elevated {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
     );
-    let _ = std::fs::remove_file(&file);
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut params = format!("{FLAG} \"{}\"", file.to_string_lossy());
     if restore_point {
@@ -229,21 +227,19 @@ fn run_elevated(restore_point: bool) -> Elevated {
         params.push_str(RESTORE_POINT);
     }
     let timeout = if restore_point { POINT_TIMEOUT_MS } else { ELEVATED_TIMEOUT_MS };
-    let launch = system::launch_elevated(&exe, &params, timeout);
-    state::log(&format!("health: elevated {launch:?}"));
     // Файл видаляється в будь-якому разі, навіть зіпсований (ruling 10).
-    let text = std::fs::read_to_string(&file).ok();
-    let _ = std::fs::remove_file(&file);
+    let (launch, text) = tweakstate::ask_helper(&file, || system::launch_elevated(&exe, &params, timeout));
+    state::log(&format!("health: elevated {launch:?}"));
     elevated_of(launch, text.as_deref())
 }
 
 /// Підсумок запуску й прочитаний файл → підсумок процесу з правами.
 fn elevated_of(launch: Launch, text: Option<&str>) -> Elevated {
     match launch {
-        Launch::Exited(_) => text.and_then(model::parse_details).map_or(Elevated::Failed, Elevated::Got),
+        Launch::Exited(0) => text.and_then(model::parse_details).map_or(Elevated::Failed, Elevated::Got),
         // «Скасовано» — лише відмова в UAC; інший збій запуску — «не вдалося».
         Launch::Cancelled => Elevated::Cancelled,
-        Launch::Failed(_) => Elevated::Failed,
+        Launch::Failed(_) | Launch::Exited(_) => Elevated::Failed,
     }
 }
 
@@ -684,6 +680,7 @@ mod tests {
         })
         .expect("серіалізація");
         assert!(matches!(elevated_of(Launch::Exited(0), Some(&text)), Elevated::Got(_)));
+        assert!(matches!(elevated_of(Launch::Exited(1), Some(&text)), Elevated::Failed));
     }
 
     #[test]

@@ -34,6 +34,13 @@ impl<T: PartialEq + Clone> Change<T> {
             newer.before = self.before.clone();
         }
     }
+
+    /// Ця зміна ще попереду, а зараз діє `current`. Якщо їй завадить збій, повертатись треба звідси
+    /// туди ж; `None` — повертати було б нічого.
+    pub fn if_not_made(&self, current: &T) -> Option<Change<T>> {
+        (*current != self.before && *current != self.after)
+            .then(|| Change { before: self.before.clone(), after: current.clone() })
+    }
 }
 
 impl Undo {
@@ -49,6 +56,18 @@ impl Undo {
         }
         if newer.power.is_some() {
             self.power = None;
+        }
+    }
+
+    /// Як [`Self::pass_to`], але зміни `newer` ще попереду: див. [`Change::if_not_made`].
+    pub fn pass_ahead(&mut self, newer: &mut Undo) {
+        let planned = newer.clone();
+        self.pass_to(newer);
+        if let (Some(now), Some(change)) = (planned.sound, &newer.sound) {
+            self.sound = change.if_not_made(&now.before);
+        }
+        if let (Some(now), Some(change)) = (planned.power, &newer.power) {
+            self.power = change.if_not_made(&now.before);
         }
     }
 
@@ -275,6 +294,23 @@ mod tests {
         scene.hand_over(&mut game);
         let back = game.power.as_ref().and_then(|c| c.back(&"high".to_string()));
         assert_eq!(back.as_deref(), Some("balanced"));
+    }
+
+    #[test]
+    fn what_waits_stays_until_the_next_change_is_made() {
+        // «Висока» після сцени не повернулася на «Збалансовану», а нова сцена вмикає «Економію».
+        let mut pending = power("balanced", "high");
+        let mut newer = power("high", "saver");
+        pending.pass_ahead(&mut newer);
+        assert_eq!((&newer, &pending), (&power("balanced", "saver"), &power("balanced", "high")));
+        // Користувач уже змінив схему сам: старе більше не чекає.
+        let mut newer = power("saver", "high");
+        pending.pass_ahead(&mut newer);
+        assert_eq!((newer, pending), (power("saver", "high"), Undo::default()));
+        // Нова сцена живлення не змінює.
+        let mut pending = power("balanced", "high");
+        pending.pass_ahead(&mut Undo::default());
+        assert_eq!(pending, power("balanced", "high"));
     }
 
     #[test]

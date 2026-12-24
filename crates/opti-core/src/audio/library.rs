@@ -58,6 +58,9 @@ pub struct Preset {
     pub gain: f64,
     #[serde(skip)]
     pub builtin: bool,
+    /// Файл, з якого взято власний пресет: правка й видалення діють саме на нього.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -104,6 +107,7 @@ impl Preset {
             desc: None,
             gain,
             builtin: false,
+            file: None,
         };
         Ok((preset, skipped))
     }
@@ -168,7 +172,7 @@ impl Library {
 
     pub fn with_custom_report(dir: &Path, oversized: impl FnMut(&Path)) -> Self {
         let mut lib = Self::builtin();
-        custom_files(dir, oversized).into_iter().for_each(|(_, preset)| lib.add_missing(preset));
+        custom_presets(dir, oversized).into_iter().for_each(|preset| lib.add_missing(preset));
         lib
     }
 
@@ -222,8 +226,8 @@ impl Library {
     }
 }
 
-/// Власні пресети з теки разом із файлами. З кількох файлів одного пресета діє перший.
-fn custom_files(dir: &Path, mut oversized: impl FnMut(&Path)) -> Vec<(PathBuf, Preset)> {
+/// Власні пресети з теки. З кількох файлів одного пресета діє перший.
+fn custom_presets(dir: &Path, mut oversized: impl FnMut(&Path)) -> Vec<Preset> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -247,34 +251,30 @@ fn custom_files(dir: &Path, mut oversized: impl FnMut(&Path)) -> Vec<(PathBuf, P
         preset.builtin = false;
         // Правки пишуться в `<id>.json`, тож копія з іншим іменем («custom_1 - Copy.json»)
         // не має стати на місце свіжішого файла.
-        if path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(&preset.id)) {
-            presets.push((path, preset));
+        let own = path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(&preset.id));
+        preset.file = Some(path);
+        if own {
+            presets.push(preset);
         } else {
-            copies.push((path, preset));
+            copies.push(preset);
         }
     }
     presets.append(&mut copies);
     presets
 }
 
-/// Файл, з якого бібліотека бере пресет `id`. Немає такого — `<id>.json`.
-fn custom_file(dir: &Path, id: &str) -> PathBuf {
-    let id = sanitize_id(id);
-    let own = dir.join(format!("{id}.json"));
-    // Зайнятий файл — не привід узяти копію: після перезапуску знову діяв би він, без правки.
-    if fs::read(&own).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
-        return own;
-    }
-    let loaded = custom_files(dir, |_| {}).into_iter().find(|(_, preset)| preset.id == id);
-    loaded.map_or(own, |(path, _)| path)
+/// Файл нового власного пресета.
+pub fn own_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{}.json", sanitize_id(id)))
 }
 
-/// Зберігає власний пресет: новий — у `dir/<id>.json`, наявний — у файл, з якого його взято.
+/// Зберігає власний пресет: новий — у `dir/<id>.json`, наявний — у файл, з якого його взято
+/// (`Preset::file`). Зайнятий файл — помилка, а не привід узяти іншу копію пресета.
 pub fn save_custom(dir: &Path, preset: &Preset, is_new: bool) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     if is_new {
         use std::io::Write;
-        let path = dir.join(format!("{}.json", sanitize_id(&preset.id)));
+        let path = own_file(dir, &preset.id);
         let text = serde_json::to_string_pretty(preset).map_err(io::Error::other)?;
         let mut file = fs::File::create_new(&path)?;
         if let Err(error) = file.write_all(text.as_bytes()) {
@@ -284,15 +284,15 @@ pub fn save_custom(dir: &Path, preset: &Preset, is_new: bool) -> io::Result<Path
         }
         Ok(path)
     } else {
-        let path = custom_file(dir, &preset.id);
+        let path = preset.file.clone().unwrap_or_else(|| own_file(dir, &preset.id));
         crate::fsutil::write_json(&path, preset)?;
         Ok(path)
     }
 }
 
-/// Видаляє файл, з якого взято власний пресет; інші його копії лишає. Відсутній файл — не помилка.
-pub fn delete_custom(dir: &Path, id: &str) -> io::Result<()> {
-    match fs::remove_file(custom_file(dir, id)) {
+/// Видаляє файл власного пресета. Відсутній файл — не помилка.
+pub fn delete_custom(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -443,6 +443,7 @@ mod tests {
             desc: None,
             gain: 0.0,
             builtin: false,
+            file: None,
         };
         save_custom(&dir, &mine, true).expect("запис у тимчасову теку");
         fs::write(dir.join("broken.json"), "{ not json").expect("запис");
@@ -476,6 +477,7 @@ mod tests {
             desc: None,
             gain: 0.0,
             builtin: false,
+            file: None,
         }
     }
 
@@ -520,9 +522,9 @@ mod tests {
     fn deleting_a_custom_file_twice_is_fine() {
         let dir = std::env::temp_dir().join(format!("opti-lib-del-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        save_custom(&dir, &custom("custom_1", 1.0), true).expect("запис");
-        delete_custom(&dir, "custom_1").expect("видалення");
-        delete_custom(&dir, "custom_1").expect("повторне видалення — не помилка");
+        let file = save_custom(&dir, &custom("custom_1", 1.0), true).expect("запис");
+        delete_custom(&file).expect("видалення");
+        delete_custom(&file).expect("повторне видалення — не помилка");
         assert!(Library::with_custom(&dir).get("custom_1").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -598,11 +600,17 @@ mod tests {
         (dir, original, copy)
     }
 
+    /// Правка пресета `custom_1`, узятого з бібліотеки.
+    fn edited(dir: &Path) -> Preset {
+        let loaded = Library::with_custom(dir).get("custom_1").expect("є").clone();
+        Preset { filters: custom("custom_1", 5.0).filters, ..loaded }
+    }
+
     #[test]
     fn an_edit_goes_to_the_file_the_preset_came_from() {
         let (dir, original, copy) = broken_original_with_a_copy("opti-lib-edit-copy");
         let before = fs::read(&original).expect("файл");
-        let saved = save_custom(dir.path(), &custom("custom_1", 5.0), false).expect("правка");
+        let saved = save_custom(dir.path(), &edited(dir.path()), false).expect("правка");
         assert_eq!(saved, copy);
         assert_eq!(fs::read(&original).expect("файл"), before);
         assert_eq!(Library::with_custom(dir.path()).get("custom_1").expect("є").filters[0].gain, 5.0);
@@ -611,7 +619,7 @@ mod tests {
     #[test]
     fn a_deleted_preset_does_not_come_back_from_a_copy_it_was_loaded_from() {
         let (dir, original, copy) = broken_original_with_a_copy("opti-lib-delete-copy");
-        delete_custom(dir.path(), "custom_1").expect("видалення");
+        delete_custom(edited(dir.path()).file.as_deref().expect("файл")).expect("видалення");
         assert!(Library::with_custom(dir.path()).get("custom_1").is_none());
         assert!(original.exists() && !copy.exists());
     }
@@ -624,10 +632,10 @@ mod tests {
         let original = save_custom(dir.path(), &custom("custom_1", 1.0), true).expect("запис");
         let copy = dir.path().join("custom_1 - Copy.json");
         fs::copy(&original, &copy).expect("копія");
-        let before = fs::read(&copy).expect("файл");
+        let (before, edited) = (fs::read(&copy).expect("файл"), edited(dir.path()));
         let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&original).expect("замок");
-        assert!(save_custom(dir.path(), &custom("custom_1", 5.0), false).is_err());
-        assert!(delete_custom(dir.path(), "custom_1").is_err());
+        assert!(save_custom(dir.path(), &edited, false).is_err());
+        assert!(delete_custom(edited.file.as_deref().expect("файл")).is_err());
         drop(lock);
         assert_eq!(fs::read(&copy).expect("копія на місці"), before);
     }
@@ -638,7 +646,7 @@ mod tests {
         let original = save_custom(dir.path(), &custom("custom_1", 1.0), true).expect("запис");
         let copy = dir.path().join("custom_1 - Copy.json");
         fs::copy(&original, &copy).expect("копія");
-        delete_custom(dir.path(), "custom_1").expect("видалення");
+        delete_custom(edited(dir.path()).file.as_deref().expect("файл")).expect("видалення");
         assert!(!original.exists() && copy.exists());
     }
 
