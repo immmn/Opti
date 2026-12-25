@@ -332,7 +332,7 @@ pub const TWEAKS: &[Tweak] = &[
         Category::Av,
         Kind::Reg(&[cu(r"Software\Microsoft\Multimedia\Audio", "UserDuckingPreference", D(3), None)]),
     )),
-    rec(admin(t(
+    admin(t(
         "wu_no_reboot",
         Category::Updates,
         Kind::Reg(&[
@@ -343,7 +343,7 @@ pub const TWEAKS: &[Tweak] = &[
             // 18 годин — найбільше, що дозволяє Windows.
             lm(WU, "ActiveHoursEnd", D(2), None),
         ]),
-    ))),
+    )),
     admin(t("wu_no_drivers", Category::Updates, Kind::Reg(&[lm(WU, "ExcludeWUDriversInQualityUpdate", D(1), None)]))),
     admin(t(
         "delivery_opt",
