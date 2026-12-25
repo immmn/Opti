@@ -471,7 +471,6 @@ pub const PROFILES: &[Profile] = &[
             "recall",
             "classic_menu",
             "show_ext",
-            "wu_no_reboot",
             "no_ducking",
         ]),
         off: &[],
