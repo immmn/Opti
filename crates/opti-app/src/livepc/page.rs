@@ -1,11 +1,13 @@
 //! The live Home in the window: the model's frames, the device cards, the details of the chosen one.
 
+use super::dye::{self, Dyes};
 use super::layers::{Layers, Sprite};
 use super::rig::{fit, layer_names, place, Rig};
-use super::{Device, Kind, Part};
+use super::{colors, Device, Kind, Part};
 use crate::models::bind;
 use crate::{chart, tweakpage, ui, FactRow, LiveCard, LiveChip, LiveHome, LivePatch, LiveTweak, MainWindow};
 use opti_core::i18n::{t, tv};
+use opti_core::pclook::PcLook;
 use opti_core::system::format::{bytes, short_gpu};
 use opti_win::hardware::Bus;
 use slint::{ComponentHandle, Image, Model, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
@@ -42,17 +44,21 @@ enum Choice {
 }
 
 #[derive(Default)]
-struct Page {
-    rig: Option<Rig>,
-    parts: Vec<Part>,
-    laptop: bool,
+pub struct Page {
+    pub rig: Option<Rig>,
+    pub parts: Vec<Part>,
+    pub laptop: bool,
+    /// The colours of the model: those wanted and those it has.
+    pub look: PcLook,
+    dyed: PcLook,
+    pub colors: colors::Panel,
     /// The state of the PC, 0–100, and how good it is: 0 — fine, 1 — so-so, 2 — bad.
     score: Option<(u32, usize)>,
     /// Left, top, width, height of the model in the window, physical pixels.
     area: [i32; 4],
-    scale: f32,
-    /// The width the open details leave to the model.
-    room: i32,
+    pub scale: f32,
+    /// The width the open details leave to the model, and the height the panel of colours does.
+    room: [i32; 2],
     /// The number of the model wanted now: one that began for something else is dropped.
     making: u64,
     /// A model is being made; `again` — another one is wanted after it.
@@ -111,6 +117,10 @@ impl Page {
         self.rig.as_ref().is_some_and(Rig::moving)
     }
 
+    pub fn close_details(&mut self) {
+        (self.choice, self.hot) = (Choice::Nothing, None);
+    }
+
     fn chosen(&self) -> Option<usize> {
         let Choice::Part(id) = &self.choice else { return None };
         self.parts.iter().position(|part| part.device.id == *id)
@@ -130,7 +140,7 @@ thread_local! {
     static SETTLE: Timer = Timer::default();
 }
 
-fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
+pub fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
     PAGE.with_borrow_mut(f)
 }
 
@@ -142,9 +152,21 @@ pub fn shown() -> bool {
 pub fn connect(window: &MainWindow) {
     let live = window.global::<LiveHome>();
     live.on_resized(resized);
-    live.on_point(|x, y| light(at(x, y)));
-    live.on_leave(|| light(None));
-    live.on_press(|x, y| toggle(at(x, y).map_or(Choice::Nothing, Choice::Part)));
+    live.on_point(|x, y| if coloring() { colors::point(x, y) } else { light(at(x, y)) });
+    live.on_leave(|| if coloring() { colors::hover(None) } else { light(None) });
+    live.on_press(|x, y| {
+        if coloring() {
+            colors::press(x, y);
+        } else {
+            toggle(at(x, y).map_or(Choice::Nothing, Choice::Part));
+        }
+    });
+    live.on_faded(|| {
+        if let Some(window) = ui::window() {
+            window.global::<LiveHome>().set_before(Image::default());
+        }
+    });
+    colors::connect(window);
     live.on_hover(|device| light(id_of(device)));
     live.on_pick(|device| toggle(id_of(device).map_or(Choice::State, Choice::Part)));
     live.on_close(|| toggle(Choice::Nothing));
@@ -168,12 +190,18 @@ pub fn rest() {
 
 /// The window is gone: so is everything made for it. The choice stays.
 pub fn forget() {
+    colors::save();
     FRAMES.with(Timer::stop);
     SETTLE.with(Timer::stop);
     with(|p| {
         let (choice, making, busy) = (std::mem::take(&mut p.choice), p.making + 1, p.busy);
         *p = Page { choice, making, busy, ..Page::default() };
     });
+}
+
+/// The colours are being chosen: the model answers for them.
+fn coloring() -> bool {
+    with(|p| p.colors.open)
 }
 
 fn id_of(device: i32) -> Option<String> {
@@ -195,6 +223,7 @@ fn light(id: Option<String>) {
 
 /// Shows these details; the ones shown already are closed.
 fn toggle(choice: Choice) {
+    colors::toggle(false);
     let part = with(|p| {
         p.choice = if p.choice == choice { Choice::Nothing } else { choice };
         matches!(p.choice, Choice::Part(_))
@@ -206,7 +235,7 @@ fn toggle(choice: Choice) {
 }
 
 /// Shows the choice and the light at once, not with the next reading.
-fn aim() {
+pub fn aim() {
     let Some(window) = ui::window() else { return };
     show_texts(&window);
     if !FRAMES.with(Timer::running) {
@@ -214,7 +243,7 @@ fn aim() {
     }
 }
 
-fn resized(x: f32, y: f32, w: f32, h: f32, room: f32) {
+fn resized(x: f32, y: f32, w: f32, h: f32, room: f32, tall: f32) {
     let Some(window) = ui::window() else { return };
     let scale = window.window().scale_factor();
     let area = [x, y, w, h].map(|v| (v * scale).round() as i32);
@@ -224,7 +253,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32, room: f32) {
     let (same, first) = with(|p| {
         let same = p.area == area && p.scale == scale;
         (p.area, p.scale) = (area, scale);
-        p.room = (room * scale).round() as i32;
+        p.room = [room, tall].map(|v| (v * scale).round() as i32);
         if !same {
             p.patches.set_vec(Vec::new());
             (p.drawn, p.scenes) = Default::default();
@@ -246,12 +275,17 @@ fn resized(x: f32, y: f32, w: f32, h: f32, room: f32) {
 }
 
 /// Makes the model for the devices and the area of now; its layers are read in the background.
-fn make() {
+pub fn make() {
+    let look = colors::saved();
     let Some((no, items, laptop, fit, old, scale, names)) = with(|p| {
         if p.parts.is_empty() || p.area[2] == 0 {
             return None;
         }
         p.making += 1;
+        // Changes not written yet are newer than the settings.
+        if p.rig.is_none() {
+            p.look = look;
+        }
         if p.busy {
             p.again = true;
             return None;
@@ -259,25 +293,28 @@ fn make() {
         p.busy = true;
         let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
         let items = place(&devices, p.laptop);
-        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], p.room, (MOST_UNIT * p.scale).min(super::layers::K));
+        let room = [p.room[0], if p.colors.open { p.room[1] } else { p.area[3] }];
+        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], room, (MOST_UNIT * p.scale).min(super::layers::K));
         let names = layer_names(&items, p.laptop);
-        let old = p.rig.as_ref().filter(|r| r.fit.unit == fit.unit).map(|r| r.layers.clone());
+        let old = p.rig.as_ref().filter(|r| r.fit.unit == fit.unit && p.dyed == p.look).map(|r| r.layers.clone());
         let thumbs: Vec<&'static str> = p.parts.iter().map(|part| thumb(&part.device, p.laptop)).collect();
-        Some((p.making, devices, p.laptop, fit, old, p.scale, (names, thumbs)))
+        Some((p.making, devices, p.laptop, fit, old, p.scale, (names, thumbs, p.look, p.colors.open)))
     }) else {
         return;
     };
-    let (names, thumbs) = names;
+    let (names, thumbs, look, coloring) = names;
     let load = move || {
         let small = |name: &'static str| {
             let [_, _, w, h] = super::layers::frame(name);
             let unit = (THUMB.0 / w).min(THUMB.1 / h) * scale;
-            (name, Layers::load(vec![name.into()], unit), unit)
+            (name, dye::load(vec![name.into()], unit, &look), unit)
         };
         let thumbs: Vec<_> = thumbs.into_iter().map(small).collect();
-        let layers = match old.filter(|l| names.iter().all(|n| l.has(n))) {
-            Some(same) => same,
-            None => Arc::new(Layers::load(names, fit.unit)),
+        let dyes = coloring.then(|| Dyes::load(names.clone(), fit.unit));
+        let layers = match (&dyes, old.filter(|l| names.iter().all(|n| l.has(n)))) {
+            (Some(dyes), _) => Arc::new(dyes.layers(&look, None)),
+            (None, Some(same)) => same,
+            (None, None) => Arc::new(dye::load(names, fit.unit, &look)),
         };
         let _ = slint::invoke_from_event_loop(move || {
             let again = with(|p| {
@@ -303,6 +340,14 @@ fn make() {
                 }
                 p.light_pump(&window.global::<crate::Appearance>().get_eye());
                 let sky = sky(&window, p.area);
+                // The panel of colours has changed the size of the model: the old one fades away.
+                if p.rig.as_ref().is_some_and(|old| old.fit.size == fit.size && old.fit.unit != fit.unit) {
+                    let live = window.global::<LiveHome>();
+                    live.set_before(live.get_scene());
+                    live.set_swaps(live.get_swaps() + 1);
+                }
+                (p.dyed, p.colors.dyes) = (look, dyes);
+                p.colors.stale = p.look != look;
                 p.rig = Some(Rig::new(items, laptop, fit, layers, sky, p.rig.as_ref(), motion));
                 p.stale = false;
                 true
@@ -311,6 +356,9 @@ fn make() {
                 show_texts(&window);
                 frame();
                 run();
+                if coloring {
+                    colors::portray(&window);
+                }
             }
         });
     };
@@ -325,7 +373,7 @@ fn sky(window: &MainWindow, area: [i32; 4]) -> Vec<[u8; 3]> {
     crate::backdrop::sky(size.width, size.height, false, area, crate::backdrop::CRISP)
 }
 
-fn picture(s: &Sprite) -> Image {
+pub fn picture(s: &Sprite) -> Image {
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(s.w as u32, s.h as u32);
     for (out, [r, g, b, a]) in buffer.make_mut_slice().iter_mut().zip(&s.px) {
         *out = Rgba8Pixel { r: *r, g: *g, b: *b, a: *a };
@@ -401,10 +449,16 @@ fn frame() {
         if rig.fit.size != [p.area[2], p.area[3]] {
             return;
         }
+        if let Some(dyes) = p.colors.dyes.as_ref().filter(|_| p.colors.stale) {
+            rig.dye(Arc::new(dyes.layers(&p.look, Some((&rig.layers, &p.dyed)))));
+            p.dyed = p.look;
+            p.colors.stale = false;
+        }
         rig.set_motion(motion);
         rig.set_eye(&eye);
         rig.set_score(p.score);
-        rig.make_room(open);
+        rig.make_room(open || p.colors.part.is_some());
+        rig.light_part(p.colors.hot.or(p.colors.part));
         rig.choose(chosen);
         rig.light(hot);
         rig.set_loads(p.parts.iter().map(Part::load).collect());
@@ -640,6 +694,7 @@ fn model_name(d: &Device) -> String {
 
 /// The cards and the details of the chosen device.
 fn show_texts(window: &MainWindow) {
+    colors::show(window);
     let live = window.global::<LiveHome>();
     with(|p| {
         // The chosen device has gone.
@@ -669,7 +724,7 @@ fn show_texts(window: &MainWindow) {
             })
             .collect();
         bind(&p.cards, cards, || live.get_cards(), |v| live.set_cards(v));
-        live.set_hot(hot.is_some());
+        live.set_hot(hot.is_some() || p.colors.hot.is_some());
         live.set_open(p.choice != Choice::Nothing);
         // Closed details keep what they showed: they are still sliding away.
         if p.choice != Choice::Nothing {

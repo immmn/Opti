@@ -6,6 +6,7 @@
 use crate::audio::denoise::Level;
 use crate::audio::FLAT;
 use crate::fsutil::Load;
+use crate::pclook::PcLook;
 use crate::play::{scenes, AppRule, Scene};
 use crate::system::tier::Tier;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,9 @@ pub struct Settings {
     pub palette: String,
     #[serde(deserialize_with = "lenient_eye")]
     pub eye: String,
+    /// The colours of the PC on the live Home.
+    #[serde(skip_serializing_if = "PcLook::is_default")]
+    pub pc_look: PcLook,
     /// The old menu switch (before `nav_mode`): the expanded menu instead of the icon rail. Read
     /// only to pick the mode of a settings file that has no `nav_mode` yet (see `Settings::nav`).
     #[serde(deserialize_with = "lenient_off")]
@@ -381,6 +385,7 @@ impl Default for Settings {
             apps_skip: Vec::new(),
             palette: "standard".into(),
             eye: EYES[0].into(),
+            pc_look: PcLook::default(),
             nav_expanded: false,
             nav_mode: None,
             sorts: BTreeMap::new(),

@@ -338,7 +338,7 @@ export component SearchField inherits Rectangle {
 
 // One motion after another on the same clock: `t` goes from 0 to 1 after every `go` and stays at 1.
 // It moves only when asked, so a first layout, another language or a new window size start nothing.
-component Run inherits Rectangle {
+export component Run inherits Rectangle {
     in property <duration> length;
     out property <float> t: 1 - (root.goal - root.at);
     property <float> goal: 0;

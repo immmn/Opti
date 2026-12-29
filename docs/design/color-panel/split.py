@@ -1,5 +1,6 @@
 # Розкладає рендери на шари для layers.js: корпус без світла, сила світла, місце в переливі, затінення для фарби.
-# py -3.12 split.py <тека для layers.js і res.pkl> gpu,rad,fans,cpu,ram,board,small,shadows
+# py -3.12 split.py <тека для layers.js і res.pkl> gpu,rad,fans,cpu,ram,board,small,shadows [../../../crates/opti-app/assets/pc/colors.bin]
+# Програмі потрібні лише карти (вона малює типовий вигляд зі своїх шарів): довжина заголовка (u32), заголовок JSON, WebP підряд.
 import os; os.environ['OPENBLAS_NUM_THREADS'] = '2'
 import pickle, time
 import json, math, sys, io, base64, numpy as np
@@ -136,7 +137,7 @@ def rad():
         for y in (0, .15, .3, .45): F.disc(e+.45, f+y, 1.0+k*.85, .37, 0, 'y')
     run('rad', F, zone, .012, keep=.4)
 def fans():
-    for i in range(8): n = f'fan_rad_b{i}'; run(n, None, np.ones((int(P[n][3]), int(P[n][2]))), 0, q=68, aq=70, keep=.4, clip=circle(n, 'rad'))
+    for n in [f'fan_rad_{j}{i}' for j in 'bs' for i in range(8)]: run(n, None, np.ones((int(P[n][3]), int(P[n][2]))), 0, q=68, aq=70, keep=.4, clip=circle(n, 'rad'))
     for i in range(8): n = f'fan_gpu_b{i}'; run(n, None, None, 1, q=66, clip=circle(n, 'gpu'))
 def cpu():
     F = Faces('cpu'); y0, y1 = 2.85, 8.15; pr = [(8.75, .9), (9.12, 1.2), (9.12, 1.67), (6.4, 4.01), (5.3, 4.01), (5.15, 3.85), (5.15, .9)]
@@ -178,3 +179,8 @@ for f in sys.argv[2].split(','): globals()[f]()
 old.update(RES); pickle.dump(old, open(pk, 'wb')); u = lambda b: 'data:image/webp;base64,'+base64.b64encode(b).decode() if b else ''
 js = '// Шари моделі для макета: рендери з D:/opti-3d/out/new, розкладені на корпус (b) і підсвітку з затіненням (a).\nconst LAYERS = '+json.dumps({n: dict({k: v for k, v in r.items() if k not in ('base', 'aux')}, b=u(r['base']), a=u(r['aux'])) for n, r in old.items()}, separators=(',', ':'))+';\n'
 open(OUT+'/layers.js', 'w', encoding='utf-8').write(js); print('js', len(js)//1024, 'КБ', len(old), round(time.time()-T0, 1), 'с')
+if len(sys.argv) > 3:
+    head, blob = {}, b''
+    for n, r in sorted(old.items()):
+        if 's' in r['k'] or 'e' in r['k']: head[n.replace('_bar', '_on')] = dict(at=[int(r[k]) for k in 'xywh'], maps=r['k'], data=[len(blob), len(r['aux'])]); blob += r['aux']
+    head = json.dumps(head, separators=(',', ':')).encode(); open(sys.argv[3], 'wb').write(len(head).to_bytes(4, 'little')+head+blob); print('colors.bin', len(blob)//1024, 'КБ')

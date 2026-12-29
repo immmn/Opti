@@ -2,9 +2,10 @@
 // every device below it, the details of the chosen one on the right.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Toggle } from "widgets.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
+import { ColorSets, LiveColors, PartColors } from "livecolors.slint";
 
 export struct LiveCard {
     name: string,
@@ -69,8 +70,14 @@ export global LiveHome {
     in property <bool> unseen;
     out property <color> accent: #0f7ad1;
 
-    // The model's place in the window, and the width it has beside open details.
-    callback resized(length, length, length, length, length);
+    // The picture of a model that has just got another size (`swaps` counts them): it fades away.
+    in property <image> before;
+    in property <int> swaps;
+    callback faded();
+
+    // The model's place in the window, the width it has beside open details and the height above the
+    // panel of colours.
+    callback resized(length, length, length, length, length, length);
     callback point(length, length);
     callback leave();
     callback press(length, length);
@@ -509,8 +516,18 @@ export component LiveHomePage inherits Rectangle {
     property <length> panel-x: root.snap(root.width - root.panel-w);
     property <length> panel-now: LiveHome.open ? root.panel-x : root.width + Theme.window-pad + 36px;
     animate panel-now { duration: Theme.ms(260ms); easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // Both the details and the colours of a part stand there.
+    property <bool> side: LiveHome.open || LiveColors.part >= 0;
+    // The colours take the place of the cards: 0 — the cards are up, 1 — the colours.
+    property <float> coloring: LiveColors.open ? 1 : 0;
+    animate coloring { duration: Theme.ms(300ms); easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    property <bool> colors-open: LiveColors.open;
+    changed colors-open => { if (self.colors-open) { sets.take(); } else { open-kb.take(); } }
+    property <length> colors-h: 234px;
+    property <length> colors-y: root.snap(root.height - root.colors-h);
+    property <length> below: Theme.window-pad + 36px;
     // Between the score and the details: two pills, one in a narrow window.
-    property <length> pills-end: LiveHome.open ? root.panel-x - root.gap : root.width;
+    property <length> pills-end: root.side ? root.panel-x - root.gap : root.width;
     property <length> pills: root.pills-end - 170px;
     property <bool> two: root.pills >= 460px;
     property <length> pill-w: root.snap(min(276px, root.two ? (root.pills - root.gap) / 2 : root.pills));
@@ -527,7 +544,7 @@ export component LiveHomePage inherits Rectangle {
         function tell() {
             if (root.settled) {
                 LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height,
-                    root.panel-x - root.gap);
+                    root.panel-x - root.gap, root.colors-y - self.y - 6px);
             }
         }
         init => { self.tell(); }
@@ -560,6 +577,20 @@ export component LiveHomePage inherits Rectangle {
                 height: patch.h * 1phx;
                 source: patch.source;
             }
+            // The model of another size until a moment ago.
+            if fade.t < 1 : Image {
+                width: parent.width;
+                height: parent.height;
+                source: LiveHome.before;
+                image-fit: fill;
+                opacity: 1 - fade.t;
+            }
+        }
+        fade := Run {
+            property <int> swaps: LiveHome.swaps;
+            length: 260ms;
+            changed swaps => { self.go(); }
+            changed t => { if (self.t >= 1) { LiveHome.faded(); } }
         }
         touch := TouchArea {
             mouse-cursor: LiveHome.hot ? pointer : default;
@@ -687,14 +718,112 @@ export component LiveHomePage inherits Rectangle {
         }
     }
 
+    Glass {
+        y: root.snap(root.colors-y + (1 - root.coloring) * (root.colors-h + root.below));
+        visible: root.coloring > 0;
+        width: root.width;
+        height: root.snap(root.colors-h);
+        left: root.left;
+        top: root.top + root.colors-y;
+        radius: 28px;
+        TouchArea { }
+        sets := ColorSets { }
+    }
+
+    // The colours of one part, in place of the details.
+    Glass {
+        property <length> now: LiveColors.part >= 0 ? root.panel-x : root.width + root.below;
+        animate now { duration: Theme.ms(260ms); easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        x: root.snap(self.now);
+        visible: self.x < root.width + root.below;
+        width: root.panel-w;
+        height: root.snap(part-colors.preferred-height + 30px);
+        // In a low window it does not fit above the panel and covers some of it.
+        y: root.snap(max(0px, root.colors-y - root.gap - self.height));
+        left: root.left + root.panel-x;
+        top: root.top + self.y;
+        radius: 28px;
+        TouchArea { }
+        part-colors := PartColors {
+            x: 18px;
+            y: 14px;
+            width: 246px;
+            height: self.preferred-height;
+        }
+        IconButton {
+            x: parent.width - self.width - 14px;
+            y: 14px;
+            diameter: 32px;
+            glyph: 14px;
+            icon: @image-url("icons/x.svg");
+            tint: Theme.text;
+            label: Tr.t("a11y.close");
+            clicked => {
+                LiveColors.edit(-1, LiveColors.body);
+                sets.take();
+            }
+        }
+    }
+
+    // Opens the colours.
+    Glass {
+        x: 0px;
+        y: root.snap(root.strip-y - root.gap - self.height + root.coloring * (root.strip-h + root.gap + self.height + root.below));
+        visible: LiveColors.can && root.coloring < 1;
+        width: root.snap(open-label.preferred-width + 58px);
+        height: root.snap(42px);
+        left: root.left;
+        top: root.snap(root.top + root.strip-y - root.gap - self.height);
+        radius: 21px;
+        accessible-role: button;
+        accessible-label: Tr.t("colors.title");
+        accessible-action-default => { LiveColors.toggle(true); }
+        Rectangle {
+            border-radius: 21px;
+            border-width: open-touch.has-hover ? 2px : 0px;
+            border-color: LiveHome.accent;
+        }
+        Image {
+            x: 16px;
+            width: 18px;
+            height: 18px;
+            source: @image-url("icons/palette.svg");
+            colorize: Theme.text;
+        }
+        open-label := Text {
+            x: 42px;
+            text: Tr.t("colors.title");
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        open-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                open-kb.take();
+                LiveColors.toggle(true);
+            }
+        }
+        open-kb := FocusRing {
+            x: -4px;
+            y: -4px;
+            width: parent.width + 8px;
+            height: parent.height + 8px;
+            radius: 25px;
+            activate => { LiveColors.toggle(true); }
+        }
+    }
+
     for card[i] in LiveHome.cards : DeviceCard {
         property <length> step: (root.width + root.gap) / LiveHome.cards.length;
         x: root.snap(i * self.step);
-        y: root.strip-y;
+        y: root.snap(root.strip-y + root.coloring * (root.strip-h + root.below));
+        visible: root.coloring < 1;
         width: root.snap((i + 1) * self.step - root.gap) - self.x;
         height: root.snap(root.strip-h);
         left: root.left + self.x;
-        top: root.top + self.y;
+        // The glass of its place: it does not change on the way.
+        top: root.top + root.strip-y;
         card: card;
     }
 }

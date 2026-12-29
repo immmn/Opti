@@ -13,6 +13,7 @@ pub mod hotkey;
 pub mod i18n;
 pub mod listview;
 pub mod nav;
+pub mod pclook;
 pub mod play;
 pub mod settings;
 pub mod splash;

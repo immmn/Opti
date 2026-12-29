@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Pixels per scene unit in the file.
 pub const K: f32 = 52.0;
@@ -105,12 +105,10 @@ impl Sprite {
 }
 
 /// Width, height and straight-alpha pixels.
-type Raw = (usize, usize, Vec<u8>);
+pub type Raw = (usize, usize, Vec<u8>);
 
-fn unpack(name: &str) -> Option<Raw> {
-    let (head, blob) = file();
-    let [.., at, len] = head.layers[name].map(|v| v as usize);
-    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&blob[at..at + len])).ok()?;
+pub fn unwebp(bytes: &[u8]) -> Option<Raw> {
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (w, h) = decoder.dimensions();
     let mut px = vec![0; decoder.output_buffer_size()?];
     decoder.read_image(&mut px).ok()?;
@@ -134,9 +132,9 @@ fn shares(target: i32, start: f32, step: f32, source: usize) -> Vec<Vec<(usize, 
 
 /// The layer at `unit` pixels per scene unit: each pixel is the mean of the source area under it, so
 /// thin lines neither vanish nor shimmer.
-fn shrink(name: &str, unit: f32) -> Option<Sprite> {
-    let (sw, sh, src) = unpack(name)?;
-    let [x, y, w, h] = frame(name).map(|v| v * unit);
+pub fn resize((sw, sh, src): &Raw, at: [i32; 4], unit: f32) -> Sprite {
+    let (sw, sh) = (*sw, *sh);
+    let [x, y, w, h] = at.map(|v| v as f32 / K * unit);
     let (x0, y0) = (x.floor(), y.floor());
     let (tw, th) = (((x + w).ceil() - x0) as i32, ((y + h).ceil() - y0) as i32);
     let columns = shares(tw, x - x0, w / sw as f32, sw);
@@ -166,28 +164,47 @@ fn shrink(name: &str, unit: f32) -> Option<Sprite> {
             px.push(sum.map(|v| v.round() as u8));
         }
     }
-    Some(Sprite { x: x0 as i32, y: y0 as i32, w: tw, h: th, px })
+    Sprite { x: x0 as i32, y: y0 as i32, w: tw, h: th, px }
+}
+
+fn shrink(name: &str, unit: f32) -> Option<Sprite> {
+    let (head, blob) = file();
+    let [x, y, w, h, at, len] = head.layers[name];
+    let raw = unwebp(&blob[at as usize..(at + len) as usize])?;
+    Some(resize(&raw, [x, y, w, h], unit))
+}
+
+/// Does the same with every name on up to `most` threads.
+pub fn on_threads<T: Send>(
+    names: &[String],
+    most: usize,
+    work: impl Fn(&str) -> Option<T> + Sync,
+) -> HashMap<String, T> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, most));
+    std::thread::scope(|scope| {
+        let work = &work;
+        let part = |i: usize| {
+            let mine = names.iter().skip(i).step_by(workers);
+            mine.filter_map(|n| Some((n.clone(), work(n)?))).collect::<Vec<_>>()
+        };
+        let threads: Vec<_> = (0..workers).map(|i| scope.spawn(move || part(i))).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    })
 }
 
 /// The layers a scene needs, at its size.
 pub struct Layers {
-    sprites: HashMap<String, Sprite>,
+    pub sprites: HashMap<String, Arc<Sprite>>,
     empty: Sprite,
 }
 
 impl Layers {
     /// Takes a few hundred milliseconds of work: from a background thread only.
     pub fn load(names: Vec<String>, unit: f32) -> Layers {
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
-        let sprites = std::thread::scope(|scope| {
-            let names = &names;
-            let part = |i: usize| {
-                let mine = names.iter().skip(i).step_by(workers);
-                mine.filter_map(|n| Some((n.clone(), shrink(n, unit)?))).collect::<Vec<_>>()
-            };
-            let threads: Vec<_> = (0..workers).map(|i| scope.spawn(move || part(i))).collect();
-            threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
-        });
+        Layers::of(on_threads(&names, 4, |n| shrink(n, unit).map(Arc::new)))
+    }
+
+    pub fn of(sprites: HashMap<String, Arc<Sprite>>) -> Layers {
         Layers { sprites, empty: Sprite::default() }
     }
 
@@ -197,7 +214,7 @@ impl Layers {
 
     /// An unknown layer is empty: the scene lacks a detail rather than the program.
     pub fn get(&self, name: &str) -> &Sprite {
-        self.sprites.get(name).unwrap_or(&self.empty)
+        self.sprites.get(name).map_or(&self.empty, |s| s)
     }
 }
 

@@ -4,12 +4,14 @@
 //! (`Pose`). What does not move is drawn once into `rest`; a frame draws only the rectangles with fans,
 //! pulses and lights and the one of the part on its way (`overlays`).
 
+use super::dye::{part_of, Dyes};
 use super::hose;
 use super::layers::{frame, iso, lanes, Layers, Sprite};
 use super::screen::{self, Look};
 use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
 use super::{Device, Kind, Load};
+use opti_core::pclook::PcLook;
 use opti_win::hardware::Bus;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,6 +34,8 @@ const LATCHES: usize = 12;
 const CATCHES: usize = 10;
 /// Time between two pictures of the eye on the pump.
 const EYE_FRAME: f32 = 0.031;
+/// The fans of the radiator, shifts along x.
+const RAD_FANS: [f32; 3] = [-5.5, 0.0, 5.5];
 const RIM_COLOR: [f32; 3] = [10.0, 127.0, 209.0];
 
 /// One part of the model.
@@ -277,9 +281,9 @@ pub struct Fit {
 }
 
 /// Fits the parts, each with the room to rise, into a picture; `most` — the largest unit, pixels.
-/// `room` — how much of the width stays free of the details. The model has the same size with them and
-/// without, so opening them only moves it.
-pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: i32, most: f32) -> Fit {
+/// `room` — how much of the width stays free of the details, and how much of the height is the model's
+/// own. The model has the same size with the details and without, so opening them only moves it.
+pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: [i32; 2], most: f32) -> Fit {
     let mut a = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     let mut take = |name: &str, dx: f32, dy: f32, z: f32| {
         let ([x, y, w, h], [ox, oy]) = (frame(name), iso(dx, dy, z));
@@ -293,7 +297,7 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: i32, most: f32) -
         let [x, y, z] = i.pose_at(1.0).body;
         take(i.layer, i.dx + x, i.dy + y, z + i.z0);
     }
-    let ([full, h], w) = (size.map(|v| v as f32), room as f32);
+    let ([w, h], full) = (room.map(|v| v as f32), size[0] as f32);
     let unit = (w / (a[2] - a[0])).min(h / (a[3] - a[1])).min(most).max(1.0);
     let middle = |low: f32, high: f32, room: f32| ((room - (low + high) * unit) / 2.0).round() as i32;
     let (beside, alone) = (middle(a[0], a[2], w), middle(a[0], a[2], full));
@@ -436,6 +440,8 @@ pub struct Rig {
     /// The device whose part is raised, and the one under the cursor.
     chosen: Option<usize>,
     hot: Option<usize>,
+    /// The part whose colours are being chosen (`pclook::PARTS`).
+    dyed: Option<usize>,
     /// The window backdrop with the bare board on it, and the whole model without what moves.
     sky: Vec<[u8; 3]>,
     /// The details are open; how far the model has stepped aside for them, 0–1.
@@ -615,6 +621,7 @@ impl Rig {
             layers,
             chosen: None,
             hot: None,
+            dyed: None,
             sky,
             open: false,
             aside: 0.0,
@@ -693,6 +700,19 @@ impl Rig {
     pub fn light(&mut self, device: Option<usize>) {
         self.stale |= self.hot != device;
         self.hot = device;
+    }
+
+    /// Lights the part whose colours are being chosen.
+    pub fn light_part(&mut self, part: Option<usize>) {
+        self.stale |= self.dyed != part;
+        self.dyed = part;
+    }
+
+    /// The same model in other colours.
+    pub fn dye(&mut self, layers: Arc<Layers>) {
+        self.layers = layers;
+        self.hoses.sprites.clear();
+        self.stale = true;
     }
 
     fn at(&self, x: f32, y: f32, z: f32) -> [f32; 2] {
@@ -892,6 +912,11 @@ impl Rig {
                 self.rims.insert(i.layer, outline(self.layers.get(i.layer), self.fit.unit));
             }
         }
+        // Colours belong to more than the devices: the radiator and the board have them too.
+        let own = self.items.iter().map(|i| i.layer).filter(|l| *l != "nvme").chain(["rad", "board"]);
+        for layer in own.filter(|l| self.dyed.is_some() && part_of(l) == self.dyed) {
+            self.rims.entry(layer).or_insert_with(|| outline(self.layers.get(layer), self.fit.unit));
+        }
     }
 
     /// Draws a picture in strips, one a thread: a part on its way needs a whole new one every frame.
@@ -1031,8 +1056,24 @@ impl Rig {
         self.draw_pieces(view, &pieces[ground..]);
     }
 
+    /// The layer whose colours a piece has: small ones go with what they hold.
+    fn layer_of(&self, p: &Piece) -> &'static str {
+        match p.role {
+            Role::Ground => "",
+            Role::Board => "board",
+            Role::Radiator => "rad",
+            _ => p.item.map_or("board", |n| self.items[n].layer),
+        }
+    }
+
     fn draw_pieces(&self, view: &mut View, pieces: &[Piece]) {
         for p in pieces {
+            let layer = self.layer_of(p);
+            if self.dyed.is_some() && p.role != Role::Small && part_of(layer) == self.dyed {
+                if let Some(line) = self.rims.get(layer) {
+                    view.over(line, p.at, p.alpha);
+                }
+            }
             let Some(i) = p.item.map(|n| &self.items[n]).filter(|_| p.role == Role::Body) else {
                 match p.hole {
                     None => view.over(p.sprite, p.at, p.alpha),
@@ -1116,7 +1157,7 @@ impl Rig {
             let Some(n) = piece.item.filter(|n| self.items[*n].shown >= 1.0) else { continue };
             let i = &self.items[n];
             let (fan, shifts): (_, &[f32]) = match piece.role {
-                Role::Radiator => ("fan_rad", &[-5.5, 0.0, 5.5]),
+                Role::Radiator => ("fan_rad", &RAD_FANS),
                 Role::Body => i.fans(),
                 _ => continue,
             };
@@ -1262,6 +1303,58 @@ impl Rig {
         let gpu = i.gpu.filter(|_| x as f32 > self.on(i, [11.0, 3.6, 0.5])[0]);
         Some(gpu.unwrap_or(i.device))
     }
+
+    /// The part with colours of its own at a point, and whether it is its light there.
+    pub fn hit_part(&self, x: i32, y: i32, dyes: &Dyes) -> Option<(usize, bool)> {
+        let pieces = self.pieces(&self.layers);
+        let on = |p: &&Piece| p.role != Role::Ground && p.alpha > 0.5 && p.covers(x, y) > 60;
+        let p = pieces.iter().rev().find(on)?;
+        let layer = self.layer_of(p);
+        let part = part_of(layer)?;
+        let at = |dx: f32| {
+            let q = iso(dx, 0.0, 0.0).map(|v| (v * self.fit.unit).round() as i32);
+            (x - p.at[0] - q[0], y - p.at[1] - q[1])
+        };
+        let fan = |dx: &f32| {
+            let (x, y) = at(*dx);
+            self.layers.get("fan_rad_s0").alpha(x, y) > 60
+        };
+        let (u, v) = at(0.0);
+        let fans = p.role == Role::Radiator && RAD_FANS.iter().any(fan);
+        Some((part, fans || (p.role != Role::Small && dyes.shines(layer, u, v))))
+    }
+}
+
+/// The whole model in small, once in each look, on nothing; its colours are multiplied by alpha.
+pub fn portraits(devices: &[Device], size: [i32; 2], looks: &[PcLook], eye: &str) -> Vec<Sprite> {
+    let mut items = place(devices, false);
+    // Nothing rises here.
+    items.iter_mut().for_each(|i| i.up = 0.0);
+    let fit = fit(&items, false, size, size, super::layers::K);
+    let steps = ["bolt", "latch", "gpu_latch", "fan_"];
+    let mut names = layer_names(&items, false);
+    names.retain(|n| n.ends_with('0') || !steps.iter().any(|s| n.starts_with(s)));
+    let dyes = Dyes::load(names, fit.unit);
+    let shot = |layers: &Arc<Layers>, sky: u8| {
+        let sky = vec![[sky; 3]; (size[0] * size[1]) as usize];
+        let mut rig = Rig::new(devices.to_vec(), false, fit, layers.clone(), sky, None, false);
+        rig.set_eye(eye);
+        rig.step(0.0);
+        let mut px = Vec::new();
+        rig.draw(&mut px);
+        px
+    };
+    let portrait = |look: &PcLook| {
+        let layers = Arc::new(dyes.layers(look, None));
+        // What differs on black and on white is seen through.
+        let (dark, light) = (shot(&layers, 0), shot(&layers, 255));
+        let px = dark.iter().zip(&light).map(|(d, l)| {
+            let alpha = 255 - (0..3).map(|i| l[i].saturating_sub(d[i])).max().unwrap_or(0);
+            [d[0].min(alpha), d[1].min(alpha), d[2].min(alpha), alpha]
+        });
+        Sprite { x: 0, y: 0, w: size[0], h: size[1], px: px.collect() }
+    };
+    looks.iter().map(portrait).collect()
 }
 
 /// Joins rectangles while one around two is hardly bigger than both: up to three are left, as many as
@@ -1318,12 +1411,13 @@ fn outline(body: &Sprite, unit: f32) -> Sprite {
 mod tests {
     use super::*;
     use crate::livepc::tests::pc;
+    use opti_core::pclook::{BOARD, COOLER};
     use std::sync::Mutex;
 
     fn rig(kit: &str, motion: bool) -> Rig {
         let (devices, laptop) = pc(kit);
         let items = place(&devices, laptop);
-        let fit = fit(&items, laptop, [500, 300], 400, 26.0);
+        let fit = fit(&items, laptop, [500, 300], [400, 300], 26.0);
         // Unpacking takes seconds in a test build: once for each PC.
         static LOADED: Mutex<Vec<(String, Arc<Layers>)>> = Mutex::new(Vec::new());
         let mut loaded = LOADED.lock().expect("no test failed here");
@@ -1343,6 +1437,12 @@ mod tests {
             self.draw(&mut px);
             px
         }
+    }
+
+    /// The maps for "my", unpacked once.
+    fn dyes(r: &Rig) -> &'static Dyes {
+        static DYES: std::sync::OnceLock<Dyes> = std::sync::OnceLock::new();
+        DYES.get_or_init(|| Dyes::load(layer_names(&r.items, false), r.fit.unit))
     }
 
     fn settle(r: &mut Rig) {
@@ -1542,6 +1642,51 @@ mod tests {
         r.set_eye("dawn");
         r.step(0.0);
         assert!(r.look.as_ref().map(|l| l.eye.data().to_vec()) != before);
+    }
+
+    #[test]
+    fn a_click_tells_the_light_from_the_body() {
+        let mut r = rig("my", true);
+        settle(&mut r);
+        let dyes = dyes(&r);
+        let mut found = std::collections::HashSet::new();
+        for (x, y) in (0..300).step_by(4).flat_map(|y| (0..500).step_by(4).map(move |x| (x, y))) {
+            found.extend(r.hit_part(x, y, dyes));
+        }
+        for part in 0..4 {
+            assert!(found.contains(&(part, false)) && found.contains(&(part, true)), "{part}: {found:?}");
+        }
+        assert_eq!(r.hit_part(1, 1, dyes), None);
+    }
+
+    #[test]
+    fn the_part_in_new_colours_is_lined_and_the_model_repainted() {
+        let mut r = rig("my", true);
+        settle(&mut r);
+        let plain = r.picture();
+        for part in [COOLER, BOARD] {
+            r.light_part(Some(part));
+            assert!(r.step(0.0) && r.picture() != plain, "{part}");
+        }
+        r.light_part(None);
+        let snow = opti_core::pclook::sets()[1].1;
+        r.dye(Arc::new(dyes(&r).layers(&snow, None)));
+        assert!(r.step(0.0), "drawn again");
+        settle(&mut r);
+        assert_eq!(r.hoses.sprites.len(), 2);
+    }
+
+    #[test]
+    fn portraits_stand_on_nothing_and_differ() {
+        let looks = opti_core::pclook::sets().map(|s| s.1);
+        let all = portraits(&pc("my").0, [150, 106], &looks[..2], "tide");
+        assert_eq!(all.len(), 2);
+        for (n, s) in all.iter().enumerate() {
+            assert_eq!(s.px[0][3], 0, "the corner is empty");
+            assert!(s.px.iter().filter(|p| p[3] == 255).count() > 3000, "{n}");
+            assert!(s.px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+        }
+        assert!(all[0].px != all[1].px);
     }
 
     #[test]

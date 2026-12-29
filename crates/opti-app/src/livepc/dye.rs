@@ -1,0 +1,388 @@
+//! The model in other colours. The usual look is the layers as they are; for another one the light is
+//! taken off a layer by its maps (`assets/pc/colors.bin`, made by `docs/design/color-panel/split.py`) and
+//! laid back in the chosen colours, and the body is painted anew by its shading.
+
+use super::layers::{resize, Layers, Raw, Sprite};
+use opti_core::pclook::{Paint, PcLook, Rgb, AURORA, BOARD, COOLER, GPU, RAM, SILVER};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+#[derive(Deserialize)]
+struct Head {
+    /// Left, top, width, height at `K`.
+    at: [i32; 4],
+    /// Which maps there are, one under another: s — how strong the light is (its root), t — how far along
+    /// the run of the two colours, e — the shading of the body.
+    maps: String,
+    /// Offset and length in the file.
+    data: [usize; 2],
+}
+
+fn file() -> &'static (HashMap<String, Head>, &'static [u8]) {
+    static BYTES: &[u8] = include_bytes!("../../assets/pc/colors.bin");
+    static FILE: OnceLock<(HashMap<String, Head>, &'static [u8])> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let (size, rest) = BYTES.split_at(4);
+        let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
+        (serde_json::from_slice(&rest[..size]).expect("colors.bin is built into the exe"), &rest[size..])
+    })
+}
+
+/// The part whose colours a layer takes. The slots of the board light the disks on it.
+pub fn part_of(layer: &str) -> Option<usize> {
+    match layer {
+        "cpu" | "rad" | "tube0" | "tube1" => Some(COOLER),
+        _ if layer.starts_with("fan_rad") => Some(COOLER),
+        "gpu" | "gpu_on" => Some(GPU),
+        "ram" | "ram_on" => Some(RAM),
+        "board" | "nvme" => Some(BOARD),
+        _ => None,
+    }
+}
+
+/// What a layer's colours depend on: its part's, and on the board the fans' light that falls on it.
+fn key(layer: &str, look: &PcLook) -> Option<(Paint, Option<Paint>)> {
+    let own = look.0[part_of(layer)?];
+    // Fans and strips only shine.
+    let body = own.body.filter(|_| file().0.get(layer).is_some_and(|h| h.maps.contains('e')));
+    let spill = Paint { body: None, ..look.0[COOLER] };
+    Some((Paint { body, ..own }, (layer == "board").then_some(spill)))
+}
+
+/// The maps of a layer at some size, as the colour channels of a sprite: s, t, e.
+fn maps(name: &str, unit: f32) -> Option<Sprite> {
+    let (heads, blob) = file();
+    let head = heads.get(name)?;
+    let [at, len] = head.data;
+    let (w, h, px) = super::layers::unwebp(&blob[at..at + len])?;
+    let tile = h / head.maps.len();
+    let mut out = vec![[0, 128, 0, 255]; w * tile];
+    for (kind, tiles) in head.maps.chars().zip(px.chunks_exact(w * tile * 4)) {
+        let channel = "ste".find(kind)?;
+        out.iter_mut().zip(tiles.chunks_exact(4)).for_each(|(o, p)| o[channel] = p[0]);
+    }
+    let raw: Raw = (w, tile, out.concat());
+    Some(resize(&raw, head.at, unit))
+}
+
+/// The layers of the model with what is needed to give them other colours.
+pub struct Dyes {
+    plain: Layers,
+    maps: HashMap<String, Sprite>,
+}
+
+impl Dyes {
+    /// As long as `Layers::load`: from a background thread only.
+    pub fn load(names: Vec<String>, unit: f32) -> Dyes {
+        let own: Vec<String> = names.iter().filter(|n| file().0.contains_key(*n)).cloned().collect();
+        std::thread::scope(|scope| {
+            let maps = scope.spawn(|| super::layers::on_threads(&own, 4, |n| maps(n, unit)));
+            Dyes { plain: Layers::load(names, unit), maps: maps.join().unwrap_or_default() }
+        })
+    }
+
+    /// The layers in these colours. Those that have not changed since `before` are the same ones.
+    pub fn layers(&self, look: &PcLook, before: Option<(&Layers, &PcLook)>) -> Layers {
+        let usual = PcLook::default();
+        let mut sprites = self.plain.sprites.clone();
+        let mut names = Vec::new();
+        for (name, sprite) in &mut sprites {
+            let wanted = key(name, look);
+            if wanted == key(name, &usual) || !self.maps.contains_key(name) {
+                continue;
+            }
+            match before.filter(|(_, l)| key(name, l) == wanted).and_then(|(l, _)| l.sprites.get(name)) {
+                Some(same) => *sprite = same.clone(),
+                None => names.push(name.clone()),
+            }
+        }
+        // Someone waits for it with a knob in hand. The biggest first: the threads finish together.
+        names.sort_by_key(|n| std::cmp::Reverse(self.plain.get(n).px.len()));
+        let new =
+            super::layers::on_threads(&names, 8, |n| Some(Arc::new(dye(n, self.plain.get(n), &self.maps[n], look))));
+        sprites.extend(new);
+        Layers::of(sprites)
+    }
+
+    /// Whether a layer shines around this point, counted from the scene's origin.
+    pub fn shines(&self, layer: &str, x: i32, y: i32) -> bool {
+        let Some(m) = self.maps.get(layer) else { return false };
+        let near = [-3, 0, 3];
+        near.iter().any(|dx| {
+            near.iter().any(|dy| {
+                let (x, y) = (x + dx - m.x, y + dy - m.y);
+                (0..m.w).contains(&x) && (0..m.h).contains(&y) && m.px[(y * m.w + x) as usize][0] > 60
+            })
+        })
+    }
+}
+
+/// The layers in these colours; the maps are dropped.
+pub fn load(names: Vec<String>, unit: f32, look: &PcLook) -> Layers {
+    if look.is_default() {
+        Layers::load(names, unit)
+    } else {
+        Dyes::load(names, unit).layers(look, None)
+    }
+}
+
+pub type Lin = [f32; 3];
+
+pub fn linear(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// 0–1 as 0–255.
+pub fn encoded(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    255.0 * if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Oklab as lightness, strength of the colour, hue.
+fn lch([r, g, b]: Lin) -> Lin {
+    let l = (0.4122 * r + 0.5363 * g + 0.0515 * b).cbrt();
+    let m = (0.2119 * r + 0.6807 * g + 0.1074 * b).cbrt();
+    let s = (0.0883 * r + 0.2817 * g + 0.63 * b).cbrt();
+    let (x, y) = (1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s);
+    [0.2105 * l + 0.7936 * m - 0.0041 * s, x.hypot(y), y.atan2(x)]
+}
+
+fn of_lch([light, strong, hue]: Lin) -> Lin {
+    let (y, x) = hue.sin_cos();
+    let (x, y) = (x * strong, y * strong);
+    let l = (light + 0.3963 * x + 0.2158 * y).powi(3);
+    let m = (light - 0.1056 * x - 0.0639 * y).powi(3);
+    let s = (light - 0.0895 * x - 1.2915 * y).powi(3);
+    let rgb = [
+        4.0767 * l - 3.3077 * m + 0.231 * s,
+        -1.2684 * l + 2.6098 * m - 0.3413 * s,
+        -0.0042 * l - 0.7034 * m + 1.7076 * s,
+    ];
+    rgb.map(|v| v.clamp(0.0, 1.0))
+}
+
+fn mix(a: Lin, b: Lin, t: f32) -> Lin {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The colour `t` of the way from one to the other, the short way round the hues: those between stay pure.
+pub fn blend(from: Rgb, to: Rgb, t: f32) -> Lin {
+    if [from, to] == AURORA {
+        // As in the render.
+        let stops = [[56, 230, 255], [63, 139, 255], [138, 69, 255], [255, 60, 192]].map(|c| c.map(linear));
+        let at = t.clamp(0.0, 1.0) * 3.0;
+        let n = (at as usize).min(2);
+        let c = mix(stops[n], stops[n + 1], at - n as f32);
+        let most = c.into_iter().fold(0.0, f32::max);
+        return c.map(|v| v / most);
+    }
+    let (mut a, mut b) = (lch(from.0.map(linear)), lch(to.0.map(linear)));
+    // A grey has no hue of its own.
+    if a[1] < 0.03 {
+        a[2] = b[2];
+    }
+    if b[1] < 0.03 {
+        b[2] = a[2];
+    }
+    let turn = std::f32::consts::TAU;
+    let way = b[2] - a[2];
+    let way = way - (way / turn).round() * turn;
+    of_lch([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + way * t])
+}
+
+/// The colour of a part's light for each step of the map. `strip` — a level strip: unlit it is still seen.
+fn lamp(p: &Paint, strip: bool, t: f32) -> Lin {
+    match p.light {
+        _ if !p.on && strip => [0.42, 0.46, 0.52],
+        _ if !p.on => [0.06, 0.068, 0.08],
+        // One colour: a little darker towards one end, so the blades keep their shape.
+        [a, b] if a == b => a.0.map(|v| linear(v) * (1.0 - 0.42 * t)),
+        [a, b] => blend(a, b, t),
+    }
+}
+
+fn ramp(name: &str, look: &PcLook) -> Vec<Lin> {
+    let own = look.0[part_of(name).unwrap_or(BOARD)];
+    let step = |i: i32| {
+        let t = i as f32 / 255.0;
+        if name != "board" {
+            return lamp(&own, name.ends_with("_on"), t);
+        }
+        // The lower half of the board's map is its own light, the upper one that of the fans on it.
+        let share = |t: f32| (t / 0.46).clamp(0.0, 1.0);
+        if t < 0.5 {
+            lamp(&own, false, share(t))
+        } else {
+            lamp(&look.0[COOLER], false, share(t - 0.54))
+        }
+    };
+    (0..256).map(step).collect()
+}
+
+/// The colour of a painted body for each step of its shading, and how much of its own gloss is left.
+fn paint(c: Rgb) -> (Vec<Lin>, f32) {
+    let l = c.0.map(linear);
+    let metal = c == SILVER;
+    let bright = 0.2 * l[0] + 0.7 * l[1] + 0.1 * l[2];
+    let gloss = (1.0 - (bright * 1.15).min(1.0)) * if metal { 1.1 } else { 0.75 };
+    let shade = |i: i32| {
+        let e = i as f32 / 255.0;
+        let e = if metal { ((e - 0.5) * 1.5 + 0.47).clamp(0.0, 1.05) } else { e };
+        let power = [1.05, 1.0, 0.93];
+        [0, 1, 2].map(|k| l[k] * e.powf(2.2 * power[k]))
+    };
+    ((0..256).map(shade).collect(), gloss)
+}
+
+fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
+    static LINEAR: OnceLock<Vec<f32>> = OnceLock::new();
+    static ENCODED: OnceLock<Vec<f32>> = OnceLock::new();
+    let lin = LINEAR.get_or_init(|| (0..=255).map(linear).collect());
+    let enc = ENCODED.get_or_init(|| (0..=4096).map(|i| encoded(i as f32 / 4096.0)).collect());
+    let (was, now) = (ramp(name, &PcLook::default()), ramp(name, look));
+    let body = part_of(name).and_then(|p| look.0[p].body).map(paint);
+    let mut px = s.px.clone();
+    for (y, row) in (s.y..).zip(px.chunks_exact_mut(s.w.max(1) as usize)) {
+        if !(maps.y..maps.y + maps.h).contains(&y) {
+            continue;
+        }
+        for (x, p) in (s.x..).zip(row) {
+            if p[3] == 0 || !(maps.x..maps.x + maps.w).contains(&x) {
+                continue;
+            }
+            let [root, t, e, _] = maps.px[((y - maps.y) * maps.w + x - maps.x) as usize];
+            let shine = (f32::from(root) / 255.0).powi(2);
+            let lit = shine > 0.0004;
+            if !lit && (body.is_none() || e <= 4) {
+                continue;
+            }
+            let alpha = f32::from(p[3]);
+            let mut c = [0, 1, 2].map(|i| lin[(f32::from(p[i]) * 255.0 / alpha).round().min(255.0) as usize]);
+            if lit {
+                let old = was[t as usize];
+                c = [0, 1, 2].map(|i| (c[i] - shine * old[i]).max(0.0));
+                // What is left under a light has a cast of it.
+                let grey = 0.5 * (0.3 * c[0] + 0.5 * c[1] + 0.2 * c[2]);
+                c = mix(c, [0.92 * grey, 0.98 * grey, 1.08 * grey], ((shine - 0.03) / 0.08).clamp(0.0, 1.0));
+            }
+            if let Some((shades, gloss)) = body.as_ref().filter(|_| e > 4) {
+                let k = (f32::from(e) / 40.0).min(1.0) * (1.0 - shine);
+                c = [0, 1, 2].map(|i| c[i] * (1.0 - k + k * gloss) + shades[e as usize][i] * k);
+            }
+            if lit {
+                c = [0, 1, 2].map(|i| c[i] + shine * now[t as usize][i]);
+            }
+            for i in 0..3 {
+                p[i] = (enc[(c[i] * 4096.0).min(4096.0) as usize] * alpha / 255.0).round() as u8;
+            }
+        }
+    }
+    Sprite { px, ..*s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opti_core::pclook::sets;
+
+    const NAMES: [&str; 10] = ["cpu", "rad", "tube0", "gpu", "gpu_on", "ram", "ram_on", "board", "nvme", "fan_rad_s3"];
+
+    fn dyes() -> &'static Dyes {
+        static DYES: OnceLock<Dyes> = OnceLock::new();
+        DYES.get_or_init(|| Dyes::load(NAMES.map(String::from).to_vec(), 13.0))
+    }
+
+    #[test]
+    fn every_map_belongs_to_a_layer_and_lies_on_it() {
+        for (name, head) in &file().0 {
+            assert!(part_of(name).is_some(), "{name}");
+            let [x, y, w, h] = super::super::layers::frame(name).map(|v| (v * super::super::layers::K).round() as i32);
+            let [a, b, c, d] = head.at;
+            assert!(a >= x - 1 && b >= y - 1 && a + c <= x + w + 1 && b + d <= y + h + 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_usual_look_is_the_layers_themselves() {
+        let d = dyes();
+        let same = d.layers(&PcLook::default(), None);
+        for name in NAMES {
+            assert!(Arc::ptr_eq(&same.sprites[name], &d.plain.sprites[name]), "{name}");
+        }
+    }
+
+    /// Taking the light off and laying the same one back changes next to nothing.
+    #[test]
+    fn a_new_body_leaves_the_light_as_it_was() {
+        let d = dyes();
+        for (name, most) in [("fan_rad_s3", 12.0), ("gpu", 3.0), ("board", 3.0)] {
+            let s = d.plain.get(name);
+            let same = dye(name, s, &d.maps[name], &PcLook::default());
+            let off = s.px.iter().zip(&same.px).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0));
+            let mean = off.clone().map(f32::from).sum::<f32>() / s.px.len() as f32;
+            assert!(mean < most, "{name}: {mean}");
+        }
+    }
+
+    #[test]
+    fn every_set_colours_its_layers_only() {
+        let d = dyes();
+        for (id, look) in sets().into_iter().skip(1) {
+            let new = d.layers(&look, None);
+            for name in NAMES {
+                let (a, b) = (d.plain.get(name), new.get(name));
+                assert!(a.px != b.px, "{id}: {name}");
+                assert!(a.px.iter().zip(&b.px).all(|(a, b)| a[3] == b[3]), "{id}: {name} keeps its shape");
+                assert!(b.px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3].saturating_add(1))), "{id}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_has_changed_is_dyed_again() {
+        let d = dyes();
+        let mut look = sets()[1].1;
+        let first = d.layers(&look, None);
+        look.0[GPU].body = Some(Rgb([200, 30, 30]));
+        let second = d.layers(&look, Some((&first, &sets()[1].1)));
+        for name in NAMES {
+            let same = Arc::ptr_eq(&first.sprites[name], &second.sprites[name]);
+            // The level strip only shines.
+            assert_eq!(same, name != "gpu", "{name}");
+        }
+        // A new body does not touch the fans, their light falls on the board too.
+        let mut body = PcLook::default();
+        body.0[COOLER].body = Some(Rgb([255; 3]));
+        assert!(Arc::ptr_eq(&d.layers(&body, None).sprites["fan_rad_s3"], &d.plain.sprites["fan_rad_s3"]));
+        look.0[COOLER].on = false;
+        let third = d.layers(
+            &look,
+            Some((&second, &{
+                let mut l = look;
+                l.0[COOLER].on = true;
+                l
+            })),
+        );
+        assert!(!Arc::ptr_eq(&second.sprites["board"], &third.sprites["board"]));
+    }
+
+    #[test]
+    fn a_white_body_is_light_and_a_dead_fan_is_dark() {
+        let d = dyes();
+        let mean = |s: &Sprite| {
+            let seen: Vec<_> = s.px.iter().filter(|p| p[3] > 250).collect();
+            seen.iter().map(|p| f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])).sum::<f32>() / seen.len() as f32
+        };
+        let snow = d.layers(&sets()[1].1, None);
+        let (light, dark) = (mean(snow.get("cpu")), mean(d.plain.get("cpu")));
+        assert!(light > dark * 2.0, "{light} {dark}");
+        let quiet = d.layers(&sets()[5].1, None);
+        assert!(mean(quiet.get("fan_rad_s3")) < mean(d.plain.get("fan_rad_s3")) / 2.0);
+    }
+}

@@ -1,0 +1,530 @@
+// Choosing the colours of the PC on the live Home: the panel with the ready sets in place of the cards
+// and the window of one part in place of the details. The logic is in `livepc/colors.rs`.
+
+import { Theme, Tr } from "theme.slint";
+import { FocusRing, IconButton, TabPill, Toggle } from "widgets.slint";
+
+export struct ColorSet {
+    name: string,
+    // This PC in the colours of the set; empty until drawn.
+    picture: image,
+    on: bool,
+}
+
+export struct ColorPart {
+    name: string,
+    light: image,
+    body: image,
+}
+
+export struct ColorDot {
+    name: string,
+    picture: image,
+    on: bool,
+}
+
+// Its place on the field, 0–1.
+export struct ColorKnob {
+    x: float,
+    y: float,
+    color: color,
+    // The number on it is white.
+    dark: bool,
+}
+
+export global LiveColors {
+    // The model has colours to choose (a desktop PC).
+    in property <bool> can;
+    in property <bool> open;
+    in property <[ColorSet]> sets;
+    // None of the sets is on.
+    in property <bool> own;
+    in property <bool> changed;
+    // Something shines.
+    in property <bool> lit;
+    in property <[ColorPart]> parts;
+
+    // The part whose window is open, -1 — none. The rest is about it.
+    in property <int> part: -1;
+    in property <string> title;
+    in property <bool> part-changed;
+    // Its body is shown, not its light.
+    in property <bool> body;
+    in property <bool> on;
+    in property <bool> two;
+    in property <image> field;
+    in property <[ColorDot]> dots;
+    in property <[ColorKnob]> knobs;
+    in-out property <string> code;
+    // What is typed is not a colour.
+    in property <bool> code-bad;
+
+    callback toggle(bool);
+    callback pick-set(int);
+    callback reset();
+    callback switch-all(bool);
+    callback hover(int);
+    // Opens the window of a part: its light or its body; what is open already closes.
+    callback edit(int, bool);
+    callback reset-part();
+    callback tab(bool);
+    callback switch(bool);
+    callback split(bool);
+    callback everywhere();
+    callback pick-dot(int);
+    // The cursor on the field, 0–1: pressed (takes the nearest knob) and moved.
+    callback grab(float, float);
+    callback drag(float, float);
+    callback nudge(int, float, float);
+    callback code-edited(string);
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width + 16px;
+    height: 32px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: #0b62ab;
+        font-size: 13px;
+        font-weight: 600;
+        Rectangle {
+            y: parent.height + 1px;
+            height: 1px;
+            background: touch.has-hover ? #0b62ab : transparent;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        width: parent.width;
+        height: parent.height;
+        radius: 10px;
+        activate => { root.clicked(); }
+    }
+}
+
+// A colour to click: a picture with a ring around the chosen one.
+component Sample inherits Rectangle {
+    in property <image> picture;
+    in property <length> size;
+    in property <length> radius: root.width / 2;
+    in property <bool> on;
+    in property <string> label;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    accessible-action-default => { root.clicked(); }
+    border-radius: root.radius;
+    border-width: root.on ? 2px : touch.has-hover ? 1px : 0px;
+    border-color: Theme.text;
+    Image {
+        width: root.size;
+        height: root.size;
+        source: root.picture;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.radius + 3px;
+        activate => { root.clicked(); }
+    }
+}
+
+component SetCard inherits Rectangle {
+    in property <ColorSet> set;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.set.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.set.on;
+    accessible-action-default => { root.clicked(); }
+    border-radius: 18px;
+    background: root.set.on ? Theme.card-solid : touch.has-hover ? Theme.card-solid.with-alpha(0.75) : Theme.card-solid.with-alpha(0.4);
+    border-width: root.set.on ? 3px : 1px;
+    border-color: root.set.on ? Theme.text : Theme.outline;
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: 4px;
+        width: min(140px, parent.width - 8px);
+        height: 92px;
+        source: root.set.picture;
+        image-fit: contain;
+    }
+    Text {
+        y: parent.height - self.height - 7px;
+        width: parent.width - 12px;
+        text: root.set.name;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    kb := FocusRing {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        radius: 22px;
+        activate => { root.clicked(); }
+    }
+}
+
+export component ColorSets inherits Rectangle {
+    // The keyboard goes on from here: what it was on is hidden now.
+    public function take() {
+        here.focus();
+    }
+    here := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+    }
+    property <length> pad: 18px;
+    Text {
+        x: root.pad;
+        y: 12px;
+        height: 32px;
+        text: Tr.t("colors.title");
+        color: Theme.text;
+        font-size: 17px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.pad + 92px;
+        y: 13px;
+        width: back.x - self.x - 8px;
+        height: 32px;
+        text: LiveColors.own ? Tr.t("colors.own") : Tr.t("colors.hint");
+        color: Theme.text-2;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    back := Link {
+        x: parent.width - self.width - 54px;
+        y: 12px;
+        visible: LiveColors.changed;
+        text: Tr.t("colors.reset");
+        clicked => { LiveColors.reset(); }
+    }
+    IconButton {
+        x: parent.width - self.width - 14px;
+        y: 12px;
+        diameter: 32px;
+        glyph: 14px;
+        icon: @image-url("icons/x.svg");
+        tint: Theme.text;
+        label: Tr.t("a11y.close");
+        clicked => { LiveColors.toggle(false); }
+    }
+    for set[i] in LiveColors.sets : SetCard {
+        property <length> step: (root.width - 2 * root.pad + 10px) / LiveColors.sets.length;
+        x: root.pad + i * self.step;
+        y: 50px;
+        width: self.step - 10px;
+        height: 124px;
+        set: set;
+        clicked => { LiveColors.pick-set(i); }
+    }
+    for part[i] in LiveColors.parts : Rectangle {
+        property <length> step: (root.width - 2 * root.pad - 116px) / LiveColors.parts.length;
+        x: root.pad + i * self.step;
+        y: 182px;
+        width: self.step - 6px;
+        height: 40px;
+        TouchArea {
+            changed has-hover => { LiveColors.hover(self.has-hover ? i : -1); }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 2px;
+            Text {
+                text: part.name;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 6px; }
+            VerticalLayout {
+                alignment: center;
+                Sample {
+                    width: 34px;
+                    height: 34px;
+                    size: 24px;
+                    picture: part.light;
+                    on: LiveColors.part == i && !LiveColors.body;
+                    label: part.name + ": " + Tr.t("colors.light");
+                    clicked => { LiveColors.edit(i, false); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Sample {
+                    width: 34px;
+                    height: 34px;
+                    size: 24px;
+                    radius: 11px;
+                    picture: part.body;
+                    on: LiveColors.part == i && LiveColors.body;
+                    label: part.name + ": " + Tr.t("colors.body");
+                    clicked => { LiveColors.edit(i, true); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        x: root.width - root.pad - self.width;
+        y: 182px;
+        width: self.preferred-width;
+        height: 40px;
+        spacing: 10px;
+        Text {
+            text: Tr.t("colors.all");
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: LiveColors.lit;
+                label: Tr.t("colors.all_label");
+                fill: #0a6fc0;
+                toggled(on) => { LiveColors.switch-all(on); }
+            }
+        }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> text;
+    height: 32px;
+    spacing: 10px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A colour on the field: dragged with it, moved by the arrow keys.
+component Knob inherits Rectangle {
+    in property <ColorKnob> knob;
+    in property <int> index;
+    in property <bool> numbered;
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: Theme.text;
+    accessible-role: slider;
+    accessible-label: Tr.t("colors.field");
+    accessible-value: LiveColors.code;
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: white;
+    }
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.knob.color;
+    }
+    if root.numbered : Text {
+        text: root.index + 1;
+        color: root.knob.dark ? white : #0f263f;
+        font-size: 10px;
+        font-weight: 700;
+    }
+    keys := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { LiveColors.nudge(root.index, -1, 0); return accept; }
+            if (event.text == Key.RightArrow) { LiveColors.nudge(root.index, 1, 0); return accept; }
+            if (event.text == Key.UpArrow) { LiveColors.nudge(root.index, 0, -1); return accept; }
+            if (event.text == Key.DownArrow) { LiveColors.nudge(root.index, 0, 1); return accept; }
+            reject
+        }
+    }
+    if keys.has-focus : Rectangle {
+        width: parent.width + 6px;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Theme.text;
+    }
+}
+
+export component PartColors inherits VerticalLayout {
+    // The dots of the two tabs differ in number; both have the same height.
+    property <length> step: 41px;
+    spacing: 9px;
+    HorizontalLayout {
+        height: 32px;
+        // The close button is on the right.
+        padding-right: 30px;
+        Text {
+            horizontal-stretch: 1;
+            text: LiveColors.title;
+            color: Theme.text;
+            font-size: 17px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if LiveColors.part-changed : Link {
+            text: Tr.t("colors.reset_part");
+            clicked => { LiveColors.reset-part(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        TabPill {
+            width: 120px;
+            text: Tr.t("colors.light");
+            selected: !LiveColors.body;
+            clicked => { LiveColors.tab(false); }
+        }
+        TabPill {
+            width: 120px;
+            text: Tr.t("colors.body");
+            selected: LiveColors.body;
+            clicked => { LiveColors.tab(true); }
+        }
+    }
+    field := Rectangle {
+        width: 246px;
+        height: 84px;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: LiveColors.field;
+        }
+        touch := TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    LiveColors.grab(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+            moved => { LiveColors.drag(self.mouse-x / self.width, self.mouse-y / self.height); }
+        }
+        for knob[i] in LiveColors.knobs : Knob {
+            x: max(1px, min(parent.width - self.width - 1px, knob.x * parent.width - self.width / 2));
+            y: max(1px, min(parent.height - self.height - 1px, knob.y * parent.height - self.height / 2));
+            knob: knob;
+            index: i;
+            numbered: LiveColors.knobs.length > 1;
+        }
+    }
+    Rectangle {
+        height: LiveColors.dots.length > 6 ? 74px : 36px;
+        for dot[i] in LiveColors.dots : Sample {
+            x: mod(i, 6) * root.step;
+            y: floor(i / 6) * 38px;
+            width: 36px;
+            height: 36px;
+            radius: LiveColors.body ? 12px : 18px;
+            size: 28px;
+            picture: dot.picture;
+            on: dot.on;
+            label: dot.name;
+            clicked => { LiveColors.pick-dot(i); }
+        }
+    }
+    Row {
+        text: LiveColors.code-bad ? Tr.t("colors.code_bad") : Tr.t("colors.code");
+        Rectangle {
+            width: 92px;
+            height: 30px;
+            border-radius: 10px;
+            background: Theme.card-solid;
+            border-width: input.has-focus ? 2px : 1px;
+            border-color: LiveColors.code-bad ? Theme.bad : input.has-focus ? Theme.text : Theme.text-3;
+            input := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text <=> LiveColors.code;
+                accessible-label: Tr.t("colors.code");
+                color: Theme.text;
+                font-size: 13px;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { LiveColors.code-edited(self.text); }
+            }
+        }
+    }
+    if !LiveColors.body : Row {
+        text: Tr.t("colors.two");
+        Toggle {
+            checked: LiveColors.two;
+            label: Tr.t("colors.two");
+            fill: #0a6fc0;
+            toggled(on) => { LiveColors.split(on); }
+        }
+    }
+    if !LiveColors.body : Row {
+        text: Tr.t("colors.on");
+        Toggle {
+            checked: LiveColors.on;
+            label: Tr.t("colors.on");
+            fill: #0a6fc0;
+            toggled(on) => { LiveColors.switch(on); }
+        }
+    }
+    if !LiveColors.body : Rectangle {
+        height: 32px;
+        Link {
+            // Its text stands under the others.
+            x: -8px;
+            text: Tr.t("colors.everywhere");
+            clicked => { LiveColors.everywhere(); }
+        }
+    }
+}

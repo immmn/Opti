@@ -12,12 +12,14 @@ import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, ThemeTile, Keys, KeyRow } from "appearance.slint";
 import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
+import { LiveColors, ColorSet, ColorPart, ColorDot, ColorKnob } from "livecolors.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
 export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 export { Health, Issue, Line }
+export { LiveColors, ColorSet, ColorPart, ColorDot, ColorKnob }
 export { LiveHome, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile, Keys, KeyRow }
 
@@ -626,6 +628,8 @@ export component MainWindow inherits Window {
             if (event.text == Key.Escape) {
                 // The menu over the page lies above everything else.
                 if (root.floating) { Shell.nav-open = false; return accept; }
+                if (Shell.page == "home" && LiveHome.on && LiveColors.part >= 0) { LiveColors.edit(-1, LiveColors.body); keys.focus(); return accept; }
+                if (Shell.page == "home" && LiveHome.on && LiveColors.open) { LiveColors.toggle(false); return accept; }
                 if (Shell.page == "appearance" && Keys.open) { Keys.close(); return accept; }
                 if (Shell.page == "startup" && Startup.warn-open) { Startup.warn-answer(0); return accept; }
                 if (Shell.page == "play" && Play.picker != "") { Play.close-picker(); return accept; }
