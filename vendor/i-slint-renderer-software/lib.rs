@@ -622,6 +622,7 @@ impl SoftwareRenderer {
                 dirty_range_cache: Vec::new(),
                 dirty_region: Default::default(),
                 scale_factor: factor,
+                waiting: Vec::new(),
             },
             rotation,
             #[cfg(feature = "systemfonts")]
@@ -686,12 +687,12 @@ impl SoftwareRenderer {
                     let mut bg = TargetPixel::background();
                     // TODO: gradient background
                     TargetPixel::blend(&mut bg, background.color().into());
-                    renderer.actual_renderer.processor.foreach_ranges(
-                        &dirty_region.bounding_rect(),
-                        |_, buffer, _, _| {
-                            buffer.fill(bg);
-                        },
-                    );
+                    // Opti: тло теж чекає (див. `Waiting`).
+                    renderer
+                        .actual_renderer
+                        .processor
+                        .waiting
+                        .push((dirty_region.bounding_rect(), Waiting::Fill(bg)));
                 }
 
                 let partial = self.repaint_buffer_type.get() != RepaintBufferType::NewBuffer;
@@ -712,6 +713,7 @@ impl SoftwareRenderer {
                     post_render(&mut renderer.actual_renderer);
                 }
 
+                renderer.actual_renderer.processor.draw_waiting();
                 self.measure_frame_rendered(&mut renderer);
 
                 // Opti: на екран віддаємо лише змінене (як у Slint без правки). Усе вікно —
@@ -1860,14 +1862,82 @@ fn process_rectangle_impl(
     }
 }
 
-struct RenderToBuffer<'a, TargetPixelBuffer> {
-    buffer: &'a mut TargetPixelBuffer,
+struct RenderToBuffer<'a, B: target_pixel_buffer::TargetPixelBuffer> {
+    buffer: &'a mut B,
     dirty_range_cache: Vec<core::ops::Range<i16>>,
     dirty_region: PhysicalRegion,
     scale_factor: ScaleFactor,
+    /// Opti: непрозоре, що ще не намальоване, від дальнього до ближнього.
+    waiting: Vec<(PhysicalRect, Waiting<B::TargetPixel>)>,
+}
+
+/// Opti: непрозоре тло й картинки малюються не одразу, а коли поверх них лягає щось інше або кадр
+/// скінчився. Тоді видно, що з них закрите наступними, і закрите не малюється.
+enum Waiting<P> {
+    Fill(P),
+    Texture(target_pixel_buffer::DrawTextureArgs, PhysicalRect),
 }
 
 impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
+    /// Opti: перед усім, що змішується з намальованим.
+    fn draw_under(&mut self, geometry: &PhysicalRect) {
+        if !self.waiting.is_empty() && self.dirty_region.intersection(geometry).iter().count() > 0 {
+            self.draw_waiting();
+        }
+    }
+
+    /// Opti: малює все, що чекало, крім закритого наступними.
+    fn draw_waiting(&mut self) {
+        let waiting = core::mem::take(&mut self.waiting);
+        for (n, (geometry, what)) in waiting.iter().enumerate() {
+            let over = &waiting[n + 1..];
+            match what {
+                Waiting::Fill(color) => {
+                    self.foreach_seen(geometry, over, |_, buffer, _, _| buffer.fill(*color));
+                }
+                Waiting::Texture(args, clip) => {
+                    if let Some((texture, geometry)) = SceneTexture::from_target_texture(args, clip) {
+                        self.foreach_seen(&geometry, over, |line, buffer, left, right| {
+                            let line = PhysicalLength::new(line);
+                            draw_functions::draw_texture_line(&geometry, line, &texture, buffer, left, right);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opti: `foreach_ranges` без того, що закриває `over`.
+    fn foreach_seen(
+        &mut self,
+        geometry: &PhysicalRect,
+        over: &[(PhysicalRect, Waiting<B::TargetPixel>)],
+        mut f: impl FnMut(i16, &mut [B::TargetPixel], i16, i16),
+    ) {
+        let mut spans = Vec::new();
+        self.foreach_ranges(geometry, |line, buffer, left, right| {
+            let (begin, end) = (geometry.min_x() + left, geometry.max_x() - right);
+            spans.clear();
+            spans.push(begin..end);
+            for (cover, _) in over.iter().filter(|(c, _)| c.y_range().contains(&line)) {
+                let mut i = 0;
+                while let Some(s) = spans.get(i).cloned() {
+                    let (from, to) = (s.start.max(cover.min_x()), s.end.min(cover.max_x()));
+                    if from >= to {
+                        i += 1;
+                        continue;
+                    }
+                    spans.swap_remove(i);
+                    spans.extend([s.start..from, to..s.end].into_iter().filter(|s| !s.is_empty()));
+                }
+            }
+            for s in &spans {
+                let part = &mut buffer[(s.start - begin) as usize..(s.end - begin) as usize];
+                f(line, part, left + s.start - begin, right + end - s.end);
+            }
+        });
+    }
+
     fn foreach_ranges(
         &mut self,
         geometry: &PhysicalRect,
@@ -1928,6 +1998,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
 
 impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<'_, B> {
     fn process_scene_texture(&mut self, geometry: PhysicalRect, texture: SceneTexture<'static>) {
+        self.draw_under(&geometry);
         self.process_texture_impl(geometry, texture);
     }
 
@@ -1936,6 +2007,13 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         texture: &target_pixel_buffer::DrawTextureArgs,
         clip: PhysicalRect,
     ) {
+        if let Some(opaque) = texture.opaque() {
+            if let Some((_, geometry)) = SceneTexture::from_target_texture(texture, &clip) {
+                self.waiting.push((geometry, Waiting::Texture(opaque, clip)));
+            }
+            return;
+        }
+        self.draw_under(&clip);
         if self.buffer.draw_texture(texture, &self.dirty_region.intersection(&clip)) {
             return;
         }
@@ -1952,6 +2030,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         args: &target_pixel_buffer::DrawRectangleArgs,
         clip: PhysicalRect,
     ) {
+        if let Some(geometry) = args.geometry().intersection(&clip.cast()) {
+            self.draw_under(&geometry.round_out().cast());
+        }
         if self.buffer.draw_rectangle(args, &self.dirty_region.intersection(&clip)) {
             return;
         }
@@ -1961,6 +2042,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
     }
 
     fn process_rounded_rectangle(&mut self, geometry: PhysicalRect, rr: RoundedRectangle) {
+        self.draw_under(&geometry);
         self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
             draw_functions::draw_rounded_rectangle_line(
                 &geometry,
@@ -1974,12 +2056,14 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
     }
 
     fn process_simple_rectangle(&mut self, geometry: PhysicalRect, color: PremultipliedRgbaColor) {
+        self.draw_under(&geometry);
         self.foreach_ranges(&geometry, |_line, buffer, _extra_left_clip, _extra_right_clip| {
             <B::TargetPixel>::blend_slice(buffer, color)
         });
     }
 
     fn process_linear_gradient(&mut self, geometry: PhysicalRect, g: LinearGradientCommand) {
+        self.draw_under(&geometry);
         self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, _extra_right_clip| {
             draw_functions::draw_linear_gradient(
                 &geometry,
@@ -1991,6 +2075,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         });
     }
     fn process_radial_gradient(&mut self, geometry: PhysicalRect, g: RadialGradientCommand) {
+        self.draw_under(&geometry);
         self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
             draw_functions::draw_radial_gradient(
                 &geometry,
@@ -2003,6 +2088,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         });
     }
     fn process_conic_gradient(&mut self, geometry: PhysicalRect, g: ConicGradientCommand) {
+        self.draw_under(&geometry);
         self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
             draw_functions::draw_conic_gradient(
                 &geometry,
@@ -2023,6 +2109,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         commands: &[path::Command],
         color: PremultipliedRgbaColor,
     ) {
+        self.draw_under(&clip_geometry);
         // Opti: малюємо лише в зміненій області, як і решту елементів. Інакше при частковому
         // оновленні фігура лягала на весь свій розмір поверх незміненого кадру, а напівпрозора
         // заливка накопичувалась кадр за кадром (крива ставала білою й «проступала» крізь вікна).
@@ -2050,6 +2137,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         stroke_line_join: i_slint_core::items::LineJoin,
         stroke_miter_limit: f32,
     ) {
+        self.draw_under(&clip_geometry);
         // Opti: лише в зміненій області (див. process_filled_path).
         let reach = path::stroke_reach(stroke_width, stroke_miter_limit);
         let (pieces, commands) =
@@ -3526,5 +3614,74 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
 
             self.processor.process_target_texture(&t, clipped_target.cast());
         }
+    }
+}
+
+/// Opti: те, що чекає (`Waiting`), дає ту саму картинку, що й малювання по черзі.
+#[cfg(test)]
+#[test]
+fn waiting_pictures_look_as_if_drawn_in_turn() {
+    use i_slint_core::graphics::{Rgb8Pixel, SharedPixelBuffer};
+    const SIDE: i16 = 48;
+    let rect = |x, y, w, h| PhysicalRect::new(PhysicalPoint::new(x, y), PhysicalSize::new(w, h));
+    let mut seed = 7u32;
+    let mut random = |below: i16| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        ((seed >> 16) & 0x7fff) as i16 % below
+    };
+    for _ in 0..300 {
+        let mut dirty = PhysicalRegion::default();
+        dirty.count = 2;
+        dirty.rectangles[0] = rect(random(20), random(20), 1 + random(24), 1 + random(24)).to_box2d();
+        dirty.rectangles[1] = rect(random(20), random(20), 1 + random(24), 1 + random(24)).to_box2d();
+        let calls: Vec<_> = (0..8)
+            .map(|_| (random(4), rect(random(30), random(30), 1 + random(18), 1 + random(18)), random(200) as u8))
+            .collect();
+        let draw = |in_turn: bool| {
+            let mut px = alloc::vec![Rgb8Pixel::default(); (SIDE * SIDE) as usize];
+            let mut buffer = TargetPixelSlice { data: &mut px, pixel_stride: SIDE as usize };
+            let mut r = RenderToBuffer {
+                buffer: &mut buffer,
+                dirty_range_cache: Vec::new(),
+                dirty_region: dirty.clone(),
+                scale_factor: ScaleFactor::new(1.),
+                waiting: alloc::vec![(rect(0, 0, SIDE, SIDE), Waiting::Fill(Rgb8Pixel::new(9, 9, 9)))],
+            };
+            for (kind, at, shade) in &calls {
+                if *kind == 0 {
+                    let color = Color::from_argb_u8(120, *shade, 80, 40);
+                    r.process_simple_rectangle(*at, PremultipliedRgbaColor::from(color));
+                } else {
+                    // Every third picture is stretched.
+                    let grow = if *kind == 3 { 2 } else { 1 };
+                    let (w, h) = (at.size.width as u32, at.size.height as u32);
+                    let mut image = SharedPixelBuffer::<Rgb8Pixel>::new(w, h);
+                    for (i, p) in image.make_mut_slice().iter_mut().enumerate() {
+                        *p = Rgb8Pixel::new(*shade, i as u8, (i / 5) as u8);
+                    }
+                    let args = target_pixel_buffer::DrawTextureArgs {
+                        data: target_pixel_buffer::TextureDataContainer::Shared {
+                            buffer: SharedBufferData::SharedImage(SharedImageBuffer::RGB8(image)),
+                            source_rect: rect(0, 0, at.size.width, at.size.height),
+                        },
+                        colorize: None,
+                        alpha: 255,
+                        dst_x: at.origin.x as isize,
+                        dst_y: at.origin.y as isize,
+                        dst_width: w as usize * grow,
+                        dst_height: h as usize * grow,
+                        rotation: RenderingRotation::NoRotation,
+                        tiling: None,
+                    };
+                    r.process_target_texture(&args, rect(2, 3, SIDE - 5, SIDE - 4));
+                }
+                if in_turn {
+                    r.draw_waiting();
+                }
+            }
+            r.draw_waiting();
+            px
+        };
+        assert!(draw(true) == draw(false), "{calls:?}");
     }
 }

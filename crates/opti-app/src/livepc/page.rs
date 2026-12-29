@@ -2,7 +2,6 @@
 
 use super::layers::{Layers, Sprite};
 use super::rig::{fit, layer_names, place, Rig};
-use super::view::size;
 use super::{Device, Kind, Part};
 use crate::models::bind;
 use crate::{chart, tweakpage, ui, FactRow, LiveCard, LiveChip, LiveHome, LivePatch, LiveTweak, MainWindow};
@@ -16,11 +15,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 60 frames per second: fans and pulses need no more. A part on its way goes at the monitor's rate
-/// (`pace`).
+/// 60 frames per second: fans and pulses need no more. Parts on their way go at the monitor's rate (`drawn`).
 const FRAME: Duration = Duration::from_micros(16_666);
-/// The most frames per second of a moving part, whatever the monitor.
-const MOST_HERTZ: f32 = 240.0;
+/// 30 while the user works in another window: games slow down the same way.
+const AWAY: Duration = Duration::from_micros(33_333);
 /// The area keeps its size this long before the model is made anew for it; until then it stretches.
 const SETTLE_TIME: Duration = Duration::from_millis(120);
 /// The largest scene unit, logical pixels: a bigger model would cost more than it shows.
@@ -77,13 +75,42 @@ struct Page {
     pump: Option<(Layers, f32)>,
     pump_eye: String,
     patches: Rc<VecModel<LivePatch>>,
+    /// The pixels of the last two sets of patches: the older one is free to draw the next frame in, which is
+    /// cheaper than new memory every time.
+    drawn: [Vec<Reused>; 2],
+    /// The same for the whole scene.
+    scenes: [Reused; 2],
+    px: Vec<[u8; 3]>,
     cards: Rc<VecModel<LiveCard>>,
     chips: Rc<VecModel<LiveChip>>,
     facts: Rc<VecModel<FactRow>>,
     tweaks: Rc<VecModel<LiveTweak>>,
 }
 
+/// The pixels of a picture. Its memory serves again once Slint has let go of the picture.
+struct Reused(SharedPixelBuffer<Rgb8Pixel>);
+
+impl Default for Reused {
+    fn default() -> Self {
+        Reused(SharedPixelBuffer::new(0, 0))
+    }
+}
+
+impl Reused {
+    fn fill(&mut self, px: &[[u8; 3]], [w, h]: [i32; 2]) -> Image {
+        if [self.0.width(), self.0.height()] != [w as u32, h as u32] {
+            self.0 = SharedPixelBuffer::new(w as u32, h as u32);
+        }
+        self.0.make_mut_bytes().copy_from_slice(px.as_flattened());
+        Image::from_rgb8(self.0.clone())
+    }
+}
+
 impl Page {
+    fn moving(&self) -> bool {
+        self.rig.as_ref().is_some_and(Rig::moving)
+    }
+
     fn chosen(&self) -> Option<usize> {
         let Choice::Part(id) = &self.choice else { return None };
         self.parts.iter().position(|part| part.device.id == *id)
@@ -200,6 +227,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32, room: f32) {
         p.room = (room * scale).round() as i32;
         if !same {
             p.patches.set_vec(Vec::new());
+            (p.drawn, p.scenes) = Default::default();
             // What is being made is for the old area.
             p.making += 1;
         }
@@ -318,8 +346,7 @@ fn run() {
             with(|p| p.last = None);
             t.start(TimerMode::Repeated, FRAME, || {
                 if ui::home_shown() {
-                    frame();
-                    pace();
+                    tick();
                     let due = with(|p| {
                         let open = matches!(p.choice, Choice::Part(_));
                         open && p.waved_at.is_none_or(|at| at.elapsed() + FRAME / 2 >= chart::FRAME)
@@ -335,16 +362,25 @@ fn run() {
     });
 }
 
-/// Time to the next frame: as short as the monitor allows while the parts move.
-fn pace() {
-    let moving = with(|p| p.rig.as_ref().is_some_and(Rig::moving));
-    let hertz = ui::window().filter(|_| moving).and_then(|w| ui::hertz(&w));
-    let every = hertz.map_or(FRAME, |h| Duration::from_secs_f32(1.0 / h.clamp(60.0, MOST_HERTZ)));
+/// A tick of the timer. While parts move, `drawn` leads and the timer only makes sure it goes on.
+fn tick() {
+    if with(|p| !p.moving() || p.last.is_none_or(|last| last.elapsed() >= FRAME)) {
+        frame();
+    }
+    let every = if ui::focused() { FRAME } else { AWAY };
     FRAMES.with(|t| {
         if t.running() && t.interval() != every {
             t.set_interval(every);
         }
     });
+}
+
+/// The window is drawing a frame. While parts move the next one is begun right after it: at the monitor's
+/// rate where there is time for that, and never a frame that nobody would see.
+pub fn drawn() {
+    if FRAMES.with(Timer::running) && with(|p| p.moving()) {
+        let _ = slint::invoke_from_event_loop(frame);
+    }
 }
 
 /// One frame of the model.
@@ -373,20 +409,22 @@ fn frame() {
         rig.light(hot);
         rig.set_loads(p.parts.iter().map(Part::load).collect());
         if rig.step(dt) {
-            let px = rig.draw();
-            let [w, h] = rig.fit.size;
-            let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(px.as_flattened(), w as u32, h as u32);
-            live.set_scene(Image::from_rgb8(buffer));
+            rig.draw(&mut p.px);
+            p.scenes.swap(0, 1);
+            live.set_scene(p.scenes[0].fill(&p.px, rig.fit.size));
+        } else if !rig.moving() {
+            p.scenes[1] = Reused::default();
         }
         let mut patches = Vec::new();
         // While the model moves aside the whole picture is new every frame.
         if motion && !rig.restless() {
-            for area in rig.overlays() {
+            p.drawn.swap(0, 1);
+            p.drawn[0].resize_with(rig.overlays().len(), Reused::default);
+            for (area, buffer) in rig.overlays().iter().zip(&mut p.drawn[0]) {
                 let [x, y, w, h] = [area[0], area[1], area[2] - area[0], area[3] - area[1]];
-                let mut px = vec![[0; 3]; size(*area) as usize];
-                rig.draw_overlay(*area, &mut px);
-                let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(px.as_flattened(), w as u32, h as u32);
-                patches.push(LivePatch { source: Image::from_rgb8(buffer), x, y, w, h });
+                p.px.resize((w * h) as usize, [0; 3]);
+                rig.draw_overlay(*area, &mut p.px);
+                patches.push(LivePatch { source: buffer.fill(&p.px, [w, h]), x, y, w, h });
             }
         }
         if patches.len() == p.patches.row_count() {

@@ -89,6 +89,23 @@ pub struct DrawTextureArgs {
 }
 
 impl DrawTextureArgs {
+    /// Opti: копія, якщо картинка закриває все під собою (див. `Waiting` у `lib.rs`).
+    pub(super) fn opaque(&self) -> Option<Self> {
+        let TextureDataContainer::Shared {
+            buffer: SharedBufferData::SharedImage(SharedImageBuffer::RGB8(b)),
+            source_rect,
+        } = &self.data
+        else {
+            return None;
+        };
+        if self.alpha != 255 || self.colorize.is_some() || self.tiling.is_some() {
+            return None;
+        }
+        let buffer = SharedBufferData::SharedImage(SharedImageBuffer::RGB8(b.clone()));
+        let data = TextureDataContainer::Shared { buffer, source_rect: *source_rect };
+        Some(Self { data, tiling: None, ..*self })
+    }
+
     /// Returns the source image data for this texture
     pub fn source(&self) -> TextureData<'_> {
         match &self.data {

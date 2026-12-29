@@ -82,21 +82,33 @@ pub(super) fn draw_texture_line(
         end = end.min(len);
         let mut begin = 0;
         let row_fract = row.fract();
+        // Opti: картинка RGB один до одного копіюється рядком (як у Slint 1.19).
+        let straight = delta == Fixed::from_integer(1)
+            && alpha == 0xff
+            && matches!(format, TexturePixelFormat::Rgb);
         while begin < len {
-            fetch_blend_pixel(
-                &mut line_buffer[begin..end],
-                format,
-                data,
-                alpha,
-                colorize,
-                (pixel_stride as usize, dy),
-                #[inline(always)]
-                |bpp| {
-                    let p = ((row_offset + pos.truncate() as usize) * bpp, pos.fract(), row_fract);
-                    pos += delta;
-                    p
-                },
-            );
+            if straight {
+                let from = (row_offset + pos.truncate() as usize) * 3;
+                let source = data[from..from + (end - begin) * 3].chunks_exact(3);
+                for (pix, p) in line_buffer[begin..end].iter_mut().zip(source) {
+                    *pix = TargetPixel::from_rgb(p[0], p[1], p[2]);
+                }
+            } else {
+                fetch_blend_pixel(
+                    &mut line_buffer[begin..end],
+                    format,
+                    data,
+                    alpha,
+                    colorize,
+                    (pixel_stride as usize, dy),
+                    #[inline(always)]
+                    |bpp| {
+                        let p = ((row_offset + pos.truncate() as usize) * bpp, pos.fract(), row_fract);
+                        pos += delta;
+                        p
+                    },
+                );
+            }
             begin = end;
             end += tile_len;
             pos = acc_err + Fixed::from_integer(tile_start);

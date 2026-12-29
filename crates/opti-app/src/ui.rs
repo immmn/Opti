@@ -231,10 +231,9 @@ fn rewatch() {
     home::watch(current == "home" && shown);
 }
 
-/// How many times a second the monitor under the window refreshes.
-pub fn hertz(ui: &MainWindow) -> Option<f32> {
-    let rate = ui.window().with_winit_window(|w| w.current_monitor()?.refresh_rate_millihertz())??;
-    Some(rate as f32 / 1000.0)
+/// The user works in Opti's window now.
+pub fn focused() -> bool {
+    FOCUSED.get()
 }
 
 /// Some of the window is on screen, not under another one. A snapshot is taken wherever the window is.
@@ -550,6 +549,7 @@ fn watch_redraws(ui: &MainWindow) {
             // WM_PAINT від системи має недійсну область; winit надсилає подію до `DefWindowProcW`,
             // тож область ще не очищена. Власні перемальовування winit її не мають.
             WindowEvent::RedrawRequested => {
+                crate::livepc::drawn();
                 if FIRST_PAINT.get().is_none() {
                     FIRST_PAINT.set(Some(Instant::now()));
                 }

@@ -7,7 +7,7 @@ mod tests;
 pub mod waves;
 
 pub use sign::{icon, sign};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tiny_skia::{
     Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, PathSegment, Pixmap, PixmapPaint, Point,
     RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
@@ -50,6 +50,30 @@ pub fn frame(id: &str, dark: bool, w: u32, h: u32, state: State) -> Option<Pixma
         return None;
     }
     Some(strips(w, h, |pm, top| eye.draw(pm, (top, h), state)))
+}
+
+/// The next picture of an eye that lives at one small size, on the caller's thread alone. What lies over
+/// the iris of an open eye shifts by hundredths of a pixel there, so it is drawn once and kept.
+pub fn frame_again(id: &str, dark: bool, w: u32, h: u32, state: State) -> Option<Pixmap> {
+    type Kept = (usize, bool, Pixmap);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let eye = Eye::new(id, dark)?;
+    let mut whole = Pixmap::new(w, h)?;
+    eye.draw_under((&mut whole, 0., h), state);
+    if opening(eye.i, state) != 1. || state.gaze != (0., 0.) {
+        eye.draw_over((&mut whole, 0., h), state);
+        return Some(whole);
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let same = |(i, d, p): &Kept| (*i, *d, p.width(), p.height()) == (eye.i, dark, w, h);
+    if !kept.as_ref().is_some_and(same) {
+        let mut over = Pixmap::new(w, h)?;
+        eye.draw_over((&mut over, 0., h), state);
+        *kept = Some((eye.i, dark, over));
+    }
+    let (.., over) = kept.as_ref()?;
+    whole.draw_pixmap(0, 0, over.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    Some(whole)
 }
 
 /// Rows of a picture that one thread draws.
@@ -374,16 +398,25 @@ impl Eye {
 
     /// Draws the part of a picture `whole.1` pixels high that starts at row `whole.0`.
     fn draw(&self, pm: &mut Pixmap, whole: (f32, u32), state: State) {
-        let i = self.i;
-        let amount = opening(i, state);
+        self.draw_under((pm, whole.0, whole.1), state);
+        self.draw_over((pm, whole.0, whole.1), state);
+    }
+
+    /// From the art's coordinates to the picture's, and how far the eye looks aside.
+    fn place(&self, w: u32, (top, h): (f32, u32), state: State) -> (Transform, f32, f32) {
         let phase = self.phase(state);
         let x = state.gaze.0.clamp(-1., 1.) * 10. + 0.52 * (phase * 0.83).sin();
         let y = state.gaze.1.clamp(-1., 1.) * 6. + 0.33 * (phase * 1.19).sin();
-        let (w, h) = (pm.width() as f32, whole.1 as f32);
+        let (w, h) = (w as f32, h as f32);
         let scale = (w / 600.).max(h / 350.);
-        let base = Transform::from_translate(w / 2., h / 2. - whole.0).pre_scale(scale, scale);
-        let lids = base.pre_translate(x * 0.1, y * 0.34);
-        let rect = Rect::from_xywh(-304., -179., 608., 358.).expect("frame");
+        (Transform::from_translate(w / 2., h / 2. - top).pre_scale(scale, scale), x, y)
+    }
+
+    /// The white and the iris.
+    fn draw_under(&self, (pm, top, h): (&mut Pixmap, f32, u32), state: State) {
+        let amount = opening(self.i, state);
+        let phase = self.phase(state);
+        let (base, x, y) = self.place(pm.width(), (top, h), state);
         // The white only shows through the opening.
         let white = Rect::from_xywh(-230., -120., 460., 240.).expect("white");
         pm.fill_rect(white, &self.white, base, None);
@@ -391,6 +424,17 @@ impl Eye {
         let iris = base.pre_translate(x, y).pre_scale(breath, breath);
         if amount > 0. {
             group(pm, (amount * 10.).min(1.), |pm| self.draw_iris(pm, iris, state, phase, amount, Part::All));
+        }
+    }
+
+    /// The shadow on the iris, the backdrop, the lids and their ornament.
+    fn draw_over(&self, (pm, from, h): (&mut Pixmap, f32, u32), state: State) {
+        let i = self.i;
+        let amount = opening(i, state);
+        let (base, x, y) = self.place(pm.width(), (from, h), state);
+        let lids = base.pre_translate(x * 0.1, y * 0.34);
+        let rect = Rect::from_xywh(-304., -179., 608., 358.).expect("frame");
+        if amount > 0. {
             let shadow = &self.shadow;
             let mut paint = shadow.paint.clone();
             paint.shader.apply_opacity(0.21 * amount.min(1.));

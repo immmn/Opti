@@ -6,7 +6,7 @@
 
 use super::hose;
 use super::layers::{frame, iso, lanes, Layers, Sprite};
-use super::screen;
+use super::screen::{self, Look};
 use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
 use super::{Device, Kind, Load};
@@ -140,6 +140,11 @@ impl Item {
             ],
             _ => &[],
         }
+    }
+
+    /// Which of the fan's eight pictures is seen, and how blurred, in steps no eye tells apart.
+    fn turned(&self) -> (usize, u32) {
+        (self.turn as usize % 8, cover((self.spin - 0.3) / 0.35).next_multiple_of(16))
     }
 
     /// The activity light of a disk, scene point.
@@ -337,6 +342,27 @@ struct Moving {
     what: What,
     area: Area,
     seen: Vec<u8>,
+    /// For a fan, its eight pictures as they look in the scene, once they have been shown.
+    turns: [Option<Turn>; 8],
+}
+
+/// A picture of a fan at its place: how blurred it is and the pixels that differ from the still scene, in
+/// pieces of rows (row, column, length).
+struct Turn {
+    blur: u32,
+    rows: Vec<(i32, i32, i32)>,
+    px: Vec<[u8; 3]>,
+}
+
+impl Turn {
+    fn lay(&self, view: &mut View) {
+        let mut px = &self.px[..];
+        for &(y, x, len) in &self.rows {
+            let (row, rest) = px.split_at(len as usize);
+            view.copy(y, x, row);
+            px = rest;
+        }
+    }
 }
 
 enum What {
@@ -425,9 +451,9 @@ pub struct Rig {
     hoses: Hoses,
     /// The eye on the pump, its picture and when that was drawn.
     eye: String,
-    look: Option<tiny_skia::Pixmap>,
+    look: Option<Look>,
     /// The next picture of the eye, on its way from another thread.
-    looking: Option<JoinHandle<tiny_skia::Pixmap>>,
+    looking: Option<JoinHandle<Look>>,
     looked: f32,
     /// The state of the PC, 0–100, and how good it is (`screen::digits`).
     score: Option<(u32, usize)>,
@@ -768,6 +794,9 @@ impl Rig {
         if !self.laptop {
             self.watch();
         }
+        if self.motion && !self.moving() && !self.stale {
+            self.keep_turns();
+        }
         self.stale
     }
 
@@ -792,7 +821,7 @@ impl Rig {
     }
 
     /// The whole picture. Draws the parts again if they changed and finds anew what moves on them.
-    pub fn draw(&mut self) -> Vec<[u8; 3]> {
+    pub fn draw(&mut self, px: &mut Vec<[u8; 3]>) {
         if std::mem::take(&mut self.stale) {
             self.bend_hoses();
             self.draw_rims();
@@ -803,9 +832,8 @@ impl Rig {
             self.moved = None;
             self.find_moving(self.whole());
         }
-        let mut px = self.rest.clone();
-        self.in_strips(self.whole(), &mut px, |view| self.draw_moving(view));
-        px
+        px.clone_from(&self.rest);
+        self.in_strips(self.whole(), px, |view| self.draw_moving(view));
     }
 
     fn on_way(&self, n: usize) -> bool {
@@ -881,20 +909,66 @@ impl Rig {
         });
     }
 
+    /// The corners of the pump's screen now.
+    fn pump(&self) -> Option<[[f32; 2]; 3]> {
+        let i = self.items.iter().find(|i| i.layer == "cpu")?;
+        Some(screen::CORNERS.map(|c| self.on(i, c)))
+    }
+
+    fn paint_fan(&self, view: &mut View, m: &Moving, fan: &str, at: [i32; 2], (frame, blur): (usize, u32)) {
+        view.paint(self.layers.get(&format!("{fan}_s{frame}")), at, m.area, |x, y| m.seen(x, y));
+        if blur > 0 {
+            let soft = self.layers.get(&format!("{fan}_b{frame}"));
+            view.paint(soft, at, m.area, |x, y| (m.seen(x, y) * blur) >> 8);
+        }
+    }
+
+    /// Lays the fans' pictures of this frame into the scene and keeps them: they come back every turn, and
+    /// a ready row is only copied.
+    fn keep_turns(&mut self) {
+        let mut moving = std::mem::take(&mut self.moving);
+        for m in &mut moving {
+            let What::Fan(fan, at) = m.what else { continue };
+            let (frame, blur) = self.items[m.item].turned();
+            if m.turns[frame].as_ref().is_some_and(|t| t.blur == blur) {
+                continue;
+            }
+            let [x0, y0, x1, y1] = m.area;
+            let line = self.fit.size[0];
+            let still = |y: i32| &self.rest[(y * line + x0) as usize..(y * line + x1) as usize];
+            let mut px: Vec<_> = (y0..y1).flat_map(still).copied().collect();
+            self.paint_fan(&mut View { area: m.area, px: &mut px }, m, fan, at, (frame, blur));
+            let mut turn = Turn { blur, rows: Vec::new(), px: Vec::new() };
+            for (y, row) in (y0..y1).zip(px.chunks_exact((x1 - x0) as usize)) {
+                let mut x = x0;
+                for piece in row.iter().zip(still(y)).collect::<Vec<_>>().chunk_by(|a, b| (a.0 == a.1) == (b.0 == b.1))
+                {
+                    if piece[0].0 != piece[0].1 {
+                        turn.rows.push((y, x, piece.len() as i32));
+                        turn.px.extend(piece.iter().map(|p| *p.0));
+                    }
+                    x += piece.len() as i32;
+                }
+            }
+            m.turns[frame] = Some(turn);
+        }
+        self.moving = moving;
+    }
+
     /// Brings the eye on the pump up to date. It takes milliseconds to draw, so another thread does it;
     /// only the first picture is waited for. Without motion the eye is open and still.
     fn watch(&mut self) {
         if self.look.is_none() {
             let time = if self.motion { self.time } else { 3.0 };
-            self.look = Some(screen::eye(&self.eye, time, self.fit.unit));
+            self.look = Some(Look::new(&self.eye, time, self.fit.unit, self.pump()));
         }
         if let Some(done) = self.looking.take_if(|l| l.is_finished()) {
             self.look = done.join().ok().or(self.look.take());
         }
         if self.motion && self.looking.is_none() && self.time - self.looked >= EYE_FRAME {
             self.looked = self.time;
-            let (id, time, unit) = (self.eye.clone(), self.time, self.fit.unit);
-            let draw = move || screen::eye(&id, time, unit);
+            let (id, time, unit, pump) = (self.eye.clone(), self.time, self.fit.unit, self.pump());
+            let draw = move || Look::new(&id, time, unit, pump);
             self.looking = std::thread::Builder::new().name("opti-eye".into()).spawn(draw).ok();
         }
     }
@@ -905,7 +979,11 @@ impl Rig {
         let up = pump.pose().body[2];
         if self.hoses.sprites.is_empty() || self.hoses.up != up {
             let bend = |n| hose::bend(self.layers.get(&format!("tube{n}")), n, up, self.fit.unit);
-            self.hoses = Hoses { up, sprites: (0..2).map(bend).collect() };
+            let sprites = std::thread::scope(|scope| {
+                let other = scope.spawn(|| bend(1));
+                vec![bend(0), other.join().expect("a bent hose")]
+            });
+            self.hoses = Hoses { up, sprites };
         }
     }
 
@@ -1054,11 +1132,7 @@ impl Rig {
             }
             if i.layer == "cpu" {
                 let corners = screen::CORNERS.map(|c| self.on(i, c));
-                let [o, a, b] = corners;
-                let last = [a[0] + b[0] - o[0], a[1] + b[1] - o[1]];
-                let around = |[x, y]: [f32; 2]| [x as i32 - 2, y as i32 - 2, x as i32 + 3, y as i32 + 3];
-                let area = [o, a, b, last].map(around).into_iter().reduce(union).unwrap_or_default();
-                moving.push((p, n, What::Eye(corners), area));
+                moving.push((p, n, What::Eye(corners), screen::bounds(corners)));
             }
             if i.layer == "hdd" {
                 let (at, s) = (piece.at, layers.get("hdd_arm0"));
@@ -1099,16 +1173,20 @@ impl Rig {
                     return None;
                 }
                 let same = known.iter().position(|m: &Moving| m.item == item && m.area == area);
-                let same = same.filter(|_| is_empty(cross(area, changed))).map(|n| known.swap_remove(n).seen);
+                let same = same.filter(|_| is_empty(cross(area, changed))).map(|n| {
+                    let m = known.swap_remove(n);
+                    (m.seen, m.turns)
+                });
                 let work = if same.is_none() { Some(scope.spawn(move || seen(place, area))) } else { None };
                 Some((item, what, area, same, work))
             };
             let looks: Vec<_> = moving.into_iter().filter_map(look).collect();
             signals.aim(changed, |x, y| over.iter().any(|p| p.covers(x, y) > 90));
-            let done = |(item, what, area, same, work): (_, _, _, Option<Vec<u8>>, Option<ScopedJoinHandle<_>>)| {
-                let seen = same.or_else(|| work?.join().ok())?;
-                Some(Moving { item, what, area, seen })
-            };
+            let done =
+                |(item, what, area, same, work): (_, _, _, Option<(Vec<u8>, _)>, Option<ScopedJoinHandle<_>>)| {
+                    let (seen, turns) = same.or_else(|| Some((work?.join().ok()?, Default::default())))?;
+                    Some(Moving { item, what, area, seen, turns })
+                };
             looks.into_iter().filter_map(done).collect()
         });
         let mut areas: Vec<Area> = self.moving.iter().map(|m| m.area).collect();
@@ -1129,16 +1207,15 @@ impl Rig {
             }
             match m.what {
                 What::Fan(fan, at) => {
-                    let (frame, blur) = (i.turn as usize % 8, cover((i.spin - 0.3) / 0.35));
-                    view.paint(self.layers.get(&format!("{fan}_s{frame}")), at, within, |x, y| m.seen(x, y));
-                    if blur > 0 {
-                        let soft = self.layers.get(&format!("{fan}_b{frame}"));
-                        view.paint(soft, at, within, |x, y| (m.seen(x, y) * blur) >> 8);
+                    let (frame, blur) = i.turned();
+                    match m.turns[frame].as_ref().filter(|t| t.blur == blur) {
+                        Some(turn) => turn.lay(view),
+                        None => self.paint_fan(view, m, fan, at, (frame, blur)),
                     }
                 }
                 What::Eye(corners) => {
                     if let Some(look) = &self.look {
-                        screen::shine(view, within, look, corners, |x, y| m.seen(x, y));
+                        look.shine(view, within, corners, |x, y| m.seen(x, y));
                     }
                 }
                 What::Platter(at, center) => {
@@ -1260,10 +1337,18 @@ mod tests {
         Rig::new(devices, laptop, fit, layers, vec![[200; 3]; 500 * 300], None, motion)
     }
 
+    impl Rig {
+        fn picture(&mut self) -> Vec<[u8; 3]> {
+            let mut px = Vec::new();
+            self.draw(&mut px);
+            px
+        }
+    }
+
     fn settle(r: &mut Rig) {
         for _ in 0..150 {
             r.step(0.033);
-            r.draw();
+            r.picture();
         }
         assert!(!r.step(0.0), "stands still");
     }
@@ -1289,6 +1374,27 @@ mod tests {
         }
     }
 
+    /// The kept pictures of the fans are the ones drawn afresh, at any point of a turn, at any speed, and
+    /// after a part has been chosen and put back.
+    #[test]
+    fn a_kept_turn_looks_like_a_new_one() {
+        let mut r = rig("my", true);
+        settle(&mut r);
+        for (chosen, fan) in [(None, 0.2), (None, 0.5), (Some(2), 0.5), (None, 0.9)] {
+            r.set_loads(vec![Load { level: 0.4, fan, busy: 30.0 }; r.devices.len()]);
+            r.choose(chosen);
+            let mut kept = 0;
+            for _ in 0..70 {
+                r.step(0.033);
+                let shown = r.picture();
+                kept += r.moving.iter().flat_map(|m| &m.turns).flatten().count();
+                r.moving.iter_mut().for_each(|m| m.turns = Default::default());
+                assert!(r.picture() == shown, "{chosen:?} {fan}");
+            }
+            assert!(kept > 0);
+        }
+    }
+
     /// Between two full pictures only the overlays change.
     #[test]
     fn overlays_hold_everything_that_moves() {
@@ -1297,9 +1403,9 @@ mod tests {
             r.set_loads(vec![Load { level: 0.8, fan: 0.6, busy: 90.0 }; r.devices.len()]);
             r.choose(Some(0));
             settle(&mut r);
-            let before = r.draw();
+            let before = r.picture();
             (0..5).for_each(|_| assert!(!r.step(0.033)));
-            let after = r.draw();
+            let after = r.picture();
             let mut patched = before.clone();
             for area in r.overlays().to_vec() {
                 let mut px = vec![[0; 3]; size(area) as usize];
@@ -1339,9 +1445,9 @@ mod tests {
         let mut r = rig("disks", false);
         r.choose(Some(1));
         assert!(r.step(0.0));
-        let first = r.draw();
+        let first = r.picture();
         assert!(!r.step(1.0));
-        assert!(first == r.draw());
+        assert!(first == r.picture());
         assert!(r.items.iter().all(|i| i.shown == 1.0));
     }
 
@@ -1386,10 +1492,10 @@ mod tests {
             for d in 0..r.devices.len() {
                 r.choose(Some(d));
                 r.step(0.0);
-                let mut shown = r.draw();
+                let mut shown = r.picture();
                 for _ in 0..40 {
                     if r.step(0.033) {
-                        shown = r.draw();
+                        shown = r.picture();
                         continue;
                     }
                     let mut now = shown.clone();
@@ -1404,7 +1510,7 @@ mod tests {
                     }
                     let moved = r.moved;
                     r.stale = true;
-                    let whole = r.draw();
+                    let whole = r.picture();
                     assert!(now == whole, "{kit}: device {d}, {moved:?}");
                     shown = whole;
                 }
@@ -1429,13 +1535,13 @@ mod tests {
         let mut r = rig("my", true);
         r.set_eye("tide");
         settle(&mut r);
-        let plain = r.draw();
+        let plain = r.picture();
         r.set_score(Some((98, 0)));
-        assert!(r.step(0.0) && r.draw() != plain, "digits");
-        let before = r.look.as_ref().map(|p| p.data().to_vec());
+        assert!(r.step(0.0) && r.picture() != plain, "digits");
+        let before = r.look.as_ref().map(|l| l.eye.data().to_vec());
         r.set_eye("dawn");
         r.step(0.0);
-        assert!(r.look.as_ref().map(|p| p.data().to_vec()) != before);
+        assert!(r.look.as_ref().map(|l| l.eye.data().to_vec()) != before);
     }
 
     #[test]

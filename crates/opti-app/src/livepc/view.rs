@@ -76,6 +76,15 @@ impl View<'_> {
     }
 
     /// Gives every pixel of `within` with its place.
+    /// Puts ready pixels into row `y` from column `x` on, as much of them as is in the area.
+    pub fn copy(&mut self, y: i32, x: i32, px: &[[u8; 3]]) {
+        let [x0, y0, x1, y1] = self.area;
+        let (from, to) = (x.max(x0), (x + px.len() as i32).min(x1));
+        if (y0..y1).contains(&y) && from < to {
+            self.row(y, from, to).copy_from_slice(&px[(from - x) as usize..(to - x) as usize]);
+        }
+    }
+
     pub fn each(&mut self, within: Area, mut f: impl FnMut(i32, i32, &mut [u8; 3])) {
         let a = cross(self.area, within);
         if is_empty(a) {

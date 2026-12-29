@@ -2,7 +2,7 @@
 //! digits.
 
 use super::layers::{iso, Sprite};
-use super::view::{inside, Area, View};
+use super::view::{cross, inside, size, union, Area, View};
 use crate::eyes;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -17,7 +17,7 @@ pub fn eye(id: &str, time: f32, unit: f32) -> Pixmap {
     let h = (w as f32 * RATIO).round() as u32;
     // The eye opens after the parts are in place.
     let state = eyes::State { open: ((time - 0.9) / 0.9).clamp(0.0, 1.0), time, ..Default::default() };
-    eyes::frame(id, false, w, h, state).unwrap_or_else(|| own(w, h, state))
+    eyes::frame_again(id, false, w, h, state).unwrap_or_else(|| own(w, h, state))
 }
 
 /// The eye of Opti itself: a line around a pupil that looks about.
@@ -42,6 +42,51 @@ fn own(w: u32, h: u32, state: eyes::State) -> Pixmap {
         pm.fill_path(&pupil, &paint, FillRule::Winding, ts, None);
     }
     pm
+}
+
+/// A picture of the eye and its light on the screen of a pump that stands still: laying it aslant takes
+/// longer than drawing it, and the scene is drawn more often than the eye.
+pub struct Look {
+    pub(super) eye: Pixmap,
+    lit: Option<Lit>,
+}
+
+struct Lit {
+    corners: [[f32; 2]; 3],
+    area: Area,
+    light: Vec<[u8; 3]>,
+}
+
+impl Look {
+    pub fn new(id: &str, time: f32, unit: f32, corners: Option<[[f32; 2]; 3]>) -> Look {
+        let eye = eye(id, time, unit);
+        let lit = corners.map(|corners| {
+            let area = bounds(corners);
+            let mut light = vec![[0; 3]; size(area) as usize];
+            shine(&mut View { area, px: &mut light }, area, &eye, corners, |_, _| 256);
+            Lit { corners, area, light }
+        });
+        Look { eye, lit }
+    }
+
+    pub fn shine(&self, view: &mut View, within: Area, corners: [[f32; 2]; 3], seen: impl Fn(i32, i32) -> u32) {
+        let Some(lit) = self.lit.as_ref().filter(|l| l.corners == corners) else {
+            return shine(view, within, &self.eye, corners, seen);
+        };
+        let [x0, y0, x1, _] = lit.area;
+        view.each(cross(within, lit.area), |x, y, d| {
+            let (k, light) = (seen(x, y), lit.light[((y - y0) * (x1 - x0) + x - x0) as usize]);
+            for (d, c) in d.iter_mut().zip(light) {
+                *d = d.saturating_add(((u32::from(c) * k) >> 8) as u8);
+            }
+        });
+    }
+}
+
+/// The rectangle with the whole screen.
+pub fn bounds([o, a, b]: [[f32; 2]; 3]) -> Area {
+    let around = |[x, y]: [f32; 2]| [x as i32 - 2, y as i32 - 2, x as i32 + 3, y as i32 + 3];
+    [a, b, [a[0] + b[0] - o[0], a[1] + b[1] - o[1]]].map(around).into_iter().fold(around(o), union)
 }
 
 /// Adds the light of `picture` to the slanted screen whose `corners` are on the scene picture.

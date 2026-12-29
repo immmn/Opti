@@ -35,6 +35,27 @@ fn strips_join_without_a_seam() {
     }
 }
 
+/// `frame_again` keeps the lids between pictures. A picture they were just drawn for is the usual one; later
+/// only their edges differ, by one step of the smoothing at most (a quarter of a pixel's height): drawn
+/// afresh, they jump by it now and then.
+#[test]
+fn the_same_eye_again_looks_the_same() {
+    let compare = |id, w, time| {
+        let state = State { time, ..State::default() };
+        let mut whole = Pixmap::new(w, 88).expect("size");
+        Eye::new(id, false).expect("eye").draw(&mut whole, (0., 88), state);
+        let again = frame_again(id, false, w, 88, state).expect("art");
+        whole.data().iter().zip(again.data()).map(|(a, b)| a.abs_diff(*b)).max().expect("pixels")
+    };
+    for id in IDS {
+        for (n, time) in [2., 2.7, 4.1, 5.8].into_iter().enumerate() {
+            // Another size: the lids are drawn anew.
+            assert!(compare(id, 150 + n as u32, time) <= 4, "{id} {time}");
+        }
+        assert!(compare(id, 153, 2.7) <= 64, "{id}");
+    }
+}
+
 #[test]
 fn dawn_blinks_twice_and_reopens() {
     let at = |time| opening(2, State { time, ..Default::default() });
