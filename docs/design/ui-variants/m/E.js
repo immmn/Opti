@@ -1,0 +1,15 @@
+// E. Скляний ПК: із скла не панелі, а самі деталі; рівень рідини — це навантаження.
+{
+  const bg = `<defs><radialGradient id="e1" cx=".48" cy=".45" r=".7"><stop offset="0" stop-color="#7a2f52"/><stop offset=".5" stop-color="#43183a"/><stop offset="1" stop-color="#1f0b20"/></radialGradient></defs><rect width="1120" height="752" fill="url(#e1)"/>`;
+  PAL.wine = { ...PAL.std, cpu: ['#ffc07a', '#d9632b', '#f08a45'], ram: ['#ffa3b5', '#d13d66', '#ec6787'], gpu: ['#c9a3c0', '#7c4a72', '#a06f96'], c: ['#ffe08a', '#d29a2a', '#ecbc4e'], hub: '#43183a', blade: '#fff', off: ['#8a5a7a', '#4d2443', '#6b3c5e'] };
+  const col = (x, w, c, b) => `<section class="${c}" style="left:${x}px;width:${w}px">${b}</section>`;
+  const dock = a => `<nav class="gl dk">${nav(a, (i, n, on) => ic(i, 21, 1.9) + (on ? `<b>${n}</b>` : ''))}</nav>`;
+  M.E = {
+    css: `.w{${DARK};--inv:#3a1532;--act:#3a1532;--selt:#3a1532;--mu:#f0dbe6;--ac:#ffc07a;--sel:#ffc07a;--on:#ff8f4f;--bf:blur(20px) saturate(1.3) brightness(.62);--sh:inset 1.5px 1.5px 1px #ffffff70,inset -1px -1px 1px #ffffff38,0 14px 34px #14041440;background:#1f0b20}
+section{position:absolute;top:24px;height:614px}.wr{position:absolute;right:30px;top:28px;z-index:3}.pr{padding-top:34px}.lo{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px}.big{font-size:128px;font-weight:650;letter-spacing:-.075em;line-height:.95;margin:26px 0 0 -7px}.lf p{font-size:16px;line-height:1.45;margin:8px 0 22px;color:var(--mu)}.lf .td{border-top:1px solid var(--ln);min-height:88px;flex-wrap:wrap;padding:12px 0;gap:8px 12px}.lf .td span{flex:1 1 150px}.lf .td .b{margin-left:31px}
+nav.dk{left:50%;transform:translateX(-50%);bottom:20px;height:68px;border-radius:34px;display:flex;align-items:center;gap:3px;padding:0 8px}.dk .n{width:auto;min-width:54px;height:52px;border-radius:26px;justify-content:center}.dk .n.on{padding:0 20px}
+.q{height:67px;padding:0 14px;margin:0 -14px}.hd{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:6px;height:36px}.hd span{color:var(--mu)}.pf{margin-top:8px;grid-template-columns:repeat(4,1fr)}`,
+    home: st => { const m = full({ s: 20.4, x: 526, y: 210, sel: st.part, glass: 1, pal: 'wine' }, bg); return `${m.html}${tags(m.top, [['cpu', 560, 44], ['ram', 674, 128], ['gpu', 268, 494], ['c', 676, 470], ['d', 610, 546]], st)}${col(30, 218, 'lf', `<div class="lo">${eye(28)}Opti</div><div class="big">92</div><p>Відмінно. Що вищий рівень у деталі, то більше вона зайнята.</p>${todo(st)}`)}${col(858, 234, 'pr', partInfo(st))}<div class="wr">${wc()}</div>${dock('Головна')}`; },
+    tweaks: st => { const m = model({ s: 11.6, x: 926, y: 92, sel: st.part, dim: 1, glass: 1, pal: 'wine' }); return `<svg class="full" width="1120" height="752" viewBox="0 0 1120 752">${bg}${m.svg}</svg>${col(44, 662, 'ls', `<div class="hd"><h1>Оптимізації</h1><span>${done(st)} із 16 рекомендованих</span></div>${T.map((t, i) => row(st, i)).join('')}${profs()}`)}${`<section style="left:766px;width:326px;top:300px;height:auto">${twInfo(st)}</section>`}<div class="wr">${wc()}</div>${dock('Оптимізація')}`; },
+  };
+}

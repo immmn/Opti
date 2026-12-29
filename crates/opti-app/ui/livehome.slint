@@ -1,0 +1,648 @@
+// The live Home (the "pc" theme by day): a 3D model of this PC drawn by Rust (`livepc`), a card for
+// every device below it, the details of the chosen one on the right.
+
+import { Theme, Tr } from "theme.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, PillButton, Toggle } from "widgets.slint";
+import { AdviceRow, Home } from "home.slint";
+import { Tweaks } from "tweaks.slint";
+
+export struct LiveCard {
+    name: string,
+    value: string,
+    picture: image,
+    // Its index among the devices (of several on one card — the chosen or the first).
+    device: int,
+    on: bool,
+    // Under the cursor, here or on the model.
+    lit: bool,
+}
+
+export struct LiveChip {
+    label: string,
+    device: int,
+    on: bool,
+}
+
+export struct FactRow {
+    label: string,
+    value: string,
+}
+
+export struct LiveTweak {
+    id: string,
+    title: string,
+    on: bool,
+}
+
+// A part of the model that changes with every frame; physical pixels from its corner.
+export struct LivePatch {
+    source: image,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+}
+
+export global LiveHome {
+    in property <bool> on;
+    in property <image> scene;
+    in property <[LivePatch]> patches;
+    in property <[LiveCard]> cards;
+    // The cursor is on a part of the model.
+    in property <bool> hot;
+    // The state of the whole PC is shown instead of a device.
+    in property <bool> state;
+    in property <[LiveChip]> chips;
+    in property <string> title;
+    in property <string> value;
+    in property <string> model;
+    in property <string> chart-line;
+    in property <string> chart-area;
+    in property <[FactRow]> facts;
+    in property <[LiveTweak]> tweaks;
+    // The chosen disk has no place on the model.
+    in property <bool> unseen;
+    out property <color> accent: #0f7ad1;
+
+    // The model's place in the window.
+    callback resized(length, length, length, length);
+    callback point(length, length);
+    callback leave();
+    callback press(length, length);
+    // A card under the cursor (-1 — none) and a chosen one (-1 — the state of the PC).
+    callback hover(int);
+    callback pick(int);
+    // Frosted glass for a card: its place in the window, the corner radius, the window, a physical pixel.
+    pure callback plate(length, length, length, length, length, length, length, length) -> image;
+}
+
+component Glass inherits Rectangle {
+    in property <length> radius: 26px;
+    // Its corner in the window.
+    in property <length> left;
+    in property <length> top;
+    Image {
+        x: -36px;
+        y: -36px;
+        width: parent.width + 72px;
+        height: parent.height + 72px;
+        source: LiveHome.plate(root.left, root.top, root.width, root.height, root.radius,
+            Theme.window-width, Theme.window-height, 1phx);
+    }
+    @children
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+component Dim inherits Text {
+    color: Theme.text-2;
+    font-size: 13px;
+    overflow: elide;
+}
+
+// A device in the row below the model.
+component DeviceCard inherits Glass {
+    in property <LiveCard> card;
+    // Six cards in a narrow window: a smaller picture and text.
+    property <bool> tight: root.width < 170px;
+    callback hovered(bool);
+
+    accessible-role: button;
+    accessible-label: root.card.name + ", " + root.card.value;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.card.on;
+    accessible-action-default => { LiveHome.pick(root.card.device); }
+
+    Rectangle {
+        border-radius: root.radius;
+        border-width: root.card.on ? 3px : root.card.lit ? 2px : 0px;
+        border-color: root.card.on ? Theme.text : LiveHome.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            LiveHome.pick(root.card.device);
+        }
+        changed has-hover => { LiveHome.hover(self.has-hover ? root.card.device : -1); }
+    }
+    Image {
+        x: root.tight ? 8px : 12px;
+        width: root.tight ? 54px : 70px;
+        height: 60px;
+        source: root.card.picture;
+        // `preserve` would enlarge it once more: the picture is already in physical pixels.
+        image-fit: contain;
+    }
+    VerticalLayout {
+        x: root.tight ? 66px : 92px;
+        width: root.width - self.x - 10px;
+        alignment: center;
+        spacing: 1px;
+        Dim { text: root.card.name; }
+        Text {
+            text: root.card.value;
+            color: Theme.text;
+            font-size: root.tight ? 17px : 20px;
+            font-weight: 600;
+            overflow: elide;
+        }
+    }
+    kb := FocusRing {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        radius: root.radius + 4px;
+        activate => { LiveHome.pick(root.card.device); }
+    }
+}
+
+// The most urgent advice in a few words and its button.
+component AdvicePill inherits Glass {
+    in property <AdviceRow> advice;
+    property <bool> cleans: root.advice.page == "clean";
+    radius: self.height / 2;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 7px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dot { background: root.advice.level == 1 ? Theme.warn : root.advice.level == 2 ? Theme.ok : LiveHome.accent; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.advice.short;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.advice.page != "" : VerticalLayout {
+            alignment: center;
+            PillButton {
+                height: 34px;
+                primary: true;
+                text: root.cleans ? Tr.t("live.clean") : Tr.t("advice.open");
+                enabled: root.advice.page != "download-apo" || !ApoSetup.busy;
+                clicked => { Home.open-page(root.advice.page); }
+            }
+        }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <FactRow> fact;
+    HorizontalLayout {
+        height: 35px;
+        spacing: 10px;
+        Dim {
+            text: root.fact.label;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.fact.value;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.outline;
+    }
+}
+
+component TweakLine inherits HorizontalLayout {
+    in property <LiveTweak> tweak;
+    spacing: 12px;
+    Text {
+        width: 190px;
+        text: root.tweak.title;
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            checked: root.tweak.on;
+            enabled: !Tweaks.busy;
+            label: root.tweak.title;
+            fill: LiveHome.accent;
+            toggled(on) => { Tweaks.toggle(root.tweak.id, on); }
+        }
+    }
+}
+
+component DeviceDetails inherits VerticalLayout {
+    spacing: 0px;
+    if LiveHome.chips.length > 0 : VerticalLayout {
+        padding-bottom: 12px;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for chip in LiveHome.chips : Rectangle {
+                width: max(38px, label.preferred-width + 18px);
+                height: 30px;
+                border-radius: 15px;
+                background: chip.on ? Theme.invert : Theme.raised;
+                accessible-role: button;
+                accessible-label: chip.label;
+                accessible-item-selectable: true;
+                accessible-item-selected: chip.on;
+                accessible-action-default => { LiveHome.pick(chip.device); }
+                label := Text {
+                    text: chip.label;
+                    color: chip.on ? Theme.invert-text : Theme.text;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        kb.take();
+                        LiveHome.pick(chip.device);
+                    }
+                }
+                kb := FocusRing {
+                    x: -3px;
+                    y: -3px;
+                    width: parent.width + 6px;
+                    height: parent.height + 6px;
+                    radius: 18px;
+                    activate => { LiveHome.pick(chip.device); }
+                }
+            }
+        }
+    }
+    Text {
+        text: LiveHome.title;
+        color: Theme.text;
+        font-size: 17px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    Text {
+        text: LiveHome.value;
+        color: Theme.text;
+        font-size: 38px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if LiveHome.model != "" : Dim { text: LiveHome.model; }
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 6px;
+        Rectangle {
+            height: 58px;
+            Path {
+                x: 0px;
+                y: 0px;
+                width: 242px;
+                height: 58px;
+                viewbox-width: 242;
+                viewbox-height: 58;
+                commands: LiveHome.chart-area;
+                fill: LiveHome.accent.with-alpha(0.2);
+                stroke-width: 0px;
+            }
+            // Slint shrinks a path by its stroke; the extra 2 px keep the line on the area's edge.
+            Path {
+                x: -1px;
+                y: -1px;
+                width: 244px;
+                height: 60px;
+                viewbox-width: 242;
+                viewbox-height: 58;
+                commands: LiveHome.chart-line;
+                stroke: LiveHome.accent;
+                stroke-width: 2px;
+            }
+        }
+    }
+    for row in LiveHome.facts : Fact { fact: row; }
+    if LiveHome.unseen : VerticalLayout {
+        padding-top: 12px;
+        Text {
+            text: Tr.t("live.unseen");
+            color: Theme.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if LiveHome.tweaks.length > 0 : VerticalLayout {
+        padding-top: 16px;
+        spacing: 12px;
+        Heading { text: Tr.t("live.tweaks"); }
+        for tweak in LiveHome.tweaks : TweakLine { tweak: tweak; }
+        // The changes wait for the same button as on "Tweaks".
+        if Tweaks.pending-on + Tweaks.pending-off > 0 || Tweaks.busy : VerticalLayout {
+            spacing: 8px;
+            PillButton {
+                primary: true;
+                enabled: !Tweaks.busy;
+                text: Tweaks.busy ? Tr.t("tweaks.applying")
+                    : Tr.t("tweaks.apply") + " (" + (Tweaks.pending-on + Tweaks.pending-off) + ")";
+                clicked => { Tweaks.apply(); }
+            }
+            if Tweaks.pending-admin && !Tweaks.busy : Text {
+                text: Tr.t("tweaks.uac");
+                color: Theme.text-2;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if Tweaks.result != "" : Text {
+            text: Tweaks.result;
+            color: Tweaks.result-ok ? Theme.ok-text : Theme.bad-text;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component StateDetails inherits VerticalLayout {
+    spacing: 0px;
+    Text {
+        text: Tr.t("score.title");
+        color: Theme.text;
+        font-size: 17px;
+        font-weight: 600;
+    }
+    HorizontalLayout {
+        spacing: 7px;
+        padding-top: 4px;
+        padding-bottom: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dot { background: Home.level-color(Home.score-level); }
+        }
+        Dim {
+            horizontal-stretch: 1;
+            text: Home.verdict + ", " + Home.score + " " + Tr.t("score.of");
+        }
+    }
+    for part in Home.parts : VerticalLayout {
+        padding-top: 7px;
+        spacing: 5px;
+        HorizontalLayout {
+            Dim { text: part.label; }
+            Text {
+                horizontal-stretch: 1;
+                text: part.detail;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: right;
+            }
+        }
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.track;
+            Rectangle {
+                x: 0;
+                width: parent.width * part.value;
+                height: parent.height;
+                border-radius: 2px;
+                background: part.value >= 0.7 ? LiveHome.accent : part.value >= 0.4 ? Theme.warn : Theme.bad;
+                animate width { duration: Theme.ms(300ms); easing: ease-out; }
+            }
+        }
+    }
+    VerticalLayout {
+        padding-top: 18px;
+        spacing: 10px;
+        Heading { text: Tr.t("advice.title"); }
+        for row in Home.advice : VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 9px;
+                VerticalLayout {
+                    padding-top: 6px;
+                    alignment: start;
+                    Dot { background: row.level == 1 ? Theme.warn : row.level == 2 ? Theme.ok : LiveHome.accent; }
+                }
+                // A set width: the layout counts a wrapped text as one line otherwise.
+                Text {
+                    width: 225px;
+                    text: row.text;
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            if row.page == "download-apo" && ApoSetup.status != "" : ApoStatus { }
+            if row.page != "" : HorizontalLayout {
+                padding-left: 17px;
+                alignment: start;
+                PillButton {
+                    height: 32px;
+                    text: row.page != "download-apo" ? Tr.t("advice.open")
+                        : ApoSetup.can-install ? Tr.t("engine.setup") : Tr.t("engine.install");
+                    enabled: row.page != "download-apo" || !ApoSetup.busy;
+                    clicked => { Home.open-page(row.page); }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        padding-top: 18px;
+        Heading { text: Tr.t("home.system"); }
+        Fact { fact: { label: "Windows", value: Home.subtitle }; }
+        for row in Home.info : Fact { fact: { label: row.label, value: row.value }; }
+    }
+}
+
+export component LiveHomePage inherits Rectangle {
+    // The page's corner in the window; `settled` — the page has flown into its place (the splash).
+    in property <length> left;
+    in property <length> top;
+    in property <bool> settled: true;
+
+    // Whole physical pixels: pictures from Rust are neither stretched nor blurred.
+    pure function snap(v: length) -> length {
+        return round(v / 1phx) * 1phx;
+    }
+    property <length> gap: Theme.gap;
+    property <length> panel-w: 282px;
+    property <length> strip-h: 104px;
+    property <length> strip-y: root.snap(root.height - root.strip-h);
+    property <length> panel-x: root.snap(root.width - root.panel-w);
+    // Between the score and the details: two pills, one in a narrow window.
+    property <length> pills: root.panel-x - 170px - root.gap;
+    property <bool> two: root.pills >= 460px;
+    property <length> pill-w: root.snap(min(276px, root.two ? (root.pills - root.gap) / 2 : root.pills));
+
+    model := Rectangle {
+        x: 0px;
+        y: 34px;
+        width: root.panel-x - root.gap;
+        height: root.strip-y - self.y - 6px;
+        // One value that changes with any of them: Rust is told once.
+        property <length> place: root.left * 7 + root.top * 5 + self.width * 3 + self.height + (root.settled ? 0px : 1px) + 1phx * 11;
+        function tell() {
+            if (root.settled) {
+                LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height);
+            }
+        }
+        init => { self.tell(); }
+        changed place => { self.tell(); }
+        accessible-role: image;
+        accessible-label: Tr.t("live.scene");
+
+        if root.settled : Rectangle {
+            // From whole physical pixels in the window.
+            x: root.snap(root.left + model.x) - root.left - model.x;
+            y: root.snap(root.top + model.y) - root.top - model.y;
+            width: root.snap(model.width);
+            height: root.snap(model.height);
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: LiveHome.scene;
+                image-fit: fill;
+            }
+            for patch in LiveHome.patches : Image {
+                x: patch.x * 1phx;
+                y: patch.y * 1phx;
+                width: patch.w * 1phx;
+                height: patch.h * 1phx;
+                source: patch.source;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: LiveHome.hot ? pointer : default;
+            moved => { LiveHome.point(self.mouse-x, self.mouse-y); }
+            clicked => { LiveHome.press(self.mouse-x, self.mouse-y); }
+            changed mouse-x => { if (self.has-hover) { LiveHome.point(self.mouse-x, self.mouse-y); } }
+            changed mouse-y => { if (self.has-hover) { LiveHome.point(self.mouse-x, self.mouse-y); } }
+            changed has-hover => { if (!self.has-hover) { LiveHome.leave(); } }
+        }
+    }
+
+    // The score of the PC; a click shows what it is made of.
+    Rectangle {
+        x: 10px;
+        y: -8px;
+        width: 150px;
+        height: 100px;
+        accessible-role: button;
+        accessible-label: Tr.t("score.title") + ": " + Home.score + ", " + Home.verdict;
+        accessible-item-selectable: true;
+        accessible-item-selected: LiveHome.state;
+        accessible-action-default => { LiveHome.pick(-1); }
+        Text {
+            x: 0px;
+            y: -10px;
+            text: Home.score;
+            color: Theme.bg-text;
+            font-size: 72px;
+            font-weight: 600;
+        }
+        Text {
+            x: 3px;
+            y: 76px;
+            text: Home.verdict;
+            color: Theme.bg-text;
+            font-size: 15px;
+            font-weight: 600;
+            // Over the waves only the text colour reads well, so the choice is a line, not a colour.
+            Rectangle {
+                y: parent.height + 1px;
+                height: 2px;
+                border-radius: 1px;
+                background: score-touch.has-hover || LiveHome.state ? Theme.bg-text : transparent;
+            }
+        }
+        score-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                score-kb.take();
+                LiveHome.pick(-1);
+            }
+        }
+        score-kb := FocusRing {
+            x: -6px;
+            width: parent.width;
+            height: parent.height + 4px;
+            radius: 16px;
+            activate => { LiveHome.pick(-1); }
+        }
+    }
+
+    for advice[i] in Home.advice : Rectangle {
+        // Only the first ones; the state of the PC lists them all.
+        if i < (root.two ? 2 : 1) : AdvicePill {
+            property <int> shown: min(Home.advice.length, root.two ? 2 : 1);
+            x: root.snap(root.panel-x - root.gap - (shown - i) * (root.pill-w + root.gap) + root.gap);
+            y: 0px;
+            width: root.pill-w;
+            height: 48px;
+            left: root.left + self.x;
+            top: root.top;
+            advice: advice;
+        }
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+    }
+
+    Glass {
+        x: root.panel-x;
+        y: 0px;
+        width: root.panel-w;
+        height: root.snap(root.strip-y - root.gap);
+        left: root.left + self.x;
+        top: root.top;
+        radius: 28px;
+        details := Flickable {
+            x: 0px;
+            y: 6px;
+            width: parent.width;
+            height: parent.height - 12px;
+            content-width: self.width;
+            content-height: max(self.height, body.preferred-height);
+            body := VerticalLayout {
+                width: details.width;
+                alignment: start;
+                padding: 20px;
+                padding-top: 16px;
+                if LiveHome.state : StateDetails { }
+                if !LiveHome.state : DeviceDetails { }
+            }
+        }
+        if details.content-height > details.height : Rectangle {
+            x: parent.width - 8px;
+            y: details.y + 14px - details.content-y / details.content-height * (details.height - 28px);
+            width: 3px;
+            height: max(24px, details.height / details.content-height * (details.height - 28px));
+            border-radius: 1.5px;
+            background: Theme.text-3.with-alpha(0.55);
+        }
+    }
+
+    for card[i] in LiveHome.cards : DeviceCard {
+        property <length> step: (root.width + root.gap) / LiveHome.cards.length;
+        x: root.snap(i * self.step);
+        y: root.strip-y;
+        width: root.snap((i + 1) * self.step - root.gap) - self.x;
+        height: root.snap(root.strip-h);
+        left: root.left + self.x;
+        top: root.top + self.y;
+        card: card;
+    }
+}

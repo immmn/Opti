@@ -6,10 +6,10 @@
 //! із собою.
 //!
 //! Обмін — рядки тексту: допоміжний процес раз на інтервал пише в stdout завантаження
-//! відеокарти у відсотках (або «-», якщо значення немає) і завершується, щойно
+//! відеокарти у відсотках і окремо кожної карти (або «-», якщо значення немає) і завершується, щойно
 //! закривається його stdin — тобто й тоді, коли основна програма впала.
 
-use opti_win::metrics::Pdh;
+use opti_win::metrics::{GpuLoad, Pdh};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 pub const FLAG: &str = "--metrics-helper";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Graphics card load, %; `None` — no value.
-type Latest = Arc<Mutex<Option<(Instant, f64)>>>;
+/// Graphics card load and when it came; `None` — no value.
+type Sample = Option<(Instant, GpuLoad)>;
+type Latest = Arc<Mutex<Sample>>;
 
 fn read_samples(reader: impl BufRead, sink: &Latest) {
     for line in reader.lines() {
@@ -31,8 +32,8 @@ fn read_samples(reader: impl BufRead, sink: &Latest) {
     *sink.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn recent(latest: &Latest, interval: Duration) -> Option<(Instant, f64)> {
-    latest.lock().unwrap_or_else(|e| e.into_inner()).filter(|(at, _)| at.elapsed() < interval * 2)
+fn recent(latest: &Latest, interval: Duration) -> Sample {
+    latest.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(at, _)| at.elapsed() < interval * 2)
 }
 
 /// Запущений допоміжний процес. Завершується, коли значення знищується.
@@ -67,7 +68,7 @@ impl Helper {
     }
 
     /// The last known graphics card load.
-    pub fn latest(&self) -> Option<(Instant, f64)> {
+    pub fn latest(&self) -> Sample {
         recent(&self.latest, self.interval)
     }
 }
@@ -86,14 +87,21 @@ impl Drop for Helper {
     }
 }
 
-/// «12.50» → `Some(Some(12.5))`, «-» → `Some(None)`; `None` — an empty line.
-pub fn parse_line(line: &str) -> Option<Option<f64>> {
-    let text = line.split_whitespace().next()?;
-    Some(text.parse::<f64>().ok().filter(|v| v.is_finite()))
+/// «12.50 c85a:12.50» (the total, then each card) → `Some(Some(…))`, «-» → `Some(None)`; `None` — an
+/// empty line.
+pub fn parse_line(line: &str) -> Option<Option<GpuLoad>> {
+    let mut parts = line.split_whitespace();
+    let number = |text: &str| text.parse::<f64>().ok().filter(|v| v.is_finite());
+    let total = number(parts.next()?);
+    let cards = parts
+        .filter_map(|p| p.split_once(':').and_then(|(id, v)| Some((u64::from_str_radix(id, 16).ok()?, number(v)?))));
+    Some(total.map(|total| GpuLoad { total, cards: cards.collect() }))
 }
 
-pub fn format_line(gpu: Option<f64>) -> String {
-    gpu.map_or_else(|| "-".to_string(), |v| format!("{v:.2}"))
+pub fn format_line(gpu: Option<GpuLoad>) -> String {
+    let Some(gpu) = gpu else { return "-".into() };
+    let cards: String = gpu.cards.iter().map(|(id, v)| format!(" {id:x}:{v:.2}")).collect();
+    format!("{:.2}{cards}", gpu.total)
 }
 
 /// Тіло допоміжного процесу. Повертається, коли основна програма закрила stdin.
@@ -134,14 +142,15 @@ mod tests {
     #[test]
     fn silent_helper_loses_its_current_value() {
         let latest = Latest::default();
-        *latest.lock().expect("вимір") = Some((Instant::now() - Duration::from_secs(5), 55.0));
+        *latest.lock().expect("вимір") = Some((Instant::now() - Duration::from_secs(5), GpuLoad::default()));
         assert!(recent(&latest, Duration::from_secs(1)).is_none());
     }
 
     #[test]
     fn lines_survive_a_round_trip() {
-        for gpu in [Some(12.5), Some(0.0), None] {
-            assert_eq!(parse_line(&format_line(gpu)), Some(gpu), "{gpu:?}");
+        let two = GpuLoad { total: 12.5, cards: vec![(0x1_0000_c85a, 12.5), (7, 0.0)] };
+        for gpu in [Some(two), Some(GpuLoad::default()), None] {
+            assert_eq!(parse_line(&format_line(gpu.clone())), Some(gpu.clone()), "{gpu:?}");
         }
     }
 

@@ -139,6 +139,25 @@ pub fn short_cpu(name: &str) -> String {
     }
 }
 
+/// The model alone, without the maker: «NVIDIA GeForce RTX 4060» → «RTX 4060».
+pub fn short_gpu(name: &str) -> String {
+    let name = name.replace("(R)", "").replace("(TM)", "");
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let rest = match words.as_slice() {
+        ["NVIDIA", "GeForce", rest @ ..] | ["AMD", "Radeon", rest @ ..] | ["NVIDIA" | "AMD" | "Intel", rest @ ..] => {
+            rest
+        }
+        all => all,
+    };
+    let rest: Vec<&str> = rest.iter().copied().filter(|w| !matches!(*w, "Laptop" | "GPU")).collect();
+    // «AMD Radeon Graphics», «AMD Radeon(TM) Graphics»: nothing is left but the general word.
+    if matches!(rest.as_slice(), [] | ["Graphics"]) {
+        words.join(" ")
+    } else {
+        rest.join(" ")
+    }
+}
+
 /// Ключ привітання за годиною доби (0–23).
 pub fn greeting_key(hour: u32) -> &'static str {
     match hour {
@@ -238,5 +257,18 @@ mod tests {
                 "health.fix_many"
             ]
         );
+    }
+
+    #[test]
+    fn a_graphics_card_goes_by_its_model() {
+        for (name, short) in [
+            ("NVIDIA GeForce RTX 4060", "RTX 4060"),
+            ("NVIDIA GeForce RTX 4060 Laptop GPU", "RTX 4060"),
+            ("AMD Radeon RX 7800 XT", "RX 7800 XT"),
+            ("AMD Radeon(TM) Graphics", "AMD Radeon Graphics"),
+            ("Intel(R) UHD Graphics 770", "UHD Graphics 770"),
+        ] {
+            assert_eq!(short_gpu(name), short);
+        }
     }
 }

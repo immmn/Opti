@@ -1,0 +1,11 @@
+// I. Піднята деталь: ПК зібраний, угору виїжджає лише вибране. Деталі — картками внизу.
+{
+  const up = k => ({ [k]: k === 'c' || k === 'd' ? 3.2 : 4.6 });
+  const strip = (st, tw) => `<div class="sp5">${Object.entries(PART).map(([k, v]) => `<button class="gl c5${st.part === k ? ' on' : ''}" data-part="${k}">${solo(k, 74, 62, 9)}<span><small>${v.n}</small><b>${tw ? cnt(st, k).replace(' увімкнено', '').replace('нічого змінювати', '—') : v.v.replace('RTX ', 'RTX&nbsp;')}</b></span></button>`).join('')}</div>`;
+  M.I = {
+    css: () => `${DAYCSS()}.sp5{position:absolute;left:96px;right:16px;bottom:16px;display:grid;grid-template-columns:repeat(5,1fr);gap:10px}.c5{position:relative;height:104px;border-radius:26px;display:flex;align-items:center;gap:8px;padding:0 11px}.c5 small{display:block;font-size:13px;color:var(--mu)}.c5 b{font-size:18.5px;font-weight:650;letter-spacing:-.035em}.c5.on{outline:3px solid var(--ink);outline-offset:-1px}
+.do{display:flex;align-items:center;gap:12px;padding:0 8px 0 18px;font-weight:550;white-space:nowrap}.do .b{margin-left:auto}.pm{padding:18px 24px}.q{height:59px}.pr h3{margin-top:12px}.pr .mt{min-height:40px}`,
+    home: st => { const m = scene({ s: 20.6, x: 452, y: 206, sel: st.part, up: st.part, lift: up(st.part) }), n = 16 - done(st); return `${m.html}${rail2('Головна')}<div class="hi" style="left:112px;top:28px"><b>92</b><span>Стан: відмінно</span></div>${gp(326, 16, 248, 54, 'do', `2,4 ГБ зайвого<button class="b">Очистити</button>`)}${gp(584, 16, 226, 54, 'do', n ? `Ще ${many(n, 'оптимізація', 'оптимізації', 'оптимізацій')}<button class="b o" data-go="tweaks" aria-label="Показати оптимізації">${ic('right', 18, 2.2)}</button>` : 'Усе увімкнено')}${gp(822, 16, 282, 600, 'pr', info(st))}${strip(st)}<div class="wr">${wc()}</div>`; },
+    tweaks: st => { const m = scene(); return `${m.html}${rail2('Оптимізація')}${gp(96, 16, 500, 604, 'pm', `<div class="hd"><h1>Оптимізації</h1><span>${done(st)} із 16</span></div>${T.map((t, i) => row(st, i, 0)).join('')}<div class="ft" style="margin-top:14px"><button class="b" style="width:100%">Застосувати</button></div>`)}${gp(608, 16, 496, 604, 'pr" data-x="', `<div style="margin-top:-30px">${small(350, { sel: st.part, up: st.part, dim: 1, lift: up(st.part) }, 1)}</div>${right(st)}`)}${strip(st, 1)}<div class="wr">${wc()}</div>`; },
+  };
+}

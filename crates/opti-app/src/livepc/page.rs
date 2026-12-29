@@ -1,0 +1,585 @@
+//! The live Home in the window: the model's frames, the device cards, the details of the chosen one.
+
+use super::layers::{Layers, Sprite};
+use super::rig::{fit, layer_names, place, Rig};
+use super::view::size;
+use super::{Device, Kind, Part};
+use crate::models::bind;
+use crate::{chart, tweakpage, ui, FactRow, LiveCard, LiveChip, LiveHome, LivePatch, LiveTweak, MainWindow};
+use opti_core::i18n::{t, tv};
+use opti_core::system::format::{bytes, short_gpu};
+use opti_win::hardware::Bus;
+use slint::{ComponentHandle, Image, Model, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Fast enough for a fan, and half the work of a full frame rate.
+const FRAME: Duration = Duration::from_millis(33);
+/// The area keeps its size this long before the model is made anew for it; until then it stretches.
+const SETTLE_TIME: Duration = Duration::from_millis(120);
+/// The largest scene unit, logical pixels: a bigger model would cost more than it shows.
+const MOST_UNIT: f32 = 36.0;
+/// The chart in the details, logical pixels.
+const CHART: (f64, f64) = (242.0, 58.0);
+/// Room of a part's picture on its card, logical pixels.
+const THUMB: (f32, f32) = (70.0, 60.0);
+/// More cards than this do not fit in a row: the most numerous kind becomes one card.
+const MOST_CARDS: usize = 6;
+
+#[derive(Default)]
+struct Page {
+    rig: Option<Rig>,
+    parts: Vec<Part>,
+    laptop: bool,
+    /// Left, top, width, height of the model in the window, physical pixels.
+    area: [i32; 4],
+    scale: f32,
+    /// The model being made; an older one that ends later is dropped.
+    making: u64,
+    /// The chosen device; `None` — the state of the whole PC.
+    choice: Option<String>,
+    hot: Option<String>,
+    last: Option<Instant>,
+    thumbs: HashMap<&'static str, Image>,
+    patches: Rc<VecModel<LivePatch>>,
+    cards: Rc<VecModel<LiveCard>>,
+    chips: Rc<VecModel<LiveChip>>,
+    facts: Rc<VecModel<FactRow>>,
+    tweaks: Rc<VecModel<LiveTweak>>,
+}
+
+thread_local! {
+    static PAGE: RefCell<Page> = RefCell::new(Page { choice: Some("cpu".into()), ..Page::default() });
+    static FRAMES: Timer = Timer::default();
+    static SETTLE: Timer = Timer::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
+    PAGE.with_borrow_mut(f)
+}
+
+/// Whether the settings ask for the live Home.
+pub fn shown() -> bool {
+    crate::state::app().settings().palette == super::THEME && ui::light_theme()
+}
+
+pub fn connect(window: &MainWindow) {
+    let live = window.global::<LiveHome>();
+    live.on_resized(resized);
+    live.on_point(|x, y| light(at(x, y)));
+    live.on_leave(|| light(None));
+    live.on_press(|x, y| {
+        if let Some(id) = at(x, y) {
+            choose(Some(id));
+        }
+    });
+    live.on_hover(|device| light(id_of(device)));
+    live.on_pick(|device| choose(id_of(device)));
+    // `pixel` — the length of a physical pixel; the window size makes the glass follow the backdrop.
+    live.on_plate(|x, y, w, h, radius, window_w, window_h, pixel| {
+        let scale = 1.0 / pixel;
+        let window = [window_w, window_h].map(|v| (v * scale).round() as u32);
+        crate::glass::plate((window[0], window[1]), [x, y, w, h].map(|v| v * scale), radius, scale, false)
+    });
+}
+
+/// The window is gone: so is everything made for it. The choice stays.
+pub fn forget() {
+    FRAMES.with(Timer::stop);
+    SETTLE.with(Timer::stop);
+    with(|p| {
+        let (choice, making) = (p.choice.take(), p.making + 1);
+        *p = Page { choice, making, ..Page::default() };
+    });
+}
+
+fn id_of(device: i32) -> Option<String> {
+    with(|p| usize::try_from(device).ok().and_then(|i| p.parts.get(i)).map(|part| part.device.id.clone()))
+}
+
+fn at(x: f32, y: f32) -> Option<String> {
+    with(|p| {
+        let device = p.rig.as_ref()?.hit((x * p.scale) as i32, (y * p.scale) as i32)?;
+        Some(p.parts.get(device)?.device.id.clone())
+    })
+}
+
+fn light(id: Option<String>) {
+    if with(|p| std::mem::replace(&mut p.hot, id.clone()) != id) {
+        aim();
+    }
+}
+
+fn choose(id: Option<String>) {
+    with(|p| p.choice = id);
+    aim();
+}
+
+/// Shows the choice and the light at once, not with the next reading.
+fn aim() {
+    let Some(window) = ui::window() else { return };
+    show_texts(&window);
+    if !FRAMES.with(Timer::running) {
+        frame();
+    }
+}
+
+fn resized(x: f32, y: f32, w: f32, h: f32) {
+    let Some(window) = ui::window() else { return };
+    let scale = window.window().scale_factor();
+    let area = [x, y, w, h].map(|v| (v * scale).round() as i32);
+    if area[2] < 40 || area[3] < 40 {
+        return;
+    }
+    let (same, first) = with(|p| {
+        let same = p.area == area && p.scale == scale;
+        (p.area, p.scale) = (area, scale);
+        if !same {
+            p.patches.set_vec(Vec::new());
+        }
+        (same, p.rig.is_none())
+    });
+    if same {
+        return;
+    }
+    if first {
+        make();
+        return;
+    }
+    // The patches are gone until then, so the frames wait too.
+    FRAMES.with(Timer::stop);
+    SETTLE.with(|t| t.start(TimerMode::SingleShot, SETTLE_TIME, make));
+}
+
+/// Makes the model for the devices and the area of now; its layers are read in the background.
+fn make() {
+    let Some((no, items, laptop, fit, old, scale, names)) = with(|p| {
+        if p.parts.is_empty() || p.area[2] == 0 {
+            return None;
+        }
+        p.making += 1;
+        let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
+        let items = place(&devices, p.laptop);
+        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], (MOST_UNIT * p.scale).min(super::layers::K));
+        let names = layer_names(&items, p.laptop);
+        let old = p.rig.as_ref().filter(|r| r.fit.unit == fit.unit).map(|r| r.layers.clone());
+        let thumbs: Vec<&'static str> = p.parts.iter().map(|part| thumb(&part.device, p.laptop)).collect();
+        Some((p.making, devices, p.laptop, fit, old, p.scale, (names, thumbs)))
+    }) else {
+        return;
+    };
+    let (names, thumbs) = names;
+    let load = move || {
+        let small = |name: &'static str| {
+            let [_, _, w, h] = super::layers::frame(name);
+            let unit = (THUMB.0 / w).min(THUMB.1 / h) * scale;
+            (name, Layers::load(vec![name.into()], unit))
+        };
+        let thumbs: Vec<_> = thumbs.into_iter().map(small).collect();
+        let layers = match old.filter(|l| names.iter().all(|n| l.has(n))) {
+            Some(same) => same,
+            None => Arc::new(Layers::load(names, fit.unit)),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(window) = ui::window() else { return };
+            let motion = window.global::<crate::Theme>().get_motion();
+            let made = with(|p| {
+                if p.making != no {
+                    return false;
+                }
+                for (name, layers) in &thumbs {
+                    p.thumbs.insert(name, picture(layers.get(name)));
+                }
+                let sky = sky(&window, p.area);
+                p.rig = Some(Rig::new(items, laptop, fit, layers, sky, p.rig.as_ref(), motion));
+                true
+            });
+            if made {
+                show_texts(&window);
+                frame();
+                run();
+            }
+        });
+    };
+    let _ = std::thread::Builder::new().name("opti-scene".into()).spawn(load);
+}
+
+/// The window backdrop under the model.
+fn sky(window: &MainWindow, area: [i32; 4]) -> Vec<[u8; 3]> {
+    let size = window.window().size();
+    crate::backdrop::sky(size.width, size.height, false, area, crate::backdrop::CRISP)
+}
+
+fn picture(s: &Sprite) -> Image {
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(s.w as u32, s.h as u32);
+    for (out, [r, g, b, a]) in buffer.make_mut_slice().iter_mut().zip(&s.px) {
+        *out = Rgba8Pixel { r: *r, g: *g, b: *b, a: *a };
+    }
+    Image::from_rgba8_premultiplied(buffer)
+}
+
+/// Starts the frames, if there is something to move and someone to see it.
+fn run() {
+    let moves = with(|p| p.rig.is_some());
+    let Some(window) = ui::window().filter(|_| moves && ui::home_shown() && shown()) else { return };
+    if !window.global::<crate::Theme>().get_motion() || !ui::in_sight(&window) {
+        FRAMES.with(Timer::stop);
+        return;
+    }
+    FRAMES.with(|t| {
+        if !t.running() {
+            with(|p| p.last = None);
+            t.start(TimerMode::Repeated, FRAME, || {
+                if ui::home_shown() {
+                    frame();
+                } else {
+                    FRAMES.with(Timer::stop);
+                }
+            });
+        }
+    });
+}
+
+/// One frame of the model.
+fn frame() {
+    let Some(window) = ui::window() else { return };
+    let live = window.global::<LiveHome>();
+    let motion = window.global::<crate::Theme>().get_motion();
+    with(|p| {
+        let now = Instant::now();
+        let dt = p.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
+        let index = |id: &Option<String>| p.parts.iter().position(|part| Some(&part.device.id) == id.as_ref());
+        let (chosen, hot) = (index(&p.choice), index(&p.hot));
+        let Some(rig) = &mut p.rig else { return };
+        // While the area changes its size the old picture stretches.
+        if rig.fit.size != [p.area[2], p.area[3]] {
+            return;
+        }
+        rig.set_motion(motion);
+        rig.choose(chosen);
+        rig.light(hot);
+        rig.set_loads(p.parts.iter().map(Part::load).collect());
+        if rig.step(dt) {
+            let px = rig.draw();
+            let [w, h] = rig.fit.size;
+            let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(px.as_flattened(), w as u32, h as u32);
+            live.set_scene(Image::from_rgb8(buffer));
+        }
+        let mut patches = Vec::new();
+        // While a part rises the whole picture is new every frame.
+        if motion && !rig.rising() {
+            for area in rig.overlays() {
+                let [x, y, w, h] = [area[0], area[1], area[2] - area[0], area[3] - area[1]];
+                let mut px = vec![[0; 3]; size(*area) as usize];
+                rig.draw_overlay(*area, &mut px);
+                let buffer = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(px.as_flattened(), w as u32, h as u32);
+                patches.push(LivePatch { source: Image::from_rgb8(buffer), x, y, w, h });
+            }
+        }
+        if patches.len() == p.patches.row_count() {
+            patches.into_iter().enumerate().for_each(|(i, patch)| p.patches.set_row_data(i, patch));
+        } else {
+            p.patches.set_vec(patches);
+        }
+        if live.get_patches().row_count() != p.patches.row_count() {
+            live.set_patches(p.patches.clone().into());
+        }
+    });
+}
+
+/// New readings (`home::fill`).
+pub fn fill(window: &MainWindow, parts: &[Part]) {
+    let new = with(|p| {
+        let new = p.parts.len() != parts.len() || p.parts.iter().zip(parts).any(|(a, b)| a.device != b.device);
+        p.parts = parts.to_vec();
+        p.laptop = parts.iter().any(|part| part.device.kind == Kind::Battery);
+        new
+    });
+    if new {
+        make();
+    }
+    tweakpage::open();
+    show_texts(window);
+    if window.global::<crate::Theme>().get_motion() {
+        run();
+    } else {
+        FRAMES.with(Timer::stop);
+        frame();
+    }
+}
+
+// ---------------------------------------------------------------- texts
+
+fn percent(v: f64) -> String {
+    format!("{v:.0}%")
+}
+
+/// The layer that stands for a device on its card.
+fn thumb(d: &Device, laptop: bool) -> &'static str {
+    match &d.kind {
+        Kind::Cpu { .. } if laptop => "ccpu",
+        Kind::Cpu { .. } => "cpu",
+        Kind::Ram { .. } if laptop => "lram",
+        Kind::Ram { .. } => "ram",
+        Kind::Gpu { integrated, .. } if *integrated || laptop => "cgpu",
+        Kind::Gpu { .. } => "gpu",
+        Kind::Disk { bus: Bus::Nvme, .. } if laptop => "lnvme",
+        Kind::Disk { bus: Bus::Nvme, .. } => "nvme",
+        Kind::Disk { bus: Bus::Ssd, .. } => "ssd",
+        Kind::Disk { bus: Bus::Hdd, .. } => "hdd",
+        Kind::Battery => "lbat",
+    }
+}
+
+fn drive_letters(letters: &[char]) -> String {
+    letters.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join(", ")
+}
+
+/// The name on a card; `many` — there are several such devices, so the kind alone is not enough.
+fn name(d: &Device, many: bool) -> String {
+    match &d.kind {
+        Kind::Cpu { .. } => t("home.cpu"),
+        Kind::Ram { .. } => t("home.ram"),
+        Kind::Gpu { name, .. } if many => short_gpu(name),
+        Kind::Gpu { .. } => t("home.gpu"),
+        Kind::Disk { letters, .. } => tv("live.disk", &[("letters", &drive_letters(letters))]),
+        Kind::Battery => t("live.battery"),
+    }
+}
+
+/// The number on a card.
+fn value(p: &Part) -> String {
+    match &p.device.kind {
+        Kind::Disk { .. } => bytes(p.space.0),
+        _ => p.history.last().map_or_else(|| "—".into(), percent),
+    }
+}
+
+fn speed(bytes_per_sec: f64) -> String {
+    tv("live.per_sec", &[("size", &bytes(bytes_per_sec as u64))])
+}
+
+/// Cards in a row, each with its devices. Too many — the most numerous kind shares one.
+fn groups(parts: &[Part]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = (0..parts.len()).map(|i| vec![i]).collect();
+    let kind = |g: &Vec<usize>| std::mem::discriminant(&parts[g[0]].device.kind);
+    while groups.len() > MOST_CARDS {
+        let count = |g: &Vec<usize>| groups.iter().filter(|other| kind(other) == kind(g)).count();
+        // The first of the most numerous: `max_by_key` would take the last.
+        let Some(most) = groups.iter().rev().max_by_key(|g| count(g)).filter(|g| count(g) > 1).map(kind) else { break };
+        let first = groups.iter().position(|g| kind(g) == most).unwrap_or(0);
+        let (same, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| kind(g) == most);
+        groups = rest;
+        groups.insert(first, same.concat());
+    }
+    groups
+}
+
+fn kind_name(d: &Device) -> String {
+    t(match d.kind {
+        Kind::Gpu { .. } => "live.gpus",
+        Kind::Disk { .. } => "home.drives",
+        _ => return name(d, false),
+    })
+}
+
+/// The rows under the chart. `minute` — how many readings a minute has.
+fn facts(p: &Part, minute: usize) -> Vec<(String, String)> {
+    let row = |key: &str, value: String| (t(key), value);
+    match &p.device.kind {
+        Kind::Cpu { threads, .. } => {
+            let last: Vec<f64> = p.history.values().collect();
+            let peak = last.iter().rev().take(minute).copied().fold(0.0, f64::max);
+            vec![
+                row("live.peak", percent(peak)),
+                row("live.average", p.history.average(minute).map_or_else(|| "—".into(), percent)),
+                row("live.threads", threads.to_string()),
+            ]
+        }
+        Kind::Ram { total, modules } => {
+            let used = *total as f64 * p.history.last().unwrap_or(0.0) / 100.0;
+            let of = tv("home.ram.of", &[("used", &bytes(used as u64)), ("total", &bytes(*total))]);
+            let mut rows = vec![row("live.used", of)];
+            if modules.count > 0 {
+                rows.push(row("live.modules", modules.count.to_string()));
+            }
+            if !modules.kind.is_empty() {
+                rows.push(row("live.type", modules.kind.clone()));
+            }
+            if modules.speed > 0 {
+                rows.push(row("live.speed", tv("live.mhz", &[("n", &modules.speed.to_string())])));
+            }
+            rows
+        }
+        Kind::Gpu { integrated: true, .. } => vec![row("live.where", t("live.in_cpu"))],
+        Kind::Gpu { .. } => {
+            let mut rows = Vec::new();
+            if let Some(degrees) = p.temperature {
+                rows.push(row("live.temperature", format!("{degrees:.0} °C")));
+                let fan = p.fan.map_or_else(|| t("live.fans_still"), |rpm| tv("live.rpm", &[("n", &rpm.to_string())]));
+                rows.push(row("live.fans", fan));
+            }
+            rows.push(row("live.average", p.history.average(minute).map_or_else(|| "—".into(), percent)));
+            rows
+        }
+        Kind::Disk { bus, .. } => {
+            let (free, total) = p.space;
+            vec![
+                row("live.free", tv("home.ram.of", &[("used", &bytes(free)), ("total", &bytes(total))])),
+                row(
+                    "live.type",
+                    t(match bus {
+                        Bus::Nvme => "live.nvme",
+                        Bus::Ssd => "live.ssd",
+                        Bus::Hdd => "live.hdd",
+                    }),
+                ),
+            ]
+        }
+        Kind::Battery => vec![row("live.power", t(if p.plugged { "live.mains" } else { "live.from_battery" }))],
+    }
+}
+
+/// The changes of "Tweaks" that belong to a device.
+fn tweaks_of(d: &Device) -> &'static [&'static str] {
+    match &d.kind {
+        Kind::Cpu { .. } => &["power_plan", "game_mode", "menu_delay"],
+        Kind::Ram { .. } => &["widgets", "svc_rare"],
+        Kind::Gpu { integrated: false, .. } => &["gpu_scheduling", "windowed_opt", "game_dvr"],
+        Kind::Disk { system: true, .. } => &["hibernation", "delivery_opt", "startup_delay"],
+        _ => &[],
+    }
+}
+
+fn model_name(d: &Device) -> String {
+    match &d.kind {
+        Kind::Cpu { name, .. } => name.clone(),
+        Kind::Gpu { name, .. } => name.replace("(R)", "").replace("(TM)", ""),
+        Kind::Disk { model, .. } => model.clone(),
+        Kind::Ram { total, .. } => bytes(*total),
+        Kind::Battery => String::new(),
+    }
+}
+
+/// The cards and the details of the chosen device.
+fn show_texts(window: &MainWindow) {
+    let live = window.global::<LiveHome>();
+    with(|p| {
+        let chosen = p.choice.as_ref().and_then(|id| p.parts.iter().position(|part| part.device.id == *id));
+        // A device that went away: the processor is always there.
+        let chosen = if p.choice.is_some() { chosen.or((!p.parts.is_empty()).then_some(0)) } else { None };
+        let hot = p.hot.as_ref().and_then(|id| p.parts.iter().position(|part| part.device.id == *id));
+        let several = |i: usize| {
+            let kind = |part: &Part| std::mem::discriminant(&part.device.kind);
+            p.parts.iter().filter(|part| kind(part) == kind(&p.parts[i])).count() > 1
+        };
+        let groups = groups(&p.parts);
+        let cards: Vec<LiveCard> = groups
+            .iter()
+            .map(|g| {
+                let on = chosen.filter(|c| g.contains(c));
+                let first = &p.parts[g[0]];
+                let (name, value) = match g.len() {
+                    1 => (name(&first.device, several(g[0])), value(first)),
+                    n => (kind_name(&first.device), tv("live.pieces", &[("n", &n.to_string())])),
+                };
+                LiveCard {
+                    name: name.into(),
+                    value: value.into(),
+                    picture: p.thumbs.get(thumb(&first.device, p.laptop)).cloned().unwrap_or_default(),
+                    device: on.unwrap_or(g[0]) as i32,
+                    on: on.is_some(),
+                    lit: hot.is_some_and(|h| g.contains(&h)),
+                }
+            })
+            .collect();
+        bind(&p.cards, cards, || live.get_cards(), |v| live.set_cards(v));
+        live.set_hot(hot.is_some());
+        live.set_state(chosen.is_none());
+        let Some(c) = chosen else { return };
+        let part = &p.parts[c];
+
+        let group = groups.iter().find(|g| g.contains(&c)).filter(|g| g.len() > 1);
+        let chip = |i: &usize| {
+            let d = &p.parts[*i].device;
+            let label = match &d.kind {
+                Kind::Disk { letters, .. } => drive_letters(letters),
+                _ => name(d, true),
+            };
+            LiveChip { label: label.into(), device: *i as i32, on: *i == c }
+        };
+        let chips = group.map(|g| g.iter().map(chip).collect()).unwrap_or_default();
+        bind(&p.chips, chips, || live.get_chips(), |v| live.set_chips(v));
+
+        let is_disk = matches!(part.device.kind, Kind::Disk { .. });
+        let last = part.history.last();
+        live.set_title(name(&part.device, several(c)).into());
+        live.set_value(last.map_or_else(|| "—".into(), if is_disk { speed } else { percent }).into());
+        live.set_model(model_name(&part.device).into());
+        let minute = (part.history.capacity() / 2).max(2);
+        let mut values: Vec<f64> = part.history.values().collect();
+        values.drain(..values.len().saturating_sub(minute));
+        // A quiet disk draws a low line, not a mountain of its few kilobytes.
+        let top = if is_disk { values.iter().copied().fold(20e6, f64::max) } else { 100.0 };
+        let (line, area, _) = chart::series(&values, minute, top, CHART.0, CHART.1);
+        live.set_chart_line(line.into());
+        live.set_chart_area(area.into());
+        let rows =
+            facts(part, minute).into_iter().map(|(label, value)| FactRow { label: label.into(), value: value.into() });
+        bind(&p.facts, rows.collect(), || live.get_facts(), |v| live.set_facts(v));
+        let tweaks = tweakpage::rows_of(tweaks_of(&part.device));
+        bind(&p.tweaks, tweaks, || live.get_tweaks(), |v| live.set_tweaks(v));
+        let modelled = place(&p.parts.iter().map(|q| q.device.clone()).collect::<Vec<_>>(), p.laptop);
+        live.set_unseen(is_disk && !modelled.iter().any(|i| i.stands_for(c)));
+    });
+    tweakpage::fill(window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::livepc::tests::pc;
+    use opti_core::i18n;
+    use opti_core::system::history::History;
+
+    fn parts(kit: &str) -> Vec<Part> {
+        let part = |device| Part {
+            device,
+            history: History::new(4),
+            temperature: Some(40.0),
+            fan: None,
+            space: (1 << 30, 4 << 30),
+            plugged: false,
+        };
+        pc(kit).0.into_iter().map(part).collect()
+    }
+
+    #[test]
+    fn many_disks_share_a_card() {
+        assert_eq!(groups(&parts("my")).len(), 5);
+        assert_eq!(groups(&parts("disks")), [vec![0], vec![1], vec![2], vec![3, 4, 5, 6, 7]]);
+        assert_eq!(groups(&parts("note")).len(), 6);
+    }
+
+    #[test]
+    fn every_device_has_its_texts_and_known_tweaks() {
+        for kit in ["my", "gpus", "disks", "igpu", "note"] {
+            for p in parts(kit) {
+                assert!(!name(&p.device, true).starts_with("live."));
+                for (label, value) in facts(&p, 2) {
+                    assert!(
+                        !label.contains("live.") && !value.contains("live.") && !value.is_empty(),
+                        "{label}: {value}"
+                    );
+                }
+                for id in tweaks_of(&p.device) {
+                    assert!(opti_core::tweaks::catalog::tweak(id).is_some(), "{id}");
+                }
+            }
+        }
+        assert_ne!(i18n::t("live.battery"), "live.battery");
+    }
+}

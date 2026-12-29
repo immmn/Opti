@@ -633,6 +633,7 @@ export component Toggle inherits Rectangle {
     in property <bool> enabled: true;
     // The setting it switches, for screen readers (the text beside it is a separate element).
     in property <string> label;
+    in property <color> fill: Theme.invert;
     callback toggled(bool);
 
     accessible-role: switch;
@@ -645,7 +646,7 @@ export component Toggle inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
-        : root.checked ? Theme.invert : Theme.track;
+        : root.checked ? root.fill : Theme.track;
     animate background { duration: Theme.ms(150ms); }
 
     // The knob stretches to the new side like a drop: the edge that leads is twice as fast.

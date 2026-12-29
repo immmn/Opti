@@ -11,12 +11,14 @@ import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, ThemeTile, Keys, KeyRow } from "appearance.slint";
+import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
 export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 export { Health, Issue, Line }
+export { LiveHome, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile, Keys, KeyRow }
 
 export global Shell {
@@ -693,7 +695,15 @@ export component MainWindow inherits Window {
                     y: (1 - Shell.splash-intro) * Theme.window-height / 3;
                     width: parent.width;
                     height: parent.height;
-                    if Shell.page == "home" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
+                    // It does not rise: it lies in the window backdrop, and the parts of the model come down instead.
+                    if Shell.page == "home" && LiveHome.on : LiveHomePage {
+                        width: parent.width;
+                        height: parent.height;
+                        left: Theme.window-pad + (root.slot-w > 0 ? root.slot-w + Theme.gap : 0px);
+                        top: Theme.title-h + (Shell.settings-unsaved ? 24px : 0px);
+                        settled: Shell.splash-intro >= 1;
+                    }
+                    if Shell.page == "home" && !LiveHome.on : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
                     if Shell.page == "sound" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "play" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; PlayPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "clean" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; CleanPage { width: parent.width; height: parent.height; } }

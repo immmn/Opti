@@ -13,6 +13,7 @@ pub mod display;
 pub mod fsdelete;
 pub mod fxreg;
 pub mod gputemp;
+pub mod hardware;
 pub mod hash;
 pub mod health;
 pub mod info;

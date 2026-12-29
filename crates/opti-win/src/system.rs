@@ -90,6 +90,25 @@ pub fn has_update_region(hwnd: isize) -> bool {
     unsafe { windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd as _, null_mut(), 0) != 0 }
 }
 
+/// Whether some of the window is really on screen: a grid of points over it, each asked for the window
+/// that lies there. A window under a full-screen game is not in sight, though Windows calls it shown.
+pub fn in_sight(hwnd: isize) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, WindowFromPoint, GA_ROOT};
+    const GRID: i32 = 5;
+    let mut r = RECT::default();
+    // SAFETY: the rectangle is a local variable; a bad handle gives 0.
+    if unsafe { GetWindowRect(hwnd as _, &mut r) } == 0 {
+        return false;
+    }
+    (0..GRID * GRID).any(|i| {
+        let along = |from: i32, to: i32, n: i32| from + (to - from) * (2 * n + 1) / (2 * GRID);
+        let point = POINT { x: along(r.left, r.right, i % GRID), y: along(r.top, r.bottom, i / GRID) };
+        // SAFETY: calls without pointers.
+        unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) as isize == hwnd }
+    })
+}
+
 /// Бібліотеки відтепер шукаються лише в System32 (захист від підміни DLL поруч з exe): це про ті, що
 /// вантажаться після запуску. Імпортовані самим exe захищає його load configuration
 /// (`opti-app/src/loadconfig.rs`). Збій ігнорується: без цього програма працює.

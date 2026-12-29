@@ -4,6 +4,7 @@
 //! відкрита інша сторінка, потік спить на умовній змінній — 0 % процесора.
 
 use crate::helper::Helper;
+use crate::livepc::{self, Measured, Part, Sensors};
 use crate::models::bind;
 use crate::{chart, state, AdviceRow, DriveRow, Home, InfoRow, MainWindow, ScorePart, StatCard};
 use opti_core::i18n;
@@ -56,6 +57,8 @@ struct Live {
     sampled_at: Option<Instant>,
     /// The graphics card's temperature, °C (when its driver reports it).
     gpu_temp: Option<f32>,
+    /// The devices of this PC, for the live Home.
+    parts: Vec<Part>,
 }
 
 impl Live {
@@ -74,6 +77,7 @@ impl Live {
             drives_at: None,
             sampled_at: None,
             gpu_temp: None,
+            parts: Vec::new(),
         }
     }
 
@@ -172,6 +176,7 @@ fn watched() -> bool {
 }
 
 fn sampler() {
+    let mut sensors: Option<Sensors> = None;
     loop {
         wait_until_watched();
         // Після паузи лічильники починаються наново: інакше перший вимір усереднив би весь час сну.
@@ -179,10 +184,14 @@ fn sampler() {
         let interval = {
             let mut l = live();
             let now = Instant::now();
+            if l.sampled_at.is_some_and(|at| now.duration_since(at) > MAX_GAP) {
+                sensors = None;
+            }
             l.drop_old_history(now);
             l.gpu_at = Some(now);
             l.tier.interval()
         };
+        let sensors = sensors.get_or_insert_with(|| Sensors::new(live().tier.history_len()));
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
@@ -192,24 +201,33 @@ fn sampler() {
             wait = interval;
             let gpu = helper.as_ref().and_then(Helper::latest);
             // Only where the card reports its load: no display driver data, no temperature either.
-            let gpu_temp = gpu.and_then(|_| gputemp::hottest());
+            let cards = gputemp::cards();
+            let gpu_temp = gpu.as_ref().and_then(|_| gputemp::hottest(&cards));
             let memory = metrics::memory();
             // Диск, що прокидається, відповідає кілька секунд, а замок потрібен вікну: питаємо без нього.
             let drives_stale = live().drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY);
             let drives = drives_stale.then(fixed_drives);
+            let cpu_now = cpu.sample();
+            let parts = {
+                let known = if drives.is_none() { live().drives.clone() } else { Vec::new() };
+                let drives = drives.as_deref().unwrap_or(&known);
+                let gpu = gpu.as_ref().map(|(_, load)| load);
+                sensors.sample(&Measured { cpu: cpu_now, memory, drives, gpu, cards: &cards }).to_vec()
+            };
             {
                 let mut l = live();
                 let now = Instant::now();
                 l.drop_old_history(now);
                 l.sampled_at = Some(now);
-                if let Some(v) = cpu.sample() {
+                l.parts = parts;
+                if let Some(v) = cpu_now {
                     l.cpu.push(v);
                 }
                 if let Some(m) = memory {
                     l.ram.push(m.used_pct);
                     l.memory = Some(m);
                 }
-                l.push_gpu(gpu, now);
+                l.push_gpu(gpu.map(|(at, load)| (at, load.total)), now);
                 l.gpu_temp = gpu_temp;
                 if let Some(drives) = drives {
                     l.drives = drives;
@@ -345,6 +363,27 @@ fn advice_text(a: &Advice) -> String {
     }
 }
 
+/// The advice in a few words, for the pills of the live Home.
+fn advice_short(a: &Advice) -> String {
+    let key = a.key().replacen("advice.", "advice.short.", 1);
+    let (name, value) = match a {
+        Advice::LowDisk { letter, free } => {
+            return i18n::tv(&key, &[("letter", &letter.to_string()), ("free", &bytes(*free))]);
+        }
+        Advice::LowRefresh { hz, max } => {
+            return i18n::tv(&key, &[("hz", &hz.to_string()), ("max", &max.to_string())]);
+        }
+        Advice::RamFull { pct } => ("pct", format!("{pct:.0}")),
+        Advice::Uptime { secs } => ("time", duration(*secs)),
+        Advice::Startup { count } | Advice::Updates { count } | Advice::Tweaks { pending: count } => {
+            ("count", count.to_string())
+        }
+        Advice::Junk { bytes: size } | Advice::SmallRam { total: size } => ("size", bytes(*size)),
+        Advice::PowerSaver | Advice::NoSoundEngine | Advice::AllGood => return i18n::t(&key),
+    };
+    i18n::tv(&key, &[(name, &value)])
+}
+
 fn metric_history(l: &Live, metric: i32) -> &History {
     match metric {
         METRIC_RAM => &l.ram,
@@ -474,8 +513,13 @@ pub fn fill(ui: &MainWindow) {
         home.set_metric(METRIC_CPU);
     }
     home.set_gpu_available(!l.gpu.is_empty() || home.get_metric() == METRIC_GPU);
+    let parts_now = if livepc::shown() { l.parts.clone() } else { Vec::new() };
     drop(l);
-    fill_chart(&home);
+    if parts_now.is_empty() {
+        fill_chart(&home);
+    } else {
+        livepc::fill(ui, &parts_now);
+    }
 
     // Оцінка стану.
     let parts = score::parts(&s);
@@ -521,6 +565,7 @@ pub fn fill(ui: &MainWindow) {
         .iter()
         .map(|a| AdviceRow {
             text: advice_text(a).into(),
+            short: advice_short(a).into(),
             level: match a.level() {
                 Level::Warn => 1,
                 Level::Info => 0,

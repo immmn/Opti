@@ -1,0 +1,3 @@
+# Збірка йде в спільну теку Opti на D: без кирилиці в шляху (лінкер MinGW її не вміє)
+[build]
+target-dir = "D:/opti-build/probe"

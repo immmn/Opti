@@ -231,6 +231,16 @@ fn rewatch() {
     home::watch(current == "home" && shown);
 }
 
+/// Some of the window is on screen, not under another one. A snapshot is taken wherever the window is.
+pub fn in_sight(ui: &MainWindow) -> bool {
+    SCREENSHOT.get() || hwnd(ui).is_some_and(opti_win::system::in_sight)
+}
+
+/// Home is open and the window is neither minimized nor in the tray.
+pub fn home_shown() -> bool {
+    page() == "home" && window().is_some_and(|ui| ui.window().is_visible()) && !MINIMIZED.get() && !HIDDEN.get()
+}
+
 /// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
 /// Windows не повідомляє про перекриття надійно.
 pub fn set_minimized(minimized: bool) {
@@ -1098,6 +1108,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     });
 
     ui.global::<ApoSetup>().on_install(apoinstall::start);
+    crate::livepc::connect(&ui);
 
     let home_global = ui.global::<Home>();
     let weak = ui.as_weak();
@@ -1183,6 +1194,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         // Вивантажуємо вікно трохи згодом: просто зараз воно ще обробляє власну подію.
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
+            crate::livepc::forget();
             state::log("window: unloaded");
             system::trim_memory();
         });
@@ -1334,6 +1346,7 @@ fn fill(ui: &MainWindow) {
 
     let dark = !light_theme();
     ui.global::<Theme>().set_dark(dark);
+    ui.global::<crate::LiveHome>().set_on(crate::livepc::shown());
     ui.global::<Theme>().set_motion(motion_on());
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
     // "Glass" has a dark rail on a light window, unlike its cards (see `Theme.rail-capsule`).

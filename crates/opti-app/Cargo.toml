@@ -16,6 +16,7 @@ slint = { version = "1.18", default-features = false, features = ["std", "compat
 # Правка Opti (vendor/): `request_full_present`. Той самий крейт, що тягне slint, — через [patch].
 i-slint-renderer-software = "1.18.1"
 png = "0.17"
+image-webp = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 

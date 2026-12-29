@@ -1,0 +1,10 @@
+// G. Список деталей: пряме поєднання — компонування «Розібраного ПК», скло й кольори «Денного».
+{
+  const list = (st, tw) => `<div class="ps">${Object.entries(PART).map(([k, v]) => `<button class="p2${st.part === k ? ' on' : ''}" data-part="${k}">${solo(k, 46, 40, 6.5)}<span><b>${v.n}</b><small>${tw ? cnt(st, k) : v.v + (k === 'gpu' ? '' : ', ' + v.s)}</small></span></button>`).join('')}</div>`;
+  M.G = {
+    css: () => `${DAYCSS()}.pl{padding:20px 12px}.pl h1{padding:0 10px}.pl>.mu{padding:4px 10px 14px}.ps{display:grid;gap:4px}.p2{display:flex;align-items:center;gap:12px;height:66px;border-radius:20px;padding:0 12px}.p2 b{display:block;font-weight:600;font-size:15px}.p2 small{font-size:13px;color:var(--mu);white-space:nowrap}.p2.on{background:var(--row);box-shadow:0 0 0 2px var(--ink)}.pl hr{border:0;border-top:1px solid var(--ln);margin:14px 10px 8px}.pl .td{padding:0 10px;flex-wrap:wrap;gap:4px 12px;min-height:88px}.pl .td span{flex:1 1 130px}.pl .td .b{margin-left:31px;height:34px}.pl .pf{padding:0 6px;margin-top:10px}.pl .b.wide{margin:10px 6px 0;width:calc(100% - 12px)}
+.pm{padding:18px 24px}.pm h3{margin:12px 0 2px;color:var(--mu)}.q{height:60px}`,
+    home: st => { const m = scene({ s: 18, x: 558, y: 270, sel: st.part, lift: 3.6 }); return `${m.html}${rail2('Головна')}${gp(92, 16, 252, 720, 'pl', `<h1>Ваш ПК</h1><p class="mu">Оберіть деталь</p>${list(st)}<hr>${todo(st)}`)}<div class="hi" style="left:366px;top:28px"><b>92</b><span>Стан: відмінно</span></div>${gp(822, 16, 282, 0, 'pr', info(st))}<div class="wr">${wc()}</div>`; },
+    tweaks: st => `${scene().html}${rail2('Оптимізація')}${gp(92, 16, 252, 720, 'pl', `<h1>Оптимізації</h1><p class="mu">${done(st)} із 16 рекомендованих</p>${list(st, 1)}<hr><h3 style="margin:4px 10px 0">Профілі</h3>${apply()}`)}${gp(356, 16, 454, 720, 'pm', ['cpu', 'gpu', 'c'].map(k => `<h3>${PART[k].n}</h3>${twOf(k).map(i => row(st, i, 0)).join('')}`).join(''))}${gp(822, 16, 282, 0, 'pr', small(242, { sel: st.part, dim: 1, lift: 2.6 }, 1.4) + right(st))}<div class="wr">${wc()}</div>`,
+  };
+}

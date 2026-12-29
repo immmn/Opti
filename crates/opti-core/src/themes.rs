@@ -1,4 +1,4 @@
-//! Colour palettes of the themes (`data/themes.json`): six themes, each in a light and a dark mode.
+//! Colour palettes of the themes (`data/themes.json`): seven themes, each in a light and a dark mode.
 //!
 //! Every token has the name of the matching token in `ui/theme.slint`. Colours are `#rrggbb` or
 //! `#rrggbbaa`. `radius` is the corner radius of cards; controls are pills in every theme.
@@ -10,9 +10,10 @@ use std::sync::OnceLock;
 const THEMES_JSON: &str = include_str!("../../../data/themes.json");
 
 /// Theme ids in the order the "Appearance" page shows them.
-pub const THEMES: [&str; 6] = ["standard", "olive", "beige", "pastel", "glass", "islands"];
+pub const THEMES: [&str; 7] = ["standard", "olive", "beige", "pastel", "glass", "islands", "pc"];
 
-/// A spot of light on the backdrop: colour and position/size as fractions of the window.
+/// A spot of light on the backdrop: colour and position/size as fractions of the window. "pc" draws
+/// waves in place of the spots (`backdrop.rs`); its spots hold the wave colours for the contrast tests.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Spot {

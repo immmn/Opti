@@ -3,14 +3,18 @@
 //!
 //! Drawn by Slint itself (one linear and three radial gradient rectangles) the backdrop is computed
 //! again under every partial redraw: the live numbers on Home and the network graph then cost about
-//! three times the CPU of the flat standard backdrop. A ready image is only copied.
+//! three times the CPU of the flat standard backdrop. A ready image is only copied, and an RGB one
+//! (no alpha) also tells the renderer that nothing under it shows.
+//!
+//! The "Living PC" theme has two waves instead (`sky`); its glass cards (`glass.rs`) take the
+//! blurred waves behind them from here too.
 //!
 //! The soft shadow under the menu over the page is drawn here too (`menu_shadow`): the software
 //! renderer draws no `drop-shadow`.
 
 use crate::{MainWindow, Theme};
 use opti_core::themes::{self, Palette, Rgba};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
+use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -74,14 +78,26 @@ fn draw(ui: &MainWindow, width: u32, height: u32) {
     if (shown.width, shown.height) == (width, height) && DRAWN.with(|d| d.borrow().as_ref() == Some(&key)) {
         return;
     }
-    let palette = themes::palette(&key.0, key.1);
-    let image = render(&palette, width, height).map(Image::from_rgba8).unwrap_or_default();
+    let image = pixels(&key.0, dark, width, height).map(Image::from_rgb8).unwrap_or_default();
     theme.set_backdrop(image);
     DRAWN.with(|d| *d.borrow_mut() = Some(key));
 }
 
+/// The backdrop of a theme; `None` when there is nothing to draw. An empty image instead would crash
+/// the renderer, and a new window is 0 x 0 at first.
+fn pixels(palette: &str, dark: bool, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    if palette != "pc" {
+        return render(&themes::palette(palette, dark), width, height);
+    }
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels = sky(width, height, dark, [0, 0, width as i32, height as i32], CRISP);
+    Some(SharedPixelBuffer::clone_from_slice(pixels.as_flattened(), width, height))
+}
+
 /// The backdrop as pixels; `None` for a flat backdrop (the window's own `background` is enough).
-fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
     let parse = |hex: &str| Rgba::parse(hex).unwrap_or(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
     let (from, to) = (parse(&p.bg), parse(&p.bg_2));
     let spots: Vec<_> =
@@ -114,7 +130,7 @@ fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgba
 
     // Straight into the image, pixel by pixel: the gradient, then the spots over it in order.
     let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
     for (i, out) in buffer.make_mut_slice().iter_mut().enumerate() {
         let (col, row) = (i as u32 % width, i as u32 / width);
         let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
@@ -129,9 +145,191 @@ fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgba
                 px = [lerp(px[0], c.r, a), lerp(px[1], c.g, a), lerp(px[2], c.b, a)];
             }
         }
-        *out = Rgba8Pixel { r: byte(px[0]), g: byte(px[1]), b: byte(px[2]), a: 255 };
+        *out = Rgb8Pixel { r: byte(px[0]), g: byte(px[1]), b: byte(px[2]) };
     }
     Some(buffer)
+}
+
+/// The waves are drawn in a picture of this size, stretched to the window.
+const PICTURE: (f32, f32) = (1120.0, 752.0);
+
+/// The edge of a wave: two Bézier curves end to end, with `x` only growing along them.
+type Edge = [[(f32, f32); 4]; 2];
+
+/// The top wave lies above its edge, the bottom one below.
+const TOP_EDGE: Edge = [
+    [(0.0, 60.0), (200.0, 0.0), (260.0, 230.0), (470.0, 190.0)],
+    [(470.0, 190.0), (680.0, 150.0), (760.0, 0.0), (1120.0, 40.0)],
+];
+const BOTTOM_EDGE: Edge = [
+    [(0.0, 640.0), (220.0, 560.0), (420.0, 740.0), (700.0, 620.0)],
+    [(700.0, 620.0), (980.0, 500.0), (1000.0, 360.0), (1120.0, 330.0)],
+];
+/// The highest point of the bottom wave: its gradient starts there.
+const BOTTOM_TOP: f32 = 330.0;
+
+/// A colour with channels in `0.0..=255.0`, as the waves and the glass are computed.
+pub type Rgb = [f32; 3];
+
+pub const fn rgb(hex: u32) -> Rgb {
+    [(hex >> 16) as f32, (hex >> 8 & 0xff) as f32, (hex & 0xff) as f32]
+}
+
+/// `base` runs from the top left corner to the bottom right one, `top` from left to right, `bottom`
+/// from its bottom left up to the right. The ends of the waves next to the text are also the spots
+/// of the theme in `data/themes.json`, where the contrast tests see them.
+struct SkyColors {
+    base: [Rgb; 3],
+    top: [Rgb; 2],
+    bottom: [Rgb; 2],
+}
+
+const DAY: SkyColors = SkyColors {
+    base: [rgb(0xbfe3f7), rgb(0xe9f3f8), rgb(0xffd9c2)],
+    top: [rgb(0x7cc6ee), rgb(0xd9eefa)],
+    bottom: [rgb(0xffe0c9), rgb(0xffab86)],
+};
+const NIGHT: SkyColors = SkyColors {
+    base: [rgb(0x143a80), rgb(0x0d2454), rgb(0x1a1c48)],
+    top: [rgb(0x2a68bd), rgb(0x123371)],
+    bottom: [rgb(0x2b2450), rgb(0xa04a52)],
+};
+/// Where the middle colour of `base` sits.
+const BASE_MIDDLE: f32 = 0.55;
+
+/// `soft` of the backdrop itself: the edges are only antialiased.
+pub const CRISP: f32 = 1.5;
+
+/// The "Living PC" backdrop of a `width × height` window, one column of numbers per pixel column.
+pub struct Sky {
+    colors: &'static SkyColors,
+    height: f32,
+    columns: Vec<Column>,
+}
+
+/// `top` and `bottom` are the edges in window pixels; `*_step` is how fast a wave fades in per pixel
+/// down the column: slower where its edge is steep, so the transition is as wide across the edge.
+struct Column {
+    u: f32,
+    top: f32,
+    top_step: f32,
+    top_color: Rgb,
+    bottom: f32,
+    bottom_step: f32,
+}
+
+impl Sky {
+    /// `count` columns from pixel `x`. The edges of the waves take `soft` pixels to change from one
+    /// colour to the other: wide edges look blurred, with no blur to compute (the gradients between
+    /// them are as good as the same after one). Outside the window its border pixels repeat.
+    pub fn new(width: u32, height: u32, dark: bool, x: i32, count: u32, soft: f32) -> Sky {
+        let colors = if dark { &NIGHT } else { &DAY };
+        let (w, h) = (width as f32, height as f32);
+        let (sx, sy) = (w / PICTURE.0, h / PICTURE.1);
+        let column = |i: i32| {
+            let u = ((x + i).clamp(0, width as i32 - 1) as f32 + 0.5) / w;
+            let edge = |edge: &Edge| {
+                let (y, slope) = edge_at(edge, u * PICTURE.0);
+                (y * sy, 1.0 / (soft * (slope * sy / sx).hypot(1.0)))
+            };
+            let ((top, top_step), (bottom, bottom_step)) = (edge(&TOP_EDGE), edge(&BOTTOM_EDGE));
+            Column { u, top, top_step, top_color: mix(colors.top[0], colors.top[1], u), bottom, bottom_step }
+        };
+        Sky { colors, height: h, columns: (0..count as i32).map(column).collect() }
+    }
+
+    /// The pixel of a column (counted from the first one) in row `y` of the window.
+    #[inline]
+    pub fn at(&self, column: usize, y: i32) -> Rgb {
+        let c = &self.columns[column];
+        let y = (y as f32).clamp(0.0, self.height - 1.0) + 0.5;
+        let v = y / self.height;
+        let t = (c.u + v) * 0.5;
+        let [from, middle, to] = self.colors.base;
+        let mut px = if t < BASE_MIDDLE {
+            mix(from, middle, t / BASE_MIDDLE)
+        } else {
+            mix(middle, to, (t - BASE_MIDDLE) / (1.0 - BASE_MIDDLE))
+        };
+        let top = smooth(0.5 + (c.top - y) * c.top_step);
+        if top > 0.0 {
+            px = mix(px, c.top_color, top);
+        }
+        let bottom = smooth(0.5 + (y - c.bottom) * c.bottom_step);
+        if bottom > 0.0 {
+            const START: f32 = BOTTOM_TOP / PICTURE.1;
+            let down = ((v - START) / (1.0 - START)).max(0.0);
+            px = mix(px, mix(self.colors.bottom[0], self.colors.bottom[1], (c.u + 1.0 - down) * 0.5), bottom);
+        }
+        px
+    }
+}
+
+/// Pixels of the rectangle `area` (x, y, width, height in physical pixels) of the "Living PC"
+/// backdrop of a `width × height` window; see `Sky::new` for `soft`.
+pub fn sky(width: u32, height: u32, dark: bool, area: [i32; 4], soft: f32) -> Vec<[u8; 3]> {
+    let [x, y, w, h] = area;
+    let (w, h) = (w.max(0), h.max(0));
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let sky = Sky::new(width, height, dark, x, w as u32, soft);
+    let mut pixels = Vec::with_capacity(w as usize * h as usize);
+    for y in y..y + h {
+        pixels.extend((0..w).map(|i| {
+            let noise = grain(x + i, y);
+            sky.at(i as usize, y).map(|v| (v + 0.5 + noise) as u8)
+        }));
+    }
+    pixels
+}
+
+/// Height and slope of a wave edge at `x`, all in the units of `PICTURE`.
+fn edge_at(edge: &Edge, x: f32) -> (f32, f32) {
+    let [a, b, c, d] = if x < edge[0][3].0 { edge[0] } else { edge[1] };
+    let point = |a: f32, b: f32, c: f32, d: f32, t: f32| {
+        let s = 1.0 - t;
+        s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * d
+    };
+    let speed = |a: f32, b: f32, c: f32, d: f32, t: f32| {
+        let s = 1.0 - t;
+        3.0 * (s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (d - c))
+    };
+    // `x` only grows with `t`: halving finds it, to a thousandth of a pixel after 20 steps.
+    let (mut from, mut to) = (0.0, 1.0);
+    for _ in 0..20 {
+        let t = (from + to) / 2.0;
+        if point(a.0, b.0, c.0, d.0, t) < x {
+            from = t;
+        } else {
+            to = t;
+        }
+    }
+    let t = (from + to) / 2.0;
+    (point(a.1, b.1, c.1, d.1, t), speed(a.1, b.1, c.1, d.1, t) / speed(a.0, b.0, c.0, d.0, t))
+}
+
+/// Less than half a colour step of noise (-0.5..0.5, the same for a pixel every time), added before
+/// rounding: a gradient a few steps long would otherwise show as bands.
+#[inline]
+pub fn grain(x: i32, y: i32) -> f32 {
+    // Interleaved gradient noise: neighbouring pixels differ, so it averages out in a few of them.
+    // The part over the whole number is taken by hand: `fract` calls a function on plain x86-64.
+    let part = |v: f32| v - v as i32 as f32;
+    part(52.982_918 * part(0.067_110_56 * x.max(0) as f32 + 0.005_837_15 * y.max(0) as f32)) - 0.5
+}
+
+#[inline]
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+}
+
+/// Smoothstep: 0 up to `t` = 0, 1 from `t` = 1. As the edge of something blurred it is close to a
+/// Gaussian, but ends at a finite distance and needs no `exp`.
+#[inline]
+pub fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Shadow of the menu that opens over the page (`Shell.nav-shadow`, `nav-shadow-dark` for the dark
@@ -207,11 +405,52 @@ mod tests {
         }
         let image = render(&p, 200, 100).expect("drawn");
         let px = |x: usize, y: usize| image.as_slice()[y * 200 + x];
-        let hex = |c: Rgba8Pixel| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        let hex = |c: Rgb8Pixel| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
         // The corners lie at the ends of the gradient line.
         assert_eq!(hex(px(0, 0)), p.bg);
         assert_eq!(hex(px(199, 99)), p.bg_2);
-        assert!(image.as_slice().iter().all(|c| c.a == 255));
+    }
+
+    #[test]
+    fn wave_edges_follow_their_curves() {
+        for edge in [&TOP_EDGE, &BOTTOM_EDGE] {
+            for (x, y) in [edge[0][0], edge[0][3], edge[1][3]] {
+                assert!((edge_at(edge, x).0 - y).abs() < 0.01, "{x} {y}");
+            }
+            // One smooth line: no step or kink where the two curves meet.
+            let join = edge[0][3].0;
+            let (left, right) = (edge_at(edge, join - 0.01), edge_at(edge, join + 0.01));
+            assert!((left.0 - right.0).abs() < 0.02 && (left.1 - right.1).abs() < 0.01);
+        }
+        let highest = (0..1120).map(|x| edge_at(&BOTTOM_EDGE, x as f32).0).fold(f32::MAX, f32::min);
+        assert!((highest - BOTTOM_TOP).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_part_of_the_sky_is_the_same_as_in_the_whole() {
+        let (w, h) = (1400, 777);
+        for soft in [CRISP, 83.0] {
+            let whole = sky(w, h, true, [0, 0, w as i32, h as i32], soft);
+            assert_eq!(whole.len(), (w * h) as usize);
+            let [x, y, cols, rows] = [1031, 401, 337, 376];
+            let part = sky(w, h, true, [x, y, cols, rows], soft);
+            for (i, line) in part.chunks(cols as usize).enumerate() {
+                let start = (y as usize + i) * w as usize + x as usize;
+                assert_eq!(line, &whole[start..start + cols as usize], "row {i}");
+            }
+        }
+        assert!(sky(0, 0, false, [0, 0, 0, 0], CRISP).is_empty());
+    }
+
+    #[test]
+    fn sky_has_the_colours_the_contrast_tests_check() {
+        for (dark, colors) in [(false, &DAY), (true, &NIGHT)] {
+            let p = themes::palette("pc", dark);
+            let shown = [colors.base[0], colors.base[2], colors.top[0], colors.bottom[1]];
+            for (hex, color) in [&p.bg, &p.bg_2, &p.spot1.color, &p.spot2.color].into_iter().zip(shown) {
+                assert_eq!(*hex, format!("#{:02x}{:02x}{:02x}", color[0] as u8, color[1] as u8, color[2] as u8));
+            }
+        }
     }
 
     #[test]
@@ -244,5 +483,13 @@ mod tests {
         assert_eq!(spot_alpha(2.0), 0.0);
         // The box half-side is 1/√2 ≈ 0.707 radii: past the last stop, so no straight edge shows.
         assert_eq!(spot_alpha(std::f32::consts::FRAC_1_SQRT_2), 0.0);
+    }
+
+    #[test]
+    fn a_window_without_a_size_has_no_backdrop() {
+        for id in themes::THEMES {
+            assert!(pixels(id, false, 0, 0).is_none(), "{id}");
+        }
+        assert!(pixels("pc", false, 40, 30).is_some());
     }
 }

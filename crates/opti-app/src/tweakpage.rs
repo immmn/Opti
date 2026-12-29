@@ -2,7 +2,7 @@
 
 use crate::models::bind;
 use crate::tweakstate::{self, Outcome, TweakState};
-use crate::{MainWindow, TweakRow, Tweaks};
+use crate::{LiveTweak, MainWindow, TweakRow, Tweaks};
 use opti_core::i18n;
 use opti_core::tweaks::catalog::{profile, Category, Kind};
 use opti_core::tweaks::Env;
@@ -239,6 +239,21 @@ fn note_key(s: &TweakState) -> Option<&'static str> {
         (Err(r), _) => Some(r.key()),
         (Ok(()), n) => n.map(|n| n.key()),
     }
+}
+
+/// These changes as short rows for the live Home; the ones this PC cannot have are left out.
+pub fn rows_of(ids: &[&str]) -> Vec<LiveTweak> {
+    with(|p| {
+        let states = ids.iter().filter_map(|id| p.states.iter().find(|s| s.tweak.id == *id));
+        states
+            .filter(|s| s.available.is_ok() || s.applied)
+            .map(|s| LiveTweak {
+                id: s.tweak.id.into(),
+                title: i18n::t(&s.tweak.name_key()).into(),
+                on: p.pending.get(s.tweak.id).copied().unwrap_or(s.applied),
+            })
+            .collect()
+    })
 }
 
 pub fn fill(ui: &MainWindow) {

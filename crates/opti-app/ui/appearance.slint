@@ -256,7 +256,7 @@ component Tile inherits Rectangle {
     }
 }
 
-// Theme card: a 3 x 2 grid of tiles that fills the card, the mode and "back to standard" on the right.
+// Theme card: a 4 x 2 grid of tiles that fills the card, the mode and "back to standard" on the right.
 // The tile size follows the card (that is, the window), never the names.
 component ThemeCard inherits Card {
     property <length> panel: 214px;
@@ -265,15 +265,15 @@ component ThemeCard inherits Card {
     property <length> grid-w: self.width - 2 * 20px - self.panel - 24px;
     property <length> grid-h: self.height - 2 * 20px;
     // A tile is its mini window (0.6 of the width high) and a 32 px strip with the name.
-    property <length> tile-w: min((self.grid-w - 2 * self.gap) / 3, ((self.grid-h - self.gap) / 2 - 32px) / 0.6);
+    property <length> tile-w: min((self.grid-w - 3 * self.gap) / 4, ((self.grid-h - self.gap) / 2 - 32px) / 0.6);
     property <length> mini-h: self.tile-w * 0.6;
     property <length> tile-h: self.mini-h + 32px;
-    property <length> column-gap: (self.grid-w - 3 * self.tile-w) / 2;
+    property <length> column-gap: (self.grid-w - 4 * self.tile-w) / 3;
     min-height: 210px;
 
     for t[i] in Appearance.tiles : Tile {
-        x: 20px + Math.mod(i, 3) * (root.tile-w + root.column-gap);
-        y: 20px + Math.floor(i / 3) * (root.tile-h + root.gap);
+        x: 20px + Math.mod(i, 4) * (root.tile-w + root.column-gap);
+        y: 20px + Math.floor(i / 4) * (root.tile-h + root.gap);
         width: root.tile-w;
         height: root.tile-h;
         mini-height: root.mini-h;

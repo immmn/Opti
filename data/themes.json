@@ -214,5 +214,41 @@
       "rail-text-3": "#8e8e94", "rail-tile": "#28282c",
       "radius": 28
     }
+  },
+  "pc": {
+    "light": {
+      "bg": "#bfe3f7", "bg-2": "#ffd9c2",
+      "spot1": {"color": "#7cc6ee", "x": 0.25, "y": 0.0, "size": 0.8},
+      "spot2": {"color": "#ffab86", "x": 1.0, "y": 1.0, "size": 0.8},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#ffffffb8", "raised": "#eaf1f7", "hover": "#dfe9f1", "track": "#b9c8d6", "knob": "#ffffff",
+      "border": "#ffffffb3", "outline": "#0f274026",
+      "text": "#0f2740", "text-2": "#3d5872", "text-3": "#48627c",
+      "bg-text": "#0f2740", "bg-text-2": "#2c4660", "bg-text-3": "#2c4660",
+      "invert": "#0f2740", "invert-text": "#ffffff",
+      "disabled-fill": "#c3ced8", "disabled-knob": "#f3f7fa",
+      "ring-1": "#e0eaf2", "ring-2": "#d0dde8", "ring-3": "#bfcfdd", "ring-lit": "#98aec2",
+      "ok": "#137a48", "bad": "#c22f2c", "warn": "#b4480f",
+      "rail": "#ffffffb8", "rail-text": "#0f2740", "rail-text-2": "#3d5872", "rail-active": "#eaf1f7",
+      "rail-text-3": "#48627c", "rail-tile": "#dfe9f1",
+      "radius": 26
+    },
+    "dark": {
+      "bg": "#143a80", "bg-2": "#1a1c48",
+      "spot1": {"color": "#2a68bd", "x": 0.25, "y": 0.0, "size": 0.8},
+      "spot2": {"color": "#a04a52", "x": 1.0, "y": 1.0, "size": 0.8},
+      "spot3": {"color": "#00000000", "x": 0.5, "y": 0.5, "size": 0.5},
+      "card": "#14264ac4", "raised": "#22376a", "hover": "#2b427a", "track": "#4a6197", "knob": "#ffffff",
+      "border": "#ffffff2e", "outline": "#ffffff38",
+      "text": "#ffffff", "text-2": "#d9e4f7", "text-3": "#b4c4e2",
+      "bg-text": "#ffffff", "bg-text-2": "#e3ebfa", "bg-text-3": "#e3ebfa",
+      "invert": "#ffffff", "invert-text": "#0b2450",
+      "disabled-fill": "#33466f", "disabled-knob": "#7587ae",
+      "ring-1": "#22355f", "ring-2": "#2c4172", "ring-3": "#395086", "ring-lit": "#6480b8",
+      "ok": "#4cd37f", "bad": "#ff6f69", "warn": "#f5a524",
+      "rail": "#14264ac4", "rail-text": "#ffffff", "rail-text-2": "#d9e4f7", "rail-active": "#22376a",
+      "rail-text-3": "#b4c4e2", "rail-tile": "#2b427a",
+      "radius": 26
+    }
   }
 }

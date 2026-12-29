@@ -169,8 +169,8 @@ impl Pdh {
         (unsafe { PdhAddEnglishCounterW(self.query, path.as_ptr(), 0, &mut counter) } == 0).then_some(counter)
     }
 
-    /// Graphics card load, %. `None` — no such counter (old Windows, a virtual machine).
-    pub fn sample(&mut self) -> Option<f64> {
+    /// Graphics card load. `None` — no such counter (old Windows, a virtual machine).
+    pub fn sample(&mut self) -> Option<GpuLoad> {
         if !self.next.is_null() {
             // SAFETY: лічильник належить цьому запиту.
             unsafe { PdhRemoveCounter(self.gpu) };
@@ -183,11 +183,11 @@ impl Pdh {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return None;
         }
-        self.values(self.gpu).map(|values| values.iter().sum::<f64>().clamp(0.0, 100.0))
+        self.values(self.gpu).map(|values| GpuLoad::of(&values))
     }
 
-    /// Values of all instances: the 3D engines of all processes.
-    fn values(&self, counter: PDH_HCOUNTER) -> Option<Vec<f64>> {
+    /// Values of all instances: the 3D engines of all processes, each with its card (`card_of`).
+    fn values(&self, counter: PDH_HCOUNTER) -> Option<Vec<(Option<u64>, f64)>> {
         if counter.is_null() {
             return None;
         }
@@ -210,10 +210,52 @@ impl Pdh {
                 buffer
                     .iter()
                     .filter(|i| valid_sample(i.FmtValue.CStatus))
-                    .map(|i| i.FmtValue.Anonymous.doubleValue)
+                    .map(|i| (card_of(&text(i.szName)), i.FmtValue.Anonymous.doubleValue))
                     .collect(),
             )
         }
+    }
+}
+
+/// Load of the graphics cards, %.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GpuLoad {
+    pub total: f64,
+    /// Each card by its id (`gputemp::Card::luid`); a card nothing draws on may be missing.
+    pub cards: Vec<(u64, f64)>,
+}
+
+impl GpuLoad {
+    fn of(values: &[(Option<u64>, f64)]) -> GpuLoad {
+        let mut cards: Vec<(u64, f64)> = Vec::new();
+        for (card, v) in values.iter().filter_map(|(card, v)| Some(((*card)?, v))) {
+            match cards.iter_mut().find(|(id, _)| *id == card) {
+                Some((_, sum)) => *sum += v,
+                None => cards.push((card, *v)),
+            }
+        }
+        cards.iter_mut().for_each(|(_, v)| *v = v.clamp(0.0, 100.0));
+        GpuLoad { total: values.iter().map(|(_, v)| v).sum::<f64>().clamp(0.0, 100.0), cards }
+    }
+}
+
+/// The card in an instance name: `pid_4_luid_0x00000000_0x0000C85A_phys_0_eng_0_engtype_3D`.
+fn card_of(instance: &str) -> Option<u64> {
+    let mut parts = instance.split("luid_0x").nth(1)?.split('_');
+    let high = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let low = u64::from_str_radix(parts.next()?.strip_prefix("0x")?, 16).ok()?;
+    Some(high << 32 | low)
+}
+
+/// SAFETY: `name` is null or a zero-terminated text that lives during the call.
+unsafe fn text(name: *const u16) -> String {
+    if name.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller's promise.
+    unsafe {
+        let len = (0..).take_while(|i| *name.add(*i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(name, len))
     }
 }
 
@@ -258,6 +300,15 @@ mod tests {
     }
 
     #[test]
+    fn each_card_has_its_own_load() {
+        let name = |card: &str| format!("pid_4_luid_0x00000001_0x{card}_phys_0_eng_0_engtype_3D");
+        assert_eq!(card_of(&name("0000C85A")), Some(0x1_0000_C85A));
+        assert_eq!(card_of("_Total"), None);
+        let load = GpuLoad::of(&[(Some(1), 30.0), (Some(2), 5.0), (Some(1), 80.0), (None, 1.0)]);
+        assert_eq!(load, GpuLoad { total: 100.0, cards: vec![(1, 100.0), (2, 5.0)] });
+    }
+
+    #[test]
     fn cpu_needs_two_samples_and_stays_in_range() {
         let mut cpu = CpuMeter::default();
         assert_eq!(cpu.sample(), None);
@@ -282,7 +333,7 @@ mod tests {
 
     #[test]
     fn renewing_the_gpu_counter_loses_no_sample() {
-        fn sample(pdh: &mut Pdh) -> Option<f64> {
+        fn sample(pdh: &mut Pdh) -> Option<GpuLoad> {
             std::thread::sleep(Duration::from_millis(100));
             pdh.sample()
         }
@@ -300,7 +351,7 @@ mod tests {
         let Some(mut pdh) = Pdh::open() else { return };
         std::thread::sleep(Duration::from_millis(200));
         if let Some(v) = pdh.sample() {
-            assert!((0.0..=100.0).contains(&v), "{v}");
+            assert!((0.0..=100.0).contains(&v.total), "{v:?}");
         }
     }
 }
