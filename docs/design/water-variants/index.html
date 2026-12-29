@@ -149,9 +149,14 @@ footer .icon{width:17px;height:17px}
  <h1 id="heading">Рух води</h1>
  <div class="choices" role="radiogroup" aria-labelledby="heading">
   <label class="choice">
+   <svg class="icon" viewBox="0 0 26 26" aria-hidden="true"><ellipse cx="9" cy="5" rx="6.5" ry="2.3"/><path d="M2.5 5v16a6.5 2.3 0 0 0 13 0V5M3 13q3-3 6 0t6 0"/><circle cx="8" cy="18" r=".8"/><circle cx="20.5" cy="9" r="2.6"/><circle cx="21.5" cy="18.5" r="1.8"/></svg>
+   <span><b>Резервуар і бульбашки</b><small>Бульбашки пливуть прозорими шлангами й спливають у колбі.</small></span>
+   <input type="radio" name="mode" value="5" checked>
+  </label>
+  <label class="choice">
    <svg class="icon" viewBox="0 0 26 26" aria-hidden="true"><path d="M2 7q3 3 7 0t8 0 7 0M2 13q3 3 7 0t8 0 7 0M2 19q3 3 7 0t8 0 7 0"/></svg>
    <span><b>Хвилі</b><small>Світлі й темні хвилі біжать уздовж прозорих шлангів.</small></span>
-   <input type="radio" name="mode" value="0" checked>
+   <input type="radio" name="mode" value="0">
   </label>
   <label class="choice">
    <svg class="icon" viewBox="0 0 26 26" aria-hidden="true"><circle cx="9" cy="16.5" r="6"/><circle cx="17" cy="6.5" r="3.8"/><circle cx="21" cy="17" r="2.1"/><path d="M6 16q.4-2 2.5-2.5"/></svg>
@@ -346,6 +351,9 @@ function patch(x,y,w,h,prepare,paint) {
   };
 }
 
+// Кільце з полиском: u, v — від середини в частках радіуса, d — відстань.
+const bubbleAt = (u,v,d,r) => clamp((1.14-d)*r) *
+  (.25 + .58*bell((d-.78)*4) + .75*bell(Math.hypot(u+.25,v+.45)*3) - .55*bell(d*2));
 // Бульбашки на двох доріжках. Крок уздовж шланга — чверть пікселя.
 function bubbleStrip(spots) {
   const table = new Float32Array(4096*24);
@@ -353,8 +361,7 @@ function bubbleStrip(spots) {
     for (let y=-12; y<12; y++) {
       for (let i=(cx-6)*4; i<=(cx+6)*4; i++) {
         const u = (i/4-cx)/r, v = (y-cy)/r, d = Math.hypot(u,v);
-        table[(y+12)*4096+i] = clamp((1.14-d)*r) *
-          (.25 + .58*bell((d-.78)*4) + .75*bell(Math.hypot(u+.25,v+.45)*3) - .55*bell(d*2));
+        table[(y+12)*4096+i] = bubbleAt(u,v,d,r);
       }
     }
   }
@@ -472,7 +479,8 @@ function reservoir(colors) {
   ellipse(x,415,33,12,'#141c2b');
   ellipse(x,415,24,8,'#394659');
   const level = new Float32Array(86);
-  const bubbles = [9,17,6].map(r=>({x:0,y:0,r}));
+  // [радіус, стовпчик, відставання]: більші спливають швидше
+  const bubbles = [[3.4,34,0],[2.2,56,41],[4,46,88],[1.8,27,128],[3,62,160],[2.4,39,206]].map(([r,to,at])=>({x:0,y:0,r,to,at}));
   const paint = patch(x-43,438,86,185,(j,u,v,rgba) => {
     const z = (u-42.5)/43, depth = Math.sqrt(1-z*z);
     const bottom = 166+17*depth;
@@ -492,20 +500,24 @@ function reservoir(colors) {
     const alpha = clamp(rim+.5)*p.edge;
     const reflection = 55*clamp(.5-top)+65*clamp(1.6-Math.abs(top));
     let bubble = 0;
-    for (let n=0;n<3;n++) {
-      const {x,y,r} = bubbles[n], dx = p.u-x, dy = p.v-y;
+    for (const b of bubbles) {
+      const dx = (p.u-b.x)/b.r, dy = (p.v-b.y)/b.r;
       const d = dx*dx+dy*dy;
-      if (d<r+8) bubble = clamp((r+6-d)/9)*(95+38*dy)*clamp(top/6);
+      if (d<4) bubble += bubbleAt(dx,dy,Math.sqrt(d),b.r)*clamp(top/6);
     }
-    for (let k=0;k<3;k++) rgba[i+k] = mix(p[k],p[k+3]+reflection+bubble,alpha);
+    for (let k=0;k<3;k++) {
+      const c = p[k+3]+reflection;
+      rgba[i+k] = mix(p[k],c+bubble*(bubble<0 ? 170 : Math.max(0,313-c)),alpha);
+    }
   });
   return phase => {
     for (let u=0;u<86;u++) level[u] = 2.5*wave(u/94-phase/142)+1.2*wave(u/72+phase/190);
-    bubbles.forEach((b,n) => {
-      const h = (phase*(.56+.07*n)+n*97)%248;
-      b.x = 25+18*n+4*wave(h/93+n*.3);
-      b.y = 190-h;
-    });
+    // Заходять знизу, від радіатора, і розходяться кожна до свого стовпчика.
+    for (const b of bubbles) {
+      const h = (phase*(.3+.1*b.r)+b.at)%248, t = clamp(h/110);
+      b.x = mix(12,b.to,t*(2-t))+3*wave(h/93+b.at/70);
+      b.y = 188-h;
+    }
     return paint(phase);
   };
 }
@@ -552,10 +564,14 @@ function render() {
   }
   ctx.clearRect(0,0,pc.width,pc.height);
   ctx.drawImage(scene.base,0,0);
-  stage.classList.toggle('tank',mode===4);
+  stage.classList.toggle('tank',mode>3);
   if (mode<3) draw = tubes(mode,map,scene.water);
   if (mode===3) draw = wheel(scene,scene.water);
   if (mode===4) draw = reservoir(scene.water);
+  if (mode===5) {
+    const hose = tubes(1,map,scene.water), tank = reservoir(scene.water);
+    draw = phase => hose(phase)+tank(phase);
+  }
   totalTime = totalPixels = frames = 0;
   frame(true);
   playback();
