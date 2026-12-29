@@ -6,7 +6,7 @@ import parts as P
 from parts import box, cyl, tube, plate, rrect, label, screw, fan, coll, finish, add, near, R
 P.MATS.update(
  blk=('23272f', 0, .44, .2, 0, 0, .06), blk2=('30353f', .3, .38, .15), metal=('4a515c', .9, .38, 0, 0, .25), edge=('8a93a0', 1, .28), gloss=('0b0d11', 0, .16, .6), silver=('c3c9d2', 1, .3, 0, 0, .2),
- line=('8791a0', .8, .35), cyan=('22e8e0', 0, .4, 0, 2.6), mag=('f03fd2', 0, .4, 0, 2.6), glow=('24efe4', 0, .4, 0, 3.4), wht=('eef1f6', 0, .34, .35), wht2=('d9dee6', 0, .42, .2), glass=('05070b', 0, .06, 1), braid=('e6e9ee', 0, .62, 0, 0, 0, .5), slotb=('1c2027', 0, .4, .25), ceram=('d3a677', 0, .45), lit=('3dffa0', 0, .4, 0, 3.2), unlit=('20262b', 0, .5), tin=('dfe3e8', 1, .24), pcbw=('cfd6df', 0, .55), goldcap=('c9a04e', .9, .3), pin=('f0c969', 1, .22), bladeb=('14171c', 0, .24, .5), redc=('ff5a4d', 0, .4, 0, 1.2))
+ line=('8791a0', .8, .35), cyan=('22e8e0', 0, .4, 0, 2.6), mag=('f03fd2', 0, .4, 0, 2.6), glow=('24efe4', 0, .4, 0, 3.4), wht=('eef1f6', 0, .34, .35), wht2=('d9dee6', 0, .42, .2), glass=('05070b', 0, .06, 1), braid=('e6e9ee', 0, .62, 0, 0, 0, .5), slotb=('1c2027', 0, .4, .25), ceram=('d3a677', 0, .45), coral2=('2a2e36', 0, .5, .2), lit=('3dffa0', 0, .4, 0, 3.2), unlit=('20262b', 0, .5), tin=('dfe3e8', 1, .24), pcbw=('cfd6df', 0, .55), goldcap=('c9a04e', .9, .3), pin=('f0c969', 1, .22), bladeb=('14171c', 0, .24, .5), redc=('ff5a4d', 0, .4, 0, 1.2))
 WHITE = os.environ.get('COOL') == 'white'
 P.MATS.update(dict(cool=('eef1f6', 0, .34, .35), cool2=('d9dee6', 0, .42, .2), hose=('e6e9ee', 0, .62, 0, 0, 0, .5), frame=('c3c9d2', 1, .3, 0, 0, .2)) if WHITE else
  dict(cool=('262a32', 0, .38, .3, 0, 0, .04), cool2=('3a404b', .6, .4), hose=('1d2026', 0, .6, .1, 0, 0, .7), frame=('6b7380', .95, .3, 0, 0, .2)))

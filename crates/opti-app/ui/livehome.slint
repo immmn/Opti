@@ -260,11 +260,25 @@ component DeviceDetails inherits VerticalLayout {
     if LiveHome.chips.length > 0 : VerticalLayout {
         padding-bottom: 12px;
         alignment: start;
-        // Beside the close button; a set width, or the layout counts one row only.
-        FlexboxLayout {
+        // Beside the close button. The layout asks for one row's height even when it wraps, so the last
+        // chip tells where the rows end.
+        chips := FlexboxLayout {
+            property <length> rows: 30px;
             width: 206px;
+            height: self.rows;
             spacing: 6px;
-            for chip in LiveHome.chips : Rectangle {
+            for chip[i] in LiveHome.chips : Rectangle {
+                property <length> end: i == LiveHome.chips.length - 1 ? self.y + 30px : 0px;
+                init => {
+                    if (self.end > 0px) {
+                        chips.rows = self.end;
+                    }
+                }
+                changed end => {
+                    if (self.end > 0px) {
+                        chips.rows = self.end;
+                    }
+                }
                 width: max(38px, label.preferred-width + 18px);
                 height: 30px;
                 border-radius: 15px;
