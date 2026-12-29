@@ -27,6 +27,12 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Малює кадри ока на екрані завантаження: зі швидкістю замість розміру кадр удвічі швидший.
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
 # Програмний рендерер Slint із правками Opti і рушій вікон winit із правкою кадрів (див. vendor/README.md).
 [patch.crates-io]
 i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }

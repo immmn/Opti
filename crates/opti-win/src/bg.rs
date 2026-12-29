@@ -114,8 +114,7 @@ impl MenuItem {
 
 #[derive(Default)]
 struct Shared {
-    /// Світла тема Opti: від неї залежить значок у треї.
-    light: bool,
+    icon: std::borrow::Cow<'static, [u8]>,
     tip: String,
     osd_title: String,
     osd_text: String,
@@ -126,7 +125,6 @@ struct Ctx {
     menu: Box<dyn Fn() -> Vec<MenuItem>>,
     shared: Arc<Mutex<Shared>>,
     icon: Cell<HICON>,
-    icons: [&'static [u8]; 2],
     osd: HWND,
     /// Fonts and scale of the hint for the monitor it was last shown on (`set_scale`).
     font_small: Cell<HFONT>,
@@ -188,9 +186,8 @@ impl Handle {
         }
     }
 
-    /// Міняє значок у треї за темою Opti (з будь-якого потоку).
-    pub fn set_light(&self, light: bool) {
-        self.shared().light = light;
+    pub fn set_icon(&self, icon: std::borrow::Cow<'static, [u8]>) {
+        self.shared().icon = icon;
         // SAFETY: як вище.
         unsafe {
             PostMessageW(self.hwnd(), WM_SET_ICON, 0, 0);
@@ -282,28 +279,26 @@ pub fn take_text(atom: u16) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
-/// Запускає фонову службу. `icons` — вміст двох `.ico`-файлів: світла й темна плитка;
-/// значок у треї обирається за темою Opti (`light`), далі його міняє `Handle::set_light`.
+/// Starts the service with the current ICO. Handle::set_icon replaces it.
 ///
 /// `on_event` і `menu` викликаються в потоці служби; довгу роботу в них робити не можна.
-pub fn spawn<E, M>(icons: [&'static [u8]; 2], light: bool, tooltip: &str, on_event: E, menu: M) -> Option<Handle>
+pub fn spawn<E, M>(icon: std::borrow::Cow<'static, [u8]>, tooltip: &str, on_event: E, menu: M) -> Option<Handle>
 where
     E: Fn(Event) + Send + 'static,
     M: Fn() -> Vec<MenuItem> + Send + 'static,
 {
-    let shared = Arc::new(Mutex::new(Shared { light, tip: tooltip.to_string(), ..Default::default() }));
+    let shared = Arc::new(Mutex::new(Shared { icon, tip: tooltip.to_string(), ..Default::default() }));
     let (tx, rx) = mpsc::channel::<isize>();
     let thread_shared = shared.clone();
     std::thread::Builder::new()
         .name("opti-service".into())
-        .spawn(move || run(icons, thread_shared, Box::new(on_event), Box::new(menu), tx))
+        .spawn(move || run(thread_shared, Box::new(on_event), Box::new(menu), tx))
         .ok()?;
     let hwnd = rx.recv().ok()?;
     (hwnd != 0).then_some(Handle { hwnd, shared })
 }
 
 fn run(
-    icons: [&'static [u8]; 2],
     shared: Arc<Mutex<Shared>>,
     on_event: Box<dyn Fn(Event)>,
     menu: Box<dyn Fn() -> Vec<MenuItem>>,
@@ -360,7 +355,7 @@ fn run(
         );
         SetLayeredWindowAttributes(osd, 0, 244, LWA_ALPHA);
 
-        let initial_light = shared.lock().unwrap_or_else(|e| e.into_inner()).light;
+        let icon = small_icon(&shared);
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         // Opti run as administrator still hears Explorer and a copy started without the rights.
         for message in [taskbar_created, WM_SHOW_REQUEST] {
@@ -370,8 +365,7 @@ fn run(
             on_event,
             menu,
             shared,
-            icon: Cell::new(tray_icon_for_theme(initial_light, icons)),
-            icons,
+            icon: Cell::new(icon),
             osd,
             font_small: Cell::new(null_mut()),
             font_big: Cell::new(null_mut()),
@@ -461,11 +455,10 @@ pub fn icon_from_ico(bytes: &[u8], want: i32) -> HICON {
     }
 }
 
-/// Малий значок трею з `.ico`, що відповідає темі Opti.
-fn tray_icon_for_theme(light: bool, icons: [&'static [u8]; 2]) -> HICON {
+fn small_icon(shared: &Mutex<Shared>) -> HICON {
     // SAFETY: GetSystemMetrics не має передумов.
     let want = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    icon_from_ico(crate::winicon::for_theme(light, icons), want)
+    icon_from_ico(&shared.lock().unwrap_or_else(|e| e.into_inner()).icon, want)
 }
 
 fn tray_icon(hwnd: HWND, ctx: &Ctx, action: u32) -> bool {
@@ -670,8 +663,7 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 0
             }
             WM_SET_ICON => {
-                let light = ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).light;
-                let old = ctx.icon.replace(tray_icon_for_theme(light, ctx.icons));
+                let old = ctx.icon.replace(small_icon(&ctx.shared));
                 tray_icon(hwnd, ctx, NIM_MODIFY);
                 DestroyIcon(old);
                 0

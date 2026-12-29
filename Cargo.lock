@@ -3030,6 +3030,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "tiny-skia 0.12.0",
 ]
 
 [[package]]

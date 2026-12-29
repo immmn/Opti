@@ -1,6 +1,7 @@
 // "Appearance" page: theme and mode, menu, language, the launch splash and motion.
 // Every choice applies at once: the whole window is the preview.
 
+import { Eye } from "eye.slint";
 import { Theme, Tr } from "theme.slint";
 import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
 
@@ -19,6 +20,13 @@ export struct ThemeTile {
 
 export global Appearance {
     in property <[ThemeTile]> tiles;
+    in property <[string]> eyes;
+    in property <string> eye: "opti";
+    callback pick-eye(string);
+    pure callback sign(string, int, color) -> image;
+    // Eye, dark mode, width, height and corner radius in physical pixels, opening, seconds.
+    pure callback art(string, bool, int, int, float, float, float) -> image;
+    pure callback opti-open(float, float) -> float;
     in property <string> palette: "standard";
     // "light", "dark" or "auto" (as in Windows).
     in property <string> mode: "dark";
@@ -158,12 +166,19 @@ component ToggleRow inherits HorizontalLayout {
 // The size depends on the window width only; the selection ring is drawn inside it.
 component Tile inherits Rectangle {
     in property <ThemeTile> tile;
+    in property <string> eye;
+    property <string> label: eye == "" ? tile.name : Tr.t("appearance.eye." + eye);
+    property <bool> playing: eye != "" && Theme.motion && touch.has-hover;
+    property <duration> start;
+    changed playing => { if self.playing { self.start = animation-tick(); } }
+    property <float> time: playing ? (animation-tick() - start) / 1s : 0;
+    property <float> open: playing ? clamp((time - 0.16) / 2.6, 0, 1) : 1;
     in property <bool> selected;
     in property <length> mini-height;
     callback clicked();
 
     accessible-role: button;
-    accessible-label: root.tile.name;
+    accessible-label: root.label;
     accessible-item-selectable: true;
     accessible-item-selected: root.selected;
     accessible-action-default => { root.clicked(); }
@@ -190,7 +205,25 @@ component Tile inherits Rectangle {
     VerticalLayout {
         padding: 5px;
         spacing: 6px;
-        Rectangle {
+        if root.eye != "" : Rectangle {
+            height: root.mini-height;
+            background: Theme.rail-tile;
+            border-radius: 9px;
+            clip: true;
+            if root.eye == "opti" : Eye {
+                size: parent.height;
+                open: Appearance.opti-open(root.open, root.time);
+                ink: Theme.rail-text;
+                paper: Theme.rail-tile;
+            }
+            if root.eye != "opti" : Image {
+                width: parent.width;
+                height: parent.height;
+                source: Appearance.art(root.eye, Theme.dark, round(self.width / 1phx), round(self.height / 1phx), 9px / 1phx, root.open, root.time);
+                image-fit: fill;
+            }
+        }
+        if root.eye == "" : Rectangle {
             property <length> pad: 5px;
             property <length> rail-w: self.width * 0.14;
             property <length> left: self.pad + self.rail-w + 4px;
@@ -244,7 +277,7 @@ component Tile inherits Rectangle {
         }
         Text {
             height: 16px;
-            text: root.tile.name;
+            text: root.label;
             color: root.selected ? Theme.text : Theme.text-2;
             animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
@@ -269,7 +302,7 @@ component ThemeCard inherits Card {
     property <length> mini-h: self.tile-w * 0.6;
     property <length> tile-h: self.mini-h + 32px;
     property <length> column-gap: (self.grid-w - 4 * self.tile-w) / 3;
-    min-height: 210px;
+    min-height: 254px;
 
     for t[i] in Appearance.tiles : Tile {
         x: 20px + Math.mod(i, 4) * (root.tile-w + root.column-gap);
@@ -326,6 +359,30 @@ component ThemeCard inherits Card {
             enabled: Appearance.palette != "standard" || Appearance.nav-mode != "hover";
             clicked => { Appearance.reset(); }
         }
+    }
+}
+
+component EyeCard inherits Card {
+    property <length> tile-w: (self.width - 40px - 6 * 10px) / 7;
+    property <length> mini-h: (self.tile-w - 10px) * 374 / 640;
+    height: self.mini-h + 92px;
+    Text {
+        x: 20px;
+        y: 14px;
+        text: Tr.t("appearance.eye");
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    for id[i] in Appearance.eyes : Tile {
+        x: 20px + i * (root.tile-w + 10px);
+        y: 42px;
+        width: root.tile-w;
+        height: root.mini-h + 32px;
+        mini-height: root.mini-h;
+        eye: id;
+        selected: id == Appearance.eye;
+        clicked => { Appearance.pick-eye(id); }
     }
 }
 
@@ -539,14 +596,16 @@ component KeysCard inherits Card {
     }
 }
 
-export component AppearancePage inherits Rectangle {
+component PageContent inherits Rectangle {
+    preferred-height: layout.min-height;
     // Under the theme card: "Menu" and "Animations" (choices and a note) take two thirds; the
     // third beside them holds the language, the hotkeys and the start.
     property <length> column: (self.width - 2 * Theme.gap) / 3;
-    VerticalLayout {
+    layout := VerticalLayout {
         spacing: Theme.gap;
         // The theme card takes the height the window has to spare.
         ThemeCard { vertical-stretch: 1; }
+        EyeCard { }
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: Theme.gap;
@@ -664,6 +723,17 @@ export component AppearancePage inherits Rectangle {
                 text: Tr.t("appearance.folder");
                 clicked => { Appearance.open-folder(); }
             }
+        }
+    }
+}
+
+export component AppearancePage inherits Rectangle {
+    Flickable {
+        content-width: self.width;
+        content-height: content.height;
+        content := PageContent {
+            width: parent.width;
+            height: max(root.height, self.preferred-height);
         }
     }
     if Keys.open : Scrim {

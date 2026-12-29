@@ -26,6 +26,7 @@ mod curve;
 mod denoiseplugin;
 mod discord;
 mod editor;
+pub mod eyes;
 mod fxdevices;
 mod fxdialog;
 mod glass;
@@ -183,7 +184,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     rotate_log(&state::data_dir());
     app.restore_library_sound();
-    let service = bg::spawn(ICONS, light, "Opti", on_event, || state::app().tray_menu());
+    let icon = eyes::icon(&app.settings().eye, !light);
+    let service = bg::spawn(icon, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
         service.is_some(),

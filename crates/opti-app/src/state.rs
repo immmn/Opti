@@ -1031,10 +1031,9 @@ impl App {
         let _ = self.bg.set(handle);
     }
 
-    /// Міняє значок у треї за темою Opti. Без фонової служби — нічого.
-    pub fn set_tray_light(&self, light: bool) {
+    pub fn set_tray_icon(&self, icon: std::borrow::Cow<'static, [u8]>) {
         if let Some(bg) = self.bg.get() {
-            bg.set_light(light);
+            bg.set_icon(icon);
         }
     }
 

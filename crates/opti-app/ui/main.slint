@@ -74,6 +74,7 @@ export global Shell {
     // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
     // Без заставки вони в стані «скінчилось» — нічого не зсунуто.
     in property <bool> splash: false;
+    in property <float> splash-time;
     in property <float> splash-open: 1;
     in property <float> splash-bar: 1;
     in property <float> splash-fly: 1;
@@ -282,7 +283,12 @@ component Rail inherits Card {
                     border-radius: 12px;
                     background: Shell.splash ? transparent : eye-row.tile;
                     animate background { duration: Theme.ms(150ms); }
-                    if !Shell.splash : Eye {
+                    if !Shell.splash && Appearance.eye != "opti" : Image {
+                        width: Theme.rail-eye-size;
+                        height: self.width;
+                        source: Appearance.sign(Appearance.eye, round(Theme.rail-eye-size / 1phx), Theme.rail-tile);
+                    }
+                    if !Shell.splash && Appearance.eye == "opti" : Eye {
                         size: Theme.rail-eye-size;
                         ink: Theme.rail-text;
                         paper: eye-row.tile;
@@ -774,6 +780,7 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         open: Shell.splash-open;
+        time: Shell.splash-time;
         bar: Shell.splash-bar;
         fly: Shell.splash-fly;
         // With the hidden menu the tile lands on the menu button's lines.

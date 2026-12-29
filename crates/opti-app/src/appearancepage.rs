@@ -3,8 +3,8 @@
 //!
 //! Every choice is saved and applied at once (`ui::refresh`): the whole window is the preview.
 
-use crate::{state, ui, Appearance, MainWindow, ThemeTile};
-use opti_core::settings::{Motion, NavMode};
+use crate::{eyes, state, ui, Appearance, MainWindow, ThemeTile};
+use opti_core::settings::{Motion, NavMode, EYES};
 use opti_core::{i18n, themes};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -32,8 +32,58 @@ fn change(apply: impl FnOnce(&mut opti_core::settings::Settings)) {
     ui::refresh();
 }
 
+fn image(pixels: Option<tiny_skia::Pixmap>) -> slint::Image {
+    let Some(pm) = pixels else { return slint::Image::default() };
+    slint::Image::from_rgba8_premultiplied(slint::SharedPixelBuffer::clone_from_slice(
+        pm.data(),
+        pm.width(),
+        pm.height(),
+    ))
+}
+
+// The software renderer clips images to a rectangle, even inside rounded tiles.
+fn round_corners(pm: &mut tiny_skia::Pixmap, r: f32) {
+    let (w, h) = (pm.width(), pm.height());
+    let r = r.min(w.min(h) as f32 / 2.);
+    for y in 0..r.ceil() as u32 {
+        for x in 0..r.ceil() as u32 {
+            let dist = (r - x as f32 - 0.5).hypot(r - y as f32 - 0.5);
+            if dist <= r - 0.5 {
+                continue;
+            }
+            let alpha = (255. * (r + 0.5 - dist).clamp(0., 1.)) as u8;
+            for (x, y) in [(x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)] {
+                let p = &mut pm.pixels_mut()[(y * w + x) as usize];
+                *p = tiny_skia::ColorU8::from_rgba(p.red(), p.green(), p.blue(), alpha).premultiply();
+            }
+        }
+    }
+}
+
+fn dark_tile(tile: slint::Color) -> bool {
+    let [r, g, b] = [tile.red(), tile.green(), tile.blue()].map(u32::from);
+    299 * r + 587 * g + 114 * b < 128_000
+}
+
 pub fn connect(ui: &MainWindow) {
     let page = ui.global::<Appearance>();
+    page.set_eyes(ModelRc::new(VecModel::from(EYES.map(slint::SharedString::from).to_vec())));
+    page.on_pick_eye(|id| {
+        if EYES.contains(&id.as_str()) {
+            change(|s| s.eye = id.to_string());
+            ui::apply_icon();
+        }
+    });
+    page.on_sign(|id, size, tile| image(eyes::sign(&id, size.max(1) as u32, dark_tile(tile))));
+    page.on_art(|id, dark, w, h, radius, open, time| {
+        let [w, h] = [w, h].map(|v| v.max(1) as u32);
+        let mut pixels = eyes::frame(&id, dark, w, h, eyes::State { open, time, ..Default::default() });
+        if let Some(pm) = &mut pixels {
+            round_corners(pm, radius);
+        }
+        image(pixels)
+    });
+    page.on_opti_open(|open, time| eyes::opening(0, eyes::State { open, time, ..Default::default() }));
     page.on_pick_theme(|id| {
         if themes::THEMES.contains(&id.as_str()) {
             change(|s| s.palette = id.to_string());
@@ -114,6 +164,13 @@ pub fn fill(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_glass_uses_a_dark_tile() {
+        let dark = |id| dark_tile(ui::slint_color(&themes::palette(id, false).rail_tile));
+        assert!(dark("glass"));
+        assert!(!dark("standard"));
+    }
 
     #[test]
     fn auto_motion_is_no_setting() {

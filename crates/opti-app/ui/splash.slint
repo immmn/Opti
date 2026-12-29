@@ -1,13 +1,15 @@
 // Заставка: велика плитка із заплющеним оком, під нею «Opti» і смуга. Коли вікно готове,
 // плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail), а зі
 // схованим меню — на його кнопку (`to-x`, `to-y`, `to-size`).
-// Без `opacity`: лише положення, розмір і колір.
+// Намальоване око займає все вікно, а в польоті стискається до тієї самої плитки.
 
 import { Theme } from "theme.slint";
+import { Appearance } from "appearance.slint";
 import { Eye } from "eye.slint";
 
 export component Splash inherits Rectangle {
     in property <float> open;
+    in property <float> time;
     in property <float> bar;
     in property <float> fly;
     in property <length> to-x: Theme.rail-tile-x;
@@ -15,6 +17,7 @@ export component Splash inherits Rectangle {
     in property <length> to-size: Theme.rail-tile-size;
 
     // Початок польоту: по центру вікна, на 24 px вище центру. Рахується від живого розміру вікна.
+    property <bool> custom: Appearance.eye != "opti";
     property <length> big: 96px;
     property <length> start-x: (Theme.window-width - big) / 2;
     property <length> start-y: Theme.window-height / 2 - 24px - big / 2;
@@ -30,7 +33,7 @@ export component Splash inherits Rectangle {
 
     // Завіса: тло вікна, на якому «Opti» і смуга. У польоті з'їжджає вниз за край, відкриваючи вікно
     // чистою горизонтальною межею; плитка нижче в розмітці, тож малюється поверх завіси.
-    Rectangle {
+    if !root.custom : Rectangle {
         y: Theme.window-height * fly;
         width: parent.width;
         height: parent.height;
@@ -62,7 +65,7 @@ export component Splash inherits Rectangle {
             }
         }
     }
-    Rectangle {
+    if !root.custom : Rectangle {
         x: start-x + (to-x - start-x) * fly;
         y: start-y + (to-y - start-y) * fly;
         width: tile;
@@ -75,6 +78,63 @@ export component Splash inherits Rectangle {
             open: root.open;
             ink: Theme.rail-text;
             paper: Theme.rail-tile;
+        }
+    }
+
+    if root.custom : Rectangle {
+        // The tile under the art shows as the art fades into the sign.
+        property <length> radius: 12px * root.to-size / Theme.rail-tile-size * min(1, root.fly * 4);
+        x: root.to-x * root.fly;
+        y: root.to-y * root.fly;
+        width: root.width + (root.to-size - root.width) * root.fly;
+        height: root.height + (root.to-size - root.height) * root.fly;
+        border-radius: self.radius;
+        background: root.fly > 0.7 ? Theme.rail-tile : transparent;
+        if root.fly < 0.95 : Image {
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+            source: Appearance.art(Appearance.eye, Theme.dark, round(self.width / 1phx), round(self.height / 1phx), parent.radius / 1phx, root.open, root.time);
+            opacity: clamp((0.95 - root.fly) * 5, 0, 1);
+        }
+        if root.fly >= 0.75 : Image {
+            width: Theme.rail-eye-size * root.to-size / Theme.rail-tile-size;
+            height: self.width;
+            source: Appearance.sign(Appearance.eye, round(Theme.rail-eye-size / 1phx), Theme.rail-tile);
+            opacity: clamp((root.fly - 0.75) * 5, 0, 1);
+        }
+    }
+    if root.custom && root.fly < 0.1 : caption := Rectangle {
+        property <bool> light: Appearance.eye == "tide" || Appearance.eye == "dawn" || (Appearance.eye == "shutter" && !Theme.dark);
+        property <color> ink: self.light ? #10243f : #ffffff;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 28px;
+        width: 220px;
+        height: 72px;
+        opacity: 1 - root.fly * 10;
+        // Black ribbons of the shutter run under the text.
+        border-radius: 20px;
+        background: Appearance.eye != "shutter" ? transparent : Theme.dark ? #000000a0 : #ffffffd8;
+        Text {
+            y: 8px;
+            text: "Opti";
+            color: caption.ink;
+            font-size: 26px;
+            font-weight: 600;
+        }
+        Rectangle {
+            y: 54px;
+            width: 160px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: caption.ink.with-alpha(0.25);
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.bar;
+                height: parent.height;
+                border-radius: 1.5px;
+                background: caption.ink;
+            }
         }
     }
 }

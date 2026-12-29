@@ -41,6 +41,8 @@ pub struct Settings {
     /// Colour theme id (see `themes::THEMES`); an unknown id is shown as the standard theme.
     #[serde(deserialize_with = "lenient_palette")]
     pub palette: String,
+    #[serde(deserialize_with = "lenient_eye")]
+    pub eye: String,
     /// The old menu switch (before `nav_mode`): the expanded menu instead of the icon rail. Read
     /// only to pick the mode of a settings file that has no `nav_mode` yet (see `Settings::nav`).
     #[serde(deserialize_with = "lenient_off")]
@@ -93,6 +95,13 @@ fn lenient_window<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Wind
 fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(value.as_str().map_or_else(|| "standard".to_string(), str::to_string))
+}
+
+pub const EYES: [&str; 7] = ["opti", "flower", "tide", "dawn", "eclipse", "wings", "shutter"];
+
+fn lenient_eye<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(value.as_str().filter(|id| EYES.contains(id)).unwrap_or(EYES[0]).into())
 }
 
 /// A broken value is `false`, not an error of the whole settings file.
@@ -371,6 +380,7 @@ impl Default for Settings {
             pin: PinSettings::default(),
             apps_skip: Vec::new(),
             palette: "standard".into(),
+            eye: EYES[0].into(),
             nav_expanded: false,
             nav_mode: None,
             sorts: BTreeMap::new(),
@@ -535,6 +545,18 @@ mod tests {
         assert!(s.splash);
         let s: Settings = serde_json::from_str(r#"{ "theme": "light", "splash": "так" }"#).expect("читається");
         assert!(s.splash && s.theme == "light");
+    }
+
+    #[test]
+    fn eye_round_trips_and_unknown_values_use_opti() {
+        for json in [r#"{}"#, r#"{"eye":"future"}"#, r#"{"eye":5}"#] {
+            let s: Settings = serde_json::from_str(json).expect("settings");
+            assert_eq!(serde_json::to_value(s).expect("writes")["eye"], "opti");
+        }
+        let s: Settings = serde_json::from_str(r#"{"eye":"wings"}"#).expect("settings");
+        let json = serde_json::to_string(&s).expect("writes");
+        assert!(json.contains(r#""eye":"wings""#));
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), s);
     }
 
     #[test]

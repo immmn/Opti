@@ -488,13 +488,22 @@ fn uncloak(why: &str) {
 }
 
 /// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
-fn apply_splash(ui: &MainWindow, frame: &splash::Frame) {
+fn apply_splash(ui: &MainWindow, ms: u32) -> bool {
+    let frame = splash::frame(ms, Some(0));
     let shell = ui.global::<Shell>();
+    shell.set_splash_time(ms as f32 / 1000.);
     shell.set_splash(!frame.done);
-    shell.set_splash_open(if frame.done { 1.0 } else { frame.open });
+    // The new eyes ease the linear lid progress themselves.
+    let open = if ui.global::<crate::Appearance>().get_eye() == "opti" {
+        frame.open
+    } else {
+        (ms.saturating_sub(splash::LID_FROM) as f32 / splash::LID_MS as f32).min(1.)
+    };
+    shell.set_splash_open(open);
     shell.set_splash_bar(if frame.done { 1.0 } else { frame.bar });
     shell.set_splash_fly(if frame.done { 1.0 } else { frame.fly });
     shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
+    !frame.done
 }
 
 /// Один обробник подій winit на кожне створене вікно: перший `RedrawRequested` рушає годинник
@@ -608,7 +617,7 @@ pub fn launch(splash: bool) {
     let Some(ui) = ensure_window() else {
         return;
     };
-    apply_splash(&ui, &splash::frame(0, None));
+    apply_splash(&ui, 0);
     // Годинник заставки йде від першого малювання вікна: рідне вікно створюється й малюється вже в циклі
     // подій, тож відлік від `show()` з'їв би початок (заплющене око) ще за кадром. Програмний рендерер
     // не має `set_rendering_notifier`, тому беремо `RedrawRequested` з winit (див. `watch_redraws`).
@@ -639,12 +648,11 @@ fn splash_step(ui: &MainWindow) -> bool {
         return true;
     };
     // Вікно вже заповнене першим кадром — готове; смужка може дійти до кінця.
-    let frame = splash::frame(elapsed_ms(start), Some(0));
-    apply_splash(ui, &frame);
-    if frame.done {
+    let running = apply_splash(ui, elapsed_ms(start));
+    if !running {
         SPLASH_TIMER.with(|t| t.borrow_mut().take());
     }
-    !frame.done
+    running
 }
 
 /// Скільки чекати першого малювання, перш ніж запустити годинник заставки без нього.
@@ -670,7 +678,10 @@ pub fn start_mode() -> bool {
 
 /// Ставить на вікно значок, що відповідає темі Opti (у потоці інтерфейсу).
 pub fn apply_icon() {
-    winicon::apply_to_ui_windows(winicon::for_theme(light_theme(), crate::ICONS));
+    let dark = !light_theme();
+    let icon = crate::eyes::icon(&state::app().settings().eye, dark);
+    winicon::apply_to_ui_windows(&icon);
+    state::app().set_tray_icon(icon);
     // On the first show the native window appears only now (see `show`).
     if let Some(ui) = window() {
         apply_caption(&ui, state::app().settings().nav());
@@ -754,7 +765,6 @@ pub(crate) fn set_theme(theme: &str) {
 fn apply_mode() {
     let light = start_mode();
     apply_icon();
-    state::app().set_tray_light(light);
     shortcut::retheme_in_background(light);
     refresh();
 }
@@ -1346,6 +1356,7 @@ fn fill(ui: &MainWindow) {
 
     let dark = !light_theme();
     ui.global::<Theme>().set_dark(dark);
+    ui.global::<crate::Appearance>().set_eye(settings.eye.as_str().into());
     ui.global::<crate::LiveHome>().set_on(crate::livepc::shown());
     ui.global::<Theme>().set_motion(motion_on());
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
@@ -1590,7 +1601,7 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     // OPTI_SCREENSHOT_SPLASH=<мс> — кадр заставки на цю мілісекунду (вікно вважається готовим одразу).
     if let Some(ms) = std::env::var("OPTI_SCREENSHOT_SPLASH").ok().and_then(|v| v.parse().ok()) {
         if let Some(ui) = window() {
-            apply_splash(&ui, &splash::frame(ms, Some(0)));
+            apply_splash(&ui, ms);
         }
     }
     // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),
