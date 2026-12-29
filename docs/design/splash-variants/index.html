@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Opti · Три заставки</title>
+  <title>Дві заставки Opti</title>
+  <meta name="claude:search" content="Два анімовані екрани завантаження для програми Opti з намальованим оком: від'їзд камери від екрана до цілого комп'ютера та паперові хвилі. Кожен можна подивитися на світлому й темному фоні, повторити й сповільнити; у паперових хвилях змінюється око.">
   <script defer src="../eye-variants/eyes.js"></script>
   <script defer src="splash.js"></script>
   <style>
@@ -12,12 +13,12 @@
       background: #eaeae7;
       color: #172439;
       margin: auto;
-      width: 1120px;
+      width: min(1120px, 100%);
       font: 600 14px "Segoe UI", sans-serif;
     }
     main { display: flex; flex-direction: column }
     header, nav, button, label, section { display: flex; align-items: center }
-    header { justify-content: space-between; height: 68px }
+    header { justify-content: space-between; min-height: 68px; flex-wrap: wrap; padding: 8px }
     section, nav { gap: 4px }
     button, label {
       font: inherit;
@@ -33,14 +34,19 @@
     button:hover, label:hover { background: #ffffffa8 }
     button[aria-pressed=true] { background: #172439; color: white }
     #eyes button { padding: 0; width: 44px; justify-content: center; background: #fafaf8 }
-    #eyes button.dark { background: #192030 }
     #eyes button[aria-pressed=true] { outline: 2px solid #0969ba; outline-offset: 1px }
     #eyes { gap: 8px }
     #replay { background: #fff }
     label { padding-right: 4px }
     input { margin: 0; width: 16px; height: 16px; accent-color: #086abd }
     :focus-visible { outline: 3px solid #086abd; outline-offset: 3px }
-    canvas { display: block }
+    canvas, video { display: block; width: 100%; height: auto; aspect-ratio: 1120 / 751; object-fit: cover }
+    .night body { background: #0a0f1a; color: #e6ecf6 }
+    .night button:hover, .night label:hover { background: #ffffff1c }
+    .night button[aria-pressed=true] { background: #e6ecf6; color: #172439 }
+    .night #replay { background: #1d273a }
+    .night #eyes button { background: #fafaf8 }
+    [hidden] { display: none !important }
     @media (height < 819px) { header { order: 1 } }
   </style>
 </head>
@@ -48,9 +54,8 @@
   <main>
     <header>
       <nav aria-label="Заставка">
+        <button>Від екрана до ПК</button>
         <button>Паперові хвилі</button>
-        <button>Об’єктив</button>
-        <button>Скляна сфера</button>
       </nav>
       <section id="eyes" aria-label="Око"></section>
       <section aria-label="Відтворення">
@@ -60,10 +65,12 @@
               stroke-linejoin="round" d="M3 8a7 7 0 1 1 1 6M3 3v5h5"/>
           </svg>Повторити
         </button>
+        <label><input type="checkbox" id="night">Темний фон</label>
         <label><input type="checkbox" id="slow">Повільно ×0,25</label>
       </section>
     </header>
     <canvas width="1120" height="751" aria-label="Заставка Opti"></canvas>
+    <video muted playsinline preload="auto" aria-label="Камера від'їжджає від екрана помпи до цілого ПК" hidden></video>
   </main>
 </body>
 </html>

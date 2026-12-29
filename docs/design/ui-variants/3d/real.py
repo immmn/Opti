@@ -108,7 +108,7 @@ def put(name, move=(0, 0, 0), turn=0, axis='Z'):
     for o, m in obs: o.matrix_basis = T @ m
 def bolt(name, x, y, z, rad=.24):
     # Гвинт із насіченою голівкою; стрижень видно, коли він викручений
-    b = set(P.COL.objects); cyl(x, y, z-.42, rad*.42, .45, M('silver'), .01, 24); cyl(x, y, z, rad, .16, M('steel2'), .025)
+    b = set(P.COL.objects); cyl(x, y, z-.42, rad*.42, .45, M('silver'), .01, 24); [cyl(x, y, z-.4+k*.07, rad*.52, .03, M('steel2'), .01, 24) for k in range(5)]; cyl(x, y, z, rad, .16, M('steel2'), .025)
     for k in range(18): a = k*math.tau/18; box(x+rad*math.cos(a)-.014, y+rad*math.sin(a)-.014, z+.025, .028, .028, .11, M('dark'), 0)
     cyl(x, y, z+.15, rad*.72, .02, M('silver'), .005); [box(x-rad*.55, y-.028, z+.165, rad*1.1, .056, .012, M('dark'), 0, q) for q in (45, -45)]; group(name, b, (x, y, z))
 def latch(i, e):
@@ -124,12 +124,12 @@ def rails():
     # Дві планки притискають помпу до сокета з боків
     for n, (x0, s) in enumerate(((9.17, 1), (4.63, -1))):
         coll(f'rail{n}'); b = set(P.COL.objects); X = lambda a, w: x0+a if s > 0 else x0-a-w
-        box(X(0, .42), 3.2, .17, .42, 4.6, .2, M('rail'), .05); box(X(.1, .1), 3.9, .365, .1, 3.2, .02, M('line'), 0); [cyl(x0+.21*s, y, .0, .3, .38, M('rail'), .04) for y in (3.4, 7.6)]
+        box(X(0, .42), 3.2, .17, .42, 4.6, .2, M('rail'), .05); box(X(.1, .1), 3.9, .365, .1, 3.2, .02, M('line'), 0); [(cyl(x0+.21*s, y, .0, .3, .38, M('rail'), .04), cyl(x0+.21*s, y, .375, .14, .012, M('dark'), 0)) for y in (3.4, 7.6)]
         box(X(-.35, .4), 4.7, .32, .4, 1.6, .12, M('silver'), .03); group(f'rail{n}', b)
         for k, y in enumerate((3.4, 7.6)): coll(f'rail{n}_bolt{k}'); bolt(f'rail{n}_bolt{k}', x0+.21*s, y, .39, .24)
 def post(at=(0, 0), name='gpu'):
     # Стійка корпусу, до якої пригвинчено планку відеокарти
-    coll(name+'_post'); b = set(P.COL.objects); Y = 10.5+at[1]; box(-.66, Y-.05, -.3, .54, 5.7, 3.24, M('blk2'), .06); [box(-.6, Y+.35+k*1.3, 2.93, .42, .9, .02, M('blk2'), .006) for k in range(4)]; group(name+'_post', b)
+    coll(name+'_post'); b = set(P.COL.objects); Y = 10.5+at[1]; box(-.66, Y-.05, -.3, .54, 5.7, 3.24, M('blk2'), .06); [box(-.6, Y+.35+k*1.3, 2.93, .42, .9, .02, M('blk2'), .006) for k in range(4)]; [cyl(-.38, Y+q, 2.945, .14, .012, M('dark'), 0) for q in (1.0, 4.6)]; group(name+'_post', b)
     for k, y in enumerate((Y+1.0, Y+4.6)): coll(f'{name}_bolt{k}'); bolt(f'{name}_bolt{k}', -.38, y, 3.04, .26)
 def ease(t): t = max(0, min(1, t)); return t*t*t*(t*(t*6-15)+10)
 def span(t, a, b): return ease((t-a)/(b-a))
@@ -144,7 +144,7 @@ def pose(part, t, rams=(1, 3), nvme='n1'):
         for i in rams: [put(f'latch{i}_{e}', turn=(-38, 38)[e]*span(t, 0, .4), axis='X') for e in (0, 1)]
         h = RISE[part]*span(t, .3, 1)
     elif part == 'gpu': put('gpu_latch', turn=62*b, axis='Y'); [put(f'gpu_bolt{k}', (0, 0, .42*a+h), spin) for k in (0, 1)]
-    elif part == 'nvme': put(nvme+'_bolt', (0, .85*b, .62*a-.6*span(t, .5, .8)), spin); put(nvme, (0, .42*span(t, .45, .72), RISE[part]*span(t, .6, 1))); return h
+    elif part == 'nvme': put(nvme+'_bolt', (0, .8*b, .62*a), spin); put(nvme, (0, .42*span(t, .45, .72), RISE[part]*span(t, .6, 1))); return h
     else: put(part, (.9*span(t, 0, .5), 0, RISE[part]*span(t, .4, 1))); return h
     for n in ([f'ram{i}' for i in rams] if part == 'ram' else [part]): put(n, (0, 0, h))
     return h
@@ -188,7 +188,8 @@ def board(tex):
     eyemark(13.6, 13.1, .61, 1.9, M('line'), -90, .035); box(12.35, 14.2, .58, 1.5, .1, .02, M('cyan'), .005, 0)
     # SATA, гнізда накопичувачів
     for i in range(3): box(19.1, 5.4+i*1.25, 0, 1.1, 1.0, .6, M('slotb'), .05); box(20.1, 5.6+i*1.25, .15, .14, .6, .12, M('dark'), 0)
-    for x in (16.1, 18.1): box(x, 10.15, 0, 1.45, .55, .42, M('slotb'), .04); cyl(x+.72, 15.35, 0, .2, .3, M('silver'), .03)
+    for x, y in ((9.38, 3.4), (9.38, 7.6), (4.42, 3.4), (4.42, 7.6)): cyl(x, y, 0, .22, .3, M('gold'), .03); cyl(x, y, .295, .12, .012, M('dark'), 0)  # під планками помпи
+    for x in (16.1, 18.1): box(x, 10.15, 0, 1.45, .55, .42, M('slotb'), .04); cyl(x+.725, 15.55, 0, .29, .1, M('steel2'), .03); cyl(x+.725, 15.55, .08, .23, .22, M('gold'), .03); cyl(x+.725, 15.55, .295, .13, .012, M('dark'), 0)
     # Ключі SATA, гравіювання й дрібні підписи
     for i in range(3): label(str(i+1), 19.65, 5.9+i*1.25, .605, .34, M('line'), -90)
     bits()
@@ -252,12 +253,15 @@ def gpu(name='gpu', at=(0, 0)):
 
 def nvme(i, name=None):
     coll(name or f'nvme{i}'); x, y, z = 16.1+i*2.0, 10.45, .3
-    box(x, y, z, 1.45, 5.1, .08, M('pcbk'), .01); [box(x+.1+k*.1, y+.02, z+.07, .06, .3, .02, M('gold'), 0) for k in range(13) if k != 9]
+    # На краю плати — півкругла виїмка: крізь неї гвинт іде у стовпчик із різьбою
+    notch = [(x+.725+.2*math.cos(k*math.pi/16), y+5.1-.2*math.sin(k*math.pi/16)) for k in range(17)]
+    plate([(x, y), (x+1.45, y), (x+1.45, y+5.1), *notch, (x, y+5.1)], z, .08, M('pcbk'), (), .01); arc(x+.725, y+5.1, z+.075, .235, 180, 360, .02, M('gold'))
+    [box(x+.1+k*.1, y+.02, z+.07, .06, .3, .02, M('gold'), 0) for k in range(13) if k != 9]
     # Гранований радіатор: два скоси зі смугами ребер
     plate([(x+.02, y+.5), (x+1.43, y+.5), (x+1.43, y+4.3), (x+1.1, y+4.68), (x+.35, y+4.68), (x+.02, y+4.3)], z+.08, .3, M('blk'), (), .06)
     plate([(x+.1, y+.6), (x+.95, y+.6), (x+1.35, y+1.5), (x+1.35, y+2.3), (x+.1, y+3.2)], z+.36, .1, M('blk2'), (), .03); plate([(x+1.35, y+2.55), (x+1.35, y+4.2), (x+1.05, y+4.5), (x+.4, y+4.5), (x+.1, y+4.1), (x+.1, y+3.45)], z+.36, .07, M('metal'), (), .03)
     for k in range(7): plate([(x+.2+k*.16, y+.75+k*.05), (x+.27+k*.16, y+.75+k*.05), (x+.27+k*.16, y+2.85-k*.115), (x+.2+k*.16, y+2.9-k*.115)], z+.45, .035, M('mag' if k == 6 else 'silver'), (), .006)
-    label('NVMe', x+.72, y+3.72, z+.445, .4, M('sticker'), -90); box(x+.12, y+4.8, z+.08, .16, .12, .07, M('led'), .01); coll(f'{name or f"nvme{i}"}_bolt'); bolt((name or f'nvme{i}')+'_bolt', x+.725, y+4.95, z+.08, .24); return []
+    label('NVMe', x+.72, y+3.72, z+.445, .4, M('sticker'), -90); box(x+.12, y+4.8, z+.08, .16, .12, .07, M('led'), .01); coll(f'{name or f"nvme{i}"}_bolt'); bolt((name or f'nvme{i}')+'_bolt', x+.725, y+5.1, z+.08, .24); return []
 
 def ssd(name='ssd'):
     coll(name); x, y = 22.2, 2; plate(rrect(x, y, 4.6, 6.6, .3), 0, .56, M('blk'), (), .07); plate(rrect(x+.16, y+.16, 4.28, 6.28, .2), .55, .02, M('blk2'), (), .008)
