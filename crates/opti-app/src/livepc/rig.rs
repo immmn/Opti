@@ -1,19 +1,37 @@
 //! The model of this PC: which parts stand where, how they rise and turn, and the picture of it all.
 //!
-//! What does not move is drawn once into `rest`; while nothing rises, a frame draws only the
-//! rectangles with fans, pulses and lights (`overlays`).
+//! A desktop part is taken out as in life: its screws turn out, rails and latches open, then it rises
+//! (`Pose`). What does not move is drawn once into `rest`; a frame draws only the rectangles with fans,
+//! pulses and lights and the one of the part on its way (`overlays`).
 
+use super::hose;
 use super::layers::{frame, iso, lanes, Layers, Sprite};
+use super::screen;
 use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
 use super::{Device, Kind, Load};
 use opti_win::hardware::Bus;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::thread::{JoinHandle, ScopedJoinHandle};
 
-/// A part just put in starts this high above its place, scene units.
-const DROP: f32 = 7.0;
+/// How far the pump of the cooling rises, scene units.
+pub const CPU_UP: f32 = 3.4;
+/// Taking a part out, seconds: with its screws, and just lifting it (a notebook).
+const TAKE: f32 = 0.95;
+const LIFT: f32 = 0.45;
+/// The place of the screw in its pictures, and those of the screws of each part, scene points.
+const SCREW: [f32; 3] = [9.38, 3.4, 0.39];
+const RAILS: [f32; 2] = [9.38, 4.42];
+const RAIL_SCREWS: [f32; 2] = [3.4, 7.6];
+const GPU_SCREWS: [[f32; 3]; 2] = [[-0.38, 11.5, 3.04], [-0.38, 15.1, 3.04]];
+const NVME_SCREW: [f32; 3] = [16.825, 15.55, 0.38];
+/// Pictures of a screw in a quarter turn, of an opening memory latch and of the latch of the card.
+const TURNS: usize = 9;
+const LATCHES: usize = 12;
+const CATCHES: usize = 10;
+/// Time between two pictures of the eye on the pump.
+const EYE_FRAME: f32 = 0.031;
 const RIM_COLOR: [f32; 3] = [10.0, 127.0, 209.0];
 
 /// One part of the model.
@@ -33,7 +51,8 @@ pub struct Item {
     second: bool,
     /// The cable from the board, if it has one. It stays down when the part rises.
     cable: Option<&'static str>,
-    z: f32,
+    /// 0 — in its place, 1 — taken out; `speed` is its change per second.
+    taken: f32,
     speed: f32,
     shown: f32,
     /// Fan: angle in frames, speed 0–1.
@@ -55,7 +74,7 @@ impl Item {
             up,
             second: false,
             cable: None,
-            z: DROP,
+            taken: 1.0,
             speed: 0.0,
             shown: 0.0,
             turn: 0.0,
@@ -74,13 +93,36 @@ impl Item {
         self.stands_for(device) || inside_cpu
     }
 
-    /// Where the fans turn: layer prefix and shifts along x.
+    /// Fans on the part itself: layer prefix and shifts along x.
     fn fans(&self) -> (&'static str, &'static [f32]) {
         match self.layer {
-            "cpu" => ("fan_cpu", &[0.0]),
-            "gpu" => ("fan_gpu", &[-4.55, 0.0, 4.55]),
+            "gpu" => ("fan_gpu", &[-4.62, 0.0, 4.62]),
             "lcool" => ("fan_lap", &[0.0, 15.6]),
             _ => ("", &[]),
+        }
+    }
+
+    fn pose(&self) -> Pose {
+        self.pose_at(self.taken)
+    }
+
+    fn pose_at(&self, t: f32) -> Pose {
+        let up = self.up;
+        let (screw, open) = (span(t, 0.0, 0.45), span(t, 0.36, 0.66));
+        let late = up * span(t, 0.56, 1.0);
+        match self.layer {
+            "cpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.7 * screw, open },
+            "ram" => Pose { body: [0.0, 0.0, up * span(t, 0.3, 1.0)], open: span(t, 0.0, 0.4), ..Pose::default() },
+            "gpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.75 * screw, open },
+            "nvme" => {
+                let body = [0.0, 0.42 * span(t, 0.45, 0.72), up * span(t, 0.6, 1.0)];
+                Pose { body, screw, lift: 0.62 * screw, open }
+            }
+            "ssd" | "hdd" => {
+                let body = [0.9 * span(t, 0.0, 0.5), 0.0, up * span(t, 0.4, 1.0)];
+                Pose { body, ..Pose::default() }
+            }
+            _ => Pose { body: [0.0, 0.0, up * span(t, 0.0, 1.0)], ..Pose::default() },
         }
     }
 
@@ -88,8 +130,8 @@ impl Item {
     /// scene, whether it fills along x (else along y, from the viewer).
     fn bars(&self) -> &'static [(&'static str, bool, [f32; 6], bool)] {
         match self.layer {
-            "ram" => &[("ram_on", false, [12.44, 2.1, 2.84, 12.78, 8.1, 3.18], false)],
-            "gpu" => &[("gpu_on", false, [6.4, 15.83, 2.07, 9.8, 15.93, 2.49], true)],
+            "ram" => &[("ram_on", false, [12.54, 4.45, 2.64, 12.78, 8.7, 3.15], false)],
+            "gpu" => &[("gpu_on", false, [5.0, 16.03, 2.0, 11.2, 16.09, 2.3], true)],
             "lram" => &[("lram_on", false, [4.8, 8.7, 0.51, 11.2, 8.94, 0.63], true)],
             "lbat" => &[("lbat_on", false, [1.8, 13.68, 0.53, 20.2, 13.94, 0.63], true)],
             "lcool" => &[
@@ -103,13 +145,29 @@ impl Item {
     /// The activity light of a disk, scene point.
     fn lamp(&self) -> Option<[f32; 3]> {
         match self.layer {
-            "nvme" => Some([16.3, 15.2, 0.47]),
+            "nvme" => Some([16.3, 15.31, 0.45]),
             "ssd" => Some([22.7, 8.2, 0.56]),
             "hdd" => Some([22.9, 10.25, 0.45]),
             "lnvme" => Some([19.63, 7.6, 0.57]),
             _ => None,
         }
     }
+}
+
+/// How far a part has been taken out: its shift, how far its screws have turned out and risen, how far
+/// the rails or latches around it are open.
+#[derive(Default)]
+struct Pose {
+    body: [f32; 3],
+    screw: f32,
+    lift: f32,
+    open: f32,
+}
+
+/// The share of the way from `a` to `b`, slow at both ends.
+fn span(t: f32, a: f32, b: f32) -> f32 {
+    let t = ((t - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 /// Where the devices stand. The model has room for two graphics cards, two NVMe and two other disks,
@@ -144,7 +202,7 @@ pub fn place(devices: &[Device], laptop: bool) -> Vec<Item> {
     let (mut gpus, mut nvme, mut side) = (0, 0, Vec::new());
     for (i, d) in devices.iter().enumerate() {
         match &d.kind {
-            Kind::Cpu { .. } => items.push(Item::new(i, "cpu", 0.0, 0.0, 4.0)),
+            Kind::Cpu { .. } => items.push(Item::new(i, "cpu", 0.0, 0.0, CPU_UP)),
             Kind::Ram { modules, .. } => {
                 let slots: &[f32] = match modules.count {
                     0 | 1 => &[1.0],
@@ -152,12 +210,12 @@ pub fn place(devices: &[Device], laptop: bool) -> Vec<Item> {
                     3 => &[0.0, 1.0, 2.0],
                     _ => &[0.0, 1.0, 2.0, 3.0],
                 };
-                items.extend(slots.iter().map(|x| Item::new(i, "ram", *x, 0.0, 3.4)));
+                items.extend(slots.iter().map(|x| Item::new(i, "ram", *x, 0.0, 3.0)));
             }
             Kind::Gpu { integrated: false, .. } if gpus < 2 => {
                 let second = gpus == 1;
-                let (dy, up) = if second { (7.6, 3.0) } else { (0.0, 4.0) };
-                items.push(Item { second, cable: second.then_some("riser"), ..Item::new(i, "gpu", 0.0, dy, up) });
+                let dy = if second { 7.6 } else { 0.0 };
+                items.push(Item { second, cable: second.then_some("riser"), ..Item::new(i, "gpu", 0.0, dy, 3.2) });
                 gpus += 1;
             }
             Kind::Disk { bus: Bus::Nvme, .. } if nvme < 2 => {
@@ -179,7 +237,7 @@ pub fn place(devices: &[Device], laptop: bool) -> Vec<Item> {
             (true, _) if below < 9.0 => ("hdd", "cab2_hdd"),
             (true, _) => ("hdd", "cab3_hdd"),
         };
-        items.push(Item { cable: Some(cable), ..Item::new(i, layer, 0.0, below * n as f32, 2.6) });
+        items.push(Item { cable: Some(cable), ..Item::new(i, layer, 0.0, below * n as f32, 2.4) });
     }
     // From the far parts to the near ones; the second graphics card is nearest of all.
     let order = |i: &Item| match i.layer {
@@ -222,12 +280,13 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: i32, most: f32) -
         let ([x, y, w, h], [ox, oy]) = (frame(name), iso(dx, dy, z));
         a = [a[0].min(x + ox), a[1].min(y + oy), a[2].max(x + w + ox), a[3].max(y + h + oy)];
     };
-    for name in if laptop { ["lap", "lid"].as_slice() } else { &["board"] } {
+    for name in if laptop { ["lap", "lid"].as_slice() } else { &["board", "rad", "gpu_post"] } {
         take(name, 0.0, 0.0, 0.0);
     }
     for i in items {
         take(i.layer, i.dx, i.dy, 0.0);
-        take(i.layer, i.dx, i.dy, i.up + i.z0);
+        let [x, y, z] = i.pose_at(1.0).body;
+        take(i.layer, i.dx + x, i.dy + y, z + i.z0);
     }
     let ([full, h], w) = (size.map(|v| v as f32), room as f32);
     let unit = (w / (a[2] - a[0])).min(h / (a[3] - a[1])).min(most).max(1.0);
@@ -238,8 +297,16 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: i32, most: f32) -
 
 /// The layers these parts are drawn with.
 pub fn layer_names(items: &[Item], laptop: bool) -> Vec<String> {
-    let ground = if laptop { ["sh_lap", "lid", "lap"].as_slice() } else { &["sh_board", "board"] };
+    let ground = if laptop { ["sh_lap", "lid", "lap"].as_slice() } else { &["sh_board", "board", "rad"] };
     let mut names: Vec<String> = ground.iter().map(|n| (*n).into()).collect();
+    if !laptop {
+        let few = ["tube0", "tube1", "rail0", "rail1", "shaft", "gpu_post"];
+        names.extend(few.map(String::from));
+        names.extend((0..TURNS).map(|n| format!("bolt{n}")));
+        names.extend((0..LATCHES).flat_map(|n| [format!("latch0_0_{n}"), format!("latch0_1_{n}")]));
+        names.extend((0..CATCHES).map(|n| format!("gpu_latch_{n}")));
+        names.extend((0..8).flat_map(|n| [format!("fan_rad_s{n}"), format!("fan_rad_b{n}")]));
+    }
     for i in items {
         names.push(i.layer.into());
         names.extend(i.cable.map(String::from));
@@ -254,10 +321,8 @@ pub fn layer_names(items: &[Item], laptop: bool) -> Vec<String> {
         if !fan.is_empty() {
             names.extend((0..8).flat_map(|f| [format!("{fan}_s{f}"), format!("{fan}_b{f}")]));
         }
-        match i.layer {
-            "cpu" => names.push("cpu_on".into()),
-            "hdd" => names.extend((0..3).map(|a| format!("hdd_arm{a}"))),
-            _ => {}
+        if i.layer == "hdd" {
+            names.extend((0..3).map(|a| format!("hdd_arm{a}")));
         }
     }
     names.sort();
@@ -275,8 +340,10 @@ struct Moving {
 }
 
 enum What {
-    /// Shift of the fan's origin.
-    Fan([i32; 2]),
+    /// The fan's pictures and the shift of their origin.
+    Fan(&'static str, [i32; 2]),
+    /// The screen of the pump: its corners.
+    Eye([[f32; 2]; 3]),
     Lamp([f32; 2]),
     /// The head of a hard disk and the glint on its platter: the part's origin and the platter's centre.
     Platter([i32; 2], [f32; 2]),
@@ -288,6 +355,48 @@ impl Moving {
         let v = self.seen[((y - y0) * (x1 - x0) + x - x0) as usize];
         u32::from(v) + u32::from(v > 127)
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// Under all the parts: they do not lie on it as on a picture, but stand there.
+    Ground,
+    /// The board, with the digits on it.
+    Board,
+    Radiator,
+    /// The part itself, with its levels, fans and lights.
+    Body,
+    /// Screws, latches, hoses.
+    Small,
+}
+
+/// One picture of the scene in its place.
+struct Piece<'a> {
+    sprite: &'a Sprite,
+    at: [i32; 2],
+    alpha: f32,
+    item: Option<usize>,
+    role: Role,
+    /// The stem of a screw goes into a hole here: below it there is nothing to see.
+    hole: Option<[f32; 2]>,
+}
+
+impl Piece<'_> {
+    fn area(&self) -> Area {
+        let (x, y) = (self.at[0] + self.sprite.x, self.at[1] + self.sprite.y);
+        [x, y, x + self.sprite.w, y + self.sprite.h]
+    }
+
+    fn covers(&self, x: i32, y: i32) -> u8 {
+        self.sprite.alpha(x - self.at[0], y - self.at[1])
+    }
+}
+
+/// The hoses as they lie with the pump at some height.
+#[derive(Default)]
+struct Hoses {
+    up: f32,
+    sprites: Vec<Sprite>,
 }
 
 pub struct Rig {
@@ -309,17 +418,144 @@ pub struct Rig {
     rest: Vec<[u8; 3]>,
     moving: Vec<Moving>,
     overlays: Vec<Area>,
-    rims: RefCell<HashMap<&'static str, Sprite>>,
+    /// Lines around the parts that have been under the cursor or raised.
+    rims: HashMap<&'static str, Sprite>,
     time: f32,
     arm: usize,
+    hoses: Hoses,
+    /// The eye on the pump, its picture and when that was drawn.
+    eye: String,
+    look: Option<tiny_skia::Pixmap>,
+    /// The next picture of the eye, on its way from another thread.
+    looking: Option<JoinHandle<tiny_skia::Pixmap>>,
+    looked: f32,
+    /// The state of the PC, 0–100, and how good it is (`screen::digits`).
+    score: Option<(u32, usize)>,
     /// The parts have to be drawn again.
     stale: bool,
+    /// Where the parts have changed since the whole picture was drawn.
+    moved: Option<Area>,
     motion: bool,
 }
 
-fn origin(fit: &Fit, i: &Item, dx: f32) -> [i32; 2] {
-    let q = iso(i.dx + dx, i.dy, i.z + i.z0).map(|v| (v * fit.unit).round() as i32);
+/// A shift in the scene as a shift of the origin of a layer.
+fn origin(fit: &Fit, shift: [f32; 3]) -> [i32; 2] {
+    let q = iso(shift[0], shift[1], shift[2]).map(|v| (v * fit.unit).round() as i32);
     [fit.origin[0] + q[0], fit.origin[1] + q[1]]
+}
+
+/// How far a part's own layers are from where they were rendered.
+fn shift(i: &Item) -> [f32; 3] {
+    let [x, y, z] = i.pose().body;
+    [i.dx + x, i.dy + y, i.z0 + z]
+}
+
+/// All pictures of the scene, from the far ones to the near ones.
+fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, laptop: bool) -> Vec<Piece<'a>> {
+    let zero = [0.0; 3];
+    let mut scene = Scene { out: Vec::new(), fit, layers };
+    if laptop {
+        scene.put(layers.get("sh_lap"), zero, 0.75, None, Role::Ground);
+        scene.put(layers.get("lid"), zero, 1.0, None, Role::Ground);
+        scene.put(layers.get("lap"), zero, 1.0, None, Role::Ground);
+        for (n, i) in items.iter().enumerate() {
+            scene.put(layers.get(i.layer), shift(i), i.shown, Some(n), Role::Body);
+        }
+        return scene.out;
+    }
+    let cooler = items.iter().position(|i| i.layer == "cpu");
+    scene.put(layers.get("sh_board"), zero, 0.75, None, Role::Ground);
+    scene.put(layers.get("rad"), zero, 1.0, cooler, Role::Radiator);
+    scene.put(layers.get("board"), zero, 1.0, None, Role::Board);
+    for (n, i) in items.iter().enumerate() {
+        if let Some(cable) = i.cable {
+            scene.put(layers.get(cable), zero, i.shown, None, Role::Small);
+        }
+        if i.layer != "cpu" {
+            continue;
+        }
+        let pose = i.pose();
+        for hose in &hoses.sprites {
+            scene.put(hose, zero, i.shown, Some(n), Role::Small);
+        }
+        // The far rail lies behind the pump, the near one in front of it.
+        for (rail, away) in [("rail1", -0.6), ("rail0", 1.25)] {
+            if rail == "rail0" {
+                scene.put(layers.get("cpu"), shift(i), i.shown, Some(n), Role::Body);
+            }
+            let away = away * pose.open;
+            scene.put(layers.get(rail), [away, 0.0, 0.0], i.shown, Some(n), Role::Small);
+            let x = RAILS[usize::from(rail == "rail1")] + away;
+            RAIL_SCREWS.iter().for_each(|y| scene.screw([x, *y, SCREW[2]], &pose, i.shown, n));
+        }
+    }
+    for slot in 0..4 {
+        let x = slot as f32;
+        let module = items.iter().enumerate().find(|(_, i)| i.layer == "ram" && i.dx == x);
+        let open = module.map_or(0.0, |(_, i)| i.pose().open);
+        let latch = |end: usize| layers.get(&format!("latch0_{end}_{}", still(open, LATCHES)));
+        let owner = module.map(|(n, _)| n);
+        scene.put(latch(0), [x, 0.0, 0.0], 1.0, owner, Role::Small);
+        if let Some((n, i)) = module {
+            scene.put(layers.get("ram"), shift(i), i.shown, Some(n), Role::Body);
+        }
+        scene.put(latch(1), [x, 0.0, 0.0], 1.0, owner, Role::Small);
+    }
+    // The only latch a card has is on the board.
+    let first = items.iter().position(|i| i.layer == "gpu" && !i.second);
+    let catch = still(first.map_or(0.0, |n| items[n].pose().open), CATCHES);
+    scene.put(layers.get(&format!("gpu_latch_{catch}")), zero, 1.0, first, Role::Small);
+    for (n, i) in items.iter().enumerate().filter(|(_, i)| i.layer != "cpu" && i.layer != "ram") {
+        let pose = i.pose();
+        if i.layer == "gpu" {
+            scene.put(layers.get("gpu_post"), [i.dx, i.dy, 0.0], i.shown, Some(n), Role::Small);
+        }
+        scene.put(layers.get(i.layer), shift(i), i.shown, Some(n), Role::Body);
+        match i.layer {
+            // The card takes its screws along.
+            "gpu" => {
+                let up = pose.body[2];
+                GPU_SCREWS.iter().for_each(|[x, y, z]| scene.screw([*x, y + i.dy, z + up], &pose, i.shown, n));
+            }
+            "nvme" => {
+                let [x, y, z] = NVME_SCREW;
+                scene.screw([x + i.dx, y + 0.8 * pose.open, z], &pose, i.shown, n);
+            }
+            _ => {}
+        }
+    }
+    scene.out
+}
+
+/// Which of the `count` pictures shows a latch this far open.
+fn still(open: f32, count: usize) -> usize {
+    (open * (count - 1) as f32).round() as usize
+}
+
+struct Scene<'a, 'b> {
+    out: Vec<Piece<'a>>,
+    fit: &'b Fit,
+    layers: &'a Layers,
+}
+
+impl<'a> Scene<'a, '_> {
+    fn put(&mut self, sprite: &'a Sprite, by: [f32; 3], alpha: f32, item: Option<usize>, role: Role) {
+        self.out.push(Piece { sprite, at: origin(self.fit, by), alpha, item, role, hole: None });
+    }
+
+    /// A screw whose head sits at `seat` when it is in.
+    fn screw(&mut self, seat: [f32; 3], pose: &Pose, alpha: f32, item: usize) {
+        let mut by = [0, 1, 2].map(|k| seat[k] - SCREW[k]);
+        let hole = iso(seat[0], seat[1], seat[2]);
+        by[2] += pose.lift;
+        if pose.lift > 0.01 {
+            self.put(self.layers.get("shaft"), by, alpha, Some(item), Role::Small);
+            let at = [0, 1].map(|k| self.fit.origin[k] as f32 + hole[k] * self.fit.unit);
+            self.out.last_mut().expect("just put").hole = Some(at);
+        }
+        let turn = (900.0 * pose.screw / 10.0) as usize % TURNS;
+        self.put(self.layers.get(&format!("bolt{turn}")), by, alpha, Some(item), Role::Small);
+    }
 }
 
 impl Rig {
@@ -335,15 +571,16 @@ impl Rig {
         motion: bool,
     ) -> Rig {
         let mut items = place(&devices, laptop);
-        if let Some(old) = before.filter(|b| b.devices == devices && b.laptop == laptop) {
+        let same = before.filter(|b| b.devices == devices && b.laptop == laptop);
+        if let Some(old) = same {
             for (new, old) in items.iter_mut().zip(&old.items) {
-                (new.z, new.speed, new.shown) = (old.z, old.speed, old.shown);
+                (new.taken, new.speed, new.shown) = (old.taken, old.speed, old.shown);
                 (new.turn, new.spin) = (old.turn, old.spin);
             }
         }
         let set = if laptop { &lanes().lap } else { &lanes().desk };
         Rig {
-            signals: Signals::new(set, fit.origin, fit.unit),
+            signals: Signals::new(set, fit.origin, fit.unit, laptop),
             loads: vec![Load::default(); devices.len()],
             fit,
             devices,
@@ -358,10 +595,17 @@ impl Rig {
             rest: Vec::new(),
             moving: Vec::new(),
             overlays: Vec::new(),
-            rims: RefCell::default(),
-            time: 0.0,
+            rims: HashMap::new(),
+            time: same.map_or(0.0, |b| b.time),
             arm: 0,
+            hoses: Hoses::default(),
+            eye: String::new(),
+            look: None,
+            looking: None,
+            looked: 0.0,
+            score: before.and_then(|b| b.score),
             stale: true,
+            moved: None,
             motion,
         }
     }
@@ -375,6 +619,20 @@ impl Rig {
             self.loads = loads;
             self.stale = true;
         }
+    }
+
+    /// The eye that looks from the pump.
+    pub fn set_eye(&mut self, id: &str) {
+        if self.eye != id {
+            self.eye = id.into();
+            (self.look, self.looking) = (None, None);
+            self.stale = true;
+        }
+    }
+
+    pub fn set_score(&mut self, score: Option<(u32, usize)>) {
+        self.stale |= self.score != score;
+        self.score = score;
     }
 
     pub fn set_motion(&mut self, on: bool) {
@@ -416,18 +674,28 @@ impl Rig {
         [self.fit.origin[0] as f32 + q[0] * self.fit.unit, self.fit.origin[1] as f32 + q[1] * self.fit.unit]
     }
 
-    /// Where the origin of a part's layers is now.
-    fn origin(&self, i: &Item, dx: f32) -> [i32; 2] {
-        origin(&self.fit, i, dx)
+    /// The same for a point of a part, wherever the part is now.
+    fn on(&self, i: &Item, [x, y, z]: [f32; 3]) -> [f32; 2] {
+        let [dx, dy, dz] = shift(i);
+        self.at(x + dx, y + dy, z + dz)
+    }
+
+    fn pieces<'a>(&'a self, layers: &'a Layers) -> Vec<Piece<'a>> {
+        pieces(&self.items, &self.fit, layers, &self.hoses, self.laptop)
     }
 
     fn sliding(&self) -> bool {
         self.aside != f32::from(u8::from(self.open))
     }
 
-    /// A part is on its way up or down, or the whole model aside.
-    pub fn rising(&self) -> bool {
-        self.sliding() || self.items.iter().any(|i| i.shown < 1.0 || i.speed != 0.0)
+    /// A part is on its way out or back, or the whole model aside.
+    pub fn moving(&self) -> bool {
+        self.restless() || self.items.iter().any(|i| i.speed != 0.0)
+    }
+
+    /// The whole picture is new every frame: the model moves aside or its parts are just appearing.
+    pub fn restless(&self) -> bool {
+        self.sliding() || self.items.iter().any(|i| i.shown < 1.0)
     }
 
     fn load(&self, device: usize) -> Load {
@@ -438,17 +706,20 @@ impl Rig {
         self.chosen.is_some_and(|d| i.holds(d, &self.devices))
     }
 
-    /// Moves the model on by `dt` seconds. `true` — the parts themselves have to be drawn again.
+    /// Moves the model on by `dt` seconds. `true` — the whole picture has to be drawn again.
     pub fn step(&mut self, dt: f32) -> bool {
         self.time += dt;
+        let mut changed = Vec::new();
         if self.sliding() {
             let goal = f32::from(u8::from(self.open));
             let next = self.aside + (goal - self.aside) * (1.0 - (-11.0 * dt).exp());
             self.slide(if self.motion && (goal - next).abs() > 0.004 { next } else { goal });
         }
+        let before: Vec<_> = (0..self.items.len()).map(|n| self.on_way(n).then(|| self.reach(n))).collect();
         for n in 0..self.items.len() {
             let i = &self.items[n];
-            let goal = if self.raised(i) { i.up } else { 0.0 };
+            let goal = f32::from(u8::from(self.raised(i)));
+            let rate = 1.0 / if self.laptop { LIFT } else { TAKE };
             let load = self.load(i.device);
             // A notebook's fans follow the busier of the two chips they cool.
             let spin = i.gpu.map_or(load.fan, |g| load.fan.max(self.load(g).fan));
@@ -457,25 +728,20 @@ impl Rig {
             let (time, motion) = (self.time, self.motion);
             let i = &mut self.items[n];
             if !motion {
-                self.stale |= i.z != goal || i.shown < 1.0;
-                (i.z, i.speed, i.shown, i.light) = (goal, 0.0, 1.0, 0.0);
+                self.stale |= i.taken != goal || i.shown < 1.0;
+                (i.taken, i.speed, i.shown, i.light) = (goal, 0.0, 1.0, 0.0);
                 continue;
             }
-            if !wait || i.shown > 0.0 || time > 2.0 {
-                let still = i.shown >= 1.0 && (i.z - goal).abs() < 0.004 && i.speed.abs() < 0.05;
-                if still {
-                    self.stale |= i.z != goal;
-                    (i.z, i.speed) = (goal, 0.0);
-                } else {
-                    // A spring; short steps keep it steady.
-                    let h = dt.min(0.05) / 4.0;
-                    for _ in 0..4 {
-                        i.speed += ((goal - i.z) * 190.0 - i.speed * 19.0) * h;
-                        i.z += i.speed * h;
-                    }
-                    i.shown = (i.shown + dt * 5.0).min(1.0);
-                    self.stale = true;
-                }
+            if (!wait || i.shown > 0.0 || time > 2.0) && (i.shown < 1.0 || i.taken != goal) {
+                // A part called back halfway slows down before it turns round.
+                let full = (goal - i.taken).signum() * rate;
+                i.speed += (full - i.speed) * (1.0 - (-16.0 * dt).exp());
+                let next = i.taken + i.speed * dt;
+                let there = i.taken == goal || (goal - next) * full <= 0.0;
+                (i.taken, i.speed) = if there { (goal, 0.0) } else { (next.clamp(0.0, 1.0), i.speed) };
+                self.stale |= i.shown < 1.0 || there;
+                i.shown = (i.shown + dt * 5.0).min(1.0);
+                changed.push(n);
             }
             // Fans pick up and lose speed slowly.
             i.spin += (spin - i.spin) * (dt * 1.6).min(1.0);
@@ -495,6 +761,12 @@ impl Rig {
         }
         if self.motion {
             self.signals.step(dt, &self.rates());
+        }
+        if !self.stale && !changed.is_empty() {
+            self.redraw(&changed, &before);
+        }
+        if !self.laptop {
+            self.watch();
         }
         self.stale
     }
@@ -522,15 +794,119 @@ impl Rig {
     /// The whole picture. Draws the parts again if they changed and finds anew what moves on them.
     pub fn draw(&mut self) -> Vec<[u8; 3]> {
         if std::mem::take(&mut self.stale) {
+            self.bend_hoses();
+            self.draw_rims();
             let mut rest = std::mem::take(&mut self.rest);
             rest.clone_from(&self.sky);
-            self.draw_parts(&mut View { area: self.whole(), px: &mut rest });
+            self.in_strips(self.whole(), &mut rest, |view| self.draw_parts(view));
             self.rest = rest;
-            self.find_moving();
+            self.moved = None;
+            self.find_moving(self.whole());
         }
         let mut px = self.rest.clone();
-        self.draw_moving(&mut View { area: self.whole(), px: &mut px });
+        self.in_strips(self.whole(), &mut px, |view| self.draw_moving(view));
         px
+    }
+
+    fn on_way(&self, n: usize) -> bool {
+        self.items[n].taken != f32::from(u8::from(self.raised(&self.items[n])))
+    }
+
+    /// The shadows a part throws on the board: their layers, places and strength.
+    fn shadows(&self, i: &Item) -> Vec<(String, [i32; 2], f32)> {
+        let (lift, alpha) = (i.pose().body[2] / i.up, i.shown * 0.85);
+        if i.second {
+            return vec![("sh_gpu2".into(), self.fit.origin, alpha * (1.0 - lift * 0.6))];
+        }
+        let at = origin(&self.fit, [i.dx, i.dy, 0.0]);
+        vec![(format!("sh_{}", i.layer), at, alpha * (1.0 - lift)), (format!("sh_{}_up", i.layer), at, alpha * lift)]
+    }
+
+    /// The rectangle with everything that moves when a part is taken out.
+    fn reach(&self, n: usize) -> Area {
+        let pad = (EDGE * self.fit.unit / super::layers::K).ceil() as i32 + 1;
+        let own = |p: &&Piece| p.item == Some(n) && p.role != Role::Radiator;
+        let pieces = self.pieces(&self.layers);
+        let parts = pieces.iter().filter(own).map(|p| {
+            let [x0, y0, x1, y1] = p.area();
+            [x0 - pad, y0 - pad, x1 + pad, y1 + pad]
+        });
+        let shadows = self.shadows(&self.items[n]).into_iter().map(|(name, at, _)| {
+            let s = self.layers.get(&name);
+            [at[0] + s.x, at[1] + s.y, at[0] + s.x + s.w, at[1] + s.y + s.h]
+        });
+        cross(parts.chain(shadows).reduce(union).unwrap_or_default(), self.whole())
+    }
+
+    /// Draws again only where the `changed` parts were and are now.
+    fn redraw(&mut self, changed: &[usize], before: &[Option<Area>]) {
+        self.bend_hoses();
+        let now = changed.iter().map(|n| self.reach(*n));
+        let Some(area) = now.chain(changed.iter().filter_map(|n| before[*n])).reduce(union) else { return };
+        let (line, width) = (self.fit.size[0], (area[2] - area[0]) as usize);
+        let rows = |y: i32| {
+            let from = (y * line + area[0]) as usize;
+            from..from + width
+        };
+        let mut px: Vec<_> = (area[1]..area[3]).flat_map(|y| &self.sky[rows(y)]).copied().collect();
+        self.in_strips(area, &mut px, |view| self.draw_parts(view));
+        for (y, row) in (area[1]..area[3]).zip(px.chunks_exact(width)) {
+            self.rest[rows(y)].copy_from_slice(row);
+        }
+        self.moved = Some(self.moved.map_or(area, |m| union(m, area)));
+        self.find_moving(area);
+    }
+
+    fn draw_rims(&mut self) {
+        for i in &self.items {
+            let lined = self.raised(i) || self.hot.is_some_and(|d| i.holds(d, &self.devices));
+            if lined && !self.rims.contains_key(i.layer) {
+                self.rims.insert(i.layer, outline(self.layers.get(i.layer), self.fit.unit));
+            }
+        }
+    }
+
+    /// Draws a picture in strips, one a thread: a part on its way needs a whole new one every frame.
+    fn in_strips(&self, area: Area, px: &mut [[u8; 3]], draw: impl Fn(&mut View) + Sync) {
+        let (width, height) = (area[2] - area[0], area[3] - area[1]);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8)) as i32;
+        let rows = (height + threads - 1) / threads;
+        std::thread::scope(|scope| {
+            for (n, px) in (0..).zip(px.chunks_mut((width * rows) as usize)) {
+                let draw = &draw;
+                let top = area[1] + n * rows;
+                let area = [area[0], top, area[2], top + px.len() as i32 / width];
+                scope.spawn(move || draw(&mut View { area, px }));
+            }
+        });
+    }
+
+    /// Brings the eye on the pump up to date. It takes milliseconds to draw, so another thread does it;
+    /// only the first picture is waited for. Without motion the eye is open and still.
+    fn watch(&mut self) {
+        if self.look.is_none() {
+            let time = if self.motion { self.time } else { 3.0 };
+            self.look = Some(screen::eye(&self.eye, time, self.fit.unit));
+        }
+        if let Some(done) = self.looking.take_if(|l| l.is_finished()) {
+            self.look = done.join().ok().or(self.look.take());
+        }
+        if self.motion && self.looking.is_none() && self.time - self.looked >= EYE_FRAME {
+            self.looked = self.time;
+            let (id, time, unit) = (self.eye.clone(), self.time, self.fit.unit);
+            let draw = move || screen::eye(&id, time, unit);
+            self.looking = std::thread::Builder::new().name("opti-eye".into()).spawn(draw).ok();
+        }
+    }
+
+    /// The hoses go after the pump.
+    fn bend_hoses(&mut self) {
+        let Some(pump) = self.items.iter().find(|i| i.layer == "cpu") else { return };
+        let up = pump.pose().body[2];
+        if self.hoses.sprites.is_empty() || self.hoses.up != up {
+            let bend = |n| hose::bend(self.layers.get(&format!("tube{n}")), n, up, self.fit.unit);
+            self.hoses = Hoses { up, sprites: (0..2).map(bend).collect() };
+        }
     }
 
     /// The rectangles that change from frame to frame while no part moves.
@@ -550,14 +926,10 @@ impl Rig {
 
     fn draw_parts(&self, view: &mut View) {
         let origin = self.fit.origin;
-        let ground: &[(&str, f32)] = if self.laptop {
-            &[("sh_lap", 0.75), ("lid", 1.0), ("lap", 1.0)]
-        } else {
-            &[("sh_board", 0.75), ("board", 1.0)]
-        };
-        for (name, alpha) in ground {
-            view.over(self.layers.get(name), origin, *alpha);
-        }
+        let pieces = self.pieces(&self.layers);
+        let ground = pieces.iter().take_while(|p| matches!(p.role, Role::Ground | Role::Radiator | Role::Board));
+        let ground = ground.count();
+        self.draw_pieces(view, &pieces[..ground]);
         // A shadow that reaches past the picture fades out before its edge.
         let ([w, h], soft) = (self.fit.size, self.fit.unit * 0.9);
         let shadow = |view: &mut View, name: &str, at: [i32; 2], alpha: f32| {
@@ -573,62 +945,54 @@ impl Rig {
             if !i.second {
                 shadow(view, &format!("sh_{cable}"), origin, i.shown * 0.85);
             }
-            view.over(self.layers.get(cable), origin, i.shown);
         }
         // All shadows first: they lie on the board, not on the parts.
         for i in &self.items {
-            let (lift, alpha) = (i.z.max(0.0) / 4.0, i.shown * 0.85);
-            if i.second {
-                shadow(view, "sh_gpu2", origin, alpha * (1.0 - lift * 0.6));
-                continue;
-            }
-            let q = iso(i.dx, i.dy, 0.0).map(|v| (v * self.fit.unit).round() as i32);
-            let at = [origin[0] + q[0], origin[1] + q[1]];
-            shadow(view, &format!("sh_{}", i.layer), at, alpha * (1.0 - lift).max(0.0));
-            shadow(view, &format!("sh_{}_up", i.layer), at, alpha * lift.min(1.0));
+            self.shadows(i).into_iter().for_each(|(name, at, alpha)| shadow(view, &name, at, alpha));
         }
-        for i in &self.items {
-            let (at, body) = (self.origin(i, 0.0), self.layers.get(i.layer));
+        self.draw_pieces(view, &pieces[ground..]);
+    }
+
+    fn draw_pieces(&self, view: &mut View, pieces: &[Piece]) {
+        for p in pieces {
+            let Some(i) = p.item.map(|n| &self.items[n]).filter(|_| p.role == Role::Body) else {
+                match p.hole {
+                    None => view.over(p.sprite, p.at, p.alpha),
+                    Some([x, y]) => {
+                        let (all, r) = (cover(p.alpha), 0.13 * self.fit.unit);
+                        view.paint(p.sprite, p.at, self.whole(), |px, py| {
+                            let dx = (px as f32 + 0.5 - x).abs().min(r);
+                            let edge = y + (r * r - dx * dx).sqrt() * 0.577 - py as f32;
+                            (all as f32 * edge.clamp(0.0, 1.0)) as u32
+                        });
+                    }
+                }
+                if let Some((score, level)) = self.score.filter(|_| p.role == Role::Board) {
+                    screen::digits(view, self.fit.origin, self.fit.unit, score, level);
+                }
+                continue;
+            };
             let hot = self.hot.is_some_and(|d| i.holds(d, &self.devices));
-            let rim = i.shown
-                * if hot {
-                    1.0
-                } else if self.raised(i) {
-                    0.55
-                } else {
-                    0.0
-                };
+            let rim = match (hot, self.raised(i)) {
+                (true, _) => i.shown,
+                (_, true) => i.shown * 0.55,
+                _ => 0.0,
+            };
             if rim > 0.0 {
-                let mut rims = self.rims.borrow_mut();
-                view.over(rims.entry(i.layer).or_insert_with(|| outline(body, self.fit.unit)), at, rim);
+                if let Some(line) = self.rims.get(i.layer) {
+                    view.over(line, p.at, rim);
+                }
             }
-            view.over(body, at, i.shown);
+            view.over(p.sprite, p.at, p.alpha);
             if i.shown < 1.0 {
                 continue;
             }
             let level = self.load(i.device).level;
-            if i.layer == "cpu" {
-                self.draw_ring(view, i, at, level);
-            }
             for (lit, of_gpu, strip, along_x) in i.bars() {
                 let level = if *of_gpu { i.gpu.map_or(0.0, |g| self.load(g).level) } else { level };
-                self.draw_strip(view, i, at, self.layers.get(lit), *strip, *along_x, level);
+                self.draw_strip(view, i, p.at, self.layers.get(lit), *strip, *along_x, level);
             }
         }
-    }
-
-    /// The ring around the processor's fan, lit clockwise from the top up to `level`.
-    fn draw_ring(&self, view: &mut View, i: &Item, at: [i32; 2], level: f32) {
-        // Circles lie flat, so on screen they are 0.577 as high.
-        const FLAT: f32 = 0.577_35;
-        let ([cx, cy], r) = (self.at(7.0 + i.dx, 5.5 + i.dy, 4.35 + i.z), self.fit.unit * 3.4);
-        let area = [(cx - r) as i32, (cy - r * FLAT) as i32, (cx + r) as i32 + 1, (cy + r * FLAT) as i32 + 1];
-        view.paint(self.layers.get("cpu_on"), at, area, |x, y| {
-            let (dx, dy) = (x as f32 + 0.5 - cx, (y as f32 + 0.5 - cy) / FLAT);
-            let turn = dx.atan2(-dy) / std::f32::consts::TAU;
-            let from_end = level - if turn < 0.0 { turn + 1.0 } else { turn };
-            cover(from_end * std::f32::consts::TAU * dx.hypot(dy) + 0.5)
-        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -650,7 +1014,7 @@ impl Rig {
         }
         // A little wider than the strip: its glow is cut only where the level ends.
         const E: f32 = 0.05;
-        let corner = |x: f32, y: f32, z: f32| self.at(x + i.dx, y + i.dy, z + i.z + i.z0);
+        let corner = |x: f32, y: f32, z: f32| self.on(i, [x, y, z]);
         let corners = [
             corner(x0 - E, y1 + E, z0 - E),
             corner(x0 - E, y1 + E, z1 + E),
@@ -665,55 +1029,90 @@ impl Rig {
     }
 
     /// After the parts are drawn: what turns and blinks on them, and what of it is in sight.
-    fn find_moving(&mut self) {
-        self.moving.clear();
-        self.overlays.clear();
+    /// Outside `changed` nothing has.
+    fn find_moving(&mut self, changed: Area) {
+        let layers = self.layers.clone();
+        let pieces = pieces(&self.items, &self.fit, &layers, &self.hoses, self.laptop);
         let mut moving = Vec::new();
-        for (n, i) in self.items.iter().enumerate().filter(|(_, i)| i.shown >= 1.0) {
-            let (fan, shifts) = i.fans();
+        for (p, piece) in pieces.iter().enumerate() {
+            let Some(n) = piece.item.filter(|n| self.items[*n].shown >= 1.0) else { continue };
+            let i = &self.items[n];
+            let (fan, shifts): (_, &[f32]) = match piece.role {
+                Role::Radiator => ("fan_rad", &[-5.5, 0.0, 5.5]),
+                Role::Body => i.fans(),
+                _ => continue,
+            };
             for dx in shifts {
-                let (at, s) = (self.origin(i, *dx), self.layers.get(&format!("{fan}_s0")));
+                let q = iso(*dx, 0.0, 0.0).map(|v| (v * self.fit.unit).round() as i32);
+                let (at, s) = ([piece.at[0] + q[0], piece.at[1] + q[1]], layers.get(&format!("{fan}_s0")));
                 // The frames differ by a pixel in size.
                 let area = [at[0] + s.x - 2, at[1] + s.y - 2, at[0] + s.x + s.w + 2, at[1] + s.y + s.h + 2];
-                moving.push((n, What::Fan(at), area));
+                moving.push((p, n, What::Fan(fan, at), area));
             }
-            if i.layer == "hdd" {
-                let (at, s) = (self.origin(i, 0.0), self.layers.get("hdd_arm0"));
-                let area = [at[0] + s.x, at[1] + s.y, at[0] + s.x + s.w, at[1] + s.y + s.h];
-                moving.push((n, What::Platter(at, self.at(25.3 + i.dx, 4.6 + i.dy, 0.95 + i.z)), area));
-            }
-            if let Some([x, y, z]) = i.lamp() {
-                let ([x, y], r) = (self.at(x + i.dx, y + i.dy, z + i.z + i.z0), self.fit.unit * 0.5);
-                let area = [(x - r) as i32, (y - r) as i32, (x + r) as i32 + 1, (y + r) as i32 + 1];
-                moving.push((n, What::Lamp([x, y]), area));
-            }
-        }
-        for (item, what, area) in moving {
-            let area = cross(area, self.whole());
-            if is_empty(area) {
+            if piece.role != Role::Body {
                 continue;
             }
-            let mut seen = Vec::with_capacity(size(area) as usize);
-            let nearer: Vec<_> =
-                self.items[item + 1..].iter().map(|i| (self.origin(i, 0.0), self.layers.get(i.layer))).collect();
-            for y in area[1]..area[3] {
-                for x in area[0]..area[2] {
-                    let left = nearer
-                        .iter()
-                        .fold(255u32, |left, (at, s)| left * (255 - u32::from(s.alpha(x - at[0], y - at[1]))) / 255);
-                    seen.push(left as u8);
+            if i.layer == "cpu" {
+                let corners = screen::CORNERS.map(|c| self.on(i, c));
+                let [o, a, b] = corners;
+                let last = [a[0] + b[0] - o[0], a[1] + b[1] - o[1]];
+                let around = |[x, y]: [f32; 2]| [x as i32 - 2, y as i32 - 2, x as i32 + 3, y as i32 + 3];
+                let area = [o, a, b, last].map(around).into_iter().reduce(union).unwrap_or_default();
+                moving.push((p, n, What::Eye(corners), area));
+            }
+            if i.layer == "hdd" {
+                let (at, s) = (piece.at, layers.get("hdd_arm0"));
+                let area = [at[0] + s.x, at[1] + s.y, at[0] + s.x + s.w, at[1] + s.y + s.h];
+                moving.push((p, n, What::Platter(at, self.on(i, [25.3, 4.6, 0.95])), area));
+            }
+            if let Some(lamp) = i.lamp() {
+                let ([x, y], r) = (self.on(i, lamp), self.fit.unit * 0.5);
+                let area = [(x - r) as i32, (y - r) as i32, (x + r) as i32 + 1, (y + r) as i32 + 1];
+                moving.push((p, n, What::Lamp([x, y]), area));
+            }
+        }
+        let whole = self.whole();
+        let seen = |place: usize, area: Area| {
+            let mut seen = vec![255u8; size(area) as usize];
+            let width = (area[2] - area[0]) as usize;
+            for piece in &pieces[place + 1..] {
+                let over = cross(area, piece.area());
+                for y in over[1]..over[3] {
+                    let row = (y - area[1]) as usize * width;
+                    for x in over[0]..over[2] {
+                        let left = &mut seen[row + (x - area[0]) as usize];
+                        *left = (u32::from(*left) * (255 - u32::from(piece.covers(x, y))) / 255) as u8;
+                    }
                 }
             }
-            self.moving.push(Moving { item, what, area, seen });
-        }
-        let Rig { items, layers, fit, signals, .. } = self;
-        let mut parts: Vec<_> = items.iter().map(|i| (origin(fit, i, 0.0), layers.get(i.layer))).collect();
-        parts.extend(items.iter().filter_map(|i| i.cable).map(|c| (fit.origin, layers.get(c))));
-        signals.aim(|x, y| {
-            let hides = |(at, s): &([i32; 2], &Sprite)| s.alpha(x - at[0], y - at[1]) > 90;
-            parts.iter().any(hides)
+            seen
+        };
+        let mut known = std::mem::take(&mut self.moving);
+        // What stands on the board hides its lanes.
+        let over: Vec<_> = pieces.iter().filter(|p| matches!(p.role, Role::Body | Role::Small)).collect();
+        let signals = &mut self.signals;
+        self.moving = std::thread::scope(|scope| {
+            let seen = &seen;
+            let look = |(place, item, what, area)| {
+                let area = cross(area, whole);
+                if is_empty(area) {
+                    return None;
+                }
+                let same = known.iter().position(|m: &Moving| m.item == item && m.area == area);
+                let same = same.filter(|_| is_empty(cross(area, changed))).map(|n| known.swap_remove(n).seen);
+                let work = if same.is_none() { Some(scope.spawn(move || seen(place, area))) } else { None };
+                Some((item, what, area, same, work))
+            };
+            let looks: Vec<_> = moving.into_iter().filter_map(look).collect();
+            signals.aim(changed, |x, y| over.iter().any(|p| p.covers(x, y) > 90));
+            let done = |(item, what, area, same, work): (_, _, _, Option<Vec<u8>>, Option<ScopedJoinHandle<_>>)| {
+                let seen = same.or_else(|| work?.join().ok())?;
+                Some(Moving { item, what, area, seen })
+            };
+            looks.into_iter().filter_map(done).collect()
         });
         let mut areas: Vec<Area> = self.moving.iter().map(|m| m.area).collect();
+        areas.extend(self.moved);
         areas.extend(self.signals.area().map(|a| cross(a, self.whole())).filter(|a| !is_empty(*a)));
         self.overlays = merge(areas);
     }
@@ -729,13 +1128,17 @@ impl Rig {
                 continue;
             }
             match m.what {
-                What::Fan(at) => {
+                What::Fan(fan, at) => {
                     let (frame, blur) = (i.turn as usize % 8, cover((i.spin - 0.3) / 0.35));
-                    let (fan, _) = i.fans();
                     view.paint(self.layers.get(&format!("{fan}_s{frame}")), at, within, |x, y| m.seen(x, y));
                     if blur > 0 {
                         let soft = self.layers.get(&format!("{fan}_b{frame}"));
                         view.paint(soft, at, within, |x, y| (m.seen(x, y) * blur) >> 8);
+                    }
+                }
+                What::Eye(corners) => {
+                    if let Some(look) = &self.look {
+                        screen::shine(view, within, look, corners, |x, y| m.seen(x, y));
                     }
                 }
                 What::Platter(at, center) => {
@@ -774,12 +1177,12 @@ impl Rig {
 
     /// The device at a point of the picture: the nearest part that is not transparent there.
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        let i = self.items.iter().rev().filter(|i| i.shown > 0.5).find(|i| {
-            let at = self.origin(i, 0.0);
-            self.layers.get(i.layer).alpha(x - at[0], y - at[1]) > 60
-        })?;
+        let pieces = self.pieces(&self.layers);
+        let on = |p: &&Piece| p.alpha > 0.5 && p.covers(x, y) > 60;
+        let i = pieces.iter().rev().filter(|p| p.item.is_some()).find(on).and_then(|p| p.item)?;
+        let i = &self.items[i];
         // The right half of a notebook's cooler is over the graphics card.
-        let gpu = i.gpu.filter(|_| x as f32 > self.at(11.0, 3.6, i.z + 0.5)[0]);
+        let gpu = i.gpu.filter(|_| x as f32 > self.on(i, [11.0, 3.6, 0.5])[0]);
         Some(gpu.unwrap_or(i.device))
     }
 }
@@ -807,9 +1210,11 @@ fn merge(mut areas: Vec<Area>) -> Vec<Area> {
     }
 }
 
+/// How far the line around a part and its glow reach, pixels of the file.
+const EDGE: f32 = 10.0;
+
 /// A bright line with a soft glow around a part.
 fn outline(body: &Sprite, unit: f32) -> Sprite {
-    const EDGE: f32 = 10.0;
     let scale = unit / super::layers::K;
     let pad = (EDGE * scale).ceil() as i32;
     let (w, h) = (body.w + pad * 2, body.h + pad * 2);
@@ -876,9 +1281,9 @@ mod tests {
                 settle(&mut r);
                 assert!((1..=3).contains(&r.overlays().len()), "{kit}: {:?}", r.overlays());
                 // Raised parts stay in the picture.
-                for i in &r.items {
-                    let (at, s) = (r.origin(i, 0.0), r.layers.get(i.layer));
-                    assert!(at[1] + s.y >= -1 && at[0] + s.x >= -1 && at[0] + s.x + s.w <= 401, "{kit} {}", i.layer);
+                for p in r.pieces(&r.layers).iter().filter(|p| p.role == Role::Body) {
+                    let a = p.area();
+                    assert!(a[1] >= -1 && a[0] >= -1 && a[2] <= 401, "{kit}: {a:?}");
                 }
             }
         }
@@ -914,18 +1319,16 @@ mod tests {
     fn a_click_finds_the_part_under_it() {
         let mut r = rig("my", true);
         settle(&mut r);
-        for item in 0..r.items.len() {
-            let (at, s) = (r.origin(&r.items[item], 0.0), r.layers.get(r.items[item].layer));
+        for p in r.pieces(&r.layers).iter().filter(|p| p.role == Role::Body) {
             let mut hits = vec![0; r.devices.len()];
-            for y in 0..s.h {
-                for x in 0..s.w {
-                    if s.px[(y * s.w + x) as usize][3] > 200 {
-                        r.hit(at[0] + s.x + x, at[1] + s.y + y).into_iter().for_each(|d| hits[d] += 1);
-                    }
+            let a = p.area();
+            for (x, y) in (a[1]..a[3]).flat_map(|y| (a[0]..a[2]).map(move |x| (x, y))) {
+                if p.covers(x, y) > 200 {
+                    r.hit(x, y).into_iter().for_each(|d| hits[d] += 1);
                 }
             }
-            let own = hits[r.items[item].device];
-            assert!(own * 3 > hits.iter().sum::<i32>(), "{}: {hits:?}", r.items[item].layer);
+            let item = &r.items[p.item.expect("a part")];
+            assert!(hits[item.device] * 3 > hits.iter().sum::<i32>(), "{}: {hits:?}", item.layer);
         }
         assert_eq!(r.hit(1, 1), None);
         assert_eq!(r.hit(-5, 900), None);
@@ -951,7 +1354,7 @@ mod tests {
         let mut new = Rig::new(devices, laptop, r.fit, r.layers.clone(), vec![[200; 3]; 500 * 300], Some(&r), true);
         new.choose(Some(0));
         new.step(0.033);
-        assert!(new.items.iter().zip(&r.items).all(|(a, b)| (a.z - b.z).abs() < 0.01 && a.shown == 1.0));
+        assert!(new.items.iter().zip(&r.items).all(|(a, b)| (a.taken - b.taken).abs() < 0.05 && a.shown == 1.0));
     }
 
     #[test]
@@ -963,7 +1366,7 @@ mod tests {
         let free = r.overlays().to_vec();
         r.make_room(true);
         r.step(0.033);
-        assert!(r.rising() && r.fit.origin[0] < alone, "on its way");
+        assert!(r.restless() && r.fit.origin[0] < alone, "on its way");
         settle(&mut r);
         let moved = r.fit.origin[0] - alone;
         assert_eq!(moved, r.fit.beside - r.fit.alone);
@@ -971,6 +1374,68 @@ mod tests {
         // The pulses and the fans moved with it.
         assert_eq!(r.overlays().len(), free.len());
         assert!(r.overlays().iter().all(|a| a[2] <= 401));
+    }
+
+    /// While a part is on its way, the picture with the overlays is what a whole new one would be.
+    #[test]
+    fn a_part_on_its_way_is_redrawn_where_it_moves() {
+        for kit in ["my", "gpus", "disks"] {
+            let mut r = rig(kit, true);
+            r.make_room(true);
+            settle(&mut r);
+            for d in 0..r.devices.len() {
+                r.choose(Some(d));
+                r.step(0.0);
+                let mut shown = r.draw();
+                for _ in 0..40 {
+                    if r.step(0.033) {
+                        shown = r.draw();
+                        continue;
+                    }
+                    let mut now = shown.clone();
+                    for area in r.overlays().to_vec() {
+                        let mut px = vec![[0; 3]; size(area) as usize];
+                        r.draw_overlay(area, &mut px);
+                        let width = (area[2] - area[0]) as usize;
+                        for (y, row) in (area[1]..area[3]).zip(px.chunks_exact(width)) {
+                            let from = (y * 500 + area[0]) as usize;
+                            now[from..from + width].copy_from_slice(row);
+                        }
+                    }
+                    let moved = r.moved;
+                    r.stale = true;
+                    let whole = r.draw();
+                    assert!(now == whole, "{kit}: device {d}, {moved:?}");
+                    shown = whole;
+                }
+            }
+        }
+    }
+
+    /// First the screws, then what they hold, then the part itself; and all of it backwards.
+    #[test]
+    fn a_part_is_unscrewed_before_it_rises() {
+        for (layer, up) in [("cpu", CPU_UP), ("gpu", 3.2), ("nvme", 2.6)] {
+            let pose = |taken: f32| Item { taken, ..Item::new(0, layer, 0.0, 0.0, up) }.pose();
+            let (rest, half, out) = (pose(0.0), pose(0.45), pose(1.0));
+            assert_eq!((rest.body, rest.screw, rest.lift, rest.open), ([0.0; 3], 0.0, 0.0, 0.0), "{layer}");
+            assert!(half.screw == 1.0 && half.lift > 0.4 && half.body[2] == 0.0, "{layer}");
+            assert!((out.body[2] - up).abs() < 0.001 && out.open == 1.0, "{layer}");
+        }
+    }
+
+    #[test]
+    fn the_eye_and_the_score_show_on_the_model() {
+        let mut r = rig("my", true);
+        r.set_eye("tide");
+        settle(&mut r);
+        let plain = r.draw();
+        r.set_score(Some((98, 0)));
+        assert!(r.step(0.0) && r.draw() != plain, "digits");
+        let before = r.look.as_ref().map(|p| p.data().to_vec());
+        r.set_eye("dawn");
+        r.step(0.0);
+        assert!(r.look.as_ref().map(|p| p.data().to_vec()) != before);
     }
 
     #[test]

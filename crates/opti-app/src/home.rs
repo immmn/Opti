@@ -558,6 +558,15 @@ pub fn fill(ui: &MainWindow) {
         home.set_metric(METRIC_CPU);
     }
     home.set_gpu_available(!l.gpu.is_empty() || home.get_metric() == METRIC_GPU);
+    // Оцінка стану: її показує й індикатор на платі.
+    let parts = score::parts(&s);
+    let value = score::value(&parts);
+    let verdict = score::verdict(value);
+    let level = match verdict {
+        Verdict::Great | Verdict::Good => 0,
+        Verdict::Fair => 1,
+        Verdict::Bad => 2,
+    };
     let each = livepc::shown();
     EACH_DEVICE.store(each, Ordering::Relaxed);
     let parts_now = if each { l.parts.clone() } else { Vec::new() };
@@ -568,21 +577,14 @@ pub fn fill(ui: &MainWindow) {
         livepc::rest();
         fill_chart(&home);
     } else {
-        livepc::fill(ui, &parts_now, sampled_at, every);
+        livepc::fill(ui, &parts_now, (u32::from(value), level as usize), sampled_at, every);
     }
 
     // Оцінка стану.
-    let parts = score::parts(&s);
-    let value = score::value(&parts);
-    let verdict = score::verdict(value);
     let (on, off) = chart::gauge(value, 176.0, 56);
     home.set_score(i32::from(value));
     home.set_verdict(i18n::t(verdict.key()).into());
-    home.set_score_level(match verdict {
-        Verdict::Great | Verdict::Good => 0,
-        Verdict::Fair => 1,
-        Verdict::Bad => 2,
-    });
+    home.set_score_level(level);
     home.set_gauge_on(on.into());
     home.set_gauge_off(off.into());
     let junk_text = |b: u64| {

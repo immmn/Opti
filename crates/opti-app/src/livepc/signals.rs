@@ -2,14 +2,15 @@
 //! a part the pulse fades out, behind it comes back.
 
 use super::layers::{iso, Lane};
-use super::view::{Area, View};
+use super::view::{cross, is_empty, Area, View};
 
 /// Length of one step along a lane, scene units.
 const STEP: f32 = 0.1;
 /// This many steps before an obstacle the pulse has already faded.
 const FADE: f32 = 9.0;
-/// Data and power.
-const COLORS: [[f32; 3]; 2] = [[0.0, 119.0, 184.0], [226.0, 87.0, 11.0]];
+/// Data and power: on the dark board of a desktop and on the light one of a notebook.
+const COLORS: [[[f32; 3]; 2]; 2] =
+    [[[64.0, 190.0, 255.0], [255.0, 146.0, 62.0]], [[0.0, 119.0, 184.0], [226.0, 87.0, 11.0]]];
 
 /// Pulses per second from one lane of each group.
 #[derive(Clone, Copy, Default)]
@@ -60,10 +61,11 @@ pub struct Signals {
     pulses: Vec<Pulse>,
     seed: u32,
     width: f32,
+    colors: [[f32; 3]; 2],
 }
 
 impl Signals {
-    pub fn new(lanes: &'static [Lane], origin: [i32; 2], unit: f32) -> Signals {
+    pub fn new(lanes: &'static [Lane], origin: [i32; 2], unit: f32, laptop: bool) -> Signals {
         let track = |lane: &'static Lane| {
             let p = &lane.p;
             let length = |k: usize| (p[k + 1][0] - p[k][0]).hypot(p[k + 1][1] - p[k][1]);
@@ -85,7 +87,13 @@ impl Signals {
             Track { lane, points, now: blank.clone(), goal: blank, open: false }
         };
         let tracks = lanes.iter().map(track).collect();
-        Signals { tracks, pulses: Vec::new(), seed: 0x9E37_79B9, width: (unit * 0.045).max(0.9) }
+        Signals {
+            tracks,
+            pulses: Vec::new(),
+            seed: 0x9E37_79B9,
+            width: (unit * 0.045).max(0.9),
+            colors: COLORS[usize::from(laptop)],
+        }
     }
 
     /// The model has moved sideways; the pulses go with it.
@@ -93,9 +101,14 @@ impl Signals {
         self.tracks.iter_mut().flat_map(|t| &mut t.points).for_each(|p| p[0] += dx);
     }
 
-    /// Looks again at what is seen of every lane: call it when a part has moved.
-    pub fn aim(&mut self, covered: impl Fn(i32, i32) -> bool) {
+    /// Looks again at what is seen of the lanes that pass through `changed`: call it when a part has
+    /// moved there.
+    pub fn aim(&mut self, changed: Area, covered: impl Fn(i32, i32) -> bool) {
         for t in &mut self.tracks {
+            let around = |p: &[f32; 2]| [p[0] as i32, p[1] as i32, p[0] as i32 + 1, p[1] as i32 + 1];
+            if t.points.iter().all(|p| is_empty(cross(around(p), changed))) {
+                continue;
+            }
             let marks = t.lane.v.as_bytes();
             let mut run = 0.0;
             for (i, [x, y]) in t.points.iter().enumerate() {
@@ -162,7 +175,7 @@ impl Signals {
                 let seen = t.now[index(i)].min(t.now[index(i + 1)]).min(t.now[index(j)]);
                 let alpha = (1.0 - (p.at - i as f32) / p.tail).max(0.0).powf(1.5) * seen;
                 if alpha >= 0.03 {
-                    let (line, color) = ([t.points[index(i)], t.points[index(j)]], COLORS[t.lane.c.min(1)]);
+                    let (line, color) = ([t.points[index(i)], t.points[index(j)]], self.colors[t.lane.c.min(1)]);
                     // A faint glow near the head.
                     if p.at - (i as f32) < 7.0 {
                         view.stroke(line, self.width * 3.2, color, alpha * 0.2);
@@ -181,8 +194,8 @@ mod tests {
     use crate::livepc::layers::lanes;
 
     fn run(covered: impl Fn(i32, i32) -> bool) -> (Signals, Vec<[u8; 3]>) {
-        let mut s = Signals::new(&lanes().desk, [400, 60], 24.0);
-        s.aim(covered);
+        let mut s = Signals::new(&lanes().desk, [400, 60], 24.0, false);
+        s.aim([0, 0, 800, 600], covered);
         let busy = Rates { ram: 3.0, gpu: 3.0, nvme: 3.0, side: 3.0, power: 3.0, sys: 3.0 };
         (0..60).for_each(|_| s.step(0.033, &busy));
         let mut px = vec![[255u8; 3]; 800 * 600];

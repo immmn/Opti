@@ -231,6 +231,12 @@ fn rewatch() {
     home::watch(current == "home" && shown);
 }
 
+/// How many times a second the monitor under the window refreshes.
+pub fn hertz(ui: &MainWindow) -> Option<f32> {
+    let rate = ui.window().with_winit_window(|w| w.current_monitor()?.refresh_rate_millihertz())??;
+    Some(rate as f32 / 1000.0)
+}
+
 /// Some of the window is on screen, not under another one. A snapshot is taken wherever the window is.
 pub fn in_sight(ui: &MainWindow) -> bool {
     SCREENSHOT.get() || hwnd(ui).is_some_and(opti_win::system::in_sight)

@@ -16,8 +16,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 60 frames per second.
+/// 60 frames per second: fans and pulses need no more. A part on its way goes at the monitor's rate
+/// (`pace`).
 const FRAME: Duration = Duration::from_micros(16_666);
+/// The most frames per second of a moving part, whatever the monitor.
+const MOST_HERTZ: f32 = 240.0;
 /// The area keeps its size this long before the model is made anew for it; until then it stretches.
 const SETTLE_TIME: Duration = Duration::from_millis(120);
 /// The largest scene unit, logical pixels: a bigger model would cost more than it shows.
@@ -45,6 +48,8 @@ struct Page {
     rig: Option<Rig>,
     parts: Vec<Part>,
     laptop: bool,
+    /// The state of the PC, 0–100, and how good it is: 0 — fine, 1 — so-so, 2 — bad.
+    score: Option<(u32, usize)>,
     /// Left, top, width, height of the model in the window, physical pixels.
     area: [i32; 4],
     scale: f32,
@@ -68,6 +73,9 @@ struct Page {
     top: f64,
     waved_at: Option<Instant>,
     thumbs: HashMap<&'static str, Image>,
+    /// The picture of the pump for its card with a dark screen, its scene unit, and the eye put on it.
+    pump: Option<(Layers, f32)>,
+    pump_eye: String,
     patches: Rc<VecModel<LivePatch>>,
     cards: Rc<VecModel<LiveCard>>,
     chips: Rc<VecModel<LiveChip>>,
@@ -79,6 +87,13 @@ impl Page {
     fn chosen(&self) -> Option<usize> {
         let Choice::Part(id) = &self.choice else { return None };
         self.parts.iter().position(|part| part.device.id == *id)
+    }
+
+    /// Puts the eye on the pump of the processor's card.
+    fn light_pump(&mut self, eye: &str) {
+        let Some((layers, unit)) = self.pump.as_ref().filter(|_| self.pump_eye != eye) else { return };
+        self.thumbs.insert("cpu", picture(&super::screen::pump(layers.get("cpu"), eye, *unit)));
+        self.pump_eye = eye.into();
     }
 }
 
@@ -229,7 +244,7 @@ fn make() {
         let small = |name: &'static str| {
             let [_, _, w, h] = super::layers::frame(name);
             let unit = (THUMB.0 / w).min(THUMB.1 / h) * scale;
-            (name, Layers::load(vec![name.into()], unit))
+            (name, Layers::load(vec![name.into()], unit), unit)
         };
         let thumbs: Vec<_> = thumbs.into_iter().map(small).collect();
         let layers = match old.filter(|l| names.iter().all(|n| l.has(n))) {
@@ -251,9 +266,14 @@ fn make() {
                 if p.making != no {
                     return false;
                 }
-                for (name, layers) in &thumbs {
+                for (name, layers, unit) in thumbs {
                     p.thumbs.insert(name, picture(layers.get(name)));
+                    if name == "cpu" {
+                        p.pump = Some((layers, unit));
+                        p.pump_eye.clear();
+                    }
                 }
+                p.light_pump(&window.global::<crate::Appearance>().get_eye());
                 let sky = sky(&window, p.area);
                 p.rig = Some(Rig::new(items, laptop, fit, layers, sky, p.rig.as_ref(), motion));
                 p.stale = false;
@@ -299,6 +319,7 @@ fn run() {
             t.start(TimerMode::Repeated, FRAME, || {
                 if ui::home_shown() {
                     frame();
+                    pace();
                     let due = with(|p| {
                         let open = matches!(p.choice, Choice::Part(_));
                         open && p.waved_at.is_none_or(|at| at.elapsed() + FRAME / 2 >= chart::FRAME)
@@ -314,23 +335,39 @@ fn run() {
     });
 }
 
+/// Time to the next frame: as short as the monitor allows while the parts move.
+fn pace() {
+    let moving = with(|p| p.rig.as_ref().is_some_and(Rig::moving));
+    let hertz = ui::window().filter(|_| moving).and_then(|w| ui::hertz(&w));
+    let every = hertz.map_or(FRAME, |h| Duration::from_secs_f32(1.0 / h.clamp(60.0, MOST_HERTZ)));
+    FRAMES.with(|t| {
+        if t.running() && t.interval() != every {
+            t.set_interval(every);
+        }
+    });
+}
+
 /// One frame of the model.
 fn frame() {
     let Some(window) = ui::window() else { return };
     let live = window.global::<LiveHome>();
     let motion = window.global::<crate::Theme>().get_motion();
+    let eye = window.global::<crate::Appearance>().get_eye();
     with(|p| {
         let now = Instant::now();
         let dt = p.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
         let index = |id: &String| p.parts.iter().position(|part| part.device.id == *id);
         let (chosen, hot) = (p.chosen(), p.hot.as_ref().and_then(index));
         let open = p.choice != Choice::Nothing;
+        p.light_pump(&eye);
         let Some(rig) = p.rig.as_mut().filter(|_| !p.stale) else { return };
         // While the area changes its size the old picture stretches.
         if rig.fit.size != [p.area[2], p.area[3]] {
             return;
         }
         rig.set_motion(motion);
+        rig.set_eye(&eye);
+        rig.set_score(p.score);
         rig.make_room(open);
         rig.choose(chosen);
         rig.light(hot);
@@ -342,8 +379,8 @@ fn frame() {
             live.set_scene(Image::from_rgb8(buffer));
         }
         let mut patches = Vec::new();
-        // While a part rises the whole picture is new every frame.
-        if motion && !rig.rising() {
+        // While the model moves aside the whole picture is new every frame.
+        if motion && !rig.restless() {
             for area in rig.overlays() {
                 let [x, y, w, h] = [area[0], area[1], area[2] - area[0], area[3] - area[1]];
                 let mut px = vec![[0; 3]; size(*area) as usize];
@@ -364,8 +401,9 @@ fn frame() {
 }
 
 /// New readings (`home::fill`).
-pub fn fill(window: &MainWindow, parts: &[Part], sampled_at: Option<Instant>, every: Duration) {
+pub fn fill(window: &MainWindow, parts: &[Part], score: (u32, usize), sampled_at: Option<Instant>, every: Duration) {
     let (new, details) = with(|p| {
+        p.score = Some(score);
         let new = p.parts.len() != parts.len() || p.parts.iter().zip(parts).any(|(a, b)| a.device != b.device);
         p.stale |= new;
         p.parts = parts.to_vec();

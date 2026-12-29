@@ -75,6 +75,19 @@ impl View<'_> {
         }
     }
 
+    /// Gives every pixel of `within` with its place.
+    pub fn each(&mut self, within: Area, mut f: impl FnMut(i32, i32, &mut [u8; 3])) {
+        let a = cross(self.area, within);
+        if is_empty(a) {
+            return;
+        }
+        for y in a[1]..a[3] {
+            for (x, d) in (a[0]..).zip(self.row(y, a[0], a[2])) {
+                f(x, y, d);
+            }
+        }
+    }
+
     /// Mixes a colour into the pixels of `within`; `alpha` gives its strength at a pixel's centre.
     pub fn tint(&mut self, within: Area, color: [f32; 3], alpha: impl Fn(f32, f32) -> f32) {
         let a = cross(self.area, within);

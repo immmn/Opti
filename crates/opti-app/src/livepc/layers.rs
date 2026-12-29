@@ -38,6 +38,8 @@ struct Head {
     /// Left, top (from the scene's origin), width, height at `K`; offset and length in the file.
     layers: HashMap<String, [i32; 6]>,
     lanes: Lanes,
+    /// The middle of both hoses of the cooling for even steps of the pump's rise, scene units on screen.
+    tubes: Vec<[Vec<[f32; 2]>; 2]>,
 }
 
 fn file() -> &'static (Head, &'static [u8]) {
@@ -52,6 +54,10 @@ fn file() -> &'static (Head, &'static [u8]) {
 
 pub fn lanes() -> &'static Lanes {
     &file().0.lanes
+}
+
+pub fn tubes() -> &'static [[Vec<[f32; 2]>; 2]] {
+    &file().0.tubes
 }
 
 /// Left, top, width, height of a layer in scene units.
@@ -78,6 +84,23 @@ impl Sprite {
             return 0;
         }
         self.px[(y * self.w + x) as usize][3]
+    }
+
+    /// The colour between pixels at a point counted from the scene's origin.
+    pub fn sample(&self, x: f32, y: f32) -> [u8; 4] {
+        let (x, y) = (x - 0.5 - self.x as f32, y - 0.5 - self.y as f32);
+        let (ix, iy) = (x.floor(), y.floor());
+        let (fx, fy) = (x - ix, y - iy);
+        let at = |i: i32, j: i32| {
+            let (x, y) = (ix as i32 + i, iy as i32 + j);
+            let known = (0..self.w).contains(&x) && (0..self.h).contains(&y);
+            if known { self.px[(y * self.w + x) as usize] } else { [0; 4] }.map(f32::from)
+        };
+        let [a, b, c, d] = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        [0, 1, 2, 3].map(|i| {
+            let (top, low) = (a[i] + (b[i] - a[i]) * fx, c[i] + (d[i] - c[i]) * fx);
+            (top + (low - top) * fy).round() as u8
+        })
     }
 }
 

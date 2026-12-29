@@ -139,11 +139,11 @@ def pose(part, t, rams=(1, 3), nvme='n1'):
     a, b, c = span(t, 0, .45), span(t, .36, .66), span(t, .56, 1); h = RISE[part]*c; spin = 900*a
     if part == 'cpu':
         for n, d in ((0, 1.25), (1, -.6)):
-            put(f'rail{n}', (d*b, 0, 0)); [put(f'rail{n}_bolt{k}', (d*b, 0, .5*a), spin) for k in (0, 1)]
+            put(f'rail{n}', (d*b, 0, 0)); [put(f'rail{n}_bolt{k}', (d*b, 0, .7*a), spin) for k in (0, 1)]
     elif part == 'ram':
         for i in rams: [put(f'latch{i}_{e}', turn=(-38, 38)[e]*span(t, 0, .4), axis='X') for e in (0, 1)]
         h = RISE[part]*span(t, .3, 1)
-    elif part == 'gpu': put('gpu_latch', turn=62*b, axis='Y'); [put(f'gpu_bolt{k}', (0, 0, .42*a+h), spin) for k in (0, 1)]
+    elif part == 'gpu': put('gpu_latch', turn=62*b, axis='Y'); [put(f'gpu_bolt{k}', (0, 0, .75*a+h), spin) for k in (0, 1)]
     elif part == 'nvme': put(nvme+'_bolt', (0, .8*b, .62*a), spin); put(nvme, (0, .42*span(t, .45, .72), RISE[part]*span(t, .6, 1))); return h
     else: put(part, (.9*span(t, 0, .5), 0, RISE[part]*span(t, .4, 1))); return h
     for n in ([f'ram{i}' for i in rams] if part == 'ram' else [part]): put(n, (0, 0, h))
@@ -241,7 +241,9 @@ def gpu(name='gpu', at=(0, 0)):
     box(X+W-3.6, Y-.02, Z+.55, 1.9, .5, .6, M('gloss'), .04); [box(X+W-3.45+k*.27, Y-.05, Z+.72+j*.2, .15, .06, .12, M('pin'), .01) for k in range(6) for j in range(2)]
     for k in range(5): box(X+W+.0, Y+1.0+k*.9, Z+1.52, .03, .35, .05, M('line'), 0)
     box(X-.22, Y-.25, Z-.35, .12, D+.5, 2.4, M('silver'), .03); [box(X-.27, Y+.6+i*1.15, Z+.3, .1, .85, .38, M('dark'), .02) for i in range(4)]
-    box(X-1.36, Y+.2, Z+1.99, 1.26, D-.4, .08, M('metal'), .02)
+    # Полиця планки: наскрізні отвори під гвинти, із тонкою фаскою врівень
+    ears = [(X-1.08, Y+q) for q in (1.0, 4.6)]; plate(rrect(X-1.54, Y+.2, 1.44, D-.4, .06, 4), Z+1.99, .08, M('metal'), [(x, y, .19) for x, y in ears], .015)
+    for x, y in ears: cyl(x, y, Z+1.985, .2, .01, M('dark'), 0); arc(x, y, Z+2.06, .195, 0, 359.9, .014, M('silver'), 48)
     box(X+2, Y+1.05, Z-.55, 7.6, .14, .5, M('pcbk'), 0); [box(X+2.1+i*.2, Y+1.17, Z-.53, .12, .05, .34, M('gold'), 0) for i in range(37) if i != 7]
     fans = []
     for i, (x, y) in enumerate(cs):

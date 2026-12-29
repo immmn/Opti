@@ -3,9 +3,11 @@
 //! `sensors` finds the devices and measures them (the thread of `home`), `rig` draws the model,
 //! `page` joins both with the window.
 
+mod hose;
 mod layers;
 mod page;
 mod rig;
+mod screen;
 mod sensors;
 mod signals;
 mod view;
