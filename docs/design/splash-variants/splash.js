@@ -211,14 +211,14 @@ function eyeFace(open,turn,depth) {
 function sway(t,seed) {
   return .5*sin(t*.00071+seed)+.32*sin(t*.00113+seed*2.7)+.18*sin(t*.00197+seed*4.1);
 }
-// Кліпання з нерівними паузами 3–6 с. Повертає, наскільки повіки розплющені.
+// Кліпання з нерівними паузами 9–16 с. Повертає, наскільки повіки розплющені.
 function blink(t) {
-  let at = 3300;
+  let at = 7500;
   for (let n=1; at<=t; n++) {
     const p = t-at;
     if (p<130) return 1-smooth(p/130);
     if (p<400) return smooth((p-150)/250);
-    at += 3000+3000*Math.abs(sin(n*12.9898)*43758.5453%1);
+    at += 9000+7000*Math.abs(sin(n*12.9898)*43758.5453%1);
   }
   return 1;
 }
@@ -475,13 +475,6 @@ function river(u) {
   const v = 1-u, at = (a,b,d,e) => v*v*v*a+3*v*v*u*b+3*v*u*u*d+u*u*u*e;
   return {x:at(EYE.x,350,190,SIGN.x),y:at(EYE.y,505,40,SIGN.y)};
 }
-// Рукав, що переплітається з течією: side — з якого боку, turns — скільки разів перетне.
-const braid = (side,turns=1) => track(u => {
-  const p = river(u), q = river(Math.min(1,u+.01)), o = river(Math.max(0,u-.01));
-  const dx = q.x-o.x, dy = q.y-o.y, len = Math.hypot(dx,dy)||1;
-  const off = side*sin(PI*u)*cos(PI*turns*u);
-  return {x:p.x-dy/len*off,y:p.y+dx/len*off};
-});
 // Кружляння навколо райдужки, що летить. Починається плавно, з ходу течії.
 const orbit = (radius,from,turns) => track(u => {
   const p = river(u), a = from+tau*turns*u, d = radius*sin(PI*u)**2*(1-.35*u);
@@ -567,74 +560,21 @@ function iris(t,open,motion) {
 }
 
 // Рукави течії; рахуємо їх раз, а не щокадру.
-const ways = [
-  braid(-46), // 0
-  braid(80), // 1
-  braid(-95,2), // 2
-  braid(62,2), // 3
-  braid(-62,2), // 4
-  braid(70), // 5
-  braid(-120,0), // 6
-  braid(60), // 7
-  braid(-110,0), // 8
-  braid(100,0), // 9
-  braid(24,0), // 10
-  braid(-150,0), // 11
-  braid(150,0), // 12
-  orbit(170,0,1), // 13
-  orbit(120,1.6,-1.25), // 14
-  orbit(210,0,1.1), // 15
-  orbit(120,4.7,-1.25), // 16
-  orbit(200,PI,1.1), // 17
-];
-// Кожен перехід малює елементи й каже, коли прилітають повіки, райдужка та зоря.
-const flows = {
-  // Стрічки й повіки сплітаються в один струмінь, райдужка котиться ним, зоря — остання.
-  'Течія'(t) {
-    const star = {start:.3,dur:.56,path:ways[0],roll:-5,grow:.5};
-    stream('far',t,{start:0,stretch:.34,dur:.5,path:ways[1],neck:.55,fade:u=>1-.5*u});
-    stream('right',t,{start:.08,stretch:.24,dur:.5,path:ways[2]});
-    stream('white',t,{start:.1,stretch:.14,dur:.5,path:straight,fade:u=>1-smooth(u/.6)});
-    stream('lower',t,{start:.08,stretch:.24,dur:.48,path:ways[3],neck:.25});
-    iris(t,.3,{start:.2,dur:.54,path:straight,roll:-9,ghosts:4});
-    stream('upper',t,{start:.12,stretch:.24,dur:.48,path:ways[4],neck:.25});
-    stream('left',t,{start:0,stretch:.2,dur:.44,path:ways[5]});
-    sparks(t,star,16);
-    fly('star',t,star);
-    return [.52,.63,.76];
-  },
-  // Елементи знімаються по одному, кожен летить своєю дугою й стає на місце.
-  'Збирання'(t) {
-    const star = {start:.42,dur:.46,path:ways[6],roll:-6,grow:.7};
-    stream('far',t,{start:0,stretch:.3,dur:.42,path:ways[7],neck:.6,fade:u=>1-smooth(u/.7)});
-    c.save();
-    c.globalAlpha = 1-smooth(t/.2);
-    c.drawImage(packed.white,EYE.x-230,EYE.y-150,460,300);
-    c.restore();
-    stream('right',t,{start:.02,stretch:.2,dur:.44,path:ways[8]});
-    stream('left',t,{start:0,stretch:.16,dur:.4,path:ways[9]});
-    iris(t,.26,{start:.26,dur:.48,path:ways[10],roll:-9,ghosts:3});
-    fly('lower',t,{start:.08,dur:.5,path:ways[11],ghosts:2});
-    fly('upper',t,{start:.16,dur:.5,path:ways[12],ghosts:2});
-    sparks(t,star,10);
-    fly('star',t,star);
-    return [.55,.68,.8];
-  },
-  // Райдужка летить першою, повіки й стрічки кружляють навколо неї, як супутники.
-  'Орбіта'(t) {
-    const core = {start:.1,dur:.72,path:straight,roll:-11,ghosts:5};
-    stream('far',t,{start:0,stretch:.3,dur:.55,path:ways[13],neck:.6,fade:u=>1-.4*u});
-    stream('white',t,{start:.08,stretch:.1,dur:.5,path:straight,fade:u=>1-smooth(u/.45)});
-    stream('lower',t,{start:.04,stretch:.26,dur:.6,path:ways[14],neck:.35});
-    stream('right',t,{start:.06,stretch:.26,dur:.56,path:ways[15]});
-    iris(t,.24,core);
-    fly('star',t,{...core,roll:5,grow:.25,ghosts:0});
-    stream('upper',t,{start:.04,stretch:.26,dur:.6,path:ways[16],neck:.35});
-    stream('left',t,{start:0,stretch:.22,dur:.5,path:ways[17]});
-    sparks(t,core,14);
-    return [.6,.7,.74];
-  }
-};
+const ways = [orbit(170,0,1), orbit(120,1.6,-1.25), orbit(210,0,1.1), orbit(120,4.7,-1.25), orbit(200,PI,1.1)];
+// Райдужка летить першою, повіки й стрічки кружляють навколо неї, як супутники.
+function assemble(t) {
+  const core = {start:.1,dur:.72,path:straight,roll:-11,ghosts:5};
+  stream('far',t,{start:0,stretch:.3,dur:.55,path:ways[0],neck:.6,fade:u=>1-.4*u});
+  stream('white',t,{start:.08,stretch:.1,dur:.5,path:straight,fade:u=>1-smooth(u/.45)});
+  stream('lower',t,{start:.04,stretch:.26,dur:.6,path:ways[1],neck:.35});
+  stream('right',t,{start:.06,stretch:.26,dur:.56,path:ways[2]});
+  iris(t,.24,core);
+  fly('star',t,{...core,roll:5,grow:.25,ghosts:0});
+  stream('upper',t,{start:.04,stretch:.26,dur:.6,path:ways[3],neck:.35});
+  stream('left',t,{start:0,stretch:.22,dur:.5,path:ways[4]});
+  sparks(t,core,14);
+  return [.6,.7,.74];
+}
 const FLOW = 1300;
 
 function waves(t,ready) {
@@ -663,7 +603,7 @@ function waves(t,ready) {
   let lids = .1, core = .1, star = .1;
   if (!calm.matches) {
     pack(start);
-    [lids,core,star] = flows[flow](go);
+    [lids,core,star] = assemble(go);
   }
   // Знак складається так само: повіки, райдужка, зоря. Зоря запалює його.
   const flash = calm.matches ? 1 : clamp((t-start-star*FLOW)/420);
@@ -705,9 +645,8 @@ const slow = document.querySelector('#slow');
 const theme = document.querySelector('#night');
 const done = document.querySelector('#done');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const flowList = document.querySelector('#flows');
 const [zoomTab,paperTab] = document.querySelectorAll('nav button');
-let request, elapsed, last, ready, zooming, flow = 'Течія';
+let request, elapsed, last, ready, zooming;
 
 function frame(t,ready=Infinity) {
   // Вимкнені анімації: розплющене око стоїть, рухається лише смуга, знак просто проступає.
@@ -742,7 +681,6 @@ function replay() {
 }
 function show(zoom,index=selection) {
   zooming = zoom;
-  document.querySelector('#exit').hidden = zoom;
   night = theme.checked;
   if (zoom) load();
   selection = index;
@@ -755,21 +693,6 @@ function show(zoom,index=selection) {
   palette = dark ? colors.dark : night && !zoom && colors[eye.id+'-night'] || colors[eye.id];
   art = artwork(eye,dark);
   [...eyes.children].forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
-}
-// Вибраний перехід одразу показуємо з кінця завантаження.
-for (const name of Object.keys(flows)) {
-  const button = document.createElement('button');
-  button.textContent = name;
-  button.setAttribute('aria-pressed',name===flow);
-  button.onclick = ()=>{
-    flow = name;
-    [...flowList.children].forEach(b=>b.setAttribute('aria-pressed',b===button));
-    replay();
-    elapsed = 1500;
-    ready = 1900;
-    done.disabled = true;
-  };
-  flowList.append(button);
 }
 EYES.forEach((eye,i)=>{
   const button = document.createElement('button');
