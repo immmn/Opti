@@ -16,7 +16,7 @@
 
   // У кожного екземпляра свої градієнти, навіть коли знак повторюється.
   let serial = 0;
-  function paints(v) {
+  function paints(v, dark) {
     const id = 'eye' + ++serial;
     let defs = '';
     function paint(key, colors, axis) {
@@ -31,11 +31,11 @@
       defs += `</${type}>`;
       return 'url(#' + id + key + ')';
     }
-    const bg = paint('bg', v.bg);
+    const bg = paint('bg', dark && v.darkBg ? v.darkBg : v.bg);
     const white = paint('white', v.white, [0,-100,12,110]);
     const ink = paint('ink', v.ink, [-220,-70,175,105]);
     const iris = paint('iris', v.iris);
-    const vein = paint('vein', v.vein);
+    const vein = paint('vein', v.vein, v.id === 'shutter' ? [19,16,77,-23] : null);
     const halo = paint('halo', '0:ffffff 18:ffffff:.96 42:' + v.light + ':.78 100:' + v.light + ':0');
     const silk = paint('silk','0:'+v.deep.slice(1)+' 24:'+v.rim.slice(1)+' 50:'+v.hot.slice(1)+' 83:'+v.rim.slice(1)+' 100:'+v.deep.slice(1),[-301,105,308,-82]);
     const edge = paint('edge','0:'+v.rim.slice(1)+' 38:'+v.spark.slice(1)+' 74:'+v.rim.slice(1)+' 100:'+v.hot.slice(1),[-32,-85,35,103]);
@@ -161,6 +161,37 @@
     };
   }
 
+  function shutter({ink, silk, edge}) {
+    const foil =
+      path('M-310 -179 C-227 -61 -141 -192 51 -135 C-118 -160 -203 -39 -310 -104Z',silk) +
+      path('M-310 -174 C-211 -71 -158 -184 42 -137 C-127 -169 -222 -32 -310 -148Z',ink) +
+      path('M-310 -53 C-232 -8 -225 -29 -158 5 C-209 -12 -260 -3 -310 -16Z',ink) +
+      path('M-310 2 C-247 -25 -180 19 -168 21 Q-246 -6 -310 46Z',silk) +
+      path('M-310 8 C-251 -21 -213 7 -169 21 Q-260 -8 -310 27Z',ink) +
+      path('M-310 120 C-228 -37 -152 43 -76 112 C-188 17 -241 46 -310 161Z',silk) +
+      path('M-310 147 Q-206 -14 -109 92 Q-216 6 -310 172Z',ink) +
+      line('M-301 -89 Q-238 -69 -191 -81 M-310 104 Q-242 1 -165 41 M-266 74 Q-203 12 -137 60 M-192 -122 Q-92 -172 19 -145','#666',1.2) +
+      line('M-283 -97 Q-191 -77 -112 -124 M-305 19 Q-274 -10 -226 4 M-274 121 Q-232 68 -193 64','#fff',1.1) +
+      path('M-251 -145 L-206 -133 L-225 -131Z M-196 88 L-159 89 L-141 102Z M-182 101 L-166 102 L-155 109Z','#777');
+    const bevel =
+      path('M-287 -129 C-186 -10 -87 -173 45 -111 Q-12 -129 -115 -86 Q-213 -43 -287 -129Z',silk) +
+      path('M-245 -83 Q-184 -37 -123 -64 L-162 -53Z M25 -110 Q98 -102 171 30 L115 -40Z',edge) +
+      path('M-293 -90 L-190 -40 L-219 -46Z M-147 -66 L-59 -101 L-124 -70Z M45 -95 L86 -73 L124 -17Z','#fff') +
+      line('M-273 -116 C-163 -29 -82 -186 52 -119 L109 -76 M-222 -87 C-150 -55 -43 -152 43 -115 M72 -113 L101 -99 L172 -8','#555',1.4) +
+      line('M-268 -102 Q-193 -36 -86 -94 M51 -100 Q88 -85 132 -19','#eee',1);
+    return {
+      rest: x => .23*x - 15*sin(x/65),
+      top: 'M-201 -55 C-121 -21 -101 -98 -12 -99 C90 -100 115 25 201 55',
+      bottom: 'M-201 -55 C-115 -25 -90 100 12 99 C101 98 121 21 201 55',
+      ribbons: foil + group(foil,'rotate(180)'),
+      lid: path('M-288 -127 C-175 -6 -104 -148 20 -115 C124 -88 129 17 288 127 C175 6 104 148 -20 115 C-124 88 -129 -17 -288 -127Z',ink) +
+        path('M-271 -95 Q-177 -21 -89 -76 Q-171 -29 -200 -54 L-140 -10Z M271 95 Q177 21 89 76 Q171 29 200 54 L140 10Z',ink) +
+        path('M-255 -81 Q-153 -52 -99 43 Q-165 -43 -255 -81Z M255 81 Q153 52 99 -43 Q165 43 255 81Z',ink) +
+        bevel + group(bevel,'rotate(180)'),
+      shadow: 'M-212 -58 C-121 -21 -101 -98 -12 -99 C90 -100 115 25 212 58 C114 44 74 -92 -12 -73 C-106 -52 -129 -18 -212 -58Z'
+    };
+  }
+
   function makeIris(v, g) {
     let seed = v.seed;
     function rand() {
@@ -170,7 +201,7 @@
     const {id:cut, spark, deep} = v;
     let rim = '', border = '', striae = '', fine = '', rays = '', ribs = '', shine = '';
     // Нерівний зовнішній край та внутрішня межа пігменту.
-    const tears = {flower:34, tide:46, dawn:67, eclipse:24, wings:36}[cut];
+    const tears = {flower:34, tide:46, dawn:67, eclipse:24, wings:36, shutter:48}[cut];
     for (let i = 0; i < tears; i++) {
       const a = (i + rand() * .55) * tau / tears;
       const r = 91 + 2.8*sin(v.count*a) + rand()*4;
@@ -178,6 +209,25 @@
       rim += (i ? 'L' : 'M') + point(a, r);
       rim += cut === 'tide' ? 'Q'+point(a+.04,tip+4)+' '+point(a+.065,r) : 'L'+point(a+2/tears,tip);
       border += (i ? 'L' : 'M') + point(a, r-6-rand()*5) + 'L' + point(a+.035, r-5);
+    }
+    if (cut === 'shutter') {
+      // Кожна пластина повертається навколо власної осі біля краю райдужки.
+      for (let i = 0; i < v.count; i++) {
+        let scratches = '';
+        for (let j = 0; j < 8; j++) {
+          const x = round(28 + rand()*27), y = round(19 - x*.35 - rand()*11);
+          scratches += 'M'+x+' '+y+'l'+round(6+rand()*8)+' -12';
+        }
+        const blade = path('M24 11 L56 -59 Q80 -36 81 -2 L9 25Z',g.vein) +
+          path('M24 11 L56 -59 L47 -17 L9 25Z','#000') +
+          path('M24 11 L56 -59 L33 -2Z M47 -17 L81 -2 L63 -7Z',g.edge) +
+          line(scratches,'#fff',.65,.28) +
+          layer('glint'+i,path('M9 25 L47 -17 L64 -9Z M47 -17 L56 -59 L58 -38Z','#fff'));
+        rays += group(layer('blade'+i,blade),'rotate('+i*45+')');
+      }
+      return path(rim+'Z',g.edge) + path(border+'Z',g.iris) +
+        layer('rays',rays) + layer('shimmer',line('M-79 -19 Q-72 -69 -21 -79 M79 19 Q72 69 21 79','#fff',1.3)) +
+        layer('star',path(disc(36),g.iris,.48) + group(path(disc(72),g.halo),'scale(.59)') + path(v.star,'#fff'));
     }
     for (let i = 0; i < v.count; i++) {
       const a = tau*i/v.count, step = tau/v.count;
@@ -293,6 +343,17 @@
       iris:'0:faffda 22:a2ff99 56:12c389 82:03826c 100:00242f',
       vein:'0:8df280 42:035e58 68:04343e 100:006657', light:'92ff96',
       star:'M0 -68 Q5 -16 12 -13 L26 -22 L14 -5 L38 0 L14 5 L26 22 L12 13 Q5 16 0 68 Q-5 16 -12 13 L-26 22 L-14 5 L-38 0 L-14 -5 L-26 -22 L-12 -13 Q-5 -16 0 -68Z'
+    },
+    {
+      id:'shutter', name:'Діафрагма', idea:'Вісім срібних пластин розступаються навколо зорі, і по них пробігає відблиск.',
+      art:shutter, motion:5, seed:163, count:8, accent:'#171717', deep:'#000000', rim:'#555555', spark:'#eeeeee', hot:'#ffffff',
+      bg:'0:bdbdbd 50:e2e2e2 88:ffffff 100:f7f7f7',
+      darkBg:'0:666666 50:383838 88:171717 100:080808',
+      white:'0:636363 35:ededed 52:ffffff 80:d9d9d9 100:898989',
+      ink:'0:000000 19:353535 30:000000 68:000000 82:393939 100:000000',
+      iris:'0:333333 27:000000 65:171717 90:000000 100:515151',
+      vein:'0:000000 27:161616 54:555555 72:cfcfcf 76:929292 99:101010', light:'aaaaaa',
+      star:'M0 -46 L5 -11 L21 -19 L11 -5 L61 0 L11 5 L21 19 L5 11 L0 46 L-5 11 L-21 19 L-11 5 L-61 0 L-11 -5 L-21 -19 L-5 -11Z'
     }
   ];
 
@@ -327,6 +388,12 @@
       'M5 15Q10 17 15 13Q20 10 25 13Q30 17 35 15Q20 43 5 15Z',
       'M0 3Q2 6 5 4Q8 2 11 4Q14 6 16 3Q14 11 8 14Q2 11 0 3Z','M2 6Q8 4 14 6Q8 16 2 6Z',
       'M0 14Q4 26 14 33Q3 28 0 14M40 14Q36 26 26 33Q37 28 40 14', '#007864','#71edbc'
+    ],
+    shutter: [
+      'M0 8C10 17 14 2 25 10C31 14 32 21 40 32C30 23 26 38 15 30C9 26 8 19 0 8Z',
+      'M6 14Q20 3 28 18L34 26Q20 37 12 22Z',
+      'M0 2Q10 1 13 7L16 14Q6 15 3 9Z','M3 4Q10 3 13 12Q6 13 3 4Z',
+      'M0 5Q6 9 15 5L8 9Z M40 35Q34 31 25 35L32 31Z','#000','#eee'
     ]
   };
 
@@ -335,6 +402,17 @@
     const large = size > 24;
     const ink = dark ? '#f4faff' : '#10243f';
     svg.setAttribute('viewBox',large ? '-20 -20 40 40' : '-8 -8 16 16');
+    if (v.id === 'shutter') {
+      const outline = dark ? '#fff' : '#000';
+      const face = path(large ? menu : tray,outline) + path(large ? white : slit,dark ? '#777' : '#fff');
+      const iris = path('M-8 -3L-3 -8H3L8 -3V3L3 8H-3L-8 3Z',color) +
+        (large ? path('M-7 0L-3 -7L-4 -2L1 -7L7 -2L2 -3L7 1L3 7L4 2L-1 7L-7 2L-2 3Z','#888') : '') +
+        path('M0 -7L2.3 -2.3L7 0L2.3 2.3L0 7L-2.3 2.3L-7 0L-2.3 -2.3Z','#fff');
+      const detail = (size > 16 ? path(tail,outline) : '') + group(iris,'translate(20 20)');
+      svg.innerHTML = layer('icon',group(face,large ? 'translate(-20 -20)' : 'translate(-8 -8)') +
+        group(detail,large ? 'translate(-20 -20)' : 'scale(.4) translate(-20 -20)'));
+      return;
+    }
     const face = path(large ? menu : tray,ink) + path(large ? white : slit,dark ? '#162337' : '#fff');
     let pupil = path(disc(large ? 8 : 3.1), color);
     if (large) {
@@ -351,46 +429,94 @@
     svg.innerHTML = layer('icon',group(face + (large ? path(tail,dark ? glow : color) : ''),offset) + pupil + star);
   }
 
-  function splash(svg,v) {
-    const g = paints(v);
+  function splash(svg,v,dark) {
+    const g = paints(v,dark);
     const a = v.art(g);
     svg.setAttribute('viewBox','-300 -175 600 350');
     // Тло з отвором закриває райдужку. Під час кліпання вона лишається круглою.
     const frame = 'M-300 -175H300V175H-300Z';
     svg.innerHTML = g.defs + path(frame,g.white) + layer('iris',makeIris(v,g)) +
-      layer('shadow',path(a.shadow,v.deep,.21)) + layer('cover',path(frame,g.bg)) +
+      layer('lids',layer('shadow',path(a.shadow,v.deep,.21)) + layer('cover',path(frame,g.bg)) +
       layer('ribbons',a.ribbons) + layer('lid',a.lid) +
-      layer('edge',line(a.top,g.ink,3.5)+line(a.bottom,g.ink,2.2)) + (a.front || '');
+      layer('edge',line(a.top,g.ink,3.5)+line(a.bottom,g.ink,2.2))) + (a.front || '');
     const cover = svg.querySelector('[data-layer=cover] path');
     const lid = svg.querySelector('[data-layer=lid] path');
     const edges = svg.querySelector('[data-layer=edge]').children;
     const strokes = [...svg.querySelectorAll('[data-layer=lid] path, [data-layer=shadow] path')];
-    const contours = strokes.map(node => node.getAttribute('d'));
     cover.setAttribute('fill-rule','evenodd');
     lid.setAttribute('fill-rule','evenodd');
 
     // Коли око заплющене, обидві повіки сходяться на спільній дузі.
     const pair = /(-?\d+) (-?\d+)/g;
     const closed = Array.from(a.top.matchAll(pair), m => Number(m[1]));
-    return amount => {
-      const mix = (shut,open) => round(shut + amount*(open-shut));
-      function edge(d) {
-        let i = 0;
-        return d.replace(pair, (_,x,y) => {
-          const cx = closed[i++];
-          return mix(cx,x)+' '+mix(a.rest(cx),y);
-        });
+    // Сталі частини контуру й хід кожної точки рахуємо лише раз.
+    function contour(d, edge = false) {
+      const parts = [], from = [], delta = [];
+      let pos = 0, i = 0;
+      for (const m of d.matchAll(pair)) {
+        const x = +m[1], y = +m[2];
+        const cx = edge ? closed[i++] : x;
+        const cy = edge ? a.rest(cx) : a.rest(x)+.105*y;
+        let prefix = d.slice(pos,m.index);
+        if (cx !== x) {
+          parts.push(prefix);
+          from.push(cx);
+          delta.push(x-cx);
+          prefix = '';
+        } else prefix += x;
+        parts.push(prefix+' ');
+        from.push(cy);
+        delta.push(y-cy);
+        pos = m.index+m[0].length;
       }
-      const top = edge(a.top), bottom = edge(a.bottom);
+      const end = d.slice(pos);
+      return amount => {
+        if (amount === 1) return d;
+        let result = '';
+        for (let j=0; j<parts.length; j++) {
+          result += parts[j] + Math.round((from[j]+delta[j]*amount)*10000)/10000;
+        }
+        return result + end;
+      };
+    }
+    const upper = contour(a.top,true), lower = contour(a.bottom,true);
+    const contours = strokes.map(node => contour(node.getAttribute('d')));
+    return (amount, following) => {
+      const top = upper(amount), bottom = lower(amount);
       const hole = top+'Z'+bottom+'Z';
       edges[0].setAttribute('d',top);
       edges[1].setAttribute('d',bottom);
-      cover.setAttribute('d',frame+hole);
-      strokes.forEach((node,i) => {
-        const d = contours[i].replace(pair, (_,x,y) => x+' '+mix(a.rest(+x)+.105*y,y));
+      // Під час руху залишаємо запас тла за краями кадру.
+      cover.setAttribute('d',(following ? 'M-304 -179H304V179H-304Z' : frame)+hole);
+      for (let i=0; i<strokes.length; i++) {
+        const node = strokes[i], d = contours[i](amount);
         node.setAttribute('d', node === lid ? d+hole : d);
-      });
+      }
     };
+  }
+
+  const moods = [
+    {lift:.39, first:9.1, period:10.7, speed:36, twist:(t,p) => 3*sin(p*.65), turn:(t,p) => -4*sin(p)},
+    {lift:.32, first:7.4, period:12, speed:25, twist:t => t*5, turn:t => -t*3},
+    {lift:.28, first:6.5, period:13.3, speed:28, twist:(t,p) => 1.4*sin(p)},
+    {lift:.42, first:10.8, period:14.6, speed:40, twist:t => -t*3, turn:t => t*4},
+    {lift:.35, first:5.9, period:15.9, speed:32, twist:(t,p) => 5*sin(p*.7)},
+    {lift:.46, first:8.2, period:17.2, speed:42}
+  ];
+
+  function ease(x) {
+    x = clamp(x);
+    return x*x*(3-2*x);
+  }
+
+  function blink(time, mood, i) {
+    const t = time-mood.first;
+    if (t < 0) return 0;
+    const cycle = Math.floor(t/mood.period);
+    let local = t-cycle*mood.period;
+    if (local >= .36 && (cycle+i)%4 === 2) local -= .36;
+    if (local >= .25) return 0;
+    return local < .09 ? ease(local/.09) : 1-ease((local-.09)/.16);
   }
 
   const cache = new WeakMap();
@@ -400,42 +526,76 @@
     if (!state || state.v !== v || state.size !== size || state.dark !== dark) {
       svg.setAttribute('width',size);
       svg.setAttribute('height',mini ? size : size*350/600);
-      const cover = mini ? small(svg,v,size,dark) : splash(svg,v);
+      const cover = mini ? small(svg,v,size,dark) : splash(svg,v,dark);
       const layers = {};
       for (const node of svg.querySelectorAll('[data-layer]')) layers[node.dataset.layer] = node;
       state = {v,size,dark,layers,cover};
+      if (v.id === 'shutter' && !mini) {
+        state.blades = Array.from({length:v.count}, (_,j) => ({
+          blade:layers['blade'+j], glint:layers['glint'+j], offset:j*tau/v.count
+        }));
+      }
       cache.set(svg,state);
     }
     const el = state.layers;
     if (reduced.matches) time = gazeX = gazeY = 0;
-    const i = v.motion;
+    const i = v.motion, mood = moods[i];
     const phase = time*(1.34+i*.16);
-    const cycle = (time + i*1.7) % (10.7 + i*1.31);
-    const blink = open === 1 ? clamp(1 - Math.abs(cycle - 9.1)/(.13+i*.013)) : 0;
-    const amount = round(clamp(open/.89) * (1-blink*blink*(3-2*blink)));
-    if (state.amount !== amount) {
+    // Два підйоми з короткою затримкою, потім повіка трохи опускається.
+    const lift = open >= .82 ? 1 : mood.lift*ease(open/.35) +
+      (1.014-mood.lift)*ease((open-.32)/.4) - .014*ease((open-.72)/.1);
+    const amount = open === 1 ? 1-blink(time,mood,i) : lift;
+    const following = time !== 0 || gazeX !== 0 || gazeY !== 0;
+    const moved = state.amount !== amount;
+    if (!mini && (moved || state.following !== following)) {
+      state.cover(amount,following);
+      state.following = following;
+    }
+    if (moved) {
       state.amount = amount;
       if (mini) {
         el.icon.setAttribute('transform', 'scale(1 '+(.11+.89*amount)+')');
       } else {
-        state.cover(amount);
+        if (v.id === 'shutter') el.edge.setAttribute('opacity',clamp(amount*4));
         el.ribbons.setAttribute('transform','scale(1 '+(.76+.24*amount)+')');
-        el.iris.setAttribute('opacity',clamp(amount*10));
-        el.shadow.setAttribute('opacity',amount);
+        const opacity = clamp(amount*10);
+        if (opacity !== state.opacity) el.iris.setAttribute('opacity',opacity);
+        state.opacity = opacity;
+        el.shadow.setAttribute('opacity',clamp(amount));
       }
     }
     if (mini) return;
-    const x = (clamp((gazeX+1)/2)*2-1)*10, y = (clamp((gazeY+1)/2)*2-1)*6;
-    const breath = 1+.024*sin(phase);
-    el.iris.setAttribute('transform',`translate(${x} ${y}) scale(${breath})`);
-    const twist = [3*sin(phase*.65),time*5,1.4*sin(phase),-time*3,5*sin(phase*.7)][i];
-    el.rays.setAttribute('transform',`rotate(${twist})`);
-    el.shimmer.setAttribute('opacity',.71+.28*sin(phase*1.35));
-    const flare = reduced.matches ? 0 : sin(PI*clamp((open-.89)/.11));
-    const sizeStar = .52+.48*clamp((open-.68)/.24)+.59*flare+.04*sin(phase*2);
-    const turns = [-4*sin(phase),-time*3,0,time*4,0][i];
-    const tall = 1+(i===4 ? .18 : i===2 ? -.09 : 0)*sin(phase);
-    el.star.setAttribute('transform',`rotate(${turns}) scale(${sizeStar} ${sizeStar*tall})`);
+    const ticking = time !== state.time;
+    const shifted = ticking || gazeX !== state.gazeX || gazeY !== state.gazeY;
+    if (shifted) {
+      const x = (clamp((gazeX+1)/2)*2-1)*10 + .52*sin(phase*.83);
+      const y = (clamp((gazeY+1)/2)*2-1)*6 + .33*sin(phase*1.19);
+      const breath = 1+.024*sin(phase);
+      el.iris.setAttribute('transform',`translate(${x} ${y}) scale(${breath})`);
+      el.lids.setAttribute('transform',`translate(${x*.1} ${y*.34})`);
+      state.gazeX = gazeX;
+      state.gazeY = gazeY;
+    }
+    if (state.blades && (ticking || moved)) {
+      const hinge = `rotate(${11*(1-amount) + 3*sin(time*1.5)} 78 0)`;
+      for (const {blade,glint,offset} of state.blades) {
+        blade.setAttribute('transform',hinge);
+        if (ticking) glint.setAttribute('opacity',.08+.72*Math.pow(.5+.5*cos(time*1.1-offset),6));
+      }
+    }
+    if (ticking) {
+      if (mood.twist) el.rays.setAttribute('transform',`rotate(${mood.twist(time,phase)})`);
+      el.shimmer.setAttribute('opacity',.71+.28*sin(phase*1.35));
+    }
+    if (ticking || state.open !== open) {
+      const flare = reduced.matches ? 0 : ease((open-.82)/.04)*(1-ease((open-.86)/.14));
+      const sizeStar = .52+.48*ease((open-.6)/.22)+.59*flare+.04*sin(phase*2);
+      const turns = mood.turn ? mood.turn(time,phase) : 0;
+      const tall = 1+(i===4 ? .18 : i===2 ? -.09 : 0)*sin(phase);
+      el.star.setAttribute('transform',`rotate(${turns}) scale(${sizeStar} ${sizeStar*tall})`);
+    }
+    state.time = time;
+    state.open = open;
   }
 
   window.EYES = variants.map(v => ({
@@ -480,62 +640,93 @@
       }
     });
     document.querySelector('main').append(panel);
-    let start = null, gx = 0, gy = 0, time = 0;
-    function setProgress(value) {
-      slider.value = value;
-      output.textContent = value+'%';
-      slider.style.setProperty('--progress',output.textContent);
+    const mood = moods[variants[i].motion];
+    let start = null, epoch = performance.now(), time = 0;
+    let progress, percent, box, visible, nextShift = 0;
+    let gx = 0, gy = 0, targetX = 0, targetY = 0;
+    function setProgress(p) {
+      if (progress === p) return;
+      progress = p;
+      slider.value = 100*p;
+      slider.style.setProperty('--progress',100*p+'%');
+      const whole = Math.round(100*p);
+      if (percent !== whole) output.textContent = whole+'%';
+      percent = whole;
     }
     function render() {
-      eye.draw(splash,{time,open:slider.valueAsNumber/100,gazeX:gx,gazeY:gy});
+      eye.draw(splash,{time,open:progress,gazeX:gx,gazeY:gy});
     }
     slider.oninput = () => {
       start = null;
-      setProgress(slider.valueAsNumber);
+      setProgress(slider.valueAsNumber/100);
       render();
     };
     button.onclick = () => {
       time = 0;
-      start = reduced.matches ? null : performance.now();
-      setProgress(start === null ? 100 : 0);
+      epoch = performance.now();
+      start = reduced.matches ? null : epoch;
+      setProgress(start === null ? 1 : 0);
       render();
     };
-    setProgress(100);
+    setProgress(1);
     render();
     reduced.addEventListener('change', () => {
-      if (start !== null) setProgress(100);
+      if (start !== null) setProgress(1);
       start = null;
-      gx = gy = 0;
+      gx = gy = targetX = targetY = nextShift = time = 0;
+      epoch = performance.now();
       render();
     });
-    return (now,dt,cursor) => {
-      if (start !== null) {
-        const p = clamp((now-start-160)/2600);
-        setProgress(Math.round(p*100));
-        if (p===1) start = null;
+    return {
+      measure() {
+        box = splash.getBoundingClientRect();
+        visible = box.bottom > 0 && box.top < innerHeight;
+      },
+      update(now,dt,cursor) {
+        if (!visible) return;
+        if (start !== null) {
+          setProgress(clamp((now-start-160)/2600));
+          if (progress===1) start = null;
+        }
+        time = Math.max(0,(now-epoch)/1000);
+        // Погляд затримується на цілі навіть під час руху вказівника.
+        if (now >= nextShift) {
+          const x = cursor ? 2*clamp((cursor.clientX-box.left)/box.width)-1 : 0;
+          const y = cursor ? 2*clamp((cursor.clientY-box.top)/box.height)-1 : 0;
+          if (Math.abs(x-targetX)+Math.abs(y-targetY) > .065 || (!cursor && (targetX || targetY))) {
+            targetX = x;
+            targetY = y;
+            nextShift = now + 145 + 3000/mood.speed;
+          }
+        }
+        const follow = 1-Math.exp(-mood.speed*dt);
+        gx += (targetX-gx)*follow;
+        gy += (targetY-gy)*follow;
+        render();
       }
-      const box = splash.getBoundingClientRect();
-      if (box.bottom < 0 || box.top > innerHeight) return;
-      time += dt;
-      const x = cursor ? 2*clamp((cursor.clientX-box.left)/box.width)-1 : 0;
-      const y = cursor ? 2*clamp((cursor.clientY-box.top)/box.height)-1 : 0;
-      gx += (x-gx)*.14;
-      gy += (y-gy)*.14;
-      render();
     };
   });
 
-  let last = 0, cursor = null;
+  let last = performance.now(), cursor = null, measure = true, request;
   document.addEventListener('pointermove',event => { cursor = event; });
   document.addEventListener('pointerleave',() => { cursor = null; });
+  window.addEventListener('scroll',() => { measure = true; });
+  window.addEventListener('resize',() => { measure = true; });
   function frame(now) {
     if (reduced.matches) return;
-    if (now-last >= 30) {
-      for (const update of panels) update(now,Math.min(.1,(now-last)/1000),cursor);
-      last = now;
+    if (measure) {
+      for (const panel of panels) panel.measure();
+      measure = false;
     }
-    requestAnimationFrame(frame);
+    const dt = Math.max(0,(now-last)/1000);
+    last = now;
+    for (const panel of panels) panel.update(now,dt,cursor);
+    request = requestAnimationFrame(frame);
   }
-  reduced.addEventListener('change', () => { if (!reduced.matches) requestAnimationFrame(frame); });
-  if (!reduced.matches) requestAnimationFrame(frame);
+  reduced.addEventListener('change', () => {
+    cancelAnimationFrame(request);
+    last = performance.now();
+    if (!reduced.matches) request = requestAnimationFrame(frame);
+  });
+  if (!reduced.matches) request = requestAnimationFrame(frame);
 })();

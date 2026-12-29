@@ -118,6 +118,10 @@ button:active { background: #364356 }
   padding: 8px 7px 10px;
 }
 .samples > div + div { background: #19202c; border-color: #19202c; color: #c5cbd5 }
+#shutter .samples > div { color: #555; border-color: #ddd }
+#shutter .samples > div + div { background: #191919; border-color: #191919; color: #ccc }
+#shutter button { background: #111 }
+#shutter button:hover { background: #444 }
 figure { display: grid; grid-template-rows: 42px auto; place-items: center; font-size: 12px }
 @media (max-width: 970px) {
   section { grid-template-columns: 55% 1fr; gap: 25px }
@@ -133,7 +137,7 @@ figure { display: grid; grid-template-rows: 42px auto; place-items: center; font
   h1 { width: 100%; font-size: 24px }
   h1 span { margin-left: auto; border: 0; padding: 0; font-size: 15px }
   nav { width: 100%; justify-content: space-between; padding-bottom: 6px; gap: 0 }
-  a { gap: 4px }
+  a { gap: 3px; padding: 0 2px }
   section { display: flex; flex-direction: column; padding: 22px 0 28px; gap: 18px }
   .details { width: 100% }
   .splash { border-radius: 12px }
