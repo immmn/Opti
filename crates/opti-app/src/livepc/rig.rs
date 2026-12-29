@@ -4,9 +4,10 @@
 //! (`Pose`). What does not move is drawn once into `rest`; a frame draws only the rectangles with fans,
 //! pulses and lights and the one of the part on its way (`overlays`).
 
-use super::dye::{part_of, Dyes};
+use super::dye::{parts_of, Dyes};
 use super::hose;
 use super::layers::{frame, iso, lanes, Layers, Sprite};
+use super::lid::{self, Glow};
 use super::screen::{self, Look};
 use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
@@ -20,11 +21,9 @@ use std::thread::{JoinHandle, ScopedJoinHandle};
 
 /// How far the pump of the cooling rises, scene units.
 pub const CPU_UP: f32 = 3.4;
-/// Taking a part out, seconds: with its screws, and just lifting it (a notebook).
+/// Taking a part out, seconds.
 const TAKE: f32 = 0.95;
-const LIFT: f32 = 0.45;
-/// The place of the screw in its pictures, and those of the screws of each part, scene points.
-const SCREW: [f32; 3] = [9.38, 3.4, 0.39];
+/// The screws of each part, scene points.
 const RAILS: [f32; 2] = [9.38, 4.42];
 const RAIL_SCREWS: [f32; 2] = [3.4, 7.6];
 const GPU_SCREWS: [[f32; 3]; 2] = [[-0.38, 11.5, 3.04], [-0.38, 15.1, 3.04]];
@@ -33,11 +32,45 @@ const NVME_SCREW: [f32; 3] = [16.825, 15.55, 0.38];
 const TURNS: usize = 9;
 const LATCHES: usize = 12;
 const CATCHES: usize = 10;
+/// A notebook: from one memory slot to the other, and the same for the disks.
+const RAM_STEP: f32 = 2.3;
+const NVME_STEP: f32 = 2.2;
+const COOLER_SCREWS: [[f32; 2]; 12] = [
+    [7.2, 1.72],
+    [9.7, 1.72],
+    [7.2, 4.42],
+    [9.7, 4.42],
+    [11.78, 1.72],
+    [14.74, 1.66],
+    [11.78, 4.75],
+    [15.05, 4.75],
+    [1.33, 5.57],
+    [5.17, 5.57],
+    [16.83, 5.57],
+    [20.67, 5.57],
+];
+const BATTERY_SCREWS: [[f32; 2]; 4] = [[3.67, 11.32], [18.33, 11.32], [3.67, 13.78], [18.33, 13.78]];
+/// Where the screw of a disk lies on the board, from its hole: on the free place of the disk. It has this many
+/// pictures on its way there.
+const LAID: [f32; 3] = [-0.83, 0.17, -0.073];
+const TILTS: usize = 6;
+/// The cooler of a notebook right of this belongs to the graphics card.
+const GPU_SIDE: f32 = 10.3;
 /// Time between two pictures of the eye on the pump.
 const EYE_FRAME: f32 = 0.031;
 /// The fans of the radiator, shifts along x.
 const RAD_FANS: [f32; 3] = [-5.5, 0.0, 5.5];
 const RIM_COLOR: [f32; 3] = [10.0, 127.0, 209.0];
+
+/// The pictures of a screw: how their names begin, where it was rendered, half the width of its hole.
+struct Screw {
+    name: &'static str,
+    at: [f32; 3],
+    hole: f32,
+}
+
+const DESK_SCREW: Screw = Screw { name: "", at: [9.38, 3.4, 0.39], hole: 0.13 };
+const LAP_SCREW: Screw = Screw { name: "l", at: [19.58, 7.425, 0.42], hole: 0.095 };
 
 /// One part of the model.
 pub struct Item {
@@ -49,8 +82,7 @@ pub struct Item {
     also: Vec<usize>,
     dx: f32,
     dy: f32,
-    /// Resting height, and how far it rises when chosen.
-    z0: f32,
+    /// How far it rises when chosen.
     up: f32,
     /// The second graphics card lies beside the board on a riser cable.
     second: bool,
@@ -75,7 +107,6 @@ impl Item {
             also: Vec::new(),
             dx,
             dy,
-            z0: 0.0,
             up,
             second: false,
             cable: None,
@@ -102,7 +133,7 @@ impl Item {
     fn fans(&self) -> (&'static str, &'static [f32]) {
         match self.layer {
             "gpu" => ("fan_gpu", &[-4.62, 0.0, 4.62]),
-            "lcool" => ("fan_lap", &[0.0, 15.6]),
+            "lcool" => ("fan_lap", &[0.0, 15.5]),
             _ => ("", &[]),
         }
     }
@@ -116,16 +147,40 @@ impl Item {
         let (screw, open) = (span(t, 0.0, 0.45), span(t, 0.36, 0.66));
         let late = up * span(t, 0.56, 1.0);
         match self.layer {
-            "cpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.7 * screw, open },
+            "cpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.7 * screw, open, ..Pose::default() },
             "ram" => Pose { body: [0.0, 0.0, up * span(t, 0.3, 1.0)], open: span(t, 0.0, 0.4), ..Pose::default() },
-            "gpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.75 * screw, open },
+            "gpu" => Pose { body: [0.0, 0.0, late], screw, lift: 0.75 * screw, open, ..Pose::default() },
             "nvme" => {
                 let body = [0.0, 0.42 * span(t, 0.45, 0.72), up * span(t, 0.6, 1.0)];
-                Pose { body, screw, lift: 0.62 * screw, open }
+                Pose { body, screw, lift: 0.62 * screw, open, ..Pose::default() }
             }
             "ssd" | "hdd" => {
                 let body = [0.9 * span(t, 0.0, 0.5), 0.0, up * span(t, 0.4, 1.0)];
                 Pose { body, ..Pose::default() }
+            }
+            "lcool" => {
+                let screw = span(t, 0.0, 0.38);
+                let body = [0.0, -0.5 * span(t, 0.5, 0.82), up * span(t, 0.32, 0.82)];
+                Pose { body, screw, lift: 0.3 * screw, ..Pose::default() }
+            }
+            // The chip follows the cooler that lay on it.
+            "lcpu" | "lgpu" => Pose { body: [0.0, 0.0, up * span(t, 0.68, 1.0)], ..Pose::default() },
+            // The holders let go, the module leaves its slot and rises.
+            "lram" => {
+                let body = [0.0, 0.24 * span(t, 0.25, 0.5), up * span(t, 0.42, 1.0)];
+                Pose { body, open: span(t, 0.0, 0.3), ..Pose::default() }
+            }
+            "lnvme" => {
+                // The screw steps aside, lets the disk pass and lies down in its place.
+                let (screw, aside, back) = (span(t, 0.0, 0.38), span(t, 0.36, 0.56), span(t, 0.72, 0.96));
+                let body = [0.36 * span(t, 0.42, 0.68), 0.0, up * span(t, 0.58, 1.0)];
+                let lift = 0.5 * screw + (LAID[2] - 0.5) * span(t, 0.8, 1.0);
+                let away = [0.59 * aside + (LAID[0] - 0.59) * back, LAID[1] * back];
+                Pose { body, screw, lift, away, tilt: span(t, 0.76, 0.98), ..Pose::default() }
+            }
+            "lbat" => {
+                let screw = span(t, 0.0, 0.38);
+                Pose { body: [0.0, 0.0, up * span(t, 0.38, 1.0)], screw, lift: 0.3 * screw, ..Pose::default() }
             }
             _ => Pose { body: [0.0, 0.0, up * span(t, 0.0, 1.0)], ..Pose::default() },
         }
@@ -137,11 +192,11 @@ impl Item {
         match self.layer {
             "ram" => &[("ram_on", false, [12.54, 4.45, 2.64, 12.78, 8.7, 3.15], false)],
             "gpu" => &[("gpu_on", false, [5.0, 16.03, 2.0, 11.2, 16.09, 2.3], true)],
-            "lram" => &[("lram_on", false, [4.8, 8.7, 0.51, 11.2, 8.94, 0.63], true)],
-            "lbat" => &[("lbat_on", false, [1.8, 13.68, 0.53, 20.2, 13.94, 0.63], true)],
+            "lram" => &[("lram_on", false, [6.18, 7.89, 0.54, 10.32, 8.06, 0.59], true)],
+            "lbat" => &[("lbat_on", false, [4.35, 13.56, 0.565, 17.65, 13.69, 0.6], true)],
             "lcool" => &[
-                ("lcool_on", false, [7.5, 4.55, 0.5, 10.3, 4.81, 0.63], true),
-                ("lcool_on", true, [11.7, 4.55, 0.5, 14.5, 4.81, 0.63], true),
+                ("lcool_on", false, [7.73, 1.78, 0.565, 9.17, 1.93, 0.615], true),
+                ("lcool_on", true, [12.68, 1.78, 0.565, 14.12, 1.93, 0.615], true),
             ],
             _ => &[],
         }
@@ -158,7 +213,7 @@ impl Item {
             "nvme" => Some([16.3, 15.31, 0.45]),
             "ssd" => Some([22.7, 8.2, 0.56]),
             "hdd" => Some([22.9, 10.25, 0.45]),
-            "lnvme" => Some([19.63, 7.6, 0.57]),
+            "lnvme" => Some([19.29, 6.94, 0.48]),
             _ => None,
         }
     }
@@ -172,6 +227,9 @@ struct Pose {
     screw: f32,
     lift: f32,
     open: f32,
+    /// How far the screw of a notebook's disk is from its hole, and how far it has lain down.
+    away: [f32; 2],
+    tilt: f32,
 }
 
 /// The share of the way from `a` to `b`, slow at both ends.
@@ -185,27 +243,29 @@ fn span(t: f32, a: f32, b: f32) -> f32 {
 pub fn place(devices: &[Device], laptop: bool) -> Vec<Item> {
     let mut items = Vec::new();
     if laptop {
-        // The processor and the graphics card share one cooler, so they rise together.
+        // The processor and the graphics card share one cooler: it rises for both, and then the chip chosen.
         let gpus: Vec<usize> = positions(devices, |k| matches!(k, Kind::Gpu { .. }));
+        let (inside, own): (Vec<_>, Vec<_>) = gpus.iter().copied().partition(|g| integrated(&devices[*g]));
+        items.extend(own.first().map(|i| Item { also: own.clone(), ..Item::new(*i, "lgpu", 0.0, 0.0, 1.0) }));
         for (i, d) in devices.iter().enumerate() {
             match &d.kind {
                 Kind::Cpu { .. } => {
-                    let own = gpus.iter().copied().find(|g| !integrated(&devices[*g]));
-                    items.push(Item { gpu: own, also: gpus.clone(), ..Item::new(i, "lcool", 0.0, 0.0, 3.0) });
+                    let gpu = own.first().or(inside.first()).copied();
+                    items.push(Item { gpu, also: gpus.clone(), ..Item::new(i, "lcool", 0.0, 0.0, 4.2) });
+                    items.push(Item { also: inside.clone(), ..Item::new(i, "lcpu", 0.0, 0.0, 1.0) });
                 }
                 Kind::Ram { modules, .. } => {
-                    for k in 0..modules.count.clamp(1, 2) {
-                        let k = k as f32;
-                        items.push(Item { z0: 0.4 * k, ..Item::new(i, "lram", 0.0, -0.5 * k, 2.4 + k * 0.5) });
-                    }
+                    let slots = 0..modules.count.clamp(1, 2);
+                    items.extend(slots.map(|k| Item::new(i, "lram", 0.0, RAM_STEP * k as f32, 2.5)));
                 }
-                Kind::Battery => items.push(Item::new(i, "lbat", 0.0, 0.0, 2.0)),
+                Kind::Battery => items.push(Item::new(i, "lbat", 0.0, 0.0, 1.9)),
                 _ => {}
             }
         }
         let nvme = positions(devices, |k| matches!(k, Kind::Disk { bus: Bus::Nvme, .. }));
-        items.extend(nvme.first().map(|i| Item::new(*i, "lnvme", 0.0, 0.0, 2.4)));
-        let order = |i: &Item| ["lcool", "lnvme", "lram", "lbat"].iter().position(|l| *l == i.layer);
+        let slots = (0..2).zip(nvme);
+        items.extend(slots.map(|(k, i)| Item::new(i, "lnvme", 0.0, NVME_STEP * k as f32, 2.3)));
+        let order = |i: &Item| ["lcpu", "lgpu", "lcool", "lnvme", "lram", "lbat"].iter().position(|l| *l == i.layer);
         items.sort_by_key(order);
         return items;
     }
@@ -290,13 +350,13 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: [i32; 2], most: f
         let ([x, y, w, h], [ox, oy]) = (frame(name), iso(dx, dy, z));
         a = [a[0].min(x + ox), a[1].min(y + oy), a[2].max(x + w + ox), a[3].max(y + h + oy)];
     };
-    for name in if laptop { ["lap", "lid"].as_slice() } else { &["board", "rad", "tank", "gpu_post"] } {
+    for name in if laptop { ["lap"].as_slice() } else { &["board", "rad", "tank", "gpu_post"] } {
         take(name, 0.0, 0.0, 0.0);
     }
     for i in items {
         take(i.layer, i.dx, i.dy, 0.0);
         let [x, y, z] = i.pose_at(1.0).body;
-        take(i.layer, i.dx + x, i.dy + y, z + i.z0);
+        take(i.layer, i.dx + x, i.dy + y, z);
     }
     let ([w, h], full) = (room.map(|v| v as f32), size[0] as f32);
     let unit = (w / (a[2] - a[0])).min(h / (a[3] - a[1])).min(most).max(1.0);
@@ -308,12 +368,15 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: [i32; 2], most: f
 /// The layers these parts are drawn with.
 pub fn layer_names(items: &[Item], laptop: bool) -> Vec<String> {
     let ground = if laptop {
-        ["sh_lap", "lid", "lap"].as_slice()
+        ["sh_lap", "lap", "lap_over", "lram_over", "lnvme_over", "lclip0", "lclip1", "lshaft"].as_slice()
     } else {
         &["sh_board", "board", "rad", "tank", "tank_wet", "tank_top"]
     };
     let mut names: Vec<String> = ground.iter().map(|n| (*n).into()).collect();
-    if !laptop {
+    if laptop {
+        names.extend((0..TURNS).map(|n| format!("lbolt{n}")));
+        names.extend((0..TILTS).map(|n| format!("lscrew{n}")));
+    } else {
         let few = ["tube0", "tube1", "rail0", "rail1", "shaft", "gpu_post"];
         names.extend(few.map(String::from));
         names.extend((0..TURNS).map(|n| format!("bolt{n}")));
@@ -379,6 +442,8 @@ enum What {
     Fan(&'static str, [i32; 2]),
     /// The screen of the pump: its corners.
     Eye([[f32; 2]; 3]),
+    /// The screen of a notebook.
+    Lid,
     Lamp([f32; 2]),
     /// The bubbles of a hose, and the reservoir with its surface.
     Hose(usize),
@@ -419,8 +484,9 @@ struct Piece<'a> {
     alpha: f32,
     item: Option<usize>,
     role: Role,
-    /// The stem of a screw goes into a hole here: below it there is nothing to see.
-    hole: Option<[f32; 2]>,
+    /// The stem of a screw goes into a hole here (its place and half its width): below it there is nothing
+    /// to see.
+    hole: Option<[f32; 3]>,
 }
 
 impl Piece<'_> {
@@ -476,6 +542,15 @@ pub struct Rig {
     /// The next picture of the eye, on its way from another thread.
     looking: Option<JoinHandle<Look>>,
     looked: f32,
+    /// The same for the screen of a notebook, and its light with the eye open, which is part of `rest`.
+    glow: Option<Glow>,
+    /// The picture before it, while one turns into the other, and since when.
+    was: Option<Glow>,
+    came: f32,
+    glowing: Option<JoinHandle<Glow>>,
+    still: Option<Arc<Glow>>,
+    /// The whole picture was drawn in the middle of a blink.
+    blinked: bool,
     /// The state of the PC, 0–100, and how good it is (`screen::digits`).
     score: Option<(u32, usize)>,
     /// The parts have to be drawn again.
@@ -494,20 +569,16 @@ fn origin(fit: &Fit, shift: [f32; 3]) -> [i32; 2] {
 /// How far a part's own layers are from where they were rendered.
 fn shift(i: &Item) -> [f32; 3] {
     let [x, y, z] = i.pose().body;
-    [i.dx + x, i.dy + y, i.z0 + z]
+    [i.dx + x, i.dy + y, z]
 }
 
 /// All pictures of the scene, from the far ones to the near ones.
 fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, laptop: bool) -> Vec<Piece<'a>> {
     let zero = [0.0; 3];
-    let mut scene = Scene { out: Vec::new(), fit, layers };
+    let screw = if laptop { &LAP_SCREW } else { &DESK_SCREW };
+    let mut scene = Scene { out: Vec::new(), fit, layers, screw };
     if laptop {
-        scene.put(layers.get("sh_lap"), zero, 0.75, None, Role::Ground);
-        scene.put(layers.get("lid"), zero, 1.0, None, Role::Ground);
-        scene.put(layers.get("lap"), zero, 1.0, None, Role::Ground);
-        for (n, i) in items.iter().enumerate() {
-            scene.put(layers.get(i.layer), shift(i), i.shown, Some(n), Role::Body);
-        }
+        notebook(&mut scene, items);
         return scene.out;
     }
     let cooler = items.iter().position(|i| i.layer == "cpu");
@@ -534,7 +605,7 @@ fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, l
             let away = away * pose.open;
             scene.put(layers.get(rail), [away, 0.0, 0.0], i.shown, Some(n), Role::Small);
             let x = RAILS[usize::from(rail == "rail1")] + away;
-            RAIL_SCREWS.iter().for_each(|y| scene.screw([x, *y, SCREW[2]], &pose, i.shown, n));
+            RAIL_SCREWS.iter().for_each(|y| scene.screw([x, *y, DESK_SCREW.at[2]], &pose, i.shown, n));
         }
     }
     for slot in 0..4 {
@@ -575,6 +646,62 @@ fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, l
     scene.out
 }
 
+/// The same for a notebook. What lies on it nearer than the parts in their places (its edge, the top of a
+/// slot) is drawn once more over them.
+fn notebook(scene: &mut Scene, items: &[Item]) {
+    let (zero, layers) = ([0.0; 3], scene.layers);
+    scene.put(layers.get("lap"), zero, 1.0, None, Role::Board);
+    for (n, i) in items.iter().enumerate() {
+        let (pose, own) = (i.pose(), Some(n));
+        let risen = pose.body[2] > 0.0;
+        // The hook of the far holder is over the module until it opens; the module rises past it.
+        if i.layer == "lram" && risen {
+            scene.holders(i.dy, pose.open, own, &[0]);
+        }
+        scene.put(layers.get(i.layer), shift(i), i.shown, own, Role::Body);
+        let by = [0.0, i.dy, 0.0];
+        match i.layer {
+            "lram" => {
+                if !risen {
+                    scene.put(layers.get("lram_over"), by, i.shown, own, Role::Small);
+                }
+                scene.holders(i.dy, pose.open, own, if risen { &[1] } else { &[0, 1] });
+            }
+            "lnvme" => {
+                if !risen {
+                    scene.put(layers.get("lnvme_over"), by, i.shown, own, Role::Small);
+                }
+                let [x, y] = pose.away;
+                if pose.tilt == 0.0 {
+                    let seat = LAP_SCREW.at;
+                    scene.screw([seat[0] + x, seat[1] + y + i.dy, seat[2]], &pose, i.shown, n);
+                } else {
+                    // Only the last picture has the shadow on the board.
+                    let last = TILTS - 1;
+                    let tilt = if pose.tilt == 1.0 { last } else { still(pose.tilt, TILTS).min(last - 1) };
+                    let by = [x - LAID[0], y - LAID[1] + i.dy, pose.lift - LAID[2]];
+                    scene.put(layers.get(&format!("lscrew{tilt}")), by, i.shown, own, Role::Small);
+                }
+            }
+            // The cooler and the battery take their screws along.
+            "lcool" | "lbat" => {
+                let [_, y, z] = pose.body;
+                let (places, seat): (&[[f32; 2]], _) =
+                    if i.layer == "lbat" { (&BATTERY_SCREWS, 0.44) } else { (&COOLER_SCREWS, 0.57) };
+                for (k, [sx, sy]) in places.iter().enumerate() {
+                    // The ears of the fans are a little lower.
+                    let seat = if k < 8 { seat } else { 0.55 };
+                    scene.screw([*sx, sy + y, seat + z], &pose, i.shown, n);
+                }
+            }
+            _ => {}
+        }
+    }
+    let modules = items.iter().filter(|i| i.layer == "lram").count();
+    (modules..2).for_each(|slot| scene.holders(slot as f32 * RAM_STEP, 0.0, None, &[0, 1]));
+    scene.put(layers.get("lap_over"), zero, 1.0, None, Role::Small);
+}
+
 /// Which of the `count` pictures shows a latch this far open.
 fn still(open: f32, count: usize) -> usize {
     (open * (count - 1) as f32).round() as usize
@@ -584,6 +711,7 @@ struct Scene<'a, 'b> {
     out: Vec<Piece<'a>>,
     fit: &'b Fit,
     layers: &'a Layers,
+    screw: &'static Screw,
 }
 
 impl<'a> Scene<'a, '_> {
@@ -591,18 +719,28 @@ impl<'a> Scene<'a, '_> {
         self.out.push(Piece { sprite, at: origin(self.fit, by), alpha, item, role, hole: None });
     }
 
+    /// The steel holders of a notebook's memory: the far one and the near one, `dy` from the first slot's.
+    fn holders(&mut self, dy: f32, open: f32, owner: Option<usize>, ends: &[usize]) {
+        for end in ends {
+            let away = [-0.16, 0.16][*end] * open;
+            let layer = self.layers.get(["lclip0", "lclip1"][*end]);
+            self.put(layer, [away, dy, 0.0], 1.0, owner, Role::Small);
+        }
+    }
+
     /// A screw whose head sits at `seat` when it is in.
     fn screw(&mut self, seat: [f32; 3], pose: &Pose, alpha: f32, item: usize) {
-        let mut by = [0, 1, 2].map(|k| seat[k] - SCREW[k]);
+        let Screw { name, at, hole: half } = self.screw;
+        let mut by = [0, 1, 2].map(|k| seat[k] - at[k]);
         let hole = iso(seat[0], seat[1], seat[2]);
         by[2] += pose.lift;
         if pose.lift > 0.01 {
-            self.put(self.layers.get("shaft"), by, alpha, Some(item), Role::Small);
-            let at = [0, 1].map(|k| self.fit.origin[k] as f32 + hole[k] * self.fit.unit);
-            self.out.last_mut().expect("just put").hole = Some(at);
+            self.put(self.layers.get(&format!("{name}shaft")), by, alpha, Some(item), Role::Small);
+            let [x, y] = [0, 1].map(|k| self.fit.origin[k] as f32 + hole[k] * self.fit.unit);
+            self.out.last_mut().expect("just put").hole = Some([x, y, half * self.fit.unit]);
         }
         let turn = (900.0 * pose.screw / 10.0) as usize % TURNS;
-        self.put(self.layers.get(&format!("bolt{turn}")), by, alpha, Some(item), Role::Small);
+        self.put(self.layers.get(&format!("{name}bolt{turn}")), by, alpha, Some(item), Role::Small);
     }
 }
 
@@ -628,7 +766,7 @@ impl Rig {
         }
         let set = if laptop { &lanes().lap } else { &lanes().desk };
         Rig {
-            signals: Signals::new(set, fit.origin, fit.unit, laptop),
+            signals: Signals::new(set, fit.origin, fit.unit),
             loads: vec![Load::default(); devices.len()],
             fit,
             devices,
@@ -653,6 +791,12 @@ impl Rig {
             look: None,
             looking: None,
             looked: 0.0,
+            glow: None,
+            was: None,
+            came: 0.0,
+            glowing: None,
+            still: None,
+            blinked: false,
             score: before.and_then(|b| b.score),
             stale: true,
             moved: None,
@@ -676,6 +820,7 @@ impl Rig {
         if self.eye != id {
             self.eye = id.into();
             (self.look, self.looking) = (None, None);
+            (self.glow, self.was, self.glowing, self.still) = (None, None, None, None);
             self.stale = true;
         }
     }
@@ -782,7 +927,7 @@ impl Rig {
         for n in 0..self.items.len() {
             let i = &self.items[n];
             let goal = f32::from(u8::from(self.raised(i)));
-            let rate = 1.0 / if self.laptop { LIFT } else { TAKE };
+            let rate = 1.0 / TAKE;
             let load = self.load(i.device);
             // A notebook's fans follow the busier of the two chips they cool.
             let spin = i.gpu.map_or(load.fan, |g| load.fan.max(self.load(g).fan));
@@ -830,7 +975,9 @@ impl Rig {
         if !self.stale && !changed.is_empty() {
             self.redraw(&changed, &before);
         }
-        if !self.laptop {
+        if self.laptop {
+            self.watch_lid();
+        } else {
             self.watch();
         }
         if self.motion && !self.moving() && !self.stale {
@@ -870,7 +1017,9 @@ impl Rig {
             self.rest = rest;
             self.moved = None;
             self.find_moving(self.whole());
+            self.light_lid(self.whole());
         }
+        self.blinked = self.glow.as_ref().is_some_and(|g| g.wide);
         px.clone_from(&self.rest);
         self.in_strips(self.whole(), px, |view| self.draw_moving(view));
     }
@@ -922,6 +1071,7 @@ impl Rig {
         }
         self.moved = Some(self.moved.map_or(area, |m| union(m, area)));
         self.find_moving(area);
+        self.light_lid(area);
     }
 
     fn draw_rims(&mut self) {
@@ -932,8 +1082,9 @@ impl Rig {
             }
         }
         // Colours belong to more than the devices: the radiator and the board have them too.
-        let own = self.items.iter().map(|i| i.layer).filter(|l| *l != "nvme").chain(["rad", "tank", "board"]);
-        for layer in own.filter(|l| self.dyed.is_some() && part_of(l) == self.dyed) {
+        let around: &[_] = if self.laptop { &["lap"] } else { &["rad", "tank", "board"] };
+        let own = self.items.iter().map(|i| i.layer).filter(|l| !l.ends_with("nvme")).chain(around.iter().copied());
+        for layer in own.filter(|l| self.dyed.is_some_and(|d| parts_of(l).contains(&Some(d)))) {
             self.rims.entry(layer).or_insert_with(|| outline(self.layers.get(layer), self.fit.unit));
         }
     }
@@ -1017,6 +1168,56 @@ impl Rig {
         }
     }
 
+    /// The same for the screen of a notebook.
+    fn watch_lid(&mut self) {
+        let still = self.still.get_or_insert_with(|| {
+            self.stale = true;
+            Arc::new(Glow::still(&self.eye, self.fit.unit))
+        });
+        if !self.motion {
+            self.glow = None;
+            return;
+        }
+        let done = match self.glow {
+            None => Some(Glow::now(&self.eye, self.time, self.fit.unit, still)),
+            Some(_) => self.glowing.take_if(|l| l.is_finished()).and_then(|l| l.join().ok()),
+        };
+        if self.glowing.is_none() && self.time - self.looked >= Glow::lasts(&self.eye, self.time) {
+            self.looked = self.time;
+            let (id, time, unit, still) = (self.eye.clone(), self.time, self.fit.unit, still.clone());
+            let draw = move || Glow::now(&id, time, unit, &still);
+            self.glowing = std::thread::Builder::new().name("opti-eye".into()).spawn(draw).ok();
+        }
+        if let Some(new) = done {
+            let wide = new.wide;
+            self.was = self.glow.replace(new).filter(|old| old.wide == wide);
+            if self.was.is_none() {
+                self.spread();
+                self.stale |= self.blinked && !wide;
+            }
+            self.came = self.time;
+        }
+    }
+
+    /// The light of the open eye is part of the still scene.
+    fn light_lid(&mut self, area: Area) {
+        let mut rest = std::mem::take(&mut self.rest);
+        if let (Some(still), Some(m)) = (&self.still, self.moving.iter().find(|m| matches!(m.what, What::Lid))) {
+            let area = cross(m.area, area);
+            let line = self.fit.size[0];
+            for (y, row) in (0..).zip(rest.chunks_exact_mut(line as usize)).skip(area[1].max(0) as usize) {
+                if y >= area[3] || is_empty(area) {
+                    break;
+                }
+                let px = &mut row[area[0] as usize..area[2] as usize];
+                still.lay(&mut View { area: [area[0], y, area[2], y + 1], px }, self.fit.origin, None, None, |x, y| {
+                    m.seen(x, y)
+                });
+            }
+        }
+        self.rest = rest;
+    }
+
     /// The hoses go after the pump.
     fn bend_hoses(&mut self) {
         let Some(pump) = self.items.iter().find(|i| i.layer == "cpu") else { return };
@@ -1053,7 +1254,6 @@ impl Rig {
         let ground =
             pieces.iter().take_while(|p| matches!(p.role, Role::Ground | Role::Radiator | Role::Tank | Role::Board));
         let ground = ground.count();
-        self.draw_pieces(view, &pieces[..ground]);
         // A shadow that reaches past the picture fades out before its edge.
         let ([w, h], soft) = (self.fit.size, self.fit.unit * 0.9);
         let shadow = |view: &mut View, name: &str, at: [i32; 2], alpha: f32| {
@@ -1064,6 +1264,10 @@ impl Rig {
                 });
             }
         };
+        if self.laptop {
+            shadow(view, "sh_lap", origin, 0.75);
+        }
+        self.draw_pieces(view, &pieces[..ground]);
         for i in &self.items {
             let Some(cable) = i.cable else { continue };
             if !i.second {
@@ -1081,6 +1285,7 @@ impl Rig {
     fn layer_of(&self, p: &Piece) -> &'static str {
         match p.role {
             Role::Ground => "",
+            _ if self.laptop => p.item.map_or("lap", |n| self.items[n].layer),
             Role::Board => "board",
             Role::Radiator => "rad",
             Role::Tank => "tank",
@@ -1091,16 +1296,26 @@ impl Rig {
     fn draw_pieces(&self, view: &mut View, pieces: &[Piece]) {
         for p in pieces {
             let layer = self.layer_of(p);
-            if self.dyed.is_some() && !matches!(p.role, Role::Small | Role::Hose(_)) && part_of(layer) == self.dyed {
-                if let Some(line) = self.rims.get(layer) {
-                    view.over(line, p.at, p.alpha);
+            let dyed = parts_of(layer).map(|part| part.is_some() && part == self.dyed);
+            if let Some(line) = self.rims.get(layer).filter(|_| !matches!(p.role, Role::Small | Role::Hose(_))) {
+                match dyed {
+                    [false, false] => {}
+                    [_, false] if layer != "lcool" => view.over(line, p.at, p.alpha),
+                    // Half of a notebook's cooler.
+                    [_, right] => view.paint(line, p.at, self.whole(), |x, y| {
+                        if (self.across(p.at, x, y) > GPU_SIDE) == right {
+                            cover(p.alpha)
+                        } else {
+                            0
+                        }
+                    }),
                 }
             }
             let Some(i) = p.item.map(|n| &self.items[n]).filter(|_| p.role == Role::Body) else {
                 match p.hole {
                     None => view.over(p.sprite, p.at, p.alpha),
-                    Some([x, y]) => {
-                        let (all, r) = (cover(p.alpha), 0.13 * self.fit.unit);
+                    Some([x, y, r]) => {
+                        let all = cover(p.alpha);
                         view.paint(p.sprite, p.at, self.whole(), |px, py| {
                             let dx = (px as f32 + 0.5 - x).abs().min(r);
                             let edge = y + (r * r - dx * dx).sqrt() * 0.577 - py as f32;
@@ -1109,7 +1324,8 @@ impl Rig {
                     }
                 }
                 if let Some((score, level)) = self.score.filter(|_| p.role == Role::Board) {
-                    screen::digits(view, self.fit.origin, self.fit.unit, score, level);
+                    let at = if self.laptop { screen::LAP_DIGITS } else { screen::DESK_DIGITS };
+                    screen::digits(view, self.fit.origin, self.fit.unit, at, score, level);
                 }
                 continue;
             };
@@ -1176,6 +1392,11 @@ impl Rig {
         let pieces = pieces(&self.items, &self.fit, &layers, &self.hoses, self.laptop);
         let mut moving = Vec::new();
         for (p, piece) in pieces.iter().enumerate() {
+            // The screen of a notebook belongs to no part.
+            if self.laptop && piece.role == Role::Board {
+                let ([x, y], b) = (self.fit.origin, lid::bounds(self.fit.unit));
+                moving.push((p, 0, What::Lid, [b[0] + x, b[1] + y, b[2] + x, b[3] + y]));
+            }
             let Some(n) = piece.item.filter(|n| self.items[*n].shown >= 1.0) else { continue };
             let i = &self.items[n];
             let water = match piece.role {
@@ -1262,7 +1483,17 @@ impl Rig {
                 };
             looks.into_iter().filter_map(done).collect()
         });
-        let mut areas: Vec<Area> = self.moving.iter().map(|m| m.area).collect();
+        self.spread();
+    }
+
+    /// The rectangles of what moves.
+    fn spread(&mut self) {
+        let area = |m: &Moving| match (&m.what, &self.glow) {
+            // An open eye turns only in the middle of the screen.
+            (What::Lid, Some(glow)) => cross(m.area, glow.at(self.fit.origin)),
+            _ => m.area,
+        };
+        let mut areas: Vec<Area> = self.moving.iter().map(area).collect();
         areas.extend(self.moved);
         areas.extend(self.signals.area().map(|a| cross(a, self.whole())).filter(|a| !is_empty(*a)));
         self.overlays = merge(areas);
@@ -1289,6 +1520,13 @@ impl Rig {
                 What::Eye(corners) => {
                     if let Some(look) = &self.look {
                         look.shine(view, within, corners, |x, y| m.seen(x, y));
+                    }
+                }
+                What::Lid => {
+                    if let Some(glow) = &self.glow {
+                        let turned = (self.time - self.came) / Glow::lasts(&self.eye, self.time);
+                        let was = self.was.as_ref().filter(|w| !w.wide).map(|w| (w, cover(turned) as i32));
+                        glow.lay(view, self.fit.origin, self.still.as_deref(), was, |x, y| m.seen(x, y));
                     }
                 }
                 What::Hose(n) => {
@@ -1339,11 +1577,16 @@ impl Rig {
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
         let pieces = self.pieces(&self.layers);
         let on = |p: &&Piece| p.alpha > 0.5 && p.covers(x, y) > 60;
-        let i = pieces.iter().rev().filter(|p| p.item.is_some()).find(on).and_then(|p| p.item)?;
-        let i = &self.items[i];
-        // The right half of a notebook's cooler is over the graphics card.
-        let gpu = i.gpu.filter(|_| x as f32 > self.on(i, [11.0, 3.6, 0.5])[0]);
+        let p = pieces.iter().rev().filter(|p| p.item.is_some()).find(on)?;
+        let i = &self.items[p.item?];
+        let gpu = i.gpu.filter(|_| self.across(origin(&self.fit, shift(i)), x, y) > GPU_SIDE);
         Some(gpu.unwrap_or(i.device))
+    }
+
+    /// How far along x a point of a notebook's cooler is; `at` — the origin of its picture.
+    fn across(&self, at: [i32; 2], x: i32, y: i32) -> f32 {
+        let [x, y] = [x - at[0], y - at[1]].map(|v| (v as f32 + 0.5) / self.fit.unit);
+        (x / 0.707_106_77 + (y + 0.57 * 0.816_496_6) / 0.408_248_3) / 2.0
     }
 
     /// The part with colours of its own at a point, and whether it is its light there.
@@ -1352,17 +1595,23 @@ impl Rig {
         let on = |p: &&Piece| p.role != Role::Ground && p.alpha > 0.5 && p.covers(x, y) > 60;
         let p = pieces.iter().rev().find(on)?;
         let layer = self.layer_of(p);
-        let part = part_of(layer)?;
+        let [part, right] = parts_of(layer);
+        let part = right.filter(|_| self.across(p.at, x, y) > GPU_SIDE).or(part)?;
         let at = |dx: f32| {
             let q = iso(dx, 0.0, 0.0).map(|v| (v * self.fit.unit).round() as i32);
             (x - p.at[0] - q[0], y - p.at[1] - q[1])
         };
+        let (name, fans): (_, &[f32]) = match (p.role, p.item) {
+            (Role::Radiator, _) => ("fan_rad", &RAD_FANS),
+            (Role::Body, Some(n)) if self.laptop => self.items[n].fans(),
+            _ => ("", &[]),
+        };
         let fan = |dx: &f32| {
             let (x, y) = at(*dx);
-            self.layers.get("fan_rad_s0").alpha(x, y) > 60
+            self.layers.get(&format!("{name}_s0")).alpha(x, y) > 60
         };
         let (u, v) = at(0.0);
-        let fans = p.role == Role::Radiator && RAD_FANS.iter().any(fan);
+        let fans = fans.iter().any(fan);
         // A hose is nothing but its water.
         let water = matches!(p.role, Role::Hose(_));
         Some((part, fans || water || (p.role != Role::Small && dyes.shines(layer, u, v))))
@@ -1370,18 +1619,18 @@ impl Rig {
 }
 
 /// The whole model in small, once in each look, on nothing; its colours are multiplied by alpha.
-pub fn portraits(devices: &[Device], size: [i32; 2], looks: &[PcLook], eye: &str) -> Vec<Sprite> {
-    let mut items = place(devices, false);
+pub fn portraits(devices: &[Device], laptop: bool, size: [i32; 2], looks: &[PcLook], eye: &str) -> Vec<Sprite> {
+    let mut items = place(devices, laptop);
     // Nothing rises here.
     items.iter_mut().for_each(|i| i.up = 0.0);
-    let fit = fit(&items, false, size, size, super::layers::K);
-    let steps = ["bolt", "latch", "gpu_latch", "fan_"];
-    let mut names = layer_names(&items, false);
+    let fit = fit(&items, laptop, size, size, super::layers::K);
+    let steps = ["bolt", "latch", "gpu_latch", "fan_", "lbolt", "lscrew"];
+    let mut names = layer_names(&items, laptop);
     names.retain(|n| n.ends_with('0') || !steps.iter().any(|s| n.starts_with(s)));
     let dyes = Dyes::load(names, fit.unit);
     let shot = |layers: &Arc<Layers>, sky: u8| {
         let sky = vec![[sky; 3]; (size[0] * size[1]) as usize];
-        let mut rig = Rig::new(devices.to_vec(), false, fit, layers.clone(), sky, None, false);
+        let mut rig = Rig::new(devices.to_vec(), laptop, fit, layers.clone(), sky, None, false);
         rig.set_eye(eye);
         rig.step(0.0);
         let mut px = Vec::new();
@@ -1455,7 +1704,6 @@ fn outline(body: &Sprite, unit: f32) -> Sprite {
 mod tests {
     use super::*;
     use crate::livepc::tests::pc;
-    use opti_core::pclook::{BOARD, COOLER};
     use std::sync::Mutex;
 
     fn rig(kit: &str, motion: bool) -> Rig {
@@ -1483,10 +1731,10 @@ mod tests {
         }
     }
 
-    /// The maps for "my", unpacked once.
+    /// The maps for "my" and for "note", unpacked once.
     fn dyes(r: &Rig) -> &'static Dyes {
-        static DYES: std::sync::OnceLock<Dyes> = std::sync::OnceLock::new();
-        DYES.get_or_init(|| Dyes::load(layer_names(&r.items, false), r.fit.unit))
+        static DYES: [std::sync::OnceLock<Dyes>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+        DYES[usize::from(r.laptop)].get_or_init(|| Dyes::load(layer_names(&r.items, r.laptop), r.fit.unit))
     }
 
     fn settle(r: &mut Rig) {
@@ -1499,7 +1747,7 @@ mod tests {
 
     #[test]
     fn every_pc_fits_with_all_its_layers() {
-        for kit in ["my", "gpus", "disks", "igpu", "note"] {
+        for kit in ["my", "gpus", "disks", "igpu", "note", "note2"] {
             let mut r = rig(kit, true);
             for name in layer_names(&r.items, r.laptop) {
                 assert!(r.layers.get(&name).w > 0, "{kit}: {name}");
@@ -1542,7 +1790,7 @@ mod tests {
     /// Between two full pictures only the overlays change.
     #[test]
     fn overlays_hold_everything_that_moves() {
-        for kit in ["my", "disks", "note"] {
+        for kit in ["my", "disks", "note", "note2"] {
             let mut r = rig(kit, true);
             r.set_loads(vec![Load { level: 0.8, fan: 0.6, busy: 90.0 }; r.devices.len()]);
             r.choose(Some(0));
@@ -1567,21 +1815,27 @@ mod tests {
 
     #[test]
     fn a_click_finds_the_part_under_it() {
-        let mut r = rig("my", true);
-        settle(&mut r);
-        for p in r.pieces(&r.layers).iter().filter(|p| p.role == Role::Body) {
-            let mut hits = vec![0; r.devices.len()];
-            let a = p.area();
-            for (x, y) in (a[1]..a[3]).flat_map(|y| (a[0]..a[2]).map(move |x| (x, y))) {
-                if p.covers(x, y) > 200 {
-                    r.hit(x, y).into_iter().for_each(|d| hits[d] += 1);
+        for kit in ["my", "note"] {
+            let mut r = rig(kit, true);
+            settle(&mut r);
+            // The chips of a notebook are under the cooler, and it is theirs.
+            let chip = |p: &Piece| p.item.is_some_and(|n| matches!(r.items[n].layer, "lcpu" | "lgpu"));
+            for p in r.pieces(&r.layers).iter().filter(|p| p.role == Role::Body && !chip(p)) {
+                let mut hits = vec![0; r.devices.len()];
+                let a = p.area();
+                for (x, y) in (a[1]..a[3]).flat_map(|y| (a[0]..a[2]).map(move |x| (x, y))) {
+                    if p.covers(x, y) > 200 {
+                        r.hit(x, y).into_iter().for_each(|d| hits[d] += 1);
+                    }
+                }
+                let item = &r.items[p.item.expect("a part")];
+                for d in [Some(item.device), item.gpu].into_iter().flatten() {
+                    assert!(hits[d] * 3 > hits.iter().sum::<i32>(), "{} {d}: {hits:?}", item.layer);
                 }
             }
-            let item = &r.items[p.item.expect("a part")];
-            assert!(hits[item.device] * 3 > hits.iter().sum::<i32>(), "{}: {hits:?}", item.layer);
+            assert_eq!(r.hit(1, 1), None);
+            assert_eq!(r.hit(-5, 900), None);
         }
-        assert_eq!(r.hit(1, 1), None);
-        assert_eq!(r.hit(-5, 900), None);
     }
 
     #[test]
@@ -1629,7 +1883,7 @@ mod tests {
     /// While a part is on its way, the picture with the overlays is what a whole new one would be.
     #[test]
     fn a_part_on_its_way_is_redrawn_where_it_moves() {
-        for kit in ["my", "gpus", "disks"] {
+        for kit in ["my", "gpus", "disks", "note", "note2"] {
             let mut r = rig(kit, true);
             r.make_room(true);
             settle(&mut r);
@@ -1665,12 +1919,14 @@ mod tests {
     /// First the screws, then what they hold, then the part itself; and all of it backwards.
     #[test]
     fn a_part_is_unscrewed_before_it_rises() {
-        for (layer, up) in [("cpu", CPU_UP), ("gpu", 3.2), ("nvme", 2.6)] {
+        for (layer, up) in [("cpu", CPU_UP), ("gpu", 3.2), ("nvme", 2.6), ("lnvme", 2.3)] {
             let pose = |taken: f32| Item { taken, ..Item::new(0, layer, 0.0, 0.0, up) }.pose();
             let (rest, half, out) = (pose(0.0), pose(0.45), pose(1.0));
             assert_eq!((rest.body, rest.screw, rest.lift, rest.open), ([0.0; 3], 0.0, 0.0, 0.0), "{layer}");
             assert!(half.screw == 1.0 && half.lift > 0.4 && half.body[2] == 0.0, "{layer}");
-            assert!((out.body[2] - up).abs() < 0.001 && out.open == 1.0, "{layer}");
+            assert!((out.body[2] - up).abs() < 0.001, "{layer}");
+            // The screw of a notebook's disk lies on the board.
+            assert_eq!((out.open, out.tilt), if layer == "lnvme" { (0.0, 1.0) } else { (1.0, 0.0) }, "{layer}");
         }
     }
 
@@ -1690,47 +1946,55 @@ mod tests {
 
     #[test]
     fn a_click_tells_the_light_from_the_body() {
-        let mut r = rig("my", true);
-        settle(&mut r);
-        let dyes = dyes(&r);
-        let mut found = std::collections::HashSet::new();
-        for (x, y) in (0..300).step_by(4).flat_map(|y| (0..500).step_by(4).map(move |x| (x, y))) {
-            found.extend(r.hit_part(x, y, dyes));
+        for kit in ["my", "note"] {
+            let mut r = rig(kit, true);
+            settle(&mut r);
+            let dyes = dyes(&r);
+            let mut found = std::collections::HashSet::new();
+            for (x, y) in (0..300).step_by(4).flat_map(|y| (0..500).step_by(4).map(move |x| (x, y))) {
+                found.extend(r.hit_part(x, y, dyes));
+            }
+            for part in 0..4 {
+                let both = found.contains(&(part, false)) && found.contains(&(part, true));
+                assert!(both, "{kit} {part}: {found:?}");
+            }
+            assert_eq!(r.hit_part(1, 1, dyes), None);
         }
-        for part in 0..4 {
-            assert!(found.contains(&(part, false)) && found.contains(&(part, true)), "{part}: {found:?}");
-        }
-        assert_eq!(r.hit_part(1, 1, dyes), None);
     }
 
     #[test]
     fn the_part_in_new_colours_is_lined_and_the_model_repainted() {
-        let mut r = rig("my", true);
-        settle(&mut r);
-        let plain = r.picture();
-        for part in [COOLER, BOARD] {
-            r.light_part(Some(part));
-            assert!(r.step(0.0) && r.picture() != plain, "{part}");
+        for (kit, hoses) in [("my", 2), ("note", 0)] {
+            let mut r = rig(kit, true);
+            settle(&mut r);
+            let plain = r.picture();
+            for part in 0..4 {
+                r.light_part(Some(part));
+                assert!(r.step(0.0) && r.picture() != plain, "{kit} {part}");
+            }
+            r.light_part(None);
+            let snow = opti_core::pclook::sets()[1].1;
+            r.dye(Arc::new(dyes(&r).layers(&snow, None)));
+            assert!(r.step(0.0), "drawn again");
+            settle(&mut r);
+            assert_eq!(r.hoses.sprites.len(), hoses);
         }
-        r.light_part(None);
-        let snow = opti_core::pclook::sets()[1].1;
-        r.dye(Arc::new(dyes(&r).layers(&snow, None)));
-        assert!(r.step(0.0), "drawn again");
-        settle(&mut r);
-        assert_eq!(r.hoses.sprites.len(), 2);
     }
 
     #[test]
     fn portraits_stand_on_nothing_and_differ() {
         let looks = opti_core::pclook::sets().map(|s| s.1);
-        let all = portraits(&pc("my").0, [150, 106], &looks[..2], "tide");
-        assert_eq!(all.len(), 2);
-        for (n, s) in all.iter().enumerate() {
-            assert_eq!(s.px[0][3], 0, "the corner is empty");
-            assert!(s.px.iter().filter(|p| p[3] == 255).count() > 3000, "{n}");
-            assert!(s.px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+        for kit in ["my", "note"] {
+            let (devices, laptop) = pc(kit);
+            let all = portraits(&devices, laptop, [150, 106], &looks[..2], "tide");
+            assert_eq!(all.len(), 2);
+            for (n, s) in all.iter().enumerate() {
+                assert_eq!(s.px[0][3], 0, "the corner is empty");
+                assert!(s.px.iter().filter(|p| p[3] == 255).count() > 3000, "{kit} {n}");
+                assert!(s.px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+            }
+            assert!(all[0].px != all[1].px);
         }
-        assert!(all[0].px != all[1].px);
     }
 
     #[test]

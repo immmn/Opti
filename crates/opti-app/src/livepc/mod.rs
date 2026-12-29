@@ -7,6 +7,7 @@ mod colors;
 mod dye;
 mod hose;
 mod layers;
+mod lid;
 mod page;
 mod rig;
 mod screen;
@@ -119,9 +120,17 @@ pub fn sample(kit: &str) -> Option<(Vec<Device>, bool)> {
             disk(0, Bus::Nvme, "SK hynix PC801", "C"),
             device("battery", Kind::Battery),
         ],
+        "note2" => vec![
+            cpu("AMD Ryzen 7 8845HS", 16),
+            ram(1, 16, "DDR5", 5600),
+            gpu("g1", "AMD Radeon 780M", true),
+            disk(0, Bus::Nvme, "Samsung SSD 990 PRO", "C"),
+            disk(1, Bus::Nvme, "WD_BLACK SN850X", "D"),
+            device("battery", Kind::Battery),
+        ],
         _ => return None,
     };
-    Some((devices, kit == "note"))
+    Some((devices, kit.starts_with("note")))
 }
 
 #[cfg(test)]

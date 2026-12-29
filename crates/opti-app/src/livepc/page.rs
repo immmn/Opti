@@ -531,11 +531,13 @@ fn percent(v: f64) -> String {
 /// The layer that stands for a device on its card.
 fn thumb(d: &Device, laptop: bool) -> &'static str {
     match &d.kind {
-        Kind::Cpu { .. } if laptop => "ccpu",
+        // The integrated graphics of a notebook is in the same chip.
+        Kind::Cpu { .. } | Kind::Gpu { integrated: true, .. } if laptop => "lcpu",
         Kind::Cpu { .. } => "cpu",
         Kind::Ram { .. } if laptop => "lram",
         Kind::Ram { .. } => "ram",
-        Kind::Gpu { integrated, .. } if *integrated || laptop => "cgpu",
+        Kind::Gpu { integrated: true, .. } => "cgpu",
+        Kind::Gpu { .. } if laptop => "lgpu",
         Kind::Gpu { .. } => "gpu",
         Kind::Disk { bus: Bus::Nvme, .. } if laptop => "lnvme",
         Kind::Disk { bus: Bus::Nvme, .. } => "nvme",
@@ -839,7 +841,7 @@ mod tests {
 
     #[test]
     fn every_device_has_its_texts_and_known_tweaks() {
-        for kit in ["my", "gpus", "disks", "igpu", "note"] {
+        for kit in ["my", "gpus", "disks", "igpu", "note", "note2"] {
             for p in parts(kit) {
                 assert!(!name(&p.device, true).starts_with("live."));
                 for (label, value) in facts(&p, 2) {

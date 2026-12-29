@@ -15,17 +15,30 @@ const RATIO: f32 = 374.0 / 640.0;
 pub fn eye(id: &str, time: f32, unit: f32) -> Pixmap {
     let w = (unit * 3.9).round().max(8.0) as u32;
     let h = (w as f32 * RATIO).round() as u32;
-    // The eye opens after the parts are in place.
-    let state = eyes::State { open: ((time - 0.9) / 0.9).clamp(0.0, 1.0), time, ..Default::default() };
-    eyes::frame_again(id, false, w, h, state).unwrap_or_else(|| own(w, h, state))
+    draw(id, time, [w, h], w as f32)
+}
+
+/// The eye opens after the parts are in place.
+fn state(time: f32) -> eyes::State {
+    eyes::State { open: ((time - 0.9) / 0.9).clamp(0.0, 1.0), time, ..Default::default() }
+}
+
+/// How far the eye is open, 1 — wholly.
+pub fn opening(id: &str, time: f32) -> f32 {
+    let design = opti_core::settings::EYES.iter().position(|e| *e == id).unwrap_or(0);
+    eyes::opening(design.saturating_sub(1), state(time))
+}
+
+/// A picture of the eye in this size; `whole` — the width at which the eye is as large as here.
+pub fn draw(id: &str, time: f32, [w, h]: [u32; 2], whole: f32) -> Pixmap {
+    eyes::frame_again(id, false, w, h, state(time)).unwrap_or_else(|| own(w, h, whole / 84.0, state(time)))
 }
 
 /// The eye of Opti itself: a line around a pupil that looks about.
-fn own(w: u32, h: u32, state: eyes::State) -> Pixmap {
+fn own(w: u32, h: u32, k: f32, state: eyes::State) -> Pixmap {
     let mut pm = Pixmap::new(w, h).expect("not empty");
     pm.fill(tiny_skia::Color::from_rgba8(9, 20, 38, 255));
     let open = eyes::opening(0, state).clamp(0.0, 1.0);
-    let k = w as f32 / 84.0;
     let ts = Transform::from_translate(w as f32 / 2.0, h as f32 / 2.0).pre_scale(k, k);
     let mut path = PathBuilder::new();
     path.move_to(-26.0, 0.0);
@@ -155,8 +168,12 @@ const SEGMENTS: [[f32; 4]; 7] = [
 /// Which segments a digit lights, from the bit of the first one up.
 const DIGITS: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
 
+/// The first digit of the indicator on a desktop's board and on a notebook's, scene points.
+pub const DESK_DIGITS: [f32; 3] = [17.5, 0.2, 0.272];
+pub const LAP_DIGITS: [f32; 3] = [3.55, 9.85, 0.432];
+
 /// The state of the PC, 0–100, on the board's indicator. `level`: 0 — fine, 1 — so-so, 2 — bad.
-pub fn digits(view: &mut View, origin: [i32; 2], unit: f32, score: u32, level: usize) {
+pub fn digits(view: &mut View, origin: [i32; 2], unit: f32, at: [f32; 3], score: u32, level: usize) {
     let color = LIT[level.min(2)];
     let shown =
         [score / 100, score / 10, score].map(|n| (n > 0 || score == 0 && n == score).then_some(n as usize % 10));
@@ -166,9 +183,9 @@ pub fn digits(view: &mut View, origin: [i32; 2], unit: f32, score: u32, level: u
         for (n, [x0, y0, x1, y1]) in SEGMENTS.into_iter().enumerate() {
             let on = mask >> n & 1 == 1;
             let mut fill = |grow: f32, color: [f32; 3], alpha: f32| {
-                let (x, y) = (17.5 + k as f32 * 0.52, 0.2);
+                let (x, y) = (at[0] + k as f32 * 0.52, at[1]);
                 let corner = |cx: f32, cy: f32| {
-                    let q = iso(x + cx, y + cy, 0.272);
+                    let q = iso(x + cx, y + cy, at[2]);
                     [origin[0] as f32 + q[0] * unit, origin[1] as f32 + q[1] * unit]
                 };
                 let corners = [
@@ -201,7 +218,7 @@ mod tests {
             let mut px = vec![[0u8; 3]; 400 * 400];
             // The indicator in the middle of the picture.
             let at = iso(18.2, 0.5, 0.27).map(|v| 200 - (v * 100.0) as i32);
-            digits(&mut View { area: [0, 0, 400, 400], px: &mut px }, at, 100.0, score, 0);
+            digits(&mut View { area: [0, 0, 400, 400], px: &mut px }, at, 100.0, DESK_DIGITS, score, 0);
             px.iter().filter(|p| p[1] > 200).count()
         };
         assert!(green(0) > 100);

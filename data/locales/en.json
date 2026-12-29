@@ -294,6 +294,7 @@
   "colors.part.gpu": "Graphics card",
   "colors.part.ram": "Memory",
   "colors.part.board": "Board",
+  "colors.part.case": "Case and board",
   "colors.set.aurora": "Aurora",
   "colors.set.snow": "Snow",
   "colors.set.heat": "Heat",
