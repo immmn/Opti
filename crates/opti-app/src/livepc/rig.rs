@@ -83,7 +83,7 @@ pub struct Item {
     dx: f32,
     dy: f32,
     /// How far it rises when chosen.
-    up: f32,
+    pub up: f32,
     /// The second graphics card lies beside the board on a riser cable.
     second: bool,
     /// The cable from the board, if it has one. It stays down when the part rises.
@@ -341,6 +341,28 @@ pub struct Fit {
     alone: i32,
 }
 
+impl Fit {
+    /// The same picture `k` times larger.
+    pub fn times(self, k: f32) -> Fit {
+        let by = |v: i32| (v as f32 * k).round() as i32;
+        let Fit { size, origin, beside, alone, .. } = self;
+        let unit = self.unit * k;
+        Fit { size: size.map(by), unit, origin: origin.map(by), beside: by(beside), alone: by(alone) }
+    }
+
+    /// The model alone in a picture as large as the window; `corner` — where its own picture is there.
+    /// `aside` — it stands beside the open details.
+    pub fn in_window(self, window: [i32; 2], corner: [i32; 2], aside: bool) -> Fit {
+        let left = corner[0] + if aside { self.beside } else { self.alone };
+        Fit { size: window, origin: [left, corner[1] + self.origin[1]], beside: left, alone: left, ..self }
+    }
+
+    /// Where the scene's origin is in the picture.
+    pub fn origin(&self) -> [i32; 2] {
+        self.origin
+    }
+}
+
 /// Fits the parts, each with the room to rise, into a picture; `most` — the largest unit, pixels.
 /// `room` — how much of the width stays free of the details, and how much of the height is the model's
 /// own. The model has the same size with the details and without, so opening them only moves it.
@@ -560,6 +582,14 @@ pub struct Rig {
     motion: bool,
 }
 
+/// The parts keep their places and their fans go on turning.
+fn go_on(items: &mut [Item], old: &[Item]) {
+    for (new, old) in items.iter_mut().zip(old) {
+        (new.taken, new.speed, new.shown) = (old.taken, old.speed, old.shown);
+        (new.turn, new.spin) = (old.turn, old.spin);
+    }
+}
+
 /// A shift in the scene as a shift of the origin of a layer.
 fn origin(fit: &Fit, shift: [f32; 3]) -> [i32; 2] {
     let q = iso(shift[0], shift[1], shift[2]).map(|v| (v * fit.unit).round() as i32);
@@ -759,10 +789,7 @@ impl Rig {
         let mut items = place(&devices, laptop);
         let same = before.filter(|b| b.devices == devices && b.laptop == laptop);
         if let Some(old) = same {
-            for (new, old) in items.iter_mut().zip(&old.items) {
-                (new.taken, new.speed, new.shown) = (old.taken, old.speed, old.shown);
-                (new.turn, new.spin) = (old.turn, old.spin);
-            }
+            go_on(&mut items, &old.items);
         }
         let set = if laptop { &lanes().lap } else { &lanes().desk };
         Rig {
@@ -801,6 +828,28 @@ impl Rig {
             stale: true,
             moved: None,
             motion,
+        }
+    }
+
+    /// Everything is in its place at once, as if the model had been there for `time` seconds.
+    pub fn settle(&mut self, time: f32) {
+        self.time = time;
+        for n in 0..self.items.len() {
+            let taken = f32::from(u8::from(self.raised(&self.items[n])));
+            let i = &mut self.items[n];
+            (i.shown, i.taken) = (1.0, taken);
+        }
+        self.stale = true;
+    }
+
+    /// Goes on from where another picture of the same PC is.
+    pub fn go_on(&mut self, from: &Rig) {
+        if from.devices == self.devices {
+            go_on(&mut self.items, &from.items);
+            (self.time, self.water, self.stale) = (from.time, from.water, true);
+            // Its eye was drawn for the time before, still shut.
+            (self.look, self.looking) = (None, None);
+            (self.glow, self.was, self.glowing) = (None, None, None);
         }
     }
 
@@ -1979,6 +2028,24 @@ mod tests {
             settle(&mut r);
             assert_eq!(r.hoses.sprites.len(), hoses);
         }
+    }
+
+    /// A model that goes on from the launch screen's one has its eye at once: it does not open anew.
+    #[test]
+    fn the_eye_goes_on_open() {
+        let [mut shown, mut home] = [(); 2].map(|_| rig("my", true));
+        for r in [&mut shown, &mut home] {
+            r.set_eye("tide");
+        }
+        home.step(0.0);
+        let eye = |r: &Rig| r.look.as_ref().map(|l| l.eye.data().to_vec());
+        let shut = eye(&home);
+        shown.settle(3.0);
+        shown.step(0.0);
+        home.go_on(&shown);
+        home.step(0.0);
+        assert!(eye(&home) != shut);
+        assert!(eye(&home) == eye(&shown));
     }
 
     #[test]

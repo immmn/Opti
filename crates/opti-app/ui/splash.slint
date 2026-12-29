@@ -1,134 +1,53 @@
-// Заставка: велика плитка із заплющеним оком, під нею «Opti» і смуга. Коли вікно готове,
-// плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail), а зі
-// схованим меню — на його кнопку (`to-x`, `to-y`, `to-size`).
-// Намальоване око має свою заставку, «Паперові хвилі» (eyes/waves.rs): стрічки, повіки, райдужка й
-// зоря самі злітаються в плитку.
+// The launch screen: the eye on the pump's screen, then the camera draws back to the whole PC. Rust draws
+// its pictures (`livepc/splash.rs`) and keeps the time (`ui::apply_splash`); here are the name and the bar.
 
 import { Theme } from "theme.slint";
-import { Appearance } from "appearance.slint";
-import { Eye } from "eye.slint";
 
 export component Splash inherits Rectangle {
-    in property <float> open;
-    in property <float> time;
+    in property <image> picture;
+    // How opaque the screen is, and the name with the bar on it.
+    in property <float> veil: 1;
+    in property <float> label: 1;
     in property <float> bar;
-    in property <float> fly;
-    // «Паперові хвилі»: мілісекунди від початку польоту, до нього — менше нуля.
-    in property <float> leave: -1;
-    in property <length> to-x: Theme.rail-tile-x;
-    in property <length> to-y: Theme.rail-tile-y;
-    in property <length> to-size: Theme.rail-tile-size;
 
-    // Початок польоту: по центру вікна, на 24 px вище центру. Рахується від живого розміру вікна.
-    property <bool> custom: Appearance.eye != "opti";
-    property <length> big: 96px;
-    property <length> start-x: (Theme.window-width - big) / 2;
-    property <length> start-y: Theme.window-height / 2 - 24px - big / 2;
-    property <length> tile: big + (to-size - big) * fly;
-    property <length> eye-size: big * 0.72 + (Theme.rail-eye-size * to-size / Theme.rail-tile-size - big * 0.72) * fly;
-
-    // Поки йде заставка, вікно під нею не отримує ні кліків, ні прокрутки, ні курсора руки.
-    if !root.custom || root.leave < 400 : TouchArea {
+    // While it covers the window, nothing below gets clicks, scrolling or the hand cursor.
+    if root.veil > 0.5 : TouchArea {
         scroll-event(e) => {
             accept
         }
     }
-
-    // Завіса: тло вікна, на якому «Opti» і смуга. У польоті з'їжджає вниз за край, відкриваючи вікно
-    // чистою горизонтальною межею; плитка нижче в розмітці, тож малюється поверх завіси.
-    if !root.custom : Rectangle {
-        y: Theme.window-height * fly;
-        width: parent.width;
-        height: parent.height;
-        background: Theme.bg;
-
+    Image {
+        width: root.width;
+        height: root.height;
+        source: root.picture;
+        image-fit: fill;
+        opacity: root.veil;
+    }
+    if root.label > 0 : Rectangle {
+        x: 44px;
+        y: root.height - 84px;
+        width: 140px;
+        height: 42px;
+        opacity: root.label;
         Text {
             x: 0px;
-            y: start-y + big + 16px;
-            width: parent.width;
-            horizontal-alignment: center;
+            y: 0px;
             text: "Opti";
-            color: Theme.bg-text;
-            font-size: 22px;
+            color: white;
+            font-size: 26px;
             font-weight: 600;
         }
         Rectangle {
-            x: (parent.width - 160px) / 2;
-            y: start-y + big + 16px + 30px + 14px;
-            width: 160px;
+            y: parent.height - 3px;
             height: 3px;
             border-radius: 1.5px;
-            background: Theme.track;
-            Rectangle {
-                x: 0px;
-                width: 160px * bar;
-                height: parent.height;
-                border-radius: 1.5px;
-                background: Theme.bg-text;
-            }
-        }
-    }
-    if !root.custom : Rectangle {
-        x: start-x + (to-x - start-x) * fly;
-        y: start-y + (to-y - start-y) * fly;
-        width: tile;
-        height: tile;
-        border-radius: tile * (0.22 + (12px / Theme.rail-tile-size - 0.22) * fly);
-        // Кольори — як у плитки бічної панелі (Rail), куди вона прилітає.
-        background: Theme.rail-tile;
-        Eye {
-            size: eye-size;
-            open: root.open;
-            ink: Theme.rail-text;
-            paper: Theme.rail-tile;
-        }
-    }
-
-    // The menu tile shows up as the paper goes, then the elements land on it.
-    if root.custom : Rectangle {
-        x: root.to-x;
-        y: root.to-y;
-        width: root.to-size;
-        height: root.to-size;
-        border-radius: 12px * root.to-size / Theme.rail-tile-size;
-        background: Theme.rail-tile;
-        opacity: clamp(root.leave / 400, 0, 1);
-    }
-    if root.custom : Image {
-        width: root.width;
-        height: root.height;
-        image-fit: fill;
-        source: Appearance.waves(Appearance.eye, Theme.dark, round(root.width / 1phx), round(root.height / 1phx), root.time, root.open, root.leave, {
-            x: (root.to-x + root.to-size / 2) / 1phx,
-            y: (root.to-y + root.to-size / 2) / 1phx,
-            size: Theme.rail-eye-size * root.to-size / Theme.rail-tile-size / 1phx,
-            tile: Theme.rail-tile,
-        });
-    }
-    if root.custom && root.leave < 130 : Rectangle {
-        property <color> ink: Appearance.waves-ink(Appearance.eye, Theme.dark);
-        opacity: 1 - clamp(root.leave / 130, 0, 1);
-        Text {
-            y: root.height * 0.76;
-            width: parent.width;
-            horizontal-alignment: center;
-            text: "Opti";
-            color: parent.ink;
-            font-size: 46px;
-            font-weight: 700;
-        }
-        Rectangle {
-            y: root.height * 0.76 + 76px;
-            width: 190px;
-            height: 3px;
-            border-radius: 1.5px;
-            background: parent.ink.with-alpha(0.2);
+            background: #ffffff38;
             Rectangle {
                 x: 0px;
                 width: parent.width * root.bar;
                 height: parent.height;
                 border-radius: 1.5px;
-                background: Appearance.waves-ink(Appearance.eye, Theme.dark);
+                background: white;
             }
         }
     }

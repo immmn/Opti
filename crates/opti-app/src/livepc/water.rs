@@ -77,7 +77,7 @@ fn bubble(view: &mut View, within: Area, at: [f32; 2], r: f32, seen: impl Fn(i32
 
 impl Water {
     pub fn step(&mut self, dt: f32, load: f32) {
-        let pace = 20.0 + 62.0 * load.clamp(0.0, 1.0);
+        let pace = 130.0 + 230.0 * load.clamp(0.0, 1.0);
         self.pace += (pace - self.pace) * (dt * 1.6).min(1.0);
         self.run += self.pace * dt;
     }
@@ -126,7 +126,8 @@ impl Water {
     /// How much higher than its level the surface is at `u` across the glass, pixels of the file.
     fn sway(&self, u: f32) -> f32 {
         let x = 43.0 * (u + 1.0);
-        2.2 * wave(x / 94.0 - self.run / 142.0) + 1.0 * wave(x / 72.0 + self.run / 190.0)
+        // Far slower than the bubbles: at their pace the surface would tremble.
+        2.2 * wave(x / 94.0 - self.run / 450.0) + 1.0 * wave(x / 72.0 + self.run / 600.0)
     }
 
     /// The surface of the reservoir and the bubbles under it; the water below is in the layer `tank`.
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn water_runs_from_the_pump_and_back_and_faster_under_load() {
         let (calm, busy) = (after(4.0, 0.0), after(4.0, 1.0));
-        assert!(busy.run > calm.run * 2.5, "{} {}", busy.run, calm.run);
+        assert!(busy.run > calm.run * 2.0, "{} {}", busy.run, calm.run);
         for n in 0..2 {
             let line = middle(n, 0.0, UNIT);
             let at = |run: f32| Water { run, pace: 0.0 }.drift(&line, n, UNIT, DRIFTING[2]).0[0];

@@ -100,6 +100,25 @@ impl<'de> Deserialize<'de> for PcLook {
     }
 }
 
+/// The colours of the PC with this eye on its pump, until the user picks other ones: the light of the eye on
+/// every part.
+pub fn of_eye(id: &str) -> PcLook {
+    let lit = |a: u32, b: u32| PcLook([Paint { light: [rgb(a), rgb(b)], ..Paint::default() }; 4]);
+    match id {
+        "tide" => lit(0x6fe3ff, 0x1f7dff),
+        "flower" => lit(0xff8f80, 0xff1f3d),
+        "dawn" => lit(0xffc15e, 0xff4a2a),
+        "eclipse" => lit(0xc79bff, 0x6a2cff),
+        "wings" => lit(0xb6ff9e, 0x0fc98f),
+        "shutter" => {
+            let mut look = lit(0xffffff, 0xffffff);
+            look.0[RAM].body = Some(BLACK);
+            look
+        }
+        _ => PcLook::default(),
+    }
+}
+
 /// The ready sets: id (its name is the text `colors.set.<id>`) and the look.
 pub fn sets() -> [(&'static str, PcLook); 6] {
     let all = |on, a: u32, b: u32, bodies: [Option<Rgb>; 4]| {
@@ -155,6 +174,15 @@ mod tests {
             assert_eq!(serde_json::from_str::<PcLook>(&text).expect(&text), look, "{id}");
         }
         assert_eq!(serde_json::to_string(&PcLook::default()).expect("json"), "{}");
+    }
+
+    #[test]
+    fn every_eye_has_colours_of_its_own() {
+        let looks = crate::settings::EYES.map(of_eye);
+        assert!(looks[0].is_default());
+        for (i, look) in looks.iter().enumerate() {
+            assert!(looks[..i].iter().all(|other| other != look), "{}", crate::settings::EYES[i]);
+        }
     }
 
     #[test]

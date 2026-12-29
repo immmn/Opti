@@ -5,7 +5,6 @@
 use super::layers::iso;
 use super::screen;
 use super::view::{cross, size, union, Area, View};
-use tiny_skia::Pixmap;
 
 /// Its top left, top right and bottom left corners, scene points; how round they are, scene units on screen.
 const CORNERS: [[f32; 3]; 3] = [[0.45, -2.594, 12.113], [21.55, -2.594, 12.113], [0.45, 0.043, 1.537]];

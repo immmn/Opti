@@ -83,6 +83,17 @@ fn draw(ui: &MainWindow, width: u32, height: u32) {
     DRAWN.with(|d| *d.borrow_mut() = Some(key));
 }
 
+/// The backdrop of the window in a picture of another size.
+pub fn picture([w, h]: [i32; 2]) -> Vec<[u8; 3]> {
+    let dark = !crate::ui::light_theme();
+    let palette = crate::state::app().settings().palette.clone();
+    if let Some(px) = pixels(&palette, dark, w as u32, h as u32) {
+        return px.as_slice().iter().map(|p| [p.r, p.g, p.b]).collect();
+    }
+    let flat = Rgba::parse(&themes::palette(&palette, dark).bg).map_or([0.0; 3], |c| [c.r, c.g, c.b]);
+    vec![flat.map(|v| (v * 255.0).round() as u8); (w * h) as usize]
+}
+
 /// The backdrop of a theme; `None` when there is nothing to draw. An empty image instead would crash
 /// the renderer, and a new window is 0 x 0 at first.
 fn pixels(palette: &str, dark: bool, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {

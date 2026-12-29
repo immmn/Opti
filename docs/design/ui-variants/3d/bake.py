@@ -78,8 +78,9 @@ for n, parts in (('lap_over', ('lcool', 'lbat')), ('lram_over', ('lram',)), ('ln
 bright = lambda n: np.asarray(Image.open(f'{lap}/{n}.png').convert('RGB'), float).mean(2)+1
 FLOOR, PLATE, gray = bright('_floor'), bright('_plate'), bright
 big = note['_plate']; dark = 1-np.asarray(screen((big[2], big[3]), big).resize(FLOOR.shape[::-1], Image.BOX), float)/255  # на екрані тіні немає: він світить сам
+case = Image.new('L', (big[2], big[3])); case.paste(pic('lap').getchannel('A'), (int(note['lap'][0]-big[0]), int(note['lap'][1]-big[1]))); case = np.asarray(case.resize(FLOOR.shape[::-1], Image.BOX), float)/255  # піднята деталь затіняє лише сам ноутбук
 for n, b in note.items():
-    if n.startswith('_sh_'): sprites[n[1:]] = shade(n, b, dark)
+    if n.startswith('_sh_'): sprites[n[1:]] = shade(n, b, dark*case if n.endswith('_up') else dark)
 
 # Де доріжку видно: дивимося в маску плати кожні 0,1 одиниці
 def seen(l, a, b, z):

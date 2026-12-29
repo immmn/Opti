@@ -255,11 +255,13 @@ fn ramp(name: &str, look: &PcLook) -> Vec<Lin> {
 }
 
 /// The colour of a painted body for each step of its shading, and how much of its own gloss is left.
-fn paint(c: Rgb) -> (Vec<Lin>, f32) {
+fn paint(c: Rgb, part: usize) -> (Vec<Lin>, f32) {
     let l = c.0.map(linear);
     let metal = c == SILVER;
     let bright = 0.2 * l[0] + 0.7 * l[1] + 0.1 * l[2];
     let gloss = (1.0 - (bright * 1.15).min(1.0)) * if metal { 1.1 } else { 0.75 };
+    // The memory is pale as rendered: that is its colour, not gloss.
+    let gloss = if part == RAM { gloss * 0.12 } else { gloss };
     let shade = |i: i32| {
         let e = i as f32 / 255.0;
         let e = if metal { ((e - 0.5) * 1.5 + 0.47).clamp(0.0, 1.05) } else { e };
@@ -269,13 +271,69 @@ fn paint(c: Rgb) -> (Vec<Lin>, f32) {
     ((0..256).map(shade).collect(), gloss)
 }
 
-fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
+/// What is left under a light has a cast of it.
+fn without_cast(c: Lin, shine: f32) -> Lin {
+    let grey = 0.5 * (0.3 * c[0] + 0.5 * c[1] + 0.2 * c[2]);
+    mix(c, [0.92 * grey, 0.98 * grey, 1.08 * grey], ((shine - 0.03) / 0.08).clamp(0.0, 1.0))
+}
+
+/// The close-up of the launch screen in other colours: `px` — its pixels, `wide` in a line, `maps` — half its
+/// size, one under another: how strong the light of each part is (its root), how far along the run of its
+/// colours, the shading of a body, and whose body it is.
+pub fn close_up(px: &mut [u8], wide: usize, maps: &[u8], look: &PcLook) {
+    let tile = maps.len() / 10;
+    let map = |n: usize| &maps[n * tile..(n + 1) * tile];
+    let (light, along, shade, whose) = ([0, 1, 2, 3].map(map), map(4), map(5), [6, 7, 8, 9].map(map));
+    let run = |p: &Paint| -> Vec<Lin> { (0..256).map(|i| lamp(p, false, i as f32 / 255.0)).collect() };
+    let was = run(&Paint::default());
+    let now = look.0.map(|p| (p.light != AURORA || !p.on).then(|| run(&p)));
+    let bodies = [COOLER, GPU, RAM, BOARD].map(|part| look.0[part].body.map(|c| paint(c, part)));
+    let (lin, enc) = curves();
+    for (y, row) in px.chunks_exact_mut(wide * 4).enumerate() {
+        let line = y / 2 * (wide / 2);
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let at = line + x / 2;
+            let shines = [0, 1, 2, 3].map(|n| if now[n].is_some() { light[n][at] } else { 0 });
+            let painted = [0, 1, 2, 3].map(|n| if bodies[n].is_some() { whose[n][at] } else { 0 });
+            if p[3] == 0 || shines.iter().all(|v| *v < 6) && painted.iter().all(|v| *v < 6) {
+                continue;
+            }
+            let t = along[at] as usize;
+            let shines = shines.map(|v| (f32::from(v) / 255.0).powi(2));
+            let shine: f32 = shines.iter().sum();
+            let mut c = [0, 1, 2].map(|i| (lin[p[i] as usize] - shine * was[t][i]).max(0.0));
+            c = without_cast(c, shine);
+            for (body, k) in bodies.iter().zip(painted) {
+                if let Some((shades, gloss)) = body {
+                    let k = f32::from(k) / 255.0 * (1.0 - shine).max(0.0);
+                    c = [0, 1, 2].map(|i| c[i] * (1.0 - k + k * gloss) + shades[shade[at] as usize][i] * k);
+                }
+            }
+            for (run, shine) in now.iter().zip(shines) {
+                if let Some(run) = run {
+                    c = [0, 1, 2].map(|i| c[i] + shine * run[t][i]);
+                }
+            }
+            for i in 0..3 {
+                p[i] = enc[(c[i] * 4096.0).min(4096.0) as usize].round() as u8;
+            }
+        }
+    }
+}
+
+/// `linear` for each byte, `encoded` for each of 4096 steps.
+fn curves() -> (&'static [f32], &'static [f32]) {
     static LINEAR: OnceLock<Vec<f32>> = OnceLock::new();
     static ENCODED: OnceLock<Vec<f32>> = OnceLock::new();
     let lin = LINEAR.get_or_init(|| (0..=255).map(linear).collect());
     let enc = ENCODED.get_or_init(|| (0..=4096).map(|i| encoded(i as f32 / 4096.0)).collect());
+    (lin, enc)
+}
+
+fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
+    let (lin, enc) = curves();
     let (was, now) = (ramp(name, &PcLook::default()), ramp(name, look));
-    let paints = |part: Option<usize>| part.and_then(|p| look.0[p].body).map(paint);
+    let paints = |part: Option<usize>| part.and_then(|p| look.0[p].body.map(|c| paint(c, p)));
     let [own, right] = parts_of(name).map(paints);
     let halves = parts_of(name)[1].is_some();
     let mut px = s.px.clone();
@@ -299,9 +357,7 @@ fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
             if lit {
                 let old = was[t as usize];
                 c = [0, 1, 2].map(|i| (c[i] - shine * old[i]).max(0.0));
-                // What is left under a light has a cast of it.
-                let grey = 0.5 * (0.3 * c[0] + 0.5 * c[1] + 0.2 * c[2]);
-                c = mix(c, [0.92 * grey, 0.98 * grey, 1.08 * grey], ((shine - 0.03) / 0.08).clamp(0.0, 1.0));
+                c = without_cast(c, shine);
             }
             if let Some((shades, gloss)) = body.as_ref().filter(|_| e > 4) {
                 let k = (f32::from(e) / 40.0).min(1.0) * (1.0 - shine);
@@ -321,7 +377,7 @@ fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opti_core::pclook::sets;
+    use opti_core::pclook::{sets, BLACK};
 
     const NAMES: [&str; 20] = [
         "cpu",
@@ -434,6 +490,27 @@ mod tests {
         assert!(!Arc::ptr_eq(&second.sprites["board"], &third.sprites["board"]));
     }
 
+    /// Half of the close-up is lit and half of it is a body: each takes its own colour and no other.
+    #[test]
+    fn the_close_up_takes_the_colours_of_the_look() {
+        let red = lamp(&Paint::default(), false, 0.0).map(|v| encoded(v) as u8);
+        let px = [[red[0], red[1], red[2], 255], [20, 22, 28, 255], [20, 22, 28, 255], [9, 9, 9, 0]].map(|p| [p; 2]);
+        let mut maps = vec![0; 10 * 4];
+        (maps[2 * 4], maps[4 * 4]) = (255, 0);
+        (maps[5 * 4 + 1], maps[6 * 4 + 1]) = (200, 255);
+        let mut look = PcLook::default();
+        look.0[RAM].light = [Rgb([0, 255, 0]); 2];
+        look.0[COOLER].body = Some(Rgb([250; 3]));
+        // Two lines, as the maps are half the size.
+        let mut whole: Vec<u8> = px.as_flattened().as_flattened().repeat(2);
+        close_up(&mut whole, 8, &maps, &look);
+        let new = whole.chunks_exact(4).collect::<Vec<_>>();
+        assert!(new[0][1] > 200 && new[0][0] < 60, "{:?}", new[0]);
+        assert!(new[2][..3].iter().all(|v| *v > 120), "{:?}", new[2]);
+        assert_eq!((new[4], new[6]), (&[20, 22, 28, 255][..], &[9, 9, 9, 0][..]));
+        assert_eq!(new[0], new[8]);
+    }
+
     #[test]
     fn a_white_body_is_light_and_a_dead_fan_is_dark() {
         let d = dyes();
@@ -444,6 +521,10 @@ mod tests {
         let snow = d.layers(&sets()[1].1, None);
         let (light, dark) = (mean(snow.get("cpu")), mean(d.plain.get("cpu")));
         assert!(light > dark * 2.0, "{light} {dark}");
+        let mut black = PcLook::default();
+        black.0[RAM].body = Some(BLACK);
+        let (black, pied) = (mean(d.layers(&black, None).get("ram")), mean(d.plain.get("ram")));
+        assert!(black < pied * 0.7, "{black} {pied}");
         let quiet = d.layers(&sets()[5].1, None);
         assert!(mean(quiet.get("fan_rad_s3")) < mean(d.plain.get("fan_rad_s3")) / 2.0);
     }

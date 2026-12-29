@@ -8,7 +8,7 @@ use super::Device;
 use crate::models::bind;
 use crate::{ui, ColorDot, ColorKnob, ColorPart, ColorSet, LiveColors, MainWindow};
 use opti_core::i18n::t;
-use opti_core::pclook::{sets, Paint, PcLook, Rgb, AURORA, BLACK, BOARD, BODIES, LIGHTS, PARTS, RAM};
+use opti_core::pclook::{of_eye, sets, Paint, PcLook, Rgb, AURORA, BLACK, BOARD, BODIES, LIGHTS, PARTS, RAM};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -80,7 +80,13 @@ pub fn connect(window: &MainWindow) {
             p.colors.part = None;
         });
     });
-    colors.on_reset(|| change(|p| p.look = PcLook::default()));
+    colors.on_reset(|| {
+        let look = of_eye(&crate::state::app().settings().eye);
+        change(|p| p.look = look);
+        with(|p| (p.own, p.colors.unsaved) = (false, true));
+        save();
+        refresh();
+    });
     colors.on_switch_all(|on| change(|p| p.look.0.iter_mut().for_each(|part| part.on = on)));
     colors.on_hover(|part| hover(usize::try_from(part).ok()));
     colors.on_edit(|part, body| {
@@ -88,7 +94,10 @@ pub fn connect(window: &MainWindow) {
         let shown = with(|p| (p.colors.part, p.colors.body));
         edit(part.filter(|_| shown != (part, body)), body);
     });
-    colors.on_reset_part(|| change_part(|paint| *paint = Paint::default()));
+    colors.on_reset_part(|| {
+        let look = of_eye(&crate::state::app().settings().eye);
+        with(|p| p.colors.part).inspect(|i| change_part(|paint| *paint = look.0[*i]));
+    });
     colors.on_tab(|body| edit(with(|p| p.colors.part), body));
     colors.on_switch(|on| change_part(|paint| paint.on = on));
     colors.on_split(|two| {
@@ -246,6 +255,7 @@ fn change(apply: impl FnOnce(&mut Page)) {
         let before = p.look;
         apply(p);
         let changed = p.look != before;
+        p.own |= changed;
         p.colors.typing = false;
         p.colors.stale |= changed;
         p.colors.unsaved |= changed;
@@ -269,7 +279,7 @@ fn change_part(apply: impl FnOnce(&mut Paint)) {
 /// Writes the colours down, if they have changed.
 pub fn save() {
     if with(|p| std::mem::take(&mut p.colors.unsaved)) {
-        let look = with(|p| p.look);
+        let look = with(|p| p.own.then_some(p.look));
         crate::state::app().update_settings(|s| s.pc_look = look);
     }
 }
@@ -355,6 +365,7 @@ fn text(prefix: &str, id: &str) -> slint::SharedString {
 pub fn show(window: &MainWindow) {
     let live = window.global::<LiveColors>();
     let scale = window.window().scale_factor();
+    let eye = window.global::<crate::Appearance>().get_eye();
     with(|p| {
         live.set_can(p.rig.is_some());
         live.set_open(p.colors.open);
@@ -373,8 +384,8 @@ pub fn show(window: &MainWindow) {
             on: *set == look,
         });
         bind(&c.sets, rows.collect(), || live.get_sets(), |v| live.set_sets(v));
-        live.set_own(ready.iter().all(|(_, set)| *set != look));
-        live.set_changed(!look.is_default());
+        live.set_own(p.own && ready.iter().all(|(_, set)| *set != look));
+        live.set_changed(p.own);
         live.set_lit(look.0.iter().any(|part| part.on));
         let rows = (0..PARTS.len()).map(|i| ColorPart {
             name: part_name(i),
@@ -388,7 +399,7 @@ pub fn show(window: &MainWindow) {
         let Some(i) = c.part else { return };
         let paint = look.0[i];
         live.set_title(part_name(i));
-        live.set_part_changed(paint != Paint::default());
+        live.set_part_changed(paint != of_eye(&eye).0[i]);
         live.set_body(c.body);
         live.set_on(paint.on);
         live.set_two(c.two);
@@ -458,9 +469,11 @@ pub fn portray(window: &MainWindow) {
     let _ = std::thread::Builder::new().name("opti-colors".into()).spawn(work);
 }
 
-/// The look to start with.
-pub fn saved() -> PcLook {
-    crate::state::app().settings().pc_look
+/// The look to start with, and whether the user has chosen it: until then it is that of the eye.
+pub fn saved() -> (PcLook, bool) {
+    let app = crate::state::app();
+    let settings = app.settings();
+    settings.pc_look.map_or_else(|| (of_eye(&settings.eye), false), |look| (look, true))
 }
 
 fn draw_sample(what: Sample, px: u32, scale: f32) -> Image {

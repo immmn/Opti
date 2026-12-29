@@ -13,10 +13,11 @@ mod rig;
 mod screen;
 mod sensors;
 mod signals;
+pub mod splash;
 mod view;
 mod water;
 
-pub use page::{connect, drawn, fill, forget, rest, shown};
+pub use page::{connect, drawn, fill, follow_eye, forget, rest, shown};
 pub use sensors::{Measured, Part, Sensors};
 
 use opti_win::hardware::{Bus, Modules};

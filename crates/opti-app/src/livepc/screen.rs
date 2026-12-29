@@ -20,7 +20,7 @@ pub fn eye(id: &str, time: f32, unit: f32) -> Pixmap {
 
 /// The eye opens after the parts are in place.
 fn state(time: f32) -> eyes::State {
-    eyes::State { open: ((time - 0.9) / 0.9).clamp(0.0, 1.0), time, ..Default::default() }
+    eyes::State { open: ((time - 0.9) / eyes::WAKE).clamp(0.0, 1.0), time, ..Default::default() }
 }
 
 /// How far the eye is open, 1 — wholly.

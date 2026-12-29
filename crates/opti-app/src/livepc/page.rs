@@ -2,8 +2,8 @@
 
 use super::dye::{self, Dyes};
 use super::layers::{Layers, Sprite};
-use super::rig::{fit, layer_names, place, Rig};
-use super::{colors, Device, Kind, Part};
+use super::rig::{fit, layer_names, place, Fit, Item, Rig};
+use super::{colors, splash, Device, Kind, Part};
 use crate::models::bind;
 use crate::{chart, tweakpage, ui, FactRow, LiveCard, LiveChip, LiveHome, LivePatch, LiveTweak, MainWindow};
 use opti_core::i18n::{t, tv};
@@ -51,6 +51,8 @@ pub struct Page {
     /// The colours of the model: those wanted and those it has.
     pub look: PcLook,
     dyed: PcLook,
+    /// The user has chosen the look: it does not follow the eye.
+    pub own: bool,
     pub colors: colors::Panel,
     /// The state of the PC, 0–100, and how good it is: 0 — fine, 1 — so-so, 2 — bad.
     score: Option<(u32, usize)>,
@@ -94,7 +96,7 @@ pub struct Page {
 }
 
 /// The pixels of a picture. Its memory serves again once Slint has let go of the picture.
-struct Reused(SharedPixelBuffer<Rgb8Pixel>);
+pub struct Reused(SharedPixelBuffer<Rgb8Pixel>);
 
 impl Default for Reused {
     fn default() -> Self {
@@ -103,7 +105,7 @@ impl Default for Reused {
 }
 
 impl Reused {
-    fn fill(&mut self, px: &[[u8; 3]], [w, h]: [i32; 2]) -> Image {
+    pub fn fill(&mut self, px: &[[u8; 3]], [w, h]: [i32; 2]) -> Image {
         if [self.0.width(), self.0.height()] != [w as u32, h as u32] {
             self.0 = SharedPixelBuffer::new(w as u32, h as u32);
         }
@@ -119,6 +121,33 @@ impl Page {
 
     pub fn close_details(&mut self) {
         (self.choice, self.hot) = (Choice::Nothing, None);
+    }
+
+    /// The model as it will stand in the window, for the launch screen; a notebook's opens after a usual PC.
+    pub fn model(&self) -> Option<splash::Model> {
+        if self.parts.is_empty() || self.area[2] == 0 || self.laptop {
+            return None;
+        }
+        let devices: Vec<Device> = self.parts.iter().map(|part| part.device.clone()).collect();
+        let [x, y, ..] = self.area;
+        let own = self.fit(&place(&devices, false));
+        let window = ui::window()?.window().size();
+        let aside = self.choice != Choice::Nothing;
+        Some(splash::Model {
+            loads: self.parts.iter().map(Part::load).collect(),
+            score: self.score,
+            look: self.look,
+            fit: own.in_window([window.width as i32, window.height as i32], [x, y], aside),
+            chosen: self.chosen(),
+            devices,
+        })
+    }
+
+    /// The size and the place of the model in its area.
+    fn fit(&self, items: &[Item]) -> Fit {
+        let room = [self.room[0], if self.colors.open { self.room[1] } else { self.area[3] }];
+        let most = (MOST_UNIT * self.scale).min(super::layers::K);
+        fit(items, self.laptop, [self.area[2], self.area[3]], room, most)
     }
 
     fn chosen(&self) -> Option<usize> {
@@ -181,6 +210,28 @@ pub fn connect(window: &MainWindow) {
         let window = [window_w, window_h].map(|v| (v * scale).round() as u32);
         crate::glass::plate((window[0], window[1]), [x, y, w, h].map(|v| v * scale), radius, scale, false)
     });
+}
+
+/// Another eye: the PC takes its colours, unless it has some of the user's own.
+pub fn follow_eye() {
+    let (look, own) = colors::saved();
+    if !own && with(|p| p.rig.is_some() && std::mem::replace(&mut p.look, look) != look) {
+        make();
+    }
+}
+
+/// The launch screen gives way to Home: the model goes on from the one there.
+pub fn arrive(from: Option<&Rig>) {
+    with(|p| {
+        if let (Some(rig), Some(from)) = (p.rig.as_mut(), from) {
+            rig.go_on(from);
+        }
+    });
+    if from.is_some() {
+        // Home shows through at once: the same moment has to be on it.
+        frame();
+    }
+    run();
 }
 
 /// Another Home is shown now: the model stands still.
@@ -284,7 +335,7 @@ pub fn make() {
         p.making += 1;
         // Changes not written yet are newer than the settings.
         if p.rig.is_none() {
-            p.look = look;
+            (p.look, p.own) = look;
         }
         if p.busy {
             p.again = true;
@@ -293,8 +344,7 @@ pub fn make() {
         p.busy = true;
         let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
         let items = place(&devices, p.laptop);
-        let room = [p.room[0], if p.colors.open { p.room[1] } else { p.area[3] }];
-        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], room, (MOST_UNIT * p.scale).min(super::layers::K));
+        let fit = p.fit(&items);
         let names = layer_names(&items, p.laptop);
         let old = p.rig.as_ref().filter(|r| r.fit.unit == fit.unit && p.dyed == p.look).map(|r| r.layers.clone());
         let thumbs: Vec<&'static str> = p.parts.iter().map(|part| thumb(&part.device, p.laptop)).collect();
@@ -384,7 +434,9 @@ pub fn picture(s: &Sprite) -> Image {
 /// Starts the frames, if there is something to move and someone to see it.
 fn run() {
     let moves = with(|p| p.rig.is_some());
-    let Some(window) = ui::window().filter(|_| moves && ui::home_shown() && shown()) else { return };
+    let Some(window) = ui::window().filter(|_| moves && ui::home_shown() && shown() && !splash::covers()) else {
+        return;
+    };
     if !window.global::<crate::Theme>().get_motion() || !ui::in_sight(&window) {
         FRAMES.with(Timer::stop);
         return;
