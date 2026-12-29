@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Opti · П’ять варіантів ока</title>
+  <link rel="stylesheet" href="eyes.css">
+  <script defer src="eyes.js"></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <svg viewBox="0 0 44 32" aria-hidden="true">
+        <path fill="currentColor" fill-rule="evenodd" d="M0 17Q21 -10 44 14Q22 42 0 17ZM6 17Q12 11 17 10Q12 16 18 22Q12 21 6 17ZM38 14Q32 20 27 21Q32 15 26 9Q33 10 38 14ZM22 9Q22 15 28 15Q22 16 22 22Q21 16 16 16Q21 15 22 9Z"/>
+      </svg>Opti
+      <span>П’ять варіантів ока</span>
+    </h1>
+    <nav aria-label="До варіанта"></nav>
+  </header>
+  <main></main>
+  <template id="variant">
+    <section>
+      <svg class="splash" role="img"></svg>
+      <div class="details">
+        <h2><span></span></h2>
+        <p></p>
+        <div class="controls">
+          <label>Завантаження <span></span>
+            <input type="range" min="0" max="100" value="100" aria-label="Завантаження">
+          </label>
+          <button type="button">
+            <svg width="13" height="14" viewBox="0 0 13 14" aria-hidden="true"><path d="M2 1L12 7L2 13Z" fill="currentColor"/></svg>
+            Програти
+          </button>
+        </div>
+        <div class="samples">
+          <div aria-label="На світлому тлі"></div>
+          <div aria-label="На темному тлі"></div>
+        </div>
+      </div>
+    </section>
+  </template>
+</body>
+</html>
