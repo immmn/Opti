@@ -7,6 +7,7 @@ use crate::models::bind;
 use crate::{ui, ColorDot, ColorKnob, ColorPart, LiveColors, MainWindow};
 use opti_core::i18n::t;
 use opti_core::pclook::{of_eye, Paint, PcLook, Rgb, AURORA, BLACK, BOARD, BODIES, LIGHTS, PARTS, RAM};
+use opti_core::settings::EYES;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -236,11 +237,13 @@ pub fn press(x: f32, y: f32) {
 }
 
 fn change(apply: impl FnOnce(&mut Page)) {
+    let usual = of_eye(&crate::state::app().settings().eye);
     with(|p| {
         let before = p.look;
         apply(p);
         let changed = p.look != before;
-        p.own |= changed;
+        // Back to the colours of the eye: the PC follows it again.
+        p.own = (p.own || changed) && p.look != usual;
         p.colors.typing = false;
         p.colors.stale |= changed;
         p.colors.unsaved |= changed;
@@ -420,7 +423,12 @@ pub fn show(window: &MainWindow) {
 pub fn saved() -> (PcLook, bool) {
     let app = crate::state::app();
     let settings = app.settings();
-    settings.pc_look.map_or_else(|| (of_eye(&settings.eye), false), |look| (look, true))
+    chosen(settings.pc_look).map_or_else(|| (of_eye(&settings.eye), false), |look| (look, true))
+}
+
+/// The saved look, unless it is only that of an eye: nobody picks all of it by hand.
+fn chosen(look: Option<PcLook>) -> Option<PcLook> {
+    look.filter(|look| EYES.iter().all(|eye| of_eye(eye) != *look))
 }
 
 fn draw_sample(what: Sample, px: u32, scale: f32) -> Image {
@@ -496,6 +504,14 @@ mod tests {
             assert_eq!(bodies(part).iter().filter(|c| c.is_none()).count(), 1);
         }
         assert_eq!((bodies(RAM).len(), bodies(0).len()), (5, 4));
+    }
+
+    #[test]
+    fn the_colours_of_an_eye_are_not_the_users_own() {
+        assert!(EYES.iter().all(|eye| chosen(Some(of_eye(eye))).is_none()) && chosen(None).is_none());
+        let mut own = of_eye("flower");
+        own.0[RAM].on = false;
+        assert_eq!(chosen(Some(own)), Some(own));
     }
 
     #[test]
