@@ -494,6 +494,7 @@ fn frame() {
         let index = |id: &String| p.parts.iter().position(|part| part.device.id == *id);
         let (chosen, hot) = (p.chosen(), p.hot.as_ref().and_then(index));
         let open = p.choice != Choice::Nothing;
+        let rim = crate::backdrop::accent(!ui::light_theme());
         p.light_pump(&eye);
         let Some(rig) = p.rig.as_mut().filter(|_| !p.stale) else { return };
         // While the area changes its size the old picture stretches.
@@ -507,6 +508,7 @@ fn frame() {
         }
         rig.set_motion(motion);
         rig.set_eye(&eye);
+        rig.set_rim([rim.red(), rim.green(), rim.blue()]);
         rig.set_score(p.score);
         rig.make_room(open || p.colors.part.is_some());
         rig.light_part(p.colors.hot.or(p.colors.part));
@@ -582,11 +584,13 @@ fn percent(v: f64) -> String {
 /// The layer that stands for a device on its card.
 fn thumb(d: &Device, laptop: bool) -> &'static str {
     match &d.kind {
-        Kind::Cpu { .. } if laptop => "ccpu",
+        // The integrated graphics of a notebook is in the same chip.
+        Kind::Cpu { .. } | Kind::Gpu { integrated: true, .. } if laptop => "lcpu",
         Kind::Cpu { .. } => "cpu",
         Kind::Ram { .. } if laptop => "lram",
         Kind::Ram { .. } => "ram",
-        Kind::Gpu { integrated, .. } if *integrated || laptop => "cgpu",
+        Kind::Gpu { integrated: true, .. } => "cgpu",
+        Kind::Gpu { .. } if laptop => "lgpu",
         Kind::Gpu { .. } => "gpu",
         Kind::Disk { bus: Bus::Nvme, .. } if laptop => "lnvme",
         Kind::Disk { bus: Bus::Nvme, .. } => "nvme",
@@ -890,7 +894,7 @@ mod tests {
 
     #[test]
     fn every_device_has_its_texts_and_known_tweaks() {
-        for kit in ["my", "gpus", "disks", "igpu", "note"] {
+        for kit in ["my", "gpus", "disks", "igpu", "note", "note2"] {
             for p in parts(kit) {
                 assert!(!name(&p.device, true).starts_with("live."));
                 for (label, value) in facts(&p, 2) {

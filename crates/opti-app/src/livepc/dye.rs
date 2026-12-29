@@ -29,9 +29,13 @@ fn file() -> &'static (HashMap<String, Head>, &'static [u8]) {
     })
 }
 
-/// The part whose colours a layer takes. The slots of the board light the disks on it.
+/// The part whose colours a layer takes. The slots of the board light the disks on it. The case of a
+/// notebook goes with its board.
 pub fn part_of(layer: &str) -> Option<usize> {
     match layer {
+        "lcool" | "lcool_on" => Some(COOLER),
+        "lram" | "lram_on" => Some(RAM),
+        "lap" | "lap_over" | "lram_over" | "lnvme_over" | "lnvme" | "lbat" | "lbat_on" => Some(BOARD),
         "cpu" | "rad" | "tube0" | "tube1" | "tank" | "tank_wet" | "tank_top" => Some(COOLER),
         _ if layer.starts_with("fan_rad") => Some(COOLER),
         "gpu" | "gpu_on" => Some(GPU),
@@ -41,13 +45,29 @@ pub fn part_of(layer: &str) -> Option<usize> {
     }
 }
 
-/// What a layer's colours depend on: its part's, and on the board the fans' light that falls on it.
+/// The parts of a layer: the right half of a notebook's cooler is the graphics card's.
+pub fn parts_of(layer: &str) -> [Option<usize>; 2] {
+    [part_of(layer), layer.starts_with("lcool").then_some(GPU)]
+}
+
+/// Pieces of a notebook's case that lie over the parts have its maps.
+fn source(layer: &str) -> &str {
+    if layer.ends_with("_over") {
+        "lap"
+    } else {
+        layer
+    }
+}
+
+/// What a layer's colours depend on: its part's, and those in the upper half of its map of places. On the
+/// board it is the fans' light that falls on it, on a notebook's cooler the half of the graphics card.
 fn key(layer: &str, look: &PcLook) -> Option<(Paint, Option<Paint>)> {
-    let own = look.0[part_of(layer)?];
     // Fans and strips only shine.
-    let body = own.body.filter(|_| file().0.get(layer).is_some_and(|h| h.maps.contains('e')));
+    let painted = file().0.get(source(layer)).is_some_and(|h| h.maps.contains('e'));
+    let paint = |part: usize| Paint { body: look.0[part].body.filter(|_| painted), ..look.0[part] };
+    let [own, right] = parts_of(layer);
     let spill = Paint { body: None, ..look.0[COOLER] };
-    Some((Paint { body, ..own }, (layer == "board").then_some(spill)))
+    Some((paint(own?), right.map(paint).or((layer == "board").then_some(spill))))
 }
 
 /// The maps of a layer at some size, as the colour channels of a sprite: s, t, e.
@@ -89,7 +109,7 @@ impl Dyes {
         let mut names = Vec::new();
         for (name, sprite) in &mut sprites {
             let wanted = key(name, look);
-            if wanted == key(name, &usual) || !self.maps.contains_key(name) {
+            if wanted == key(name, &usual) || !self.maps.contains_key(source(name)) {
                 continue;
             }
             match before.filter(|(_, l)| key(name, l) == wanted).and_then(|(l, _)| l.sprites.get(name)) {
@@ -99,8 +119,9 @@ impl Dyes {
         }
         // Someone waits for it with a knob in hand. The biggest first: the threads finish together.
         names.sort_by_key(|n| std::cmp::Reverse(self.plain.get(n).px.len()));
-        let new =
-            super::layers::on_threads(&names, 8, |n| Some(Arc::new(dye(n, self.plain.get(n), &self.maps[n], look))));
+        let new = super::layers::on_threads(&names, 8, |n| {
+            Some(Arc::new(dye(n, self.plain.get(n), &self.maps[source(n)], look)))
+        });
         sprites.extend(new);
         Layers::of(sprites)
     }
@@ -211,7 +232,7 @@ fn ramp(name: &str, look: &PcLook) -> Vec<Lin> {
     let own = look.0[part_of(name).unwrap_or(BOARD)];
     let step = |i: i32| {
         let t = i as f32 / 255.0;
-        if name != "board" {
+        let Some(second) = key(name, look).and_then(|k| k.1) else {
             // Water without light is clear, only a little blue.
             let water = name.starts_with("tube") || name.starts_with("tank");
             let c = if water && !own.on { [0.2, 0.3, 0.36] } else { lamp(&own, name.ends_with("_on"), t) };
@@ -221,13 +242,13 @@ fn ramp(name: &str, look: &PcLook) -> Vec<Lin> {
                 "tank_top" => mix(c, [1.0; 3], 0.345),
                 _ => c,
             };
-        }
-        // The lower half of the board's map is its own light, the upper one that of the fans on it.
+        };
         let share = |t: f32| (t / 0.46).clamp(0.0, 1.0);
+        let strip = name.ends_with("_on");
         if t < 0.5 {
-            lamp(&own, false, share(t))
+            lamp(&own, strip, share(t))
         } else {
-            lamp(&look.0[COOLER], false, share(t - 0.54))
+            lamp(&second, strip, share(t - 0.54))
         }
     };
     (0..256).map(step).collect()
@@ -312,7 +333,9 @@ fn curves() -> (&'static [f32], &'static [f32]) {
 fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
     let (lin, enc) = curves();
     let (was, now) = (ramp(name, &PcLook::default()), ramp(name, look));
-    let body = part_of(name).and_then(|part| look.0[part].body.map(|c| paint(c, part)));
+    let paints = |part: Option<usize>| part.and_then(|p| look.0[p].body.map(|c| paint(c, p)));
+    let [own, right] = parts_of(name).map(paints);
+    let halves = parts_of(name)[1].is_some();
     let mut px = s.px.clone();
     for (y, row) in (s.y..).zip(px.chunks_exact_mut(s.w.max(1) as usize)) {
         if !(maps.y..maps.y + maps.h).contains(&y) {
@@ -323,6 +346,7 @@ fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
                 continue;
             }
             let [root, t, e, _] = maps.px[((y - maps.y) * maps.w + x - maps.x) as usize];
+            let body = if halves && t > 127 { &right } else { &own };
             let shine = (f32::from(root) / 255.0).powi(2);
             let lit = shine > 0.0004;
             if !lit && (body.is_none() || e <= 4) {
@@ -362,7 +386,7 @@ mod tests {
     use opti_core::pclook::{of_eye, BLACK};
     use opti_core::settings::EYES;
 
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 20] = [
         "cpu",
         "rad",
         "tube0",
@@ -376,6 +400,13 @@ mod tests {
         "board",
         "nvme",
         "fan_rad_s3",
+        "lap",
+        "lcool",
+        "lcool_on",
+        "lram",
+        "lram_on",
+        "lnvme",
+        "lbat_on",
     ];
 
     fn dyes() -> &'static Dyes {
@@ -406,7 +437,16 @@ mod tests {
     #[test]
     fn a_new_body_leaves_the_light_as_it_was() {
         let d = dyes();
-        for (name, most) in [("fan_rad_s3", 12.0), ("gpu", 3.0), ("board", 3.0), ("tube1", 3.0), ("tank", 12.0)] {
+        for (name, most) in [
+            ("fan_rad_s3", 12.0),
+            ("gpu", 3.0),
+            ("board", 3.0),
+            ("tube1", 3.0),
+            ("tank", 12.0),
+            ("lap", 3.0),
+            ("lcool", 3.0),
+            ("lram", 3.0),
+        ] {
             let s = d.plain.get(name);
             let same = dye(name, s, &d.maps[name], &PcLook::default());
             let off = s.px.iter().zip(&same.px).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0));
@@ -439,7 +479,7 @@ mod tests {
         for name in NAMES {
             let same = Arc::ptr_eq(&first.sprites[name], &second.sprites[name]);
             // The level strip only shines.
-            assert_eq!(same, name != "gpu", "{name}");
+            assert_eq!(same, !matches!(name, "gpu" | "lcool"), "{name}");
         }
         // A new body does not touch the fans, their light falls on the board too.
         let mut body = PcLook::default();

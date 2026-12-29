@@ -6,7 +6,7 @@ use super::page::{self, with, Page};
 use crate::models::bind;
 use crate::{ui, ColorDot, ColorKnob, ColorPart, LiveColors, MainWindow};
 use opti_core::i18n::t;
-use opti_core::pclook::{of_eye, Paint, PcLook, Rgb, AURORA, BLACK, BODIES, LIGHTS, PARTS, RAM};
+use opti_core::pclook::{of_eye, Paint, PcLook, Rgb, AURORA, BLACK, BOARD, BODIES, LIGHTS, PARTS, RAM};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -181,7 +181,7 @@ impl Panel {
 /// Opens or closes the panel. The model is made anew: with the panel it has less room.
 pub fn toggle(open: bool) {
     let changed = with(|p| {
-        let changed = p.colors.open != open && !(open && p.laptop);
+        let changed = p.colors.open != open;
         if changed {
             (p.colors.open, p.colors.part, p.colors.hot) = (open, None, None);
             p.close_details();
@@ -352,18 +352,20 @@ pub fn show(window: &MainWindow) {
     let scale = window.window().scale_factor();
     let eye = window.global::<crate::Appearance>().get_eye();
     with(|p| {
-        live.set_can(!p.laptop && p.rig.is_some());
+        live.set_can(p.rig.is_some());
         live.set_open(p.colors.open);
         if !p.colors.open {
             // It keeps what it showed: it is still sliding away.
             live.set_part(-1);
             return;
         }
+        // The case of a notebook goes with its board.
+        let part_name = |i: usize| text("part", if p.laptop && i == BOARD { "case" } else { PARTS[i] });
         let (look, c) = (p.look, &mut p.colors);
         live.set_changed(p.own);
         live.set_lit(look.0.iter().any(|part| part.on));
         let rows = (0..PARTS.len()).map(|i| ColorPart {
-            name: text("part", PARTS[i]),
+            name: part_name(i),
             light: c.sample(Panel::light_sample(&look.0[i]), SAMPLE, scale),
             body: c.sample(Panel::body_sample(i, look.0[i].body), SAMPLE, scale),
         });
@@ -373,7 +375,7 @@ pub fn show(window: &MainWindow) {
         live.set_part(c.part.map_or(-1, |i| i as i32));
         let Some(i) = c.part else { return };
         let paint = look.0[i];
-        live.set_title(text("part", PARTS[i]));
+        live.set_title(part_name(i));
         live.set_part_changed(paint != of_eye(&eye).0[i]);
         live.set_body(c.body);
         live.set_on(paint.on);
@@ -500,7 +502,7 @@ mod tests {
     fn every_name_has_a_text() {
         let ids = LIGHTS.iter().chain(&BODIES).map(|(id, _)| ("name", *id));
         let ids = ids.chain(PARTS.map(|id| ("part", id)));
-        for (prefix, id) in ids.chain([("name", "pied")]) {
+        for (prefix, id) in ids.chain([("name", "pied"), ("part", "case")]) {
             assert!(!text(prefix, id).starts_with("colors."), "{prefix}.{id}");
         }
     }
