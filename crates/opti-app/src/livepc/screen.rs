@@ -1,4 +1,4 @@
-//! What the board and the pump show: the eye chosen on "Appearance" and the state of the PC in three
+//! What the board and the pump show: the chosen eye and the state of the PC in three
 //! digits.
 
 use super::layers::{iso, Sprite};

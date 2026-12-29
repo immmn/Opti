@@ -1,4 +1,4 @@
-//! The colours of the PC on the live Home: the light and the body of its four parts, and the ready sets.
+//! The colours of the PC on the live Home: the light and the body of its four parts.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -119,22 +119,6 @@ pub fn of_eye(id: &str) -> PcLook {
     }
 }
 
-/// The ready sets: id (its name is the text `colors.set.<id>`) and the look.
-pub fn sets() -> [(&'static str, PcLook); 6] {
-    let all = |on, a: u32, b: u32, bodies: [Option<Rgb>; 4]| {
-        PcLook(bodies.map(|body| Paint { on, light: [rgb(a), rgb(b)], body }))
-    };
-    let dark = [None, None, Some(BLACK), None];
-    [
-        ("aurora", PcLook::default()),
-        ("snow", all(true, 0xc9f1ff, 0x3f8bff, [Some(WHITE); 4])),
-        ("heat", all(true, 0xff4b3a, 0xff9a2e, dark)),
-        ("mint", all(true, 0x4df08a, 0x38e6ff, [Some(WHITE), Some(WHITE), Some(WHITE), Some(GRAPHITE)])),
-        ("steel", all(true, 0xffe9cf, 0xffe9cf, [Some(GRAPHITE), Some(SILVER), Some(SILVER), Some(GRAPHITE)])),
-        ("quiet", all(false, 0x38e6ff, 0xff3cc0, dark)),
-    ]
-}
-
 /// Colours to pick for the light: the text key's end and the colour.
 pub const LIGHTS: [(&str, Rgb); 11] = [
     ("cyan", rgb(0x38e6ff)),
@@ -168,10 +152,12 @@ mod tests {
     }
 
     #[test]
-    fn every_set_survives_saving() {
-        for (id, look) in sets() {
+    fn every_look_survives_saving() {
+        let mut own = of_eye("wings");
+        own.0[GPU] = Paint { on: false, body: Some(WHITE), ..own.0[GPU] };
+        for look in crate::settings::EYES.map(of_eye).into_iter().chain([own]) {
             let text = serde_json::to_string(&look).expect("json");
-            assert_eq!(serde_json::from_str::<PcLook>(&text).expect(&text), look, "{id}");
+            assert_eq!(serde_json::from_str::<PcLook>(&text).expect(&text), look, "{text}");
         }
         assert_eq!(serde_json::to_string(&PcLook::default()).expect("json"), "{}");
     }

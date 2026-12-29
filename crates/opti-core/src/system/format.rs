@@ -158,16 +158,6 @@ pub fn short_gpu(name: &str) -> String {
     }
 }
 
-/// Ключ привітання за годиною доби (0–23).
-pub fn greeting_key(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "home.morning",
-        12..=17 => "home.day",
-        18..=22 => "home.evening",
-        _ => "home.night",
-    }
-}
-
 /// Ключ підсумку «N речей варто виправити» за українськими правилами множини.
 pub fn things_key(n: usize) -> &'static str {
     match (n % 10, n % 100) {
@@ -230,14 +220,6 @@ mod tests {
         assert_eq!(short_cpu("AMD Ryzen 5 5600G with Radeon Graphics"), "AMD Ryzen 5 5600G");
         assert_eq!(short_cpu("Intel(R) Pentium(R) CPU G4560 @ 3.50GHz"), "Intel Pentium G4560");
         assert_eq!(short_cpu("   "), "");
-    }
-
-    #[test]
-    fn greeting_follows_the_clock() {
-        assert_eq!(greeting_key(7), "home.morning");
-        assert_eq!(greeting_key(13), "home.day");
-        assert_eq!(greeting_key(20), "home.evening");
-        assert_eq!(greeting_key(2), "home.night");
     }
 
     #[test]

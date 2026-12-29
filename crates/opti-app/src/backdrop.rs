@@ -1,29 +1,19 @@
-//! The window backdrop of the themes from the samples: a linear gradient `bg → bg-2` and up to three
-//! soft spots of light, drawn once into an image at the window's physical size.
+//! The window backdrop: a gradient with two waves in the hues of the chosen eye (`sky`), drawn once into an
+//! image at the window's physical size.
 //!
-//! Drawn by Slint itself (one linear and three radial gradient rectangles) the backdrop is computed
-//! again under every partial redraw: the live numbers on Home and the network graph then cost about
-//! three times the CPU of the flat standard backdrop. A ready image is only copied, and an RGB one
-//! (no alpha) also tells the renderer that nothing under it shows.
+//! Drawn by Slint itself the backdrop is computed again under every partial redraw: the live numbers on
+//! Home then cost about three times the CPU. A ready image is only copied, and an RGB one (no alpha)
+//! also tells the renderer that nothing under it shows.
 //!
-//! The "Living PC" theme has two waves instead (`sky`); its glass cards (`glass.rs`) take the
-//! blurred waves behind them from here too.
+//! The glass cards (`glass.rs`) take the blurred waves behind them from here too.
 //!
 //! The soft shadow under the menu over the page is drawn here too (`menu_shadow`): the software
 //! renderer draws no `drop-shadow`.
 
 use crate::{MainWindow, Theme};
-use opti_core::themes::{self, Palette, Rgba};
 use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::cell::RefCell;
 use std::time::Duration;
-
-/// Direction of the gradient, as in `@linear-gradient(160deg, …)`: from the top left down.
-const ANGLE_DEG: f32 = 160.0;
-
-/// Alpha of a spot at fractions of its radius (half its box diagonal): a bell-shaped fall-off that
-/// ends at 70 %, inside the box, so the spot has no visible rim.
-const SPOT_STOPS: [(f32, f32); 6] = [(0.0, 1.0), (0.175, 0.82), (0.35, 0.5), (0.525, 0.2), (0.63, 0.05), (0.7, 0.0)];
 
 /// Redraws the backdrop for the current palette at the window's current size. While the window is
 /// still changing size the pending redraw of `resized` does it.
@@ -36,7 +26,7 @@ pub fn refresh(ui: &MainWindow) {
 }
 
 thread_local! {
-    /// Palette id and mode of the image the window shows now.
+    /// Eye and mode of the image the window shows now.
     static DRAWN: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
     /// Redraw once the window has stopped changing size (`resized`).
     static SETTLE: Timer = Timer::default();
@@ -53,7 +43,7 @@ pub fn resized(ui: &MainWindow, width: u32, height: u32) {
     if width == 0 || height == 0 {
         return;
     }
-    // Nothing drawn yet (the first show, or the flat standard backdrop, which draws nothing): at once.
+    // Nothing drawn yet (the first show): at once.
     if ui.global::<Theme>().get_backdrop().size().width == 0 {
         draw(ui, width, height);
         return;
@@ -71,94 +61,35 @@ pub fn resized(ui: &MainWindow, width: u32, height: u32) {
 /// window already shows that one (`ui::fill` runs on every refresh).
 fn draw(ui: &MainWindow, width: u32, height: u32) {
     let dark = !crate::ui::light_theme();
-    let palette = crate::state::app().settings().palette.clone();
-    let key = (palette, dark);
+    let key = (eye(), dark);
     let theme = ui.global::<Theme>();
     let shown = theme.get_backdrop().size();
     if (shown.width, shown.height) == (width, height) && DRAWN.with(|d| d.borrow().as_ref() == Some(&key)) {
         return;
     }
-    let image = pixels(&key.0, dark, width, height).map(Image::from_rgb8).unwrap_or_default();
+    let image = pixels(dark, width, height).map(Image::from_rgb8).unwrap_or_default();
     theme.set_backdrop(image);
     DRAWN.with(|d| *d.borrow_mut() = Some(key));
 }
 
-/// The backdrop of the window in a picture of another size.
-pub fn picture([w, h]: [i32; 2]) -> Vec<[u8; 3]> {
-    let dark = !crate::ui::light_theme();
-    let palette = crate::state::app().settings().palette.clone();
-    if let Some(px) = pixels(&palette, dark, w as u32, h as u32) {
-        return px.as_slice().iter().map(|p| [p.r, p.g, p.b]).collect();
-    }
-    let flat = Rgba::parse(&themes::palette(&palette, dark).bg).map_or([0.0; 3], |c| [c.r, c.g, c.b]);
-    vec![flat.map(|v| (v * 255.0).round() as u8); (w * h) as usize]
+/// The chosen eye: its palette, its waves.
+pub fn eye() -> String {
+    crate::state::app().settings().eye.clone()
 }
 
-/// The backdrop of a theme; `None` when there is nothing to draw. An empty image instead would crash
-/// the renderer, and a new window is 0 x 0 at first.
-fn pixels(palette: &str, dark: bool, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    if palette != "pc" {
-        return render(&themes::palette(palette, dark), width, height);
-    }
+/// The backdrop of the window in a picture of another size.
+pub fn picture([w, h]: [i32; 2]) -> Vec<[u8; 3]> {
+    sky(w as u32, h as u32, !crate::ui::light_theme(), [0, 0, w, h], CRISP)
+}
+
+/// `None` when there is nothing to draw. An empty image instead would crash the renderer, and a new
+/// window is 0 x 0 at first.
+fn pixels(dark: bool, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
     if width == 0 || height == 0 {
         return None;
     }
     let pixels = sky(width, height, dark, [0, 0, width as i32, height as i32], CRISP);
     Some(SharedPixelBuffer::clone_from_slice(pixels.as_flattened(), width, height))
-}
-
-/// The backdrop as pixels; `None` for a flat backdrop (the window's own `background` is enough).
-fn render(p: &Palette, width: u32, height: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let parse = |hex: &str| Rgba::parse(hex).unwrap_or(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
-    let (from, to) = (parse(&p.bg), parse(&p.bg_2));
-    let spots: Vec<_> =
-        [&p.spot1, &p.spot2, &p.spot3].into_iter().map(|s| (s, parse(&s.color))).filter(|(_, c)| c.a > 0.0).collect();
-    if (from == to && spots.is_empty()) || width == 0 || height == 0 {
-        return None;
-    }
-    let (w, h) = (width as f32, height as f32);
-
-    // The gradient line as in CSS: through the centre, long enough for the corners to hit 0 and 1.
-    let (sin, cos) = ANGLE_DEG.to_radians().sin_cos();
-    let (dx, dy) = (sin, -cos);
-    let length = (w * sin).abs() + (h * cos).abs();
-
-    // Each spot: a circle `size × the longer side` across its box, centred at (x, y) in window
-    // fractions; kept as (centre x, centre y, radius, pixel columns, pixel rows, colour).
-    let spots: Vec<_> = spots
-        .into_iter()
-        .map(|(spot, c)| {
-            let radius = spot.size * w.max(h) * std::f32::consts::FRAC_1_SQRT_2;
-            let reach = radius * SPOT_STOPS[SPOT_STOPS.len() - 1].0;
-            let (cx, cy) = (spot.x * w, spot.y * h);
-            let x0 = (cx - reach).floor().max(0.0) as u32;
-            let x1 = ((cx + reach).ceil().max(0.0) as u32).min(width);
-            let y0 = (cy - reach).floor().max(0.0) as u32;
-            let y1 = ((cy + reach).ceil().max(0.0) as u32).min(height);
-            (cx, cy, radius, x0..x1, y0..y1, c)
-        })
-        .collect();
-
-    // Straight into the image, pixel by pixel: the gradient, then the spots over it in order.
-    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
-    for (i, out) in buffer.make_mut_slice().iter_mut().enumerate() {
-        let (col, row) = (i as u32 % width, i as u32 / width);
-        let (x, y) = (col as f32 + 0.5, row as f32 + 0.5);
-        let t = (0.5 + ((x - w / 2.0) * dx + (y - h / 2.0) * dy) / length).clamp(0.0, 1.0);
-        let mut px = [lerp(from.r, to.r, t), lerp(from.g, to.g, t), lerp(from.b, to.b, t)];
-        for (cx, cy, radius, cols, rows, c) in &spots {
-            if !cols.contains(&col) || !rows.contains(&row) {
-                continue;
-            }
-            let a = c.a * spot_alpha((x - cx).hypot(y - cy) / radius);
-            if a > 0.0 {
-                px = [lerp(px[0], c.r, a), lerp(px[1], c.g, a), lerp(px[2], c.b, a)];
-            }
-        }
-        *out = Rgb8Pixel { r: byte(px[0]), g: byte(px[1]), b: byte(px[2]) };
-    }
-    Some(buffer)
 }
 
 /// The waves are drawn in a picture of this size, stretched to the window.
@@ -187,33 +118,156 @@ pub const fn rgb(hex: u32) -> Rgb {
 }
 
 /// `base` runs from the top left corner to the bottom right one, `top` from left to right, `bottom`
-/// from its bottom left up to the right. The ends of the waves next to the text are also the spots
-/// of the theme in `data/themes.json`, where the contrast tests see them.
+/// from its bottom left up to the right. The ends of the waves next to the text are also the waves
+/// of the palettes in `data/themes.json`, where the contrast tests see them.
+#[derive(Clone, Copy)]
 struct SkyColors {
     base: [Rgb; 3],
     top: [Rgb; 2],
     bottom: [Rgb; 2],
 }
 
-const DAY: SkyColors = SkyColors {
-    base: [rgb(0xbfe3f7), rgb(0xe9f3f8), rgb(0xffd9c2)],
-    top: [rgb(0x7cc6ee), rgb(0xd9eefa)],
-    bottom: [rgb(0xffe0c9), rgb(0xffab86)],
-};
-const NIGHT: SkyColors = SkyColors {
-    base: [rgb(0x143a80), rgb(0x0d2454), rgb(0x1a1c48)],
-    top: [rgb(0x2a68bd), rgb(0x123371)],
-    bottom: [rgb(0x2b2450), rgb(0xa04a52)],
-};
+/// What an eye gives the window besides its palette in `data/themes.json`: the waves, the colour of lines, bars
+/// and links by day and by night, the shadow of the glass. Made by `docs/design/eye-variants/eyethemes.py`.
+struct Air {
+    id: &'static str,
+    day: SkyColors,
+    night: SkyColors,
+    accent: [u32; 2],
+    shade: Rgb,
+}
+
+const AIRS: [Air; 7] = [
+    Air {
+        id: "opti",
+        day: SkyColors {
+            base: [rgb(0xcfdafb), rgb(0xeef0fd), rgb(0xdfdcfb)],
+            top: [rgb(0x93a4f7), rgb(0xdfe3fe)],
+            bottom: [rgb(0xdfe0fd), rgb(0xa9b2f8)],
+        },
+        night: SkyColors {
+            base: [rgb(0x3b3aa8), rgb(0x1b1750), rgb(0x0a0820)],
+            top: [rgb(0x5259d6), rgb(0x2f2a92)],
+            bottom: [rgb(0x1c1758), rgb(0x080618)],
+        },
+        accent: [0x5a49d6, 0xa99cff],
+        shade: rgb(0x3c3a6f),
+    },
+    Air {
+        id: "flower",
+        day: SkyColors {
+            base: [rgb(0xf8d0d2), rgb(0xfcecec), rgb(0xf6d6d9)],
+            top: [rgb(0xf0838e), rgb(0xfbdde0)],
+            bottom: [rgb(0xf9d5d9), rgb(0xee929c)],
+        },
+        night: SkyColors {
+            base: [rgb(0x96182f), rgb(0x3d0a18), rgb(0x140308)],
+            top: [rgb(0xc62a43), rgb(0x86152c)],
+            bottom: [rgb(0x460c1b), rgb(0x0e0205)],
+        },
+        accent: [0xc21f3c, 0xff8f92],
+        shade: rgb(0x682c34),
+    },
+    Air {
+        id: "tide",
+        day: SkyColors {
+            base: [rgb(0xbfe3f7), rgb(0xe9f3f8), rgb(0xd3e8f6)],
+            top: [rgb(0x74c0ee), rgb(0xd9eefa)],
+            bottom: [rgb(0xd5ebf8), rgb(0x8accf0)],
+        },
+        night: SkyColors {
+            base: [rgb(0x14619f), rgb(0x0a2b50), rgb(0x04101f)],
+            top: [rgb(0x1c71b8), rgb(0x125a98)],
+            bottom: [rgb(0x0b3058), rgb(0x030b16)],
+        },
+        accent: [0x0f7ad1, 0x5fb4ff],
+        shade: rgb(0x1b4568),
+    },
+    Air {
+        id: "dawn",
+        day: SkyColors {
+            base: [rgb(0xffe6c0), rgb(0xfff5e8), rgb(0xffe0c4)],
+            top: [rgb(0xffb85c), rgb(0xffeacb)],
+            bottom: [rgb(0xffe3bd), rgb(0xffbf74)],
+        },
+        night: SkyColors {
+            base: [rgb(0xa94a16), rgb(0x451a09), rgb(0x170803)],
+            top: [rgb(0xb8531a), rgb(0x9c4213)],
+            bottom: [rgb(0x4f1f0c), rgb(0x100502)],
+        },
+        accent: [0xb8480b, 0xffb36b],
+        shade: rgb(0x682f12),
+    },
+    Air {
+        id: "eclipse",
+        day: SkyColors {
+            base: [rgb(0xd8caf8), rgb(0xf1ecfc), rgb(0xe4daf9)],
+            top: [rgb(0xb299ef), rgb(0xe8dffb)],
+            bottom: [rgb(0xe3d7fa), rgb(0xbfa8f2)],
+        },
+        night: SkyColors {
+            base: [rgb(0x4f2a9e), rgb(0x210f4a), rgb(0x0b051b)],
+            top: [rgb(0x7a47dc), rgb(0x472590)],
+            bottom: [rgb(0x26124f), rgb(0x080314)],
+        },
+        accent: [0x6a35c9, 0xc4a2ff],
+        shade: rgb(0x48356e),
+    },
+    Air {
+        id: "wings",
+        day: SkyColors {
+            base: [rgb(0xbfebd9), rgb(0xebf8f2), rgb(0xd2f0e4)],
+            top: [rgb(0x76d3b1), rgb(0xd6f3e6)],
+            bottom: [rgb(0xcdf0e1), rgb(0x8adbbd)],
+        },
+        night: SkyColors {
+            base: [rgb(0x0c6b50), rgb(0x063326), rgb(0x02110d)],
+            top: [rgb(0x0e7858), rgb(0x0a6349)],
+            bottom: [rgb(0x083a2c), rgb(0x010c09)],
+        },
+        accent: [0x0a7558, 0x62dfaf],
+        shade: rgb(0x014f3a),
+    },
+    Air {
+        id: "shutter",
+        day: SkyColors {
+            base: [rgb(0xe2e3e7), rgb(0xf5f5f7), rgb(0xe4e5e9)],
+            top: [rgb(0xbcbfc7), rgb(0xe8e9ed)],
+            bottom: [rgb(0xe0e1e6), rgb(0xb9bcc5)],
+        },
+        night: SkyColors {
+            base: [rgb(0x4d5059), rgb(0x212328), rgb(0x0b0c0e)],
+            top: [rgb(0x6d717c), rgb(0x474a53)],
+            bottom: [rgb(0x292b31), rgb(0x070809)],
+        },
+        accent: [0x3a3d45, 0xd9dbe2],
+        shade: rgb(0x404247),
+    },
+];
+
+/// That of the eye of this moment.
+fn air() -> &'static Air {
+    let eye = eye();
+    AIRS.iter().find(|a| a.id == eye).unwrap_or(&AIRS[0])
+}
+
+pub fn accent(dark: bool) -> slint::Color {
+    slint::Color::from_argb_encoded(0xff00_0000 | air().accent[usize::from(dark)])
+}
+
+pub fn shade() -> Rgb {
+    air().shade
+}
+
 /// Where the middle colour of `base` sits.
 const BASE_MIDDLE: f32 = 0.55;
 
 /// `soft` of the backdrop itself: the edges are only antialiased.
 pub const CRISP: f32 = 1.5;
 
-/// The "Living PC" backdrop of a `width × height` window, one column of numbers per pixel column.
+/// The backdrop of a `width × height` window, one column of numbers per pixel column.
 pub struct Sky {
-    colors: &'static SkyColors,
+    colors: SkyColors,
     height: f32,
     columns: Vec<Column>,
 }
@@ -234,7 +288,7 @@ impl Sky {
     /// colour to the other: wide edges look blurred, with no blur to compute (the gradients between
     /// them are as good as the same after one). Outside the window its border pixels repeat.
     pub fn new(width: u32, height: u32, dark: bool, x: i32, count: u32, soft: f32) -> Sky {
-        let colors = if dark { &NIGHT } else { &DAY };
+        let colors = if dark { air().night } else { air().day };
         let (w, h) = (width as f32, height as f32);
         let (sx, sy) = (w / PICTURE.0, h / PICTURE.1);
         let column = |i: i32| {
@@ -276,7 +330,7 @@ impl Sky {
     }
 }
 
-/// Pixels of the rectangle `area` (x, y, width, height in physical pixels) of the "Living PC"
+/// Pixels of the rectangle `area` (x, y, width, height in physical pixels) of the
 /// backdrop of a `width × height` window; see `Sky::new` for `soft`.
 pub fn sky(width: u32, height: u32, dark: bool, area: [i32; 4], soft: f32) -> Vec<[u8; 3]> {
     let [x, y, w, h] = area;
@@ -389,38 +443,9 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Spot alpha (0..=1 of the spot colour's own alpha) at `d` radii from its centre.
-fn spot_alpha(d: f32) -> f32 {
-    SPOT_STOPS
-        .windows(2)
-        .find(|pair| d < pair[1].0)
-        .map_or(0.0, |pair| lerp(pair[0].1, pair[1].1, (d - pair[0].0) / (pair[1].0 - pair[0].0)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn flat_backdrop_draws_nothing() {
-        assert!(render(&themes::palette("standard", true), 100, 80).is_none());
-        assert!(render(&themes::palette("standard", false), 100, 80).is_none());
-        assert!(render(&themes::palette("glass", false), 0, 80).is_none());
-    }
-
-    #[test]
-    fn gradient_runs_from_bg_to_bg_2() {
-        let mut p = themes::palette("glass", true);
-        for spot in [&mut p.spot1, &mut p.spot2, &mut p.spot3] {
-            spot.color = "#00000000".into();
-        }
-        let image = render(&p, 200, 100).expect("drawn");
-        let px = |x: usize, y: usize| image.as_slice()[y * 200 + x];
-        let hex = |c: Rgb8Pixel| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
-        // The corners lie at the ends of the gradient line.
-        assert_eq!(hex(px(0, 0)), p.bg);
-        assert_eq!(hex(px(199, 99)), p.bg_2);
-    }
 
     #[test]
     fn wave_edges_follow_their_curves() {
@@ -455,11 +480,14 @@ mod tests {
 
     #[test]
     fn sky_has_the_colours_the_contrast_tests_check() {
-        for (dark, colors) in [(false, &DAY), (true, &NIGHT)] {
-            let p = themes::palette("pc", dark);
-            let shown = [colors.base[0], colors.base[2], colors.top[0], colors.bottom[1]];
-            for (hex, color) in [&p.bg, &p.bg_2, &p.spot1.color, &p.spot2.color].into_iter().zip(shown) {
-                assert_eq!(*hex, format!("#{:02x}{:02x}{:02x}", color[0] as u8, color[1] as u8, color[2] as u8));
+        for (i, air) in AIRS.iter().enumerate() {
+            assert_eq!(air.id, opti_core::settings::EYES[i]);
+            for (dark, colors) in [(false, &air.day), (true, &air.night)] {
+                let p = opti_core::themes::palette(air.id, dark);
+                let shown = [colors.base[0], colors.base[2], colors.top[0], colors.bottom[1]];
+                for (hex, color) in [&p.bg, &p.bg_2, &p.wave_1, &p.wave_2].into_iter().zip(shown) {
+                    assert_eq!(*hex, format!("#{:02x}{:02x}{:02x}", color[0] as u8, color[1] as u8, color[2] as u8));
+                }
             }
         }
     }
@@ -487,20 +515,8 @@ mod tests {
     }
 
     #[test]
-    fn spot_fades_out_inside_its_box() {
-        assert_eq!(spot_alpha(0.0), 1.0);
-        assert!((spot_alpha(0.35) - 0.5).abs() < 1e-6);
-        assert_eq!(spot_alpha(0.7), 0.0);
-        assert_eq!(spot_alpha(2.0), 0.0);
-        // The box half-side is 1/√2 ≈ 0.707 radii: past the last stop, so no straight edge shows.
-        assert_eq!(spot_alpha(std::f32::consts::FRAC_1_SQRT_2), 0.0);
-    }
-
-    #[test]
     fn a_window_without_a_size_has_no_backdrop() {
-        for id in themes::THEMES {
-            assert!(pixels(id, false, 0, 0).is_none(), "{id}");
-        }
-        assert!(pixels("pc", false, 40, 30).is_some());
+        assert!(pixels(false, 0, 0).is_none());
+        assert!(pixels(false, 40, 30).is_some());
     }
 }

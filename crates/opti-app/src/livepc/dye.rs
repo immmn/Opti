@@ -350,10 +350,17 @@ fn dye(name: &str, s: &Sprite, maps: &Sprite, look: &PcLook) -> Sprite {
     Sprite { px, ..*s }
 }
 
+/// White parts in a cold light.
+#[cfg(test)]
+pub fn snow() -> PcLook {
+    PcLook([Paint { on: true, light: [Rgb([201, 241, 255]), Rgb([63, 139, 255])], body: Some(Rgb([241; 3])) }; 4])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opti_core::pclook::{sets, BLACK};
+    use opti_core::pclook::{of_eye, BLACK};
+    use opti_core::settings::EYES;
 
     const NAMES: [&str; 13] = [
         "cpu",
@@ -409,9 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn every_set_colours_its_layers_only() {
+    fn every_look_colours_its_layers_only() {
         let d = dyes();
-        for (id, look) in sets().into_iter().skip(1) {
+        for (id, look) in EYES.map(|id| (id, of_eye(id))).into_iter().skip(1).chain([("snow", snow())]) {
             let new = d.layers(&look, None);
             for name in NAMES {
                 let (a, b) = (d.plain.get(name), new.get(name));
@@ -425,10 +432,10 @@ mod tests {
     #[test]
     fn only_what_has_changed_is_dyed_again() {
         let d = dyes();
-        let mut look = sets()[1].1;
+        let mut look = snow();
         let first = d.layers(&look, None);
         look.0[GPU].body = Some(Rgb([200, 30, 30]));
-        let second = d.layers(&look, Some((&first, &sets()[1].1)));
+        let second = d.layers(&look, Some((&first, &snow())));
         for name in NAMES {
             let same = Arc::ptr_eq(&first.sprites[name], &second.sprites[name]);
             // The level strip only shines.
@@ -478,14 +485,16 @@ mod tests {
             let seen: Vec<_> = s.px.iter().filter(|p| p[3] > 250).collect();
             seen.iter().map(|p| f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])).sum::<f32>() / seen.len() as f32
         };
-        let snow = d.layers(&sets()[1].1, None);
+        let snow = d.layers(&snow(), None);
         let (light, dark) = (mean(snow.get("cpu")), mean(d.plain.get("cpu")));
         assert!(light > dark * 2.0, "{light} {dark}");
         let mut black = PcLook::default();
         black.0[RAM].body = Some(BLACK);
         let (black, pied) = (mean(d.layers(&black, None).get("ram")), mean(d.plain.get("ram")));
         assert!(black < pied * 0.7, "{black} {pied}");
-        let quiet = d.layers(&sets()[5].1, None);
+        let mut quiet = PcLook::default();
+        quiet.0.iter_mut().for_each(|part| part.on = false);
+        let quiet = d.layers(&quiet, None);
         assert!(mean(quiet.get("fan_rad_s3")) < mean(d.plain.get("fan_rad_s3")) / 2.0);
     }
 }

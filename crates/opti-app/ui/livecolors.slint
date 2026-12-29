@@ -1,15 +1,9 @@
-// Choosing the colours of the PC on the live Home: the panel with the ready sets in place of the cards
+// Choosing the colours of the PC on the live Home: the panel with the eyes in place of the cards
 // and the window of one part in place of the details. The logic is in `livepc/colors.rs`.
 
+import { Appearance, Tile } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
 import { FocusRing, IconButton, TabPill, Toggle } from "widgets.slint";
-
-export struct ColorSet {
-    name: string,
-    // This PC in the colours of the set; empty until drawn.
-    picture: image,
-    on: bool,
-}
 
 export struct ColorPart {
     name: string,
@@ -33,12 +27,10 @@ export struct ColorKnob {
 }
 
 export global LiveColors {
+    in property <color> accent: #0a6fc0;
     // The model has colours to choose (a desktop PC).
     in property <bool> can;
     in property <bool> open;
-    in property <[ColorSet]> sets;
-    // None of the sets is on.
-    in property <bool> own;
     in property <bool> changed;
     // Something shines.
     in property <bool> lit;
@@ -60,7 +52,6 @@ export global LiveColors {
     in property <bool> code-bad;
 
     callback toggle(bool);
-    callback pick-set(int);
     callback reset();
     callback switch-all(bool);
     callback hover(int);
@@ -89,13 +80,13 @@ component Link inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     label := Text {
         text: root.text;
-        color: #0b62ab;
+        color: LiveColors.accent;
         font-size: 13px;
         font-weight: 600;
         Rectangle {
             y: parent.height + 1px;
             height: 1px;
-            background: touch.has-hover ? #0b62ab : transparent;
+            background: touch.has-hover ? LiveColors.accent : transparent;
         }
     }
     touch := TouchArea {
@@ -151,54 +142,7 @@ component Sample inherits Rectangle {
     }
 }
 
-component SetCard inherits Rectangle {
-    in property <ColorSet> set;
-    callback clicked();
-    accessible-role: button;
-    accessible-label: root.set.name;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.set.on;
-    accessible-action-default => { root.clicked(); }
-    border-radius: 18px;
-    background: root.set.on ? Theme.card-solid : touch.has-hover ? Theme.card-solid.with-alpha(0.75) : Theme.card-solid.with-alpha(0.4);
-    border-width: root.set.on ? 3px : 1px;
-    border-color: root.set.on ? Theme.text : Theme.outline;
-    Image {
-        x: (parent.width - self.width) / 2;
-        y: 4px;
-        width: min(140px, parent.width - 8px);
-        height: 92px;
-        source: root.set.picture;
-        image-fit: contain;
-    }
-    Text {
-        y: parent.height - self.height - 7px;
-        width: parent.width - 12px;
-        text: root.set.name;
-        color: Theme.text;
-        font-size: 13px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        overflow: elide;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            kb.take();
-            root.clicked();
-        }
-    }
-    kb := FocusRing {
-        x: -4px;
-        y: -4px;
-        width: parent.width + 8px;
-        height: parent.height + 8px;
-        radius: 22px;
-        activate => { root.clicked(); }
-    }
-}
-
-export component ColorSets inherits Rectangle {
+export component ColorPanel inherits Rectangle {
     // The keyboard goes on from here: what it was on is hidden now.
     public function take() {
         here.focus();
@@ -225,7 +169,7 @@ export component ColorSets inherits Rectangle {
         y: 13px;
         width: back.x - self.x - 8px;
         height: 32px;
-        text: LiveColors.own ? Tr.t("colors.own") : Tr.t("colors.hint");
+        text: LiveColors.changed ? Tr.t("colors.own") : Tr.t("colors.hint");
         color: Theme.text-2;
         font-size: 13px;
         vertical-alignment: center;
@@ -248,14 +192,17 @@ export component ColorSets inherits Rectangle {
         label: Tr.t("a11y.close");
         clicked => { LiveColors.toggle(false); }
     }
-    for set[i] in LiveColors.sets : SetCard {
-        property <length> step: (root.width - 2 * root.pad + 10px) / LiveColors.sets.length;
+    // An eye brings the colours of the window and of the PC with it.
+    for id[i] in Appearance.eyes : Tile {
+        property <length> step: (root.width - 2 * root.pad + 10px) / Appearance.eyes.length;
         x: root.pad + i * self.step;
-        y: 50px;
+        y: 52px;
         width: self.step - 10px;
-        height: 124px;
-        set: set;
-        clicked => { LiveColors.pick-set(i); }
+        height: self.mini-height + 32px;
+        mini-height: min(86px, (self.width - 10px) * 374 / 640);
+        eye: id;
+        selected: id == Appearance.eye;
+        clicked => { Appearance.pick-eye(id); }
     }
     for part[i] in LiveColors.parts : Rectangle {
         property <length> step: (root.width - 2 * root.pad - 116px) / LiveColors.parts.length;
@@ -322,7 +269,7 @@ export component ColorSets inherits Rectangle {
             Toggle {
                 checked: LiveColors.lit;
                 label: Tr.t("colors.all_label");
-                fill: #0a6fc0;
+                fill: LiveColors.accent;
                 toggled(on) => { LiveColors.switch-all(on); }
             }
         }
@@ -505,7 +452,7 @@ export component PartColors inherits VerticalLayout {
         Toggle {
             checked: LiveColors.two;
             label: Tr.t("colors.two");
-            fill: #0a6fc0;
+            fill: LiveColors.accent;
             toggled(on) => { LiveColors.split(on); }
         }
     }
@@ -514,7 +461,7 @@ export component PartColors inherits VerticalLayout {
         Toggle {
             checked: LiveColors.on;
             label: Tr.t("colors.on");
-            fill: #0a6fc0;
+            fill: LiveColors.accent;
             toggled(on) => { LiveColors.switch(on); }
         }
     }

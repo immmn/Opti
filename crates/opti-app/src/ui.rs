@@ -732,24 +732,21 @@ fn apply_caption(ui: &MainWindow, nav: NavMode) {
 }
 
 thread_local! {
-    /// Window, palette and mode the title bar was last painted for.
+    /// Window, eye and mode the title bar was last painted for.
     static FRAME: RefCell<Option<(isize, String, bool)>> = const { RefCell::new(None) };
     /// The mode everything outside the window follows now (`apply_mode`): light or dark.
     static LIGHT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Title bar in the theme's background colour with the text that sits on that background
-/// (`bg-text`; `text` is the card text, white on the black Islands cards even in light mode),
-/// without a border line, instead of the Windows accent colour on an active window. Repeated only
-/// when the window, palette or mode changed.
+/// (`bg-text`), without a border line, instead of the Windows accent colour on an active window. Repeated only
+/// when the window, eye or mode changed.
 fn apply_frame(ui: &MainWindow) {
     let Some(hwnd) = hwnd(ui) else {
         return;
     };
     let dark = !light_theme();
-    // Separate `let`: the settings guard must not live on into the calls below.
-    let palette = state::app().settings().palette.clone();
-    let key = (hwnd, palette, dark);
+    let key = (hwnd, backdrop::eye(), dark);
     if FRAME.with(|f| f.borrow().as_ref() == Some(&key)) {
         return;
     }
@@ -793,6 +790,7 @@ fn apply_mode() {
     apply_icon();
     shortcut::retheme_in_background(light);
     refresh();
+    crate::livepc::follow();
 }
 
 /// Interface language: saved, the tray tooltip retold in it, the window refilled.
@@ -1147,20 +1145,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     crate::livepc::connect(&ui);
 
     let home_global = ui.global::<Home>();
-    let weak = ui.as_weak();
-    home_global.on_select_metric(move |metric| {
-        if let Some(ui) = weak.upgrade() {
-            let home = ui.global::<Home>();
-            home.set_metric(metric);
-            home::fill_chart(&home);
-        }
-    });
-    let weak = ui.as_weak();
-    home_global.on_chart_resized(move || {
-        if let Some(ui) = weak.upgrade() {
-            home::fill_chart(&ui.global::<Home>());
-        }
-    });
     home_global.on_open_page(|page| {
         if page == DOWNLOAD_APO {
             apoinstall::start();
@@ -1383,11 +1367,10 @@ fn fill(ui: &MainWindow) {
     let dark = !light_theme();
     ui.global::<Theme>().set_dark(dark);
     ui.global::<crate::Appearance>().set_eye(settings.eye.as_str().into());
-    ui.global::<crate::LiveHome>().set_on(crate::livepc::shown());
     ui.global::<Theme>().set_motion(motion_on());
-    ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.palette, dark)));
-    // "Glass" has a dark rail on a light window, unlike its cards (see `Theme.rail-capsule`).
-    ui.global::<Theme>().set_rail_capsule(settings.palette == "glass");
+    ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.eye, dark)));
+    ui.global::<crate::LiveHome>().set_accent(backdrop::accent(dark));
+    ui.global::<crate::LiveColors>().set_accent(backdrop::accent(dark));
     let shell = ui.global::<Shell>();
     let nav = match settings.nav() {
         NavMode::Hover if SCREENSHOT_NAV.get() => NavMode::Open,
@@ -1708,7 +1691,7 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
             ui.global::<crate::Play>().invoke_edit_scene(id.into());
         }
     }
-    // OPTI_SCREENSHOT_HOTKEYS=1 — the hotkeys window ("Appearance"); OPTI_SCREENSHOT_RULES=1 — the
+    // OPTI_SCREENSHOT_HOTKEYS=1 — the hotkeys window (settings); OPTI_SCREENSHOT_RULES=1 — the
     // per-app sound rules ("Games and scenes").
     if let Some(ui) = window() {
         if std::env::var_os("OPTI_SCREENSHOT_HOTKEYS").is_some_and(|v| v == "1") {

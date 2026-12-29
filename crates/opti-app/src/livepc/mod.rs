@@ -16,14 +16,10 @@ pub mod splash;
 mod view;
 mod water;
 
-pub use page::{connect, drawn, fill, follow_eye, forget, rest, shown};
+pub use page::{connect, drawn, fill, follow, forget, rest};
 pub use sensors::{Measured, Part, Sensors};
 
 use opti_win::hardware::{Bus, Modules};
-
-/// The colour theme with the live Home (`data/themes.json`). The model is drawn for its light mode
-/// only so far; its dark mode shows the usual Home.
-pub const THEME: &str = "pc";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {

@@ -74,7 +74,7 @@ export global Play {
     in property <string> edit-power;
     in property <[AppRow]> edit-apps;
     // Комбінація сцени по клавішах ("Ctrl", "Alt", "G"); порожньо — комбінації немає.
-    // Змінюється у вікні «Гарячі клавіші» на «Вигляді».
+    // Змінюється у вікні «Гарячі клавіші» у «Налаштуваннях».
     in property <[string]> edit-hotkey-keys;
     // Що збережена комбінація зайнята іншою програмою; порожньо — усе гаразд.
     in property <string> edit-hotkey-status;
@@ -712,7 +712,7 @@ component PinCard inherits Card {
                 wrap: word-wrap;
             }
         }
-        // The combination is changed in the hotkeys window on "Appearance": a click opens it.
+        // The combination is changed in the hotkeys window on the settings page: a click opens it.
         VerticalLayout {
             alignment: center;
             Rectangle {
@@ -925,7 +925,7 @@ component SceneEditor inherits Card {
             }
             Rectangle { }
         }
-        // The scene's combination, shown only: it is changed in the hotkeys window on "Appearance"
+        // The scene's combination, shown only: it is changed in the hotkeys window on the settings page
         // (the user's decision of 29.11.2026). A section like "Sound" and "Power": the label, the
         // combination (or "None") right after it, and where to change it on the right. The dialog
         // width is fixed: the note is cut.

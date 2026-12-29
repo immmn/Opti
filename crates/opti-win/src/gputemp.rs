@@ -97,18 +97,12 @@ pub fn cards() -> Option<Vec<Card>> {
     Some(cards)
 }
 
-/// The hottest graphics card, °C. `None` — no driver reports a temperature (older Windows or
-/// driver, a virtual machine, the basic display adapter).
-pub fn hottest(cards: &[Card]) -> Option<f32> {
-    cards.iter().filter_map(|c| c.temperature).reduce(f32::max)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_reported_temperature_is_plausible() {
         // Not every PC reports one (virtual machines, old drivers); when it does, it is sane.
-        if let Some(t) = super::hottest(&super::cards().unwrap_or_default()) {
+        for t in super::cards().unwrap_or_default().iter().filter_map(|c| c.temperature) {
             assert!((5.0..120.0).contains(&t), "{t} °C");
         }
     }

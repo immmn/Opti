@@ -319,7 +319,7 @@ fn on_event(event: Event) {
             }
             Some(Command::Splash) => {
                 app.update_settings(|s| s.splash = !s.splash);
-                // The same setting is a toggle on the "Appearance" page.
+                // The same setting is a toggle on the settings page.
                 ui::request_fill();
             }
             Some(Command::Unpin(index)) => pin::release(index),

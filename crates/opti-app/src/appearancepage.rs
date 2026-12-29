@@ -1,11 +1,11 @@
-//! "Appearance" page: theme, light/dark mode, menu, language, motion, and how Opti starts (with
+//! The settings page: light/dark mode, menu, language, motion, and how Opti starts (with
 //! Windows, the splash).
 //!
 //! Every choice is saved and applied at once (`ui::refresh`): the whole window is the preview.
 
-use crate::{eyes, state, ui, Appearance, MainWindow, ThemeTile};
+use crate::{eyes, state, ui, Appearance, MainWindow};
+use opti_core::i18n;
 use opti_core::settings::{Motion, NavMode, EYES};
-use opti_core::{i18n, themes};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 /// Motion choices in the order of the page's pills; "auto" leaves the level to the PC tier.
@@ -72,7 +72,7 @@ pub fn connect(ui: &MainWindow) {
         if EYES.contains(&id.as_str()) {
             change(|s| s.eye = id.to_string());
             ui::apply_icon();
-            crate::livepc::follow_eye();
+            crate::livepc::follow();
         }
     });
     page.on_sign(|id, size, tile| image(eyes::sign(&id, size.max(1) as u32, dark_tile(tile))));
@@ -85,20 +85,7 @@ pub fn connect(ui: &MainWindow) {
         image(pixels)
     });
     page.on_opti_open(|open, time| eyes::opening(0, eyes::State { open, time, ..Default::default() }));
-    page.on_pick_theme(|id| {
-        if themes::THEMES.contains(&id.as_str()) {
-            change(|s| s.palette = id.to_string());
-        }
-    });
     page.on_set_theme(|theme| ui::set_theme(&theme));
-    // Standard theme and menu; the light or dark mode and the language stay.
-    page.on_reset(|| {
-        change(|s| {
-            s.palette = themes::THEMES[0].into();
-            s.nav_expanded = false;
-            s.nav_mode = None;
-        })
-    });
     page.on_set_nav_mode(|id| {
         if let Some(mode) = NavMode::from_id(&id) {
             change(|s| s.nav_mode = Some(mode));
@@ -123,29 +110,7 @@ pub fn connect(ui: &MainWindow) {
 
 pub fn fill(ui: &MainWindow) {
     let settings = state::app().settings().clone();
-    let dark = !ui::light_theme();
-    let tiles: Vec<ThemeTile> = themes::THEMES
-        .iter()
-        .map(|id| {
-            let p = themes::palette(id, dark);
-            ThemeTile {
-                id: (*id).into(),
-                name: i18n::t(&format!("appearance.theme.{id}")).into(),
-                bg: ui::slint_color(&p.bg),
-                bg_2: ui::slint_color(&p.bg_2),
-                rail: ui::slint_color(&p.rail),
-                card: ui::slint_color(&p.card),
-                card_2: ui::slint_color(&p.raised),
-                accent: ui::slint_color(&p.invert),
-            }
-        })
-        .collect();
     let page = ui.global::<Appearance>();
-    page.set_tiles(ModelRc::new(VecModel::from(tiles)));
-    // An unknown palette id is shown as the standard theme, so the standard tile is selected.
-    let palette =
-        if themes::THEMES.contains(&settings.palette.as_str()) { settings.palette.as_str() } else { "standard" };
-    page.set_palette(palette.into());
     let mode = match settings.theme.as_str() {
         "light" | "auto" => settings.theme.as_str(),
         _ => "dark",
@@ -165,13 +130,6 @@ pub fn fill(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn light_glass_uses_a_dark_tile() {
-        let dark = |id| dark_tile(ui::slint_color(&themes::palette(id, false).rail_tile));
-        assert!(dark("glass"));
-        assert!(!dark("standard"));
-    }
 
     #[test]
     fn auto_motion_is_no_setting() {

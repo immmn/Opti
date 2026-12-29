@@ -1,4 +1,4 @@
-//! "Hotkeys" on the Appearance page: every global combination of Opti in one window — the sound
+//! "Hotkeys" on the settings page: every global combination of Opti in one window — the sound
 //! actions, the scenes, "always on top" (the user's decision of 29.11.2026; before, each was set on
 //! its own page). A click on a row waits for a new combination (`keycapture`); × leaves the action
 //! without one (the user's wish of 29.11.2026).

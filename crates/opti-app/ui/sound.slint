@@ -970,7 +970,7 @@ component QuickCard inherits Card {
                         text: Tr.t("quick.order");
                         clicked => { Sound.open-order(); }
                     }
-                    // The hotkeys that page through the presets live in one window on "Appearance".
+                    // The hotkeys that page through the presets live in one window on the settings page.
                     Chip {
                         compact: true;
                         text: Tr.t("quick.keys");
@@ -1862,7 +1862,7 @@ export component SoundPage inherits Rectangle {
         if Sound.tab == "input" && !Sound.mic-apo : MicEmpty { vertical-stretch: 1; }
         HorizontalLayout {
             spacing: Theme.gap;
-            // Висота — як була під картку гарячих клавіш (тепер вони на «Вигляді»). На «Ввід» вища, лише
+            // Висота — як була під картку гарячих клавіш (тепер вони у «Налаштуваннях»). На «Ввід» вища, лише
             // коли картці мікрофона з попередженням інакше не вистачає місця (кнопку обрізало б).
             min-height: 188px;
             max-height: Sound.tab == "input" ? 320px : 188px;

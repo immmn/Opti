@@ -1,11 +1,12 @@
-// The live Home (the "pc" theme by day): a 3D model of this PC drawn by Rust (`livepc`), a card for
+// Home: a 3D model of this PC drawn by Rust (`livepc`), a card for
 // every device below it, the details of the chosen one on the right.
 
+import { Appearance } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
 import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
-import { ColorSets, LiveColors, PartColors } from "livecolors.slint";
+import { ColorPanel, LiveColors, PartColors } from "livecolors.slint";
 
 export struct LiveCard {
     name: string,
@@ -45,7 +46,6 @@ export struct LivePatch {
 }
 
 export global LiveHome {
-    in property <bool> on;
     in property <image> scene;
     in property <[LivePatch]> patches;
     in property <[LiveCard]> cards;
@@ -68,7 +68,8 @@ export global LiveHome {
     in property <bool> pending-admin;
     // The chosen disk has no place on the model.
     in property <bool> unseen;
-    out property <color> accent: #0f7ad1;
+    // The colour of lines, bars and links: it follows the eye.
+    in property <color> accent: #0f7ad1;
 
     // The picture of a model that has just got another size (`swaps` counts them): it fades away.
     in property <image> before;
@@ -89,7 +90,8 @@ export global LiveHome {
     // Applies the waiting changes of the chosen device; those of "Tweaks" keep waiting.
     callback apply();
     // Frosted glass for a card: its place in the window, the corner radius, the window, a physical pixel.
-    pure callback plate(length, length, length, length, length, length, length, length) -> image;
+    // The last are the eye and the dark mode: the glass lets the backdrop through.
+    pure callback plate(length, length, length, length, length, length, length, length, string, bool) -> image;
 }
 
 component Glass inherits Rectangle {
@@ -103,7 +105,7 @@ component Glass inherits Rectangle {
         width: parent.width + 72px;
         height: parent.height + 72px;
         source: LiveHome.plate(root.left, root.top, root.width, root.height, root.radius,
-            Theme.window-width, Theme.window-height, 1phx);
+            Theme.window-width, Theme.window-height, 1phx, Appearance.eye, Theme.dark);
     }
     @children
 }
@@ -521,7 +523,7 @@ export component LiveHomePage inherits Rectangle {
     property <float> coloring: LiveColors.open ? 1 : 0;
     animate coloring { duration: Theme.ms(300ms); easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     property <bool> colors-open: LiveColors.open;
-    changed colors-open => { if (self.colors-open) { sets.take(); } else { open-kb.take(); } }
+    changed colors-open => { if (self.colors-open) { panel.take(); } else { open-kb.take(); } }
     property <length> colors-h: 234px;
     property <length> colors-y: root.snap(root.height - root.colors-h);
     property <length> below: Theme.window-pad + 36px;
@@ -722,7 +724,7 @@ export component LiveHomePage inherits Rectangle {
         top: root.top + root.colors-y;
         radius: 28px;
         TouchArea { }
-        sets := ColorSets { }
+        panel := ColorPanel { }
     }
 
     // The colours of one part, in place of the details.
@@ -755,7 +757,7 @@ export component LiveHomePage inherits Rectangle {
             label: Tr.t("a11y.close");
             clicked => {
                 LiveColors.edit(-1, LiveColors.body);
-                sets.take();
+                panel.take();
             }
         }
     }

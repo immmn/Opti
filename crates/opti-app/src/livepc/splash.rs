@@ -449,8 +449,7 @@ impl Show {
         if let Some(far) = self.going.take_if(|g| g.is_finished()) {
             self.far = far.join().ok();
         }
-        let live = ui::home_shown() && page::shown();
-        let goal = Goal { window, home: live && home.is_some() };
+        let goal = Goal { window, home: ui::home_shown() && home.is_some() };
         // On its way the camera does not change its mind, unless the window has changed its size.
         let same = self.goal.is_some_and(|g| g == goal || pull > 0.0 && g.window == window);
         if self.end.is_none() || self.goal.is_none_or(|g| g.window != window) {
@@ -458,10 +457,10 @@ impl Show {
             let size = window.map(|v| v / COARSE + 2);
             self.sky = (backdrop::picture(size), size);
         }
-        if same || self.going.is_some() || live && home.is_none() && time < PATIENCE {
+        if same || self.going.is_some() || ui::home_shown() && home.is_none() && time < PATIENCE {
             return;
         }
-        let model = home.filter(|_| live).unwrap_or_else(|| usual(window));
+        let model = home.filter(|_| ui::home_shown()).unwrap_or_else(|| usual(window));
         self.end = Some(Camera::of(&model.fit));
         self.stepped(true);
         (self.goal, self.far, self.seen) = (Some(goal), None, None);

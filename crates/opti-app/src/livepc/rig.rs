@@ -12,7 +12,6 @@ use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
 use super::water::{share, Water};
 use super::{Device, Kind, Load};
-use opti_core::pclook::PcLook;
 use opti_win::hardware::Bus;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1417,38 +1416,6 @@ impl Rig {
     }
 }
 
-/// The whole model in small, once in each look, on nothing; its colours are multiplied by alpha.
-pub fn portraits(devices: &[Device], size: [i32; 2], looks: &[PcLook], eye: &str) -> Vec<Sprite> {
-    let mut items = place(devices, false);
-    // Nothing rises here.
-    items.iter_mut().for_each(|i| i.up = 0.0);
-    let fit = fit(&items, false, size, size, super::layers::K);
-    let steps = ["bolt", "latch", "gpu_latch", "fan_"];
-    let mut names = layer_names(&items, false);
-    names.retain(|n| n.ends_with('0') || !steps.iter().any(|s| n.starts_with(s)));
-    let dyes = Dyes::load(names, fit.unit);
-    let shot = |layers: &Arc<Layers>, sky: u8| {
-        let sky = vec![[sky; 3]; (size[0] * size[1]) as usize];
-        let mut rig = Rig::new(devices.to_vec(), false, fit, layers.clone(), sky, None, false);
-        rig.set_eye(eye);
-        rig.step(0.0);
-        let mut px = Vec::new();
-        rig.draw(&mut px);
-        px
-    };
-    let portrait = |look: &PcLook| {
-        let layers = Arc::new(dyes.layers(look, None));
-        // What differs on black and on white is seen through.
-        let (dark, light) = (shot(&layers, 0), shot(&layers, 255));
-        let px = dark.iter().zip(&light).map(|(d, l)| {
-            let alpha = 255 - (0..3).map(|i| l[i].saturating_sub(d[i])).max().unwrap_or(0);
-            [d[0].min(alpha), d[1].min(alpha), d[2].min(alpha), alpha]
-        });
-        Sprite { x: 0, y: 0, w: size[0], h: size[1], px: px.collect() }
-    };
-    looks.iter().map(portrait).collect()
-}
-
 /// Joins rectangles while one around two is hardly bigger than both: up to three are left, as many as
 /// the renderer keeps apart.
 fn merge(mut areas: Vec<Area>) -> Vec<Area> {
@@ -1761,8 +1728,7 @@ mod tests {
             assert!(r.step(0.0) && r.picture() != plain, "{part}");
         }
         r.light_part(None);
-        let snow = opti_core::pclook::sets()[1].1;
-        r.dye(Arc::new(dyes(&r).layers(&snow, None)));
+        r.dye(Arc::new(dyes(&r).layers(&crate::livepc::dye::snow(), None)));
         assert!(r.step(0.0), "drawn again");
         settle(&mut r);
         assert_eq!(r.hoses.sprites.len(), 2);
@@ -1784,19 +1750,6 @@ mod tests {
         home.step(0.0);
         assert!(eye(&home) != shut);
         assert!(eye(&home) == eye(&shown));
-    }
-
-    #[test]
-    fn portraits_stand_on_nothing_and_differ() {
-        let looks = opti_core::pclook::sets().map(|s| s.1);
-        let all = portraits(&pc("my").0, [150, 106], &looks[..2], "tide");
-        assert_eq!(all.len(), 2);
-        for (n, s) in all.iter().enumerate() {
-            assert_eq!(s.px[0][3], 0, "the corner is empty");
-            assert!(s.px.iter().filter(|p| p[3] == 255).count() > 3000, "{n}");
-            assert!(s.px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
-        }
-        assert!(all[0].px != all[1].px);
     }
 
     #[test]

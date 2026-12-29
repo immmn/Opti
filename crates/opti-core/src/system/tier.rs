@@ -38,14 +38,6 @@ impl Tier {
     pub fn history_len(self) -> usize {
         (WINDOW_SECS * 1000 / self.interval().as_millis() as u64) as usize
     }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Tier::Lite => "tier.lite",
-            Tier::Standard => "tier.standard",
-            Tier::Max => "tier.max",
-        }
-    }
 }
 
 #[cfg(test)]

@@ -173,11 +173,6 @@ pub fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
     PAGE.with_borrow_mut(f)
 }
 
-/// Whether the settings ask for the live Home.
-pub fn shown() -> bool {
-    crate::state::app().settings().palette == super::THEME && ui::light_theme()
-}
-
 pub fn connect(window: &MainWindow) {
     let live = window.global::<LiveHome>();
     live.on_resized(resized);
@@ -205,17 +200,24 @@ pub fn connect(window: &MainWindow) {
         }
     });
     // `pixel` — the length of a physical pixel; the window size makes the glass follow the backdrop.
-    live.on_plate(|x, y, w, h, radius, window_w, window_h, pixel| {
+    live.on_plate(|x, y, w, h, radius, window_w, window_h, pixel, _eye, dark| {
         let scale = 1.0 / pixel;
         let window = [window_w, window_h].map(|v| (v * scale).round() as u32);
-        crate::glass::plate((window[0], window[1]), [x, y, w, h].map(|v| v * scale), radius, scale, false)
+        crate::glass::plate((window[0], window[1]), [x, y, w, h].map(|v| v * scale), radius, scale, dark)
     });
 }
 
-/// Another eye: the PC takes its colours, unless it has some of the user's own.
-pub fn follow_eye() {
+/// Another eye or mode: a new backdrop lies under the model. The PC takes the colours of the eye, unless it has
+/// some of the user's own.
+pub fn follow() {
     let (look, own) = colors::saved();
-    if !own && with(|p| p.rig.is_some() && std::mem::replace(&mut p.look, look) != look) {
+    let there = with(|p| {
+        if !own {
+            p.look = look;
+        }
+        p.rig.is_some()
+    });
+    if there {
         make();
     }
 }
@@ -406,9 +408,6 @@ pub fn make() {
                 show_texts(&window);
                 frame();
                 run();
-                if coloring {
-                    colors::portray(&window);
-                }
             }
         });
     };
@@ -420,7 +419,7 @@ pub fn make() {
 /// The window backdrop under the model.
 fn sky(window: &MainWindow, area: [i32; 4]) -> Vec<[u8; 3]> {
     let size = window.window().size();
-    crate::backdrop::sky(size.width, size.height, false, area, crate::backdrop::CRISP)
+    crate::backdrop::sky(size.width, size.height, !ui::light_theme(), area, crate::backdrop::CRISP)
 }
 
 pub fn picture(s: &Sprite) -> Image {
@@ -434,7 +433,7 @@ pub fn picture(s: &Sprite) -> Image {
 /// Starts the frames, if there is something to move and someone to see it.
 fn run() {
     let moves = with(|p| p.rig.is_some());
-    let Some(window) = ui::window().filter(|_| moves && ui::home_shown() && shown() && !splash::covers()) else {
+    let Some(window) = ui::window().filter(|_| moves && ui::home_shown() && !splash::covers()) else {
         return;
     };
     if !window.global::<crate::Theme>().get_motion() || !ui::in_sight(&window) {

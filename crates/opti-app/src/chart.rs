@@ -1,4 +1,4 @@
-//! Графік показника й шкала оцінки як SVG-шляхи для елемента `Path`.
+//! Графік показника як SVG-шлях для елемента `Path`.
 
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -77,31 +77,6 @@ pub fn share(values: &[f64], ceiling: f64) -> Vec<f32> {
     values.iter().map(|v| if ceiling > 0.0 { (v / ceiling).clamp(0.0, 1.0) as f32 } else { 0.0 }).collect()
 }
 
-/// Шкала з рисок по колу (як «Total Revenue» на макеті): (засвічені, решта).
-/// Дуга — 300°, розрив унизу.
-pub fn gauge(score: u8, size: f64, ticks: usize) -> (String, String) {
-    let ticks = ticks.max(2);
-    let center = size / 2.0;
-    let outer = size / 2.0 - 2.0;
-    let inner = outer - size * 0.09;
-    let lit = (f64::from(score.min(100)) / 100.0 * ticks as f64).round() as usize;
-    let (mut on, mut off) = (String::new(), String::new());
-    for k in 0..ticks {
-        let angle = (-150.0 + 300.0 * k as f64 / (ticks - 1) as f64).to_radians();
-        let (sin, cos) = angle.sin_cos();
-        let target = if k < lit { &mut on } else { &mut off };
-        let _ = write!(
-            target,
-            "M {:.1} {:.1} L {:.1} {:.1} ",
-            center + inner * sin,
-            center - inner * cos,
-            center + outer * sin,
-            center - outer * cos
-        );
-    }
-    (on.trim_end().to_string(), off.trim_end().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,24 +126,5 @@ mod tests {
         assert_eq!(wave(&[], 10.0, 0.0, 100.0, 100.0, 100.0).0, "");
         assert_eq!(wave(&[1.0], 10.0, 0.0, 100.0, 90.0, 40.0).0, "");
         assert_eq!(wave(&[1.0, 2.0], 10.0, 0.0, 100.0, 0.0, 0.0).0, "");
-    }
-
-    #[test]
-    fn gauge_lights_ticks_in_proportion_to_the_score() {
-        let count = |path: &str| path.matches('M').count();
-        let (on, off) = gauge(70, 200.0, 50);
-        assert_eq!((count(&on), count(&off)), (35, 15));
-        let (on, off) = gauge(0, 200.0, 50);
-        assert_eq!((count(&on), count(&off)), (0, 50));
-        let (on, off) = gauge(100, 200.0, 50);
-        assert_eq!((count(&on), count(&off)), (50, 0));
-    }
-
-    #[test]
-    fn gauge_ticks_stay_inside_the_box() {
-        let (on, off) = gauge(50, 180.0, 40);
-        for number in format!("{on} {off}").split_whitespace().filter_map(|t| t.parse::<f64>().ok()) {
-            assert!((0.0..=180.0).contains(&number), "{number}");
-        }
     }
 }

@@ -39,9 +39,6 @@ pub struct Settings {
     /// "Programs": winget ids the user chose not to update.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps_skip: Vec<String>,
-    /// Colour theme id (see `themes::THEMES`); an unknown id is shown as the standard theme.
-    #[serde(deserialize_with = "lenient_palette")]
-    pub palette: String,
     #[serde(deserialize_with = "lenient_eye")]
     pub eye: String,
     /// The colours of the PC on the live Home; `None` — those of the eye (`pclook::of_eye`).
@@ -93,12 +90,6 @@ impl WindowPlace {
 fn lenient_window<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<WindowPlace>, D::Error> {
     let value = serde_json::Value::deserialize(de)?;
     Ok(serde_json::from_value::<WindowPlace>(value).ok().filter(WindowPlace::usable))
-}
-
-/// A broken value is the standard theme, not an error of the whole settings file.
-fn lenient_palette<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
-    let value = serde_json::Value::deserialize(de)?;
-    Ok(value.as_str().map_or_else(|| "standard".to_string(), str::to_string))
 }
 
 pub const EYES: [&str; 7] = ["opti", "flower", "tide", "dawn", "eclipse", "wings", "shutter"];
@@ -383,7 +374,6 @@ impl Default for Settings {
             splash: true,
             pin: PinSettings::default(),
             apps_skip: Vec::new(),
-            palette: "standard".into(),
             eye: EYES[0].into(),
             pc_look: None,
             nav_expanded: false,
@@ -567,19 +557,18 @@ mod tests {
     #[test]
     fn appearance_fields_are_lenient() {
         let s: Settings = serde_json::from_str(r#"{ "theme": "light" }"#).expect("reads");
-        assert_eq!((s.palette.as_str(), s.nav_expanded), ("standard", false));
-        let bad = r#"{ "theme": "light", "palette": 5, "nav_expanded": "yes", "startup_extended": 1 }"#;
+        assert!(!s.nav_expanded);
+        let bad = r#"{ "theme": "light", "palette": "glass", "nav_expanded": "yes", "startup_extended": 1 }"#;
         let s: Settings = serde_json::from_str(bad).expect("reads");
-        assert_eq!((s.palette.as_str(), s.nav_expanded, s.theme.as_str()), ("standard", false, "light"));
+        assert_eq!((s.nav_expanded, s.theme.as_str()), (false, "light"));
         assert!(!s.startup_extended);
         // The basic tab is not written at all; the advanced one is.
         assert!(!serde_json::to_string(&Settings::default()).expect("writes").contains("startup_extended"));
         let advanced = Settings { startup_extended: true, ..Settings::default() };
         let json = serde_json::to_string(&advanced).expect("writes");
         assert!(serde_json::from_str::<Settings>(&json).expect("reads").startup_extended);
-        let custom = Settings { palette: "glass".into(), nav_expanded: true, ..Settings::default() };
+        let custom = Settings { nav_expanded: true, ..Settings::default() };
         let json = serde_json::to_string(&custom).expect("writes");
-        assert!(json.contains(r#""palette":"glass""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
     }
 
@@ -629,10 +618,10 @@ mod tests {
         assert!(json.contains(r#""sorts":{"procs":"memory","startup":"name"}"#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).expect("reads"), custom);
         for bad in [r#""name""#, "5", "[]", "null"] {
-            let json = format!(r#"{{ "theme": "light", "sorts": {bad}, "palette": "glass" }}"#);
+            let json = format!(r#"{{ "theme": "light", "sorts": {bad} }}"#);
             let s: Settings = serde_json::from_str(&json).expect("reads");
             assert!(s.sorts.is_empty(), "{bad}");
-            assert_eq!((s.theme.as_str(), s.palette.as_str()), ("light", "glass"), "{bad}");
+            assert_eq!(s.theme, "light", "{bad}");
         }
         let mixed = r#"{ "sorts": { "procs": "memory", "startup": 3, "links": null }, "theme": "light" }"#;
         let s: Settings = serde_json::from_str(mixed).expect("reads");

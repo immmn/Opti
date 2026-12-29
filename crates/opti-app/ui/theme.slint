@@ -149,7 +149,7 @@ export global Theme {
     out property <color> bad-text: p.bad.mix(p.text, status-mix);
     out property <color> warn-text: p.warn.mix(p.text, status-mix);
 
-    // The side rail: equal to the card and its text in most themes, a dark capsule in "glass".
+    // The side rail.
     out property <color> rail: p.rail;
     out property <color> rail-text: p.rail-text;
     out property <color> rail-text-2: p.rail-text-2;
@@ -160,13 +160,10 @@ export global Theme {
     // The rail over the page (the menu of a narrow window): opaque, like `card-solid`.
     out property <color> rail-solid: p.rail.alpha == 255 ? p.rail
         : p.bg.mix(p.rail.with-alpha(1), 1 - p.rail.alpha / 255);
-    // The rail is a dark capsule apart from the cards ("glass", set by Opti): the accent would
-    // vanish on it, so the active row of the expanded menu is `rail-active` there.
-    in property <bool> rail-capsule;
-    out property <color> rail-pill: rail-capsule ? p.rail-active : p.invert;
-    out property <color> rail-pill-text: rail-capsule ? p.rail-text : p.invert-text;
+    out property <color> rail-pill: p.invert;
+    out property <color> rail-pill-text: p.invert-text;
 
-    // Corner radius of cards, per theme; buttons, chips and tabs stay pills in every theme.
+    // Corner radius of cards; buttons, chips and tabs are pills.
     out property <length> radius: p.radius;
     // The card as an opaque colour (the card composited over `bg`): popups over the page use it,
     // so a translucent glass card does not let the page show through.

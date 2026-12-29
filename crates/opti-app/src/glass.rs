@@ -72,6 +72,7 @@ pub fn plate(window: (u32, u32), area: [f32; 4], radius: f32, scale: f32, dark: 
 
 fn pixels(window: (u32, u32), area: [f32; 4], radius: f32, scale: f32, dark: bool) -> SharedPixelBuffer<Rgba8Pixel> {
     let look = if dark { &NIGHT } else { &DAY };
+    let shade = if dark { look.shade } else { crate::backdrop::shade() };
     let [left, top, w, h] = area.map(|v| v.round() as i32);
     let (w, h) = (w.max(1), h.max(1));
     let margin = (MARGIN * scale).round() as i32;
@@ -113,7 +114,7 @@ fn pixels(window: (u32, u32), area: [f32; 4], radius: f32, scale: f32, dark: boo
                 let shadow = look.shadow * blurred * (1.0 - smooth(d / fade - 1.0));
                 let line = look.line * (0.5 + scale - d).clamp(0.0, 1.0);
                 alpha = (line + shadow * (1.0 - line)) * (1.0 - card);
-                color = look.shade.map(|v| v * alpha);
+                color = shade.map(|v| v * alpha);
             }
             if card > 0.0 {
                 let behind = sky.at((col - margin).clamp(0, w - 1) as usize, top + row - margin);

@@ -53,16 +53,6 @@ pub fn ui_language() -> u16 {
     unsafe { GetUserDefaultUILanguage() }
 }
 
-/// Поточна година за місцевим часом (0–23).
-pub fn local_hour() -> u32 {
-    // SAFETY: структура заповнюється функцією.
-    unsafe {
-        let mut time: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
-        u32::from(time.wHour)
-    }
-}
-
 /// Місцевий час для імен файлів: `РРРРММДД-ГГХХСС`.
 pub fn local_stamp() -> String {
     // SAFETY: структура заповнюється функцією.

@@ -1,14 +1,12 @@
-//! Choosing the colours of the PC on the live Home: the panel with the ready sets and the window of one
-//! part, which a click on the part itself opens.
+//! Choosing the colours of the PC on the live Home: the panel with the eyes and the window of one part,
+//! which a click on the part itself opens.
 
 use super::dye::{blend, encoded, Dyes, Lin};
 use super::page::{self, with, Page};
-use super::rig::portraits;
-use super::Device;
 use crate::models::bind;
-use crate::{ui, ColorDot, ColorKnob, ColorPart, ColorSet, LiveColors, MainWindow};
+use crate::{ui, ColorDot, ColorKnob, ColorPart, LiveColors, MainWindow};
 use opti_core::i18n::t;
-use opti_core::pclook::{of_eye, sets, Paint, PcLook, Rgb, AURORA, BLACK, BODIES, LIGHTS, PARTS, RAM};
+use opti_core::pclook::{of_eye, Paint, PcLook, Rgb, AURORA, BLACK, BODIES, LIGHTS, PARTS, RAM};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -16,8 +14,7 @@ use std::time::Duration;
 
 /// Changes come one after another while a knob is dragged: the file is written once they stop.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
-/// Logical pixels: the picture of a set, the samples in the panel and in the part's window, the field.
-const PORTRAIT: [f32; 2] = [140.0, 92.0];
+/// Logical pixels: the samples in the panel and in the part's window, the field.
 const SAMPLE: f32 = 24.0;
 const DOT: f32 = 28.0;
 const FIELD: [f32; 2] = [246.0, 84.0];
@@ -56,10 +53,6 @@ pub struct Panel {
     pub stale: bool,
     unsaved: bool,
     samples: HashMap<(Sample, u32), Image>,
-    portraits: Vec<Image>,
-    /// What the portraits were made for.
-    portrayed: Option<(Vec<Device>, [i32; 2], String)>,
-    sets: Rc<VecModel<ColorSet>>,
     parts: Rc<VecModel<ColorPart>>,
     dots: Rc<VecModel<ColorDot>>,
     knobs: Rc<VecModel<ColorKnob>>,
@@ -72,14 +65,6 @@ thread_local! {
 pub fn connect(window: &MainWindow) {
     let colors = window.global::<LiveColors>();
     colors.on_toggle(toggle);
-    colors.on_pick_set(|i| {
-        change(|p| {
-            if let Some((_, look)) = usize::try_from(i).ok().and_then(|i| sets().into_iter().nth(i)) {
-                p.look = look;
-            }
-            p.colors.part = None;
-        });
-    });
     colors.on_reset(|| {
         let look = of_eye(&crate::state::app().settings().eye);
         change(|p| p.look = look);
@@ -375,14 +360,6 @@ pub fn show(window: &MainWindow) {
             return;
         }
         let (look, c) = (p.look, &mut p.colors);
-        let ready = sets();
-        let rows = ready.iter().enumerate().map(|(i, (id, set))| ColorSet {
-            name: text("set", id),
-            picture: c.portraits.get(i).cloned().unwrap_or_default(),
-            on: *set == look,
-        });
-        bind(&c.sets, rows.collect(), || live.get_sets(), |v| live.set_sets(v));
-        live.set_own(p.own && ready.iter().all(|(_, set)| *set != look));
         live.set_changed(p.own);
         live.set_lit(look.0.iter().any(|part| part.on));
         let rows = (0..PARTS.len()).map(|i| ColorPart {
@@ -435,35 +412,6 @@ pub fn show(window: &MainWindow) {
             live.set_code(now.to_string().into());
         }
     });
-}
-
-/// Draws the ready sets on this very PC, in the background, unless that is done.
-pub fn portray(window: &MainWindow) {
-    let scale = window.window().scale_factor();
-    let eye = window.global::<crate::Appearance>().get_eye().to_string();
-    let wanted = with(|p| {
-        let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
-        let wanted = (devices, PORTRAIT.map(|v| (v * scale).round() as i32), eye);
-        let new = p.colors.portrayed.as_ref() != Some(&wanted);
-        p.colors.portrayed = Some(wanted.clone());
-        new.then_some(wanted)
-    });
-    let Some((devices, size, eye)) = wanted else { return };
-    let work = move || {
-        let made = portraits(&devices, size, &sets().map(|s| s.1), &eye);
-        let _ = slint::invoke_from_event_loop(move || {
-            with(|p| {
-                if p.colors.portrayed == Some((devices, size, eye)) {
-                    p.colors.portraits = made.iter().map(page::picture).collect();
-                }
-            });
-            if let Some(window) = ui::window() {
-                show(&window);
-            }
-        });
-    };
-    // Without a thread the sets have only their names.
-    let _ = std::thread::Builder::new().name("opti-colors".into()).spawn(work);
 }
 
 /// The look to start with, and whether the user has chosen it: until then it is that of the eye.
@@ -551,7 +499,7 @@ mod tests {
     #[test]
     fn every_name_has_a_text() {
         let ids = LIGHTS.iter().chain(&BODIES).map(|(id, _)| ("name", *id));
-        let ids = ids.chain(PARTS.map(|id| ("part", id))).chain(sets().map(|(id, _)| ("set", id)));
+        let ids = ids.chain(PARTS.map(|id| ("part", id)));
         for (prefix, id) in ids.chain([("name", "pied")]) {
             assert!(!text(prefix, id).starts_with("colors."), "{prefix}.{id}");
         }
