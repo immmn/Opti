@@ -100,22 +100,18 @@ impl<'de> Deserialize<'de> for PcLook {
     }
 }
 
-/// The colours of the PC with this eye on its pump, until the user picks other ones: the light of the eye, and
-/// its second colour on the memory.
+/// The colours of the PC with this eye on its pump, until the user picks other ones: the light of the eye on
+/// every part.
 pub fn of_eye(id: &str) -> PcLook {
-    let lit = |a: u32, b: u32, ram: u32| {
-        let mut look = PcLook([Paint { light: [rgb(a), rgb(b)], ..Paint::default() }; 4]);
-        look.0[RAM].light = [rgb(ram); 2];
-        look
-    };
+    let lit = |a: u32, b: u32| PcLook([Paint { light: [rgb(a), rgb(b)], ..Paint::default() }; 4]);
     match id {
-        "tide" => lit(0x6fe3ff, 0x1f7dff, 0xff8a5c),
-        "flower" => lit(0xff8f80, 0xff1f3d, 0xff5a50),
-        "dawn" => lit(0xffc15e, 0xff4a2a, 0xffa94d),
-        "eclipse" => lit(0xc79bff, 0x6a2cff, 0xffcf7a),
-        "wings" => lit(0xb6ff9e, 0x0fc98f, 0xffd66b),
+        "tide" => lit(0x6fe3ff, 0x1f7dff),
+        "flower" => lit(0xff8f80, 0xff1f3d),
+        "dawn" => lit(0xffc15e, 0xff4a2a),
+        "eclipse" => lit(0xc79bff, 0x6a2cff),
+        "wings" => lit(0xb6ff9e, 0x0fc98f),
         "shutter" => {
-            let mut look = lit(0xffffff, 0xffffff, 0xffffff);
+            let mut look = lit(0xffffff, 0xffffff);
             look.0[RAM].body = Some(BLACK);
             look
         }
