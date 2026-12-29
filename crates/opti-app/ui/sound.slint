@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField, Scrim, FocusRing } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 // The frequency response as two paths: the line and the fill under it.
@@ -56,6 +56,7 @@ export global Sound {
     in property <[PresetRow]> all-favorites;
     in property <bool> order-open;
     // Номер активного пресета в presets або −1: список сам прокручується до нього.
+    in property <string> active-id;
     in property <int> active-row: -1;
 
     in property <string> view-name;
@@ -676,10 +677,12 @@ component PresetItem inherits Rectangle {
     height: 54px;
     border-radius: 14px;
     // Поки редагують пресет, список недоступний: приглушені кольори (не прозорість — див. Theme.disabled-fill).
-    background: root.item.active ? (root.enabled ? Theme.invert : Theme.raised)
-        : root.item.viewed ? Theme.hover : touch.has-hover ? Theme.raised : transparent;
+    // The list draws the plates of the active row and of the row under the cursor.
+    in property <bool> covered;
+    out property <bool> hovered: touch.has-hover;
+    background: root.item.viewed && !root.item.active && !root.covered ? Theme.hover : transparent;
     animate background { duration: Theme.ms(120ms); }
-    property <bool> lit: root.item.active && root.enabled;
+    property <bool> lit: root.covered && root.enabled;
     // The row is filled with `raised` (under the cursor, or active while the list waits): the
     // letter circle steps to `hover` so it does not vanish into it.
     property <bool> on-raised: root.item.active ? !root.enabled : !root.item.viewed && touch.has-hover;
@@ -696,7 +699,7 @@ component PresetItem inherits Rectangle {
         enabled: root.enabled;
         radius: root.border-radius;
         color: root.lit ? Theme.invert-text : Theme.text;
-        animate color { duration: Theme.ms(150ms); }
+        animate color { duration: Theme.ms(60ms); }
         activate => { root.activate(); }
     }
     HorizontalLayout {
@@ -710,11 +713,11 @@ component PresetItem inherits Rectangle {
                 height: 34px;
                 border-radius: 17px;
                 background: root.lit ? Theme.invert-text.with-alpha(0.1) : root.on-raised ? Theme.hover : Theme.raised;
-                animate background { duration: Theme.ms(150ms); }
+                animate background { duration: Theme.ms(60ms); }
                 Text {
                     text: root.item.letter;
                     color: root.lit ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
-                    animate color { duration: Theme.ms(150ms); }
+                    animate color { duration: Theme.ms(60ms); }
                     font-size: 13px;
                     font-weight: 600;
                 }
@@ -727,7 +730,7 @@ component PresetItem inherits Rectangle {
             Text {
                 text: root.item.name;
                 color: root.lit ? Theme.invert-text : root.enabled ? Theme.text : Theme.text-3;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.ms(60ms); }
                 font-size: 13px;
                 font-weight: 600;
                 overflow: elide;
@@ -736,7 +739,7 @@ component PresetItem inherits Rectangle {
             if root.item.desc != "" : Text {
                 text: root.item.desc;
                 color: root.lit ? Theme.invert-text.mix(Theme.invert, 0.8) : root.enabled ? Theme.text-2 : Theme.text-3;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.ms(60ms); }
                 font-size: 11px;
                 overflow: elide;
             }
@@ -758,18 +761,18 @@ component PresetItem inherits Rectangle {
 }
 
 component PresetList inherits Card {
-    property <[{ id: string, key: string }]> categories: [
-        { id: "all", key: "cat.all" },
-        { id: "music", key: "cat.music" },
-        { id: "games", key: "cat.games" },
-        { id: "voice", key: "cat.voice" },
-        { id: "fix", key: "cat.fix" },
-        { id: "custom", key: "cat.custom" }
+    property <[{id: string, label: string}]> categories: [
+        { id: "all", label: Tr.t("cat.all") },
+        { id: "music", label: Tr.t("cat.music") },
+        { id: "games", label: Tr.t("cat.games") },
+        { id: "voice", label: Tr.t("cat.voice") },
+        { id: "fix", label: Tr.t("cat.fix") },
+        { id: "custom", label: Tr.t("cat.custom") }
     ];
-    property <[{ id: string, key: string }]> input-categories: [
-        { id: "all", key: "cat.all" },
-        { id: "mic", key: "cat.mic" },
-        { id: "custom", key: "cat.custom" }
+    property <[{id: string, label: string}]> input-categories: [
+        { id: "all", label: Tr.t("cat.all") },
+        { id: "mic", label: Tr.t("cat.mic") },
+        { id: "custom", label: Tr.t("cat.custom") }
     ];
 
     // Активний пресет має бути на видноті: перемкнули клавішею чи відкрили сторінку —
@@ -786,7 +789,21 @@ component PresetList inherits Card {
             list.content-y = list.height - (root.active-row + 1) * root.row-pitch;
         }
     }
-    changed active-row => { root.reveal-active(); }
+    changed active-row => {
+        root.reveal-active();
+        root.mark-active();
+    }
+    // The plate of the preset that plays goes to the next one; a filter that moves the row does not
+    // send it anywhere.
+    property <string> active-id: Sound.active-id;
+    changed active-id => { root.mark-active(); }
+    init => { root.mark-active(); }
+    function mark-active() {
+        let top = root.active-row * root.row-pitch;
+        mark.place(root.active-row < 0 ? "" : root.active-id, top, top + root.row-pitch - 2px);
+    }
+    mark := Chase { }
+    slide := Slide { }
     // Перший показ: `changed` не спрацьовує на початкове значення, а висота списку
     // відома лише після розкладки — тому один раз трохи згодом.
     Timer {
@@ -838,19 +855,16 @@ component PresetList inherits Card {
             edited => { Sound.filter-changed(); }
         }
 
-        HorizontalLayout {
+        PillBar {
+            pill-height: 26px;
             spacing: 3px;
-            for item in Sound.tab == "input" ? root.input-categories : root.categories : Chip {
-                height: 26px;
-                compact: true;
-                text: Tr.t(item.key);
-                selected: Sound.category == item.id;
-                clicked => {
-                    Sound.category = item.id;
-                    Sound.filter-changed();
-                }
+            items: Sound.tab == "input" ? root.input-categories : root.categories;
+            selected: Sound.category;
+            picked(id) => {
+                Sound.category = id;
+                Sound.filter-changed();
             }
-            Rectangle { }
+            moved(side) => { slide.go(side); }
         }
 
         Rectangle {
@@ -859,10 +873,23 @@ component PresetList inherits Card {
             animate content-y { duration: Theme.ms(200ms); easing: ease-out; }
             content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+            plate := HoverPlate { rows: Sound.presets.length; }
+            if root.active-row >= 0 : Rectangle {
+                x: slide.dx;
+                y: mark.a;
+                width: parent.width;
+                height: mark.b - mark.a;
+                border-radius: 14px;
+                background: Sound.editing || Sound.mic-locked ? Theme.raised : Theme.invert;
+                animate background { duration: Theme.ms(120ms); }
+            }
             items := VerticalLayout {
+                x: slide.dx;
                 alignment: start;
                 spacing: 2px;
                 for row in Sound.presets : PresetItem {
+                    covered: root.active-row >= 0 && self.y + self.height / 2 > mark.a && self.y + self.height / 2 < mark.b;
+                    changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     item: row;
                     enabled: !Sound.editing && !Sound.mic-locked;
                     starrable: Sound.tab != "input";
@@ -1270,19 +1297,15 @@ component FavoritesOrder inherits Card {
 
 // ---------------------------------------------------------------- вкладки й пристрої
 
-component SoundTabs inherits HorizontalLayout {
-    spacing: 6px;
-    height: 32px;
-    for item in [{ id: "output", key: "sound.tab.output" }, { id: "input", key: "sound.tab.input" }] : TabPill {
-        text: Tr.t(item.key);
-        selected: Sound.tab == item.id;
-        enabled: !Sound.editing;
-        clicked => {
-            Sound.tab = item.id;
-            Sound.tab-changed();
-        }
+component SoundTabs inherits PillBar {
+    tabs: true;
+    items: [{ id: "output", label: Tr.t("sound.tab.output") }, { id: "input", label: Tr.t("sound.tab.input") }];
+    selected: Sound.tab;
+    enabled: !Sound.editing;
+    picked(id) => {
+        Sound.tab = id;
+        Sound.tab-changed();
     }
-    Rectangle { }
 }
 
 // Вкладка «Ввід», коли жоден мікрофон не має Equalizer APO: пресети нічого б не змінили.
@@ -1589,16 +1612,14 @@ component DevicesDialog inherits Card {
     }
 }
 
-// Пігулка рівня шумоприглушення: як вкладка, але вужча; ширина не залежить ні від мови, ні від вибору.
-component LevelPill inherits TabPill {
-    width: 72px;
-    height: 30px;
-    border-radius: 15px;
-}
-
 // Картка «Мікрофон» на вкладці «Ввід»: що грає на мікрофоні, обхід і шумоприглушення.
 component MicCard inherits Card {
-    property <[string]> levels: ["mic.dn.off", "mic.dn.light", "mic.dn.medium", "mic.dn.strong"];
+    property <[{id: string, label: string}]> levels: [
+        { id: "0", label: Tr.t("mic.dn.off") },
+        { id: "1", label: Tr.t("mic.dn.light") },
+        { id: "2", label: Tr.t("mic.dn.medium") },
+        { id: "3", label: Tr.t("mic.dn.strong") }
+    ];
 
     HorizontalLayout {
         padding: 18px;
@@ -1734,12 +1755,15 @@ component MicCard inherits Card {
                 }
             }
             if Sound.denoise-ready : HorizontalLayout {
-                spacing: 4px;
-                for key[index] in root.levels : LevelPill {
-                    text: Tr.t(key);
-                    selected: Sound.denoise-level == index;
+                PillBar {
+                    tabs: true;
+                    tab-width: 72px;
+                    pill-height: 30px;
+                    spacing: 4px;
+                    items: root.levels;
+                    selected: Sound.denoise-level;
                     enabled: !Sound.editing && !Sound.mic-locked;
-                    clicked => { Sound.set-denoise(index); }
+                    picked(index) => { Sound.set-denoise(index.to-float()); }
                 }
             }
             if !Sound.denoise-ready : HorizontalLayout {

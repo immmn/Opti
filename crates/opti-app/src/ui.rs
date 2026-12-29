@@ -11,7 +11,9 @@ use crate::{
     apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog, healthpage,
     home, keyspage, playpage, startpage, tweakpage,
 };
-use crate::{curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
+use crate::{
+    curve, motion, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks,
+};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
@@ -212,6 +214,7 @@ pub fn open_page(page: &str) {
     rewatch();
     if let Some(ui) = window() {
         let shell = ui.global::<Shell>();
+        shell.set_page_side(if nav::below(page, &left) { 1 } else { -1 });
         shell.set_page(page.into());
         // The menu over the page closes on a section, as a dropdown does; the one beside the page
         // opened by the cursor stays while the cursor is on it.
@@ -995,6 +998,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_filter_changed(refresh);
     // Розмір вікна змінився: крива йде за ним сама, точки редактора перебудовуємо.
     let weak = ui.as_weak();
+    ui.global::<crate::Motion>().on_blob(|from, a, b, r, at| motion::blob(&from, a, b, r, at));
     sound.on_curve_at(|done, _, width, height| curve_at(done, width, height));
     sound.on_chart_resized(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -1125,6 +1129,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     clean.on_select_all(cleanpage::select_all);
     clean.on_clean(cleanpage::start_clean);
     clean.on_rescan(cleanpage::rescan);
+    clean.on_size_text(|bytes, partial| cleanpage::size_text(bytes as u64, partial).into());
     startpage::connect(&ui.global::<Startup>());
     let tweaks = ui.global::<Tweaks>();
     tweaks.on_toggle(|id, on| tweakpage::toggle(&id, on));
@@ -1439,6 +1444,7 @@ fn fill_sound(ui: &MainWindow, settings: &opti_core::settings::Settings) {
         .map(|p| row(p, is_favorite(&p.id), shown == Some(p.id.as_str()), p.id == viewed.id))
         .collect();
     drop(library);
+    sound.set_active_id(rows.iter().find(|r| r.active).map(|r| r.id.clone()).unwrap_or_default());
     sound.set_active_row(rows.iter().position(|r| r.active).map_or(-1, |i| i as i32));
     PRESET_ROWS.with(|m| bind(m, rows, || sound.get_presets(), |v| sound.set_presets(v)));
 

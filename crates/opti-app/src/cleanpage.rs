@@ -409,7 +409,7 @@ fn note(e: &Entry, admin: bool) -> String {
 }
 
 /// Size of a category or of the selection: "—" when empty, "≥ 1.2 GB" when only partly visible.
-fn size_text(found: u64, partial: bool) -> String {
+pub fn size_text(found: u64, partial: bool) -> String {
     match (found, partial) {
         (0, _) => "—".into(),
         (n, true) => format!("≥ {}", bytes(n)),
@@ -460,7 +460,10 @@ pub fn fill(ui: &MainWindow) {
         let selected_bytes: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.bytes)).sum();
         let selected_files: u64 = chosen.iter().filter_map(|e| e.found.map(|f| f.files)).sum();
         let scanning = p.scanning();
-        g.set_total(size_text(selected_bytes, chosen.iter().any(|e| partial(e))).into());
+        g.set_total_bytes(selected_bytes as f32);
+        let hidden = chosen.iter().any(|e| partial(e));
+        g.set_total_partial(hidden);
+        g.set_total(size_text(selected_bytes, hidden).into());
         g.set_total_sub(
             if chosen.is_empty() {
                 i18n::t("clean.nothing")

@@ -1,7 +1,7 @@
 // Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Toggle, Keycap, TabPill, Keyboard, SearchField, Chip, CheckBox, PillButton, Scrim, FocusRing } from "widgets.slint";
+import { Card, Toggle, Keycap, PillBar, Keyboard, SearchField, CheckBox, PillButton, Scrim, FocusRing, Slide, HoverPlate, Count } from "widgets.slint";
 
 export struct StartupRow {
     id: int,
@@ -93,8 +93,8 @@ component Row inherits Rectangle {
 
     height: 58px;
     border-radius: 14px;
-    background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
     touch := TouchArea { }
     HorizontalLayout {
         padding-left: 10px;
@@ -232,8 +232,8 @@ component ExtLine inherits Rectangle {
     accessible-action-default => { root.open-menu(10px, root.height - 6px); }
     height: 64px;
     border-radius: 14px;
-    background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open-menu(self.mouse-x, self.mouse-y); }
@@ -353,27 +353,21 @@ component ExtLine inherits Rectangle {
     }
 }
 
-component Categories inherits HorizontalLayout {
-    spacing: 6px;
-    height: 28px;
-    for item in [
-        { id: "all", key: "autoruns.cat.all" },
-        { id: "logon", key: "autoruns.cat.logon" },
-        { id: "tasks", key: "autoruns.cat.tasks" },
-        { id: "services", key: "autoruns.cat.services" },
-        { id: "drivers", key: "autoruns.cat.drivers" },
-        { id: "explorer", key: "autoruns.cat.explorer" },
-        { id: "other", key: "autoruns.cat.other" },
-    ] : Chip {
-        compact: true;
-        text: Tr.t(item.key);
-        selected: Startup.category == item.id;
-        clicked => {
-            Startup.category = item.id;
-            Startup.filter-changed();
-        }
+component Categories inherits PillBar {
+    items: [
+        { id: "all", label: Tr.t("autoruns.cat.all") },
+        { id: "logon", label: Tr.t("autoruns.cat.logon") },
+        { id: "tasks", label: Tr.t("autoruns.cat.tasks") },
+        { id: "services", label: Tr.t("autoruns.cat.services") },
+        { id: "drivers", label: Tr.t("autoruns.cat.drivers") },
+        { id: "explorer", label: Tr.t("autoruns.cat.explorer") },
+        { id: "other", label: Tr.t("autoruns.cat.other") },
+    ];
+    selected: Startup.category;
+    picked(id) => {
+        Startup.category = id;
+        Startup.filter-changed();
     }
-    Rectangle { }
 }
 
 component MicrosoftSwitch inherits Rectangle {
@@ -421,21 +415,15 @@ component MicrosoftSwitch inherits Rectangle {
     }
 }
 
-component Tabs inherits HorizontalLayout {
-    spacing: 6px;
-    height: 32px;
-    for item in [{ extended: false, key: "startup.tab.normal" }, { extended: true, key: "startup.tab.extended" }] : TabPill {
-        text: Tr.t(item.key);
-        selected: Startup.extended == item.extended;
-        clicked => {
-            if (Startup.extended != item.extended) {
-                Startup.extended = item.extended;
-                Startup.query = "";
-                Startup.tab-changed();
-            }
-        }
+component Tabs inherits PillBar {
+    tabs: true;
+    items: [{ id: "normal", label: Tr.t("startup.tab.normal") }, { id: "extended", label: Tr.t("startup.tab.extended") }];
+    selected: Startup.extended ? "extended" : "normal";
+    picked(id) => {
+        Startup.extended = id == "extended";
+        Startup.query = "";
+        Startup.tab-changed();
     }
-    Rectangle { }
 }
 
 component Message inherits Text {
@@ -447,12 +435,14 @@ component Message inherits Text {
 }
 
 component ListCard inherits Card {
+    slide := Slide { }
     VerticalLayout {
         padding: 14px;
         spacing: 8px;
         HorizontalLayout {
             spacing: 8px;
-            Tabs { }
+            Tabs { moved(side) => { slide.go(side); } }
+            Rectangle { }
             Text {
                 text: Startup.status;
                 color: Theme.warn-text;
@@ -461,7 +451,7 @@ component ListCard inherits Card {
                 overflow: elide;
             }
         }
-        if Startup.extended : Categories { }
+        if Startup.extended : Categories { moved(side) => { slide.go(side); } }
         HorizontalLayout {
             spacing: 12px;
             SearchField {
@@ -477,14 +467,20 @@ component ListCard inherits Card {
             list := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+                plate := HoverPlate { rows: Startup.extended ? Startup.ext-rows.length : Startup.rows.length; }
                 items := VerticalLayout {
+                    x: slide.dx;
                     alignment: start;
                     spacing: 2px;
                     for row in (Startup.extended ? [] : Startup.rows) : Row {
                         item: row;
                         toggled(on) => { Startup.toggle(row.id, on); }
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     }
-                    for row in (Startup.extended ? Startup.ext-rows : []) : ExtLine { item: row; }
+                    for row in (Startup.extended ? Startup.ext-rows : []) : ExtLine {
+                        item: row;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                    }
                     if Startup.extended && Startup.ext-loading : Message { text: Tr.t("autoruns.loading"); }
                     if Startup.extended && !Startup.ext-loading && Startup.ext-rows.length == 0 && Startup.not-found == "" : Message {
                         text: Tr.t("autoruns.empty");
@@ -518,8 +514,8 @@ component SummaryCard inherits Card {
         }
         HorizontalLayout {
             spacing: 8px;
-            Text {
-                text: Startup.enabled-count;
+            Count {
+                value: Startup.enabled-count;
                 color: Theme.text;
                 font-size: 44px;
                 font-weight: 600;
@@ -637,8 +633,9 @@ component ExtSummaryCard inherits Card {
             color: Theme.text-2;
             font-size: 12px;
         }
-        Text {
-            text: Startup.ext-loading ? "…" : Startup.ext-total;
+        Count {
+            value: Startup.ext-total;
+            text: Startup.ext-loading ? "…" : Math.round(self.shown);
             color: Theme.text;
             font-size: 44px;
             font-weight: 600;

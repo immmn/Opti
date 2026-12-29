@@ -12,6 +12,12 @@ pub fn resolve(requested: &str, sound: bool) -> Option<&'static str> {
     Some(if page == "sound" && !sound { "home" } else { page })
 }
 
+/// The page `to` lies below `from` in the rail.
+pub fn below(to: &str, from: &str) -> bool {
+    let place = |page: &str| PAGES.iter().position(|p| *p == page);
+    place(to) > place(from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,6 +47,12 @@ mod tests {
         assert_eq!(resolve("appearance", false), Some("appearance"));
         // Not a rail list item: it sits last, after the numbered sections.
         assert_eq!(PAGES.last(), Some(&"appearance"));
+    }
+
+    #[test]
+    fn a_page_knows_its_side() {
+        assert!(below("sound", "home") && below("appearance", "apps"));
+        assert!(!below("home", "sound") && !below("play", "tweaks"));
     }
 
     #[test]

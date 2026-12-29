@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, FocusRing, Keyboard, Rise, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, Card, FocusRing, Keyboard, Motion, Blob, Chase, Rise, Tip, TipDelay } from "widgets.slint";
 import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -14,7 +14,7 @@ import { Appearance, AppearancePage, ThemeTile, Keys, KeyRow } from "appearance.
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
-export { ApoSetup, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
+export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
 export { Health, Issue, Line }
 export { Apps, UpdateRow, BuiltinRow, Appearance, ThemeTile, Keys, KeyRow }
@@ -24,6 +24,11 @@ export global Shell {
     // Відкритий розділ: "home", "sound", "play", "clean", "tweaks", "startup", "health", "apps"
     // або "appearance" (the button at the bottom of the rail).
     in-out property <string> page: "home";
+    // The open page lies below the last one in the rail (1) or above it (-1): it comes from there.
+    in property <int> page-side: 1;
+    // Where the button of the open section lies in the rail; the button itself says so.
+    in-out property <length> nav-at;
+    in-out property <length> nav-tall;
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
     callback open-page(string);
@@ -84,6 +89,8 @@ component RailRow inherits Rectangle {
     in property <bool> active;
     // The rail is wider than the strip (expanded, or on its way there or back).
     in property <bool> wide;
+    // The rail's pill is under the row (the expanded menu).
+    in property <bool> covered;
     in property <color> tint: Theme.rail-text-3;
     // A thin line in the gap above the row: the first row of a group.
     in property <bool> group-start;
@@ -96,8 +103,8 @@ component RailRow inherits Rectangle {
     accessible-item-selected: root.active;
     accessible-action-default => { root.clicked(); }
     border-radius: 12px;
-    // Collapsed: a light plate under the active icon; expanded: the accent "pill".
-    background: root.active ? (root.wide ? Theme.rail-pill : Theme.rail-active)
+    // Collapsed: a light plate under the active icon; expanded: the accent "pill" of the rail.
+    background: root.active ? (root.wide ? transparent : Theme.rail-active)
         : touch.has-hover ? Theme.rail-active.with-alpha(0.5) : transparent;
     animate background { duration: Theme.ms(120ms); }
     // Зона наведення закриває й проміжки між кнопками (по 4 px згори й знизу при кроці 48 px):
@@ -126,8 +133,9 @@ component RailRow inherits Rectangle {
         source: root.icon;
         width: 18px;
         height: 18px;
-        colorize: !root.active ? root.tint : root.wide ? Theme.rail-pill-text : Theme.rail-text;
-        animate colorize { duration: Theme.ms(120ms); }
+        colorize: root.wide && root.covered ? Theme.rail-pill-text : root.active && !root.wide ? Theme.rail-text : root.tint;
+        // Fast: the pill passes under a row in a few frames, and the text must stay readable on it.
+        animate colorize { duration: Theme.ms(60ms); }
     }
     if root.wide : Rectangle {
         clip: true;
@@ -140,8 +148,8 @@ component RailRow inherits Rectangle {
             width: 98px;
             height: parent.height;
             text: root.label;
-            color: root.active ? Theme.rail-pill-text : Theme.rail-text-2;
-            animate color { duration: Theme.ms(150ms); }
+            color: root.covered ? Theme.rail-pill-text : Theme.rail-text-2;
+            animate color { duration: Theme.ms(60ms); }
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -151,8 +159,8 @@ component RailRow inherits Rectangle {
             width: 40px;
             height: parent.height;
             text: root.key;
-            color: root.active ? Theme.rail-pill-text.mix(Theme.rail-pill, 0.7) : Theme.rail-text-3;
-            animate color { duration: Theme.ms(150ms); }
+            color: root.covered ? Theme.rail-pill-text.mix(Theme.rail-pill, 0.7) : Theme.rail-text-3;
+            animate color { duration: Theme.ms(60ms); }
             font-size: 11px;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -175,6 +183,19 @@ component NavButton inherits RailRow {
     in property <string> page;
     // Button plus the gap below it; the rail makes it smaller when the window is too low for all buttons.
     in property <length> step: 48px;
+    // The rail's pill, from its top to its bottom.
+    in property <{a: length, b: length}> pill;
+    covered: root.y + root.height / 2 > root.pill.a && root.y + root.height / 2 < root.pill.b;
+    function report() {
+        if (root.active) {
+            Shell.nav-at = root.y;
+            Shell.nav-tall = root.height;
+        }
+    }
+    init => { root.report(); }
+    changed active => { root.report(); }
+    changed y => { root.report(); }
+    changed height => { root.report(); }
     property <bool> tip-here: Shell.nav-hover == root.page;
 
     height: root.step - 8px;
@@ -195,16 +216,6 @@ component NavButton inherits RailRow {
             Shell.nav-hover = "";
         }
     }
-    // Тонка мітка ліворуч — як вибраний пункт меню на макетах (у розгорнутому меню — «пігулка»).
-    Rectangle {
-        x: -10px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.active && !root.wide ? 18px : 0px;
-        border-radius: 1.5px;
-        background: Theme.rail-text;
-        animate height { duration: Theme.ms(150ms); easing: ease-out; }
-    }
 }
 
 component Rail inherits Card {
@@ -224,6 +235,32 @@ component Rail inherits Card {
     hover := TouchArea {
         width: root.width;
         height: root.height;
+        // The mark of the open section: a thin line at the left edge, the pill in the expanded menu.
+        // The leading edge goes first, the other one catches up.
+        property <length> at: Shell.nav-at;
+        property <length> tall: Shell.nav-tall;
+        changed at => { mark.place(Shell.page, self.at, self.at + self.tall); }
+        changed tall => { mark.place(Shell.page, self.at, self.at + self.tall); }
+        init => { mark.place(Shell.page, self.at, self.at + self.tall); }
+        mark := Chase { }
+        Rectangle {
+            x: Theme.rail-pad;
+            y: mark.a;
+            width: parent.width - 2 * Theme.rail-pad;
+            height: mark.b - mark.a;
+            border-radius: 12px;
+            background: root.wide ? Theme.rail-pill : transparent;
+            animate background { duration: Theme.ms(120ms); }
+        }
+        if !root.wide : Rectangle {
+            property <length> inset: (Shell.nav-tall - 18px) / 2;
+            x: 0px;
+            y: mark.a + self.inset;
+            width: 3px;
+            height: mark.b - mark.a - 2 * self.inset;
+            border-radius: 1.5px;
+            background: Theme.rail-text;
+        }
         VerticalLayout {
             padding: Theme.rail-pad;
             spacing: 8px;
@@ -288,6 +325,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/home.svg");
                 page: "home";
                 key: "Ctrl+1";
@@ -295,6 +333,7 @@ component Rail inherits Card {
             if Shell.sound-available : NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/sliders.svg");
                 page: "sound";
                 key: "Ctrl+2";
@@ -302,6 +341,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/gamepad.svg");
                 page: "play";
                 key: "Ctrl+3";
@@ -309,6 +349,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 group-start: true;
                 icon: @image-url("icons/trash.svg");
                 page: "clean";
@@ -317,6 +358,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/cpu.svg");
                 page: "tweaks";
                 key: "Ctrl+5";
@@ -324,6 +366,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/power.svg");
                 page: "startup";
                 key: "Ctrl+6";
@@ -331,6 +374,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 group-start: true;
                 icon: @image-url("icons/heart.svg");
                 page: "health";
@@ -339,6 +383,7 @@ component Rail inherits Card {
             NavButton {
                 step: root.step;
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/package.svg");
                 page: "apps";
                 key: "Ctrl+8";
@@ -349,6 +394,7 @@ component Rail inherits Card {
             // "Appearance": a section of its own, but at the bottom and always 40 px high.
             NavButton {
                 wide: root.wide;
+                pill: { a: mark.a, b: mark.b };
                 icon: @image-url("icons/palette.svg");
                 page: "appearance";
             }
@@ -647,15 +693,15 @@ export component MainWindow inherits Window {
                     y: (1 - Shell.splash-intro) * Theme.window-height / 3;
                     width: parent.width;
                     height: parent.height;
-                    if Shell.page == "home" : Rise { width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "sound" : Rise { width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "play" : Rise { width: parent.width; height: parent.height; PlayPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "clean" : Rise { width: parent.width; height: parent.height; CleanPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "tweaks" : Rise { width: parent.width; height: parent.height; TweaksPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "startup" : Rise { width: parent.width; height: parent.height; StartupPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "health" : Rise { width: parent.width; height: parent.height; HealthPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "apps" : Rise { width: parent.width; height: parent.height; AppsPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "appearance" : Rise { width: parent.width; height: parent.height; AppearancePage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "home" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "sound" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "play" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; PlayPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "clean" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; CleanPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "tweaks" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; TweaksPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "startup" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; StartupPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "health" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HealthPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "apps" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; AppsPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "appearance" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; AppearancePage { width: parent.width; height: parent.height; } }
                 }
             }
         }

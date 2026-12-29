@@ -1,7 +1,7 @@
 // Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, IconButton, Keycap, CheckBox, FocusRing } from "widgets.slint";
+import { Card, PillButton, IconButton, Keycap, CheckBox, HoverPlate, FocusRing } from "widgets.slint";
 
 export struct CleanRow {
     key: string,
@@ -22,6 +22,11 @@ export struct CleanRow {
 export global Clean {
     in property <[CleanRow]> rows;
     in property <string> total;
+    // The size runs to its new value; Rust writes the values on the way.
+    in property <float> total-bytes;
+    // Some of it is hidden without rights: "≥ 1,2 GB", on the way too.
+    in property <bool> total-partial;
+    pure callback size-text(/* bytes */ float, /* partial */ bool) -> string;
     in property <string> total-sub;
     in property <bool> busy;
     in property <bool> scanning;
@@ -57,8 +62,8 @@ component Row inherits Rectangle {
     accessible-action-default => { if (!root.locked && !root.item.disabled) { root.toggle(); } }
     height: 62px;
     border-radius: 14px;
-    background: touch.has-hover && !root.locked ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover && !root.locked;
     touch := TouchArea {
         enabled: !root.locked && !root.item.disabled;
         mouse-cursor: pointer;
@@ -187,6 +192,7 @@ component ListCard inherits Card {
             list := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+                plate := HoverPlate { rows: Clean.rows.length; }
                 items := VerticalLayout {
                     alignment: start;
                     spacing: 2px;
@@ -194,6 +200,7 @@ component ListCard inherits Card {
                         item: row;
                         locked: Clean.busy;
                         toggle => { Clean.toggle(row.key); }
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     }
                 }
             }
@@ -219,7 +226,9 @@ component SummaryCard inherits Card {
             font-size: 12px;
         }
         Text {
-            text: Clean.total;
+            property <float> shown: Clean.total-bytes;
+            animate shown { duration: Theme.ms(260ms); easing: ease-out; }
+            text: self.shown == Clean.total-bytes ? Clean.total : Clean.size-text(self.shown, Clean.total-partial);
             color: Theme.text;
             font-size: 44px;
             font-weight: 600;

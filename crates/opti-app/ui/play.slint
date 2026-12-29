@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 export struct SceneTile {
@@ -306,8 +306,8 @@ component GameLine inherits Rectangle {
     in property <bool> excluded;
     height: 52px;
     border-radius: 12px;
-    background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
     touch := TouchArea { }
     HorizontalLayout {
         padding-left: 10px;
@@ -472,15 +472,23 @@ component GamesCard inherits Card {
             list := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+                plate := HoverPlate {
+                    rows: Play.candidates.length + Play.games.length + Play.excluded.length;
+                    border-radius: 12px;
+                }
                 items := VerticalLayout {
                     alignment: start;
                     if Play.candidates.length > 0 : SectionLabel { text: Tr.t("play.candidates"); }
                     for g in Play.candidates : GameLine {
                         item: g;
                         candidate: true;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     }
                     if Play.candidates.length > 0 && Play.games.length > 0 : SectionLabel { text: Tr.t("play.recent"); }
-                    for g in Play.games : GameLine { item: g; }
+                    for g in Play.games : GameLine {
+                        item: g;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                    }
                     if Play.games.length == 0 && Play.candidates.length == 0 : Text {
                         height: 90px;
                         text: Play.enabled ? Tr.t("play.empty_on") : Tr.t("play.empty_off");
@@ -494,6 +502,7 @@ component GamesCard inherits Card {
                     for g in (Play.excluded-open ? Play.excluded : []) : GameLine {
                         item: g;
                         excluded: true;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     }
                 }
             }
@@ -902,11 +911,17 @@ component SceneEditor inherits Card {
             font-weight: 600;
         }
         HorizontalLayout {
-            spacing: 6px;
-            for key in ["keep", "saver", "balanced", "high"] : Chip {
-                text: Tr.t("power." + key);
-                selected: Play.edit-power == key;
-                clicked => { Play.edit-power-set(key); }
+            PillBar {
+                pad: 10px;
+                font-size: 12px;
+                items: [
+                    { id: "keep", label: Tr.t("power.keep") },
+                    { id: "saver", label: Tr.t("power.saver") },
+                    { id: "balanced", label: Tr.t("power.balanced") },
+                    { id: "high", label: Tr.t("power.high") },
+                ];
+                selected: Play.edit-power;
+                picked(key) => { Play.edit-power-set(key); }
             }
             Rectangle { }
         }

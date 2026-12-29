@@ -1,7 +1,7 @@
 // "Programs" page: updates of installed programs (winget) and removal of built-in Windows programs.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, CheckBox, TabPill, Keyboard, SearchField, SortChips, FocusRing } from "widgets.slint";
+import { Card, PillButton, CheckBox, PillBar, Keyboard, SearchField, FocusRing, Slide, HoverPlate, Count } from "widgets.slint";
 
 export struct UpdateRow {
     id: string,
@@ -154,8 +154,8 @@ component UpdateLine inherits Rectangle {
     accessible-action-default => { if (root.pickable) { Apps.toggle-select(root.item.id); } }
     height: 58px;
     border-radius: 14px;
-    background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
     touch := TouchArea {
         mouse-cursor: root.pickable ? pointer : default;
         clicked => {
@@ -263,8 +263,8 @@ component BuiltinLine inherits Rectangle {
     accessible-action-default => { if (!Apps.removing) { Apps.toggle(root.item.key); } }
     height: 58px;
     border-radius: 14px;
-    background: touch.has-hover && !Apps.removing ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover && !Apps.removing;
     touch := TouchArea {
         enabled: !Apps.removing;
         mouse-cursor: pointer;
@@ -325,19 +325,15 @@ component BuiltinLine inherits Rectangle {
     }
 }
 
-component Tabs inherits HorizontalLayout {
-    spacing: 6px;
-    height: 32px;
-    for item in [{ id: "updates", key: "apps.tab.updates" }, { id: "builtin", key: "apps.tab.builtin" }] : TabPill {
-        text: Tr.t(item.key);
-        selected: Apps.tab == item.id;
-        clicked => {
-            Apps.tab = item.id;
-            Apps.query = "";
-            Apps.tab-changed();
-        }
+component Tabs inherits PillBar {
+    tabs: true;
+    items: [{ id: "updates", label: Tr.t("apps.tab.updates") }, { id: "builtin", label: Tr.t("apps.tab.builtin") }];
+    selected: Apps.tab;
+    picked(id) => {
+        Apps.tab = id;
+        Apps.query = "";
+        Apps.tab-changed();
     }
-    Rectangle { }
 }
 
 component Message inherits Text {
@@ -349,10 +345,11 @@ component Message inherits Text {
 }
 
 component ListCard inherits Card {
+    slide := Slide { }
     VerticalLayout {
         padding: 14px;
         spacing: 8px;
-        Tabs { }
+        Tabs { moved(side) => { slide.go(side); } }
         HorizontalLayout {
             spacing: 8px;
             SearchField {
@@ -361,13 +358,16 @@ component ListCard inherits Card {
                 focus-tick: Keyboard.search-tick;
                 edited => { Apps.filter-changed(); }
             }
-            if Apps.tab == "builtin" : SortChips {
-                items: [
-                    { id: "recommended", label: Tr.t("apps.sort.recommended") },
-                    { id: "name", label: Tr.t("list.sort.name") },
-                ];
-                selected: Apps.sort;
-                picked(id) => { Apps.sort-picked(id); }
+            if Apps.tab == "builtin" : VerticalLayout {
+                alignment: center;
+                PillBar {
+                    items: [
+                        { id: "recommended", label: Tr.t("apps.sort.recommended") },
+                        { id: "name", label: Tr.t("list.sort.name") },
+                    ];
+                    selected: Apps.sort;
+                    picked(id) => { Apps.sort-picked(id); }
+                }
             }
         }
         Rectangle {
@@ -375,7 +375,9 @@ component ListCard inherits Card {
             list := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+                plate := HoverPlate { rows: Apps.updates.length + Apps.builtin.length + Apps.skipped.length; }
                 items := VerticalLayout {
+                    x: slide.dx;
                     alignment: start;
                     spacing: 2px;
                     if Apps.tab == "updates" && Apps.missing : Message { text: Tr.t("apps.missing"); }
@@ -386,7 +388,10 @@ component ListCard inherits Card {
                         text: Tr.t("apps.none");
                     }
                     if Apps.not-found != "" : Message { text: Apps.not-found; }
-                    for row in (Apps.tab == "updates" ? Apps.updates : []) : UpdateLine { item: row; }
+                    for row in (Apps.tab == "updates" ? Apps.updates : []) : UpdateLine {
+                        item: row;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                    }
                     if Apps.tab == "updates" && Apps.skipped.length > 0 : Rectangle {
                         height: 36px;
                         border-radius: 10px;
@@ -421,12 +426,16 @@ component ListCard inherits Card {
                     for row in (Apps.tab == "updates" && Apps.skipped-open ? Apps.skipped : []) : UpdateLine {
                         item: row;
                         skipped: true;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     }
                     if Apps.tab == "builtin" && Apps.builtin-loading : Message { text: Tr.t("apps.builtin.loading"); }
                     if Apps.tab == "builtin" && !Apps.builtin-loading && !Apps.builtin-incomplete && Apps.builtin.length == 0 && Apps.not-found == "" : Message {
                         text: Tr.t("apps.builtin.none");
                     }
-                    for row in (Apps.tab == "builtin" ? Apps.builtin : []) : BuiltinLine { item: row; }
+                    for row in (Apps.tab == "builtin" ? Apps.builtin : []) : BuiltinLine {
+                        item: row;
+                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                    }
                 }
             }
             if list.content-height > list.height : Rectangle {
@@ -450,9 +459,10 @@ component UpdatesCard inherits Card {
             color: Theme.text-2;
             font-size: 12px;
         }
-        Text {
+        Count {
+            value: Apps.updates-total;
             // The first check is still running: no number yet, rather than a "0" that reads as "none".
-            text: Apps.missing ? "—" : Apps.checking && Apps.updates-total == 0 ? "…" : Apps.updates-total;
+            text: Apps.missing ? "—" : Apps.checking && Apps.updates-total == 0 ? "…" : Math.round(self.shown);
             color: Theme.text;
             font-size: 44px;
             font-weight: 600;
@@ -519,8 +529,8 @@ component BuiltinCard inherits Card {
         }
         HorizontalLayout {
             spacing: 8px;
-            Text {
-                text: Apps.selected-count;
+            Count {
+                value: Apps.selected-count;
                 color: Theme.text;
                 font-size: 44px;
                 font-weight: 600;

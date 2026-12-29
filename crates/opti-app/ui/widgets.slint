@@ -56,9 +56,12 @@ export component FocusRing inherits FocusScope {
 // What has just appeared (a page, a dialog) settles upwards into its place. A part of the window
 // moves, nothing fades: a layer with opacity over a whole page costs the software renderer a frame.
 export component Rise inherits Rectangle {
-    property <length> dy: 10px;
+    // Where the content starts: this far below its place (above it — a negative length).
+    in property <length> by: 10px;
+    property <length> dy: root.by;
     animate dy { duration: Theme.ms(180ms); easing: ease-out; }
-    init => { root.dy = 0px; }
+    // Read first: a binding nobody has read yet would start the motion from zero.
+    init => { if (root.dy != 0px) { root.dy = 0px; } }
     Rectangle {
         y: root.dy;
         width: parent.width;
@@ -151,12 +154,22 @@ export component PillButton inherits Rectangle {
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     height: 36px;
     border-radius: self.height / 2;
-    // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
-    background: root.primary && root.enabled
-        ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
-            : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
-        : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
-    animate background { duration: Theme.ms(150ms); }
+    // The face gives way under the finger; the button keeps its place and size.
+    property <length> dent: touch.pressed ? 2px : 0px;
+    animate dent { duration: Theme.ms(90ms); easing: ease-out; }
+    Rectangle {
+        x: root.dent * 1.5;
+        y: root.dent;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.y;
+        border-radius: self.height / 2;
+        // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
+        background: root.primary && root.enabled
+            ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
+                : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
+            : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
+        animate background { duration: Theme.ms(150ms); }
+    }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -323,22 +336,293 @@ export component SearchField inherits Rectangle {
     }
 }
 
-// Sort chips of a list, laid out from the right edge. A chip's width follows its label only, never
-// the choice, so picking a sort moves nothing. `selected` is an id from `items`.
-export component SortChips inherits HorizontalLayout {
+// One motion after another on the same clock: `t` goes from 0 to 1 after every `go` and stays at 1.
+// It moves only when asked, so a first layout, another language or a new window size start nothing.
+component Run inherits Rectangle {
+    in property <duration> length;
+    out property <float> t: 1 - (root.goal - root.at);
+    property <float> goal: 0;
+    property <float> at: root.goal;
+    animate at { duration: Theme.ms(root.length); }
+    width: 0px;
+    height: 0px;
+    public function go() {
+        root.goal = root.at + 1;
+    }
+}
+
+// The way of a mark from one item to another: the edge that leads goes first, the other one catches
+// up. It draws nothing itself; `a` and `b` are the edges now.
+export component Chase inherits Rectangle {
+    out property <length> a: root.from-a + (root.to-a - root.from-a) * (root.forward ? root.late : root.early);
+    out property <length> b: root.from-b + (root.to-b - root.from-b) * (root.forward ? root.early : root.late);
+    property <length> from-a;
+    property <length> from-b;
+    property <length> to-a;
+    property <length> to-b;
+    property <bool> forward: root.to-a >= root.from-a;
+    property <string> seen;
+    property <float> early: 1 - Math.pow(1 - min(run.t / 0.6, 1), 3);
+    property <float> late-t: max((run.t - 0.15) / 0.85, 0);
+    property <float> late: root.late-t < 0.5 ? 4 * Math.pow(root.late-t, 3) : 1 - Math.pow(2 - 2 * root.late-t, 3) / 2;
+    width: 0px;
+    height: 0px;
+    run := Run { length: 240ms; }
+    // The mark belongs to the item `id` between `a` and `b`. A new item: the mark goes there from
+    // where it is now; the same item in another place (the layout changed): it is there at once.
+    public function place(id: string, a: length, b: length) {
+        let known = root.seen != "" && id != "";
+        if (id != root.seen && known) {
+            root.from-a = root.a;
+            root.from-b = root.b;
+            root.to-a = a;
+            root.to-b = b;
+            run.go();
+        } else if (id != root.seen || a != root.to-a || b != root.to-b) {
+            root.from-a = a;
+            root.from-b = b;
+            root.to-a = a;
+            root.to-b = b;
+        }
+        root.seen = id;
+    }
+}
+
+// Content that comes from the side of the chosen tab: put `dx` into its `x`.
+export component Slide inherits Rectangle {
+    out property <length> dx: root.side * 16px * Math.pow(1 - run.t, 3);
+    property <int> side;
+    width: 0px;
+    height: 0px;
+    run := Run { length: 180ms; }
+    // 1 — the tab on the right was chosen, -1 — the one on the left.
+    public function go(side: int) {
+        root.side = side;
+        run.go();
+    }
+}
+
+// The plate under the row the cursor is on: one for the whole list, it glides from row to row.
+// Lies under the rows, in the same content; a row reports with `follow`.
+export component HoverPlate inherits Rectangle {
+    // Other rows in the list: the plate waits for the cursor to move.
+    in property <int> rows;
+    property <bool> on;
+    property <bool> near;
+    property <length> to-y;
+    property <length> to-height;
+    x: 0px;
+    y: root.to-y;
+    height: root.to-height;
+    animate y, height { duration: root.near ? Theme.ms(130ms) : 0ms; easing: ease-out; }
+    border-radius: 14px;
+    background: root.on ? Theme.raised : transparent;
+    animate background { duration: Theme.ms(120ms); }
+    changed rows => { root.on = false; }
+    public function follow(over: bool, y: length, height: length) {
+        if (over) {
+            root.near = root.on || root.background.alpha > 0;
+            root.to-y = y;
+            root.to-height = height;
+            root.on = true;
+        } else if (y == root.to-y) {
+            root.on = false;
+        }
+    }
+}
+
+// A whole number that runs to its new value. The digits of the font are equally wide, so the text
+// beside it moves only when their count changes.
+export component Count inherits Text {
+    in property <int> value;
+    out property <float> shown: root.value;
+    animate shown { duration: Theme.ms(260ms); easing: ease-out; }
+    text: Math.round(root.shown);
+}
+
+// The mark of `PillBar` on its way (see `motion.rs`): the head runs ahead, the tail follows it,
+// the neck holds them together. Each is a pill: its left edge, right edge and half the height.
+export struct Blob {
+    head-a: length,
+    head-b: length,
+    head-h: length,
+    tail-a: length,
+    tail-b: length,
+    tail-h: length,
+    neck-a: length,
+    neck-b: length,
+    neck-h: length,
+    // Path commands of the outline.
+    line: string,
+}
+
+export global Motion {
+    pure callback blob(/* from */ Blob, /* a */ length, /* b */ length, /* r */ length, /* at */ float) -> Blob;
+}
+
+component PillLabel inherits Text {
+    font-size: 11px;
+    font-weight: 500;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    overflow: elide;
+}
+
+// Buttons in a row, one of them chosen: filter chips (`tabs: false`) or tabs of an equal width that
+// depends neither on the language nor on the choice. The mark of the choice flows like a drop from
+// button to button. It lies between the buttons' grey faces and their labels, hence the two rows.
+export component PillBar inherits Rectangle {
     in property <[{id: string, label: string}]> items;
     in property <string> selected;
+    // None of these is chosen (the choice is a button outside the row).
+    in property <bool> none;
+    in property <bool> enabled: true;
+    in property <bool> tabs;
+    in property <length> tab-width: 104px;
+    in property <length> pill-height: root.tabs ? 32px : 28px;
+    in property <length> spacing: 6px;
+    in property <length> pad: root.tabs ? 2px : 8px;
+    in property <length> font-size: root.tabs ? 12px : 11px;
     callback picked(string);
+    // The choice went to the right (1) or to the left (-1).
+    callback moved(int);
 
-    alignment: end;
-    spacing: 6px;
-    for item in root.items : VerticalLayout {
-        alignment: center;
-        Chip {
-            compact: true;
-            text: item.label;
-            selected: root.selected == item.id;
-            clicked => { root.picked(item.id); }
+    property <int> hot: -1;
+    property <string> seen;
+    property <length> to-a;
+    property <length> to-b;
+    property <length> r: root.pill-height / 2;
+    property <Blob> from;
+    property <Blob> rest: {
+        head-a: root.to-a, head-b: root.to-b, head-h: root.r,
+        tail-a: root.to-a, tail-b: root.to-b, tail-h: root.r,
+        neck-a: root.to-a, neck-b: root.to-a, neck-h: 0px,
+        line: "",
+    };
+    property <bool> still: run.t >= 1;
+    property <Blob> now: root.still ? root.rest : Motion.blob(root.from, root.to-a, root.to-b, root.r, run.t);
+    property <color> ink: root.none ? transparent : root.enabled ? Theme.invert : Theme.raised;
+    animate ink { duration: Theme.ms(150ms); }
+
+    height: root.pill-height;
+    horizontal-stretch: 0;
+    changed none => { if (root.none) { root.seen = ""; } }
+
+    // The button `id` is the chosen one and lies between `a` and `b`: a new choice flows, a new
+    // layout does not.
+    function place(id: string, a: length, b: length) {
+        if (root.seen != "" && root.seen != id) {
+            root.from = root.now;
+            root.moved(a > root.to-a ? 1 : -1);
+            root.to-a = a;
+            root.to-b = b;
+            run.go();
+        } else if (root.seen != id || a != root.to-a || b != root.to-b) {
+            root.to-a = a;
+            root.to-b = b;
+            root.from = root.rest;
+        }
+        root.seen = id;
+    }
+
+    run := Run {
+        // A long way takes a little more.
+        length: 300ms + min(abs((root.to-a - root.from.head-a) / 1px) * 0.15, 60) * 1ms;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: root.spacing;
+        for item[i] in root.items : Rectangle {
+            min-width: root.tabs ? root.tab-width : 0px;
+            preferred-width: root.tabs ? root.tab-width : probe.preferred-width + 2 * root.pad;
+            max-width: root.tabs ? root.tab-width : 200px;
+            horizontal-stretch: 0;
+            border-radius: root.r;
+            background: root.hot == i && root.enabled ? Theme.hover : Theme.raised;
+            animate background { duration: Theme.ms(150ms); }
+            probe := PillLabel {
+                visible: false;
+                text: item.label;
+                font-size: root.font-size;
+                font-weight: root.tabs ? 600 : 500;
+            }
+        }
+    }
+    if root.still && root.seen != "" : Rectangle {
+        x: root.to-a;
+        y: 0px;
+        width: root.to-b - root.to-a;
+        height: root.pill-height;
+        border-radius: root.r;
+        background: root.ink;
+    }
+    if !root.still : Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.pill-height;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: root.now.line;
+        fill: root.ink;
+        stroke-width: 0px;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: root.spacing;
+        for item[i] in root.items : pill := Rectangle {
+            property <bool> chosen: root.selected == item.id && !root.none;
+            // The head or the tail is under the middle of the label; the thin neck does not count.
+            property <length> middle: self.x + self.width / 2;
+            property <bool> covered: !root.none && ((self.middle > root.now.head-a && self.middle < root.now.head-b)
+                || (self.middle > root.now.tail-a && self.middle < root.now.tail-b));
+            accessible-role: tab;
+            accessible-label: item.label;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.chosen;
+            accessible-enabled: root.enabled;
+            accessible-action-default => { if (root.enabled && !pill.chosen) { root.picked(item.id); } }
+            min-width: root.tabs ? root.tab-width : 0px;
+            preferred-width: root.tabs ? root.tab-width : label.preferred-width + 2 * root.pad;
+            max-width: root.tabs ? root.tab-width : 200px;
+            horizontal-stretch: 0;
+            function report() {
+                if (self.chosen) { root.place(item.id, self.x, self.x + self.width); }
+            }
+            init => { self.report(); }
+            changed chosen => { self.report(); }
+            changed x => { self.report(); }
+            changed width => { self.report(); }
+            touch := TouchArea {
+                enabled: root.enabled && !pill.chosen;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => {
+                    kb.take();
+                    root.picked(item.id);
+                }
+                changed has-hover => {
+                    if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; }
+                }
+            }
+            label := PillLabel {
+                x: root.pad;
+                width: parent.width - 2 * root.pad;
+                height: parent.height;
+                text: item.label;
+                font-size: root.font-size;
+                font-weight: root.tabs ? 600 : 500;
+                color: !root.enabled ? Theme.text-3 : pill.covered ? Theme.invert-text : Theme.text-2;
+                animate color { duration: Theme.ms(50ms); }
+            }
+            kb := FocusRing {
+                x: -3px;
+                y: -3px;
+                width: parent.width + 6px;
+                height: parent.height + 6px;
+                enabled: root.enabled;
+                radius: root.r + 3px;
+                activate => { if (!pill.chosen) { root.picked(item.id); } }
+            }
         }
     }
 }
@@ -364,16 +648,20 @@ export component Toggle inherits Rectangle {
         : root.checked ? Theme.invert : Theme.track;
     animate background { duration: Theme.ms(150ms); }
 
+    // The knob stretches to the new side like a drop: the edge that leads is twice as fast.
+    property <length> knob-a: root.checked ? 21px : 3px;
+    property <length> knob-b: root.checked ? 37px : 19px;
+    animate knob-a { duration: root.checked ? Theme.ms(240ms) : Theme.ms(120ms); easing: ease-out; }
+    animate knob-b { duration: root.checked ? Theme.ms(120ms) : Theme.ms(240ms); easing: ease-out; }
     Rectangle {
-        x: root.checked ? parent.width - self.width - 3px : 3px;
+        x: root.knob-a;
         y: (parent.height - self.height) / 2;
-        width: 16px;
+        width: max(root.knob-b - root.knob-a, 16px);
         height: 16px;
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
             : root.checked ? Theme.invert-text : Theme.knob;
         animate background { duration: Theme.ms(150ms); }
-        animate x { duration: Theme.ms(150ms); easing: ease-out; }
     }
     TouchArea {
         enabled: root.enabled;
@@ -585,14 +873,21 @@ export component CheckBox inherits Rectangle {
     background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
         : root.enabled ? Theme.track : Theme.raised;
     animate background { duration: Theme.ms(120ms); }
-    // Always there, so that the mark comes up out of the colour of the box.
-    Image {
-        visible: root.checked;
-        source: @image-url("icons/check.svg");
+    // The mark is drawn from its left end: the short stroke, then the long one (`icons/check.svg`).
+    property <float> drawn: root.checked ? 1 : 0;
+    animate drawn { duration: root.checked ? Theme.ms(170ms) : 0ms; easing: ease-out; }
+    property <float> short: min(root.drawn / 0.3, 1);
+    property <float> long: max((root.drawn - 0.3) / 0.7, 0);
+    if root.drawn > 0 : Path {
         width: 13px;
         height: 13px;
-        colorize: root.checked ? Theme.invert-text : Theme.track;
-        animate colorize { duration: Theme.ms(150ms); }
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 4 12 L " + (4 + 5 * root.short) + " " + (12 + 5 * root.short)
+            + (root.long > 0 ? " L " + (9 + 11 * root.long) + " " + (17 - 11 * root.long) : "");
+        stroke: Theme.invert-text;
+        stroke-width: 1.6px;
+        stroke-line-cap: round;
     }
 }
 

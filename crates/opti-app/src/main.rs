@@ -36,6 +36,7 @@ mod keycapture;
 mod keyspage;
 mod loadconfig;
 mod models;
+mod motion;
 mod pin;
 mod play;
 mod playpage;

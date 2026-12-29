@@ -1,7 +1,7 @@
 // Сторінка «Оптимізація»: зміни Windows із відкатом, профілі, застосування однією кнопкою.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Toggle, Keycap, Chip, FocusRing } from "widgets.slint";
+import { Card, PillButton, Toggle, Keycap, PillBar, HoverPlate, Slide, Count, FocusRing } from "widgets.slint";
 
 export struct TweakRow {
     // заголовок категорії замість рядка зміни
@@ -88,8 +88,8 @@ component ItemRow inherits Rectangle {
     callback toggled(bool);
 
     border-radius: 14px;
-    background: touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
     touch := TouchArea { }
     // Позначена, ще не застосована зміна: смужка в лівому полі, назва стоїть на місці.
     Rectangle {
@@ -164,6 +164,7 @@ component ItemRow inherits Rectangle {
 }
 
 component ListCard inherits Card {
+    slide := Slide { }
     VerticalLayout {
         padding: 14px;
         spacing: 6px;
@@ -183,17 +184,11 @@ component ListCard inherits Card {
                 Keycap { text: Tr.t("tweaks.sandbox"); }
             }
             Rectangle { }
-            Chip {
-                compact: true;
-                text: Tr.t("tweaks.filter.all");
-                selected: !Tweaks.only-recommended;
-                clicked => { Tweaks.set-only-recommended(false); }
-            }
-            Chip {
-                compact: true;
-                text: Tr.t("tweaks.filter.rec");
-                selected: Tweaks.only-recommended;
-                clicked => { Tweaks.set-only-recommended(true); }
+            PillBar {
+                items: [{ id: "all", label: Tr.t("tweaks.filter.all") }, { id: "rec", label: Tr.t("tweaks.filter.rec") }];
+                selected: Tweaks.only-recommended ? "rec" : "all";
+                picked(id) => { Tweaks.set-only-recommended(id == "rec"); }
+                moved(side) => { slide.go(side); }
             }
         }
         Rectangle {
@@ -201,14 +196,17 @@ component ListCard inherits Card {
             list := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
+                plate := HoverPlate { rows: Tweaks.rows.length; }
                 items := VerticalLayout {
+                    x: slide.dx;
                     alignment: start;
                     spacing: 0px;
-                    for row in Tweaks.rows : VerticalLayout {
+                    for row in Tweaks.rows : slot := VerticalLayout {
                         if row.header : HeaderRow { title: row.title; }
                         if !row.header : ItemRow {
                             item: row;
                             toggled(on) => { Tweaks.toggle(row.id, on); }
+                            changed hovered => { plate.follow(self.hovered, slot.y, slot.height); }
                         }
                     }
                     if Tweaks.loading : Text {
@@ -243,8 +241,8 @@ component SummaryCard inherits Card {
         }
         HorizontalLayout {
             spacing: 8px;
-            Text {
-                text: Tweaks.applied;
+            Count {
+                value: Tweaks.applied;
                 color: Theme.text;
                 font-size: 44px;
                 font-weight: 600;

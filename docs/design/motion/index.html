@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Анімації Opti</title>
+<meta name="claude:search" content="Інтерактивний прототип анімацій для вікна програми Opti. Людина натискає кнопки, вкладки й пункти меню в макеті вікна, порівнює варіанти «крапля» і «смужка», сповільнює рух, вмикає додаткові анімації та копіює свій вибір. Вигляд повторює теми Opti: темні й світлі картки, бічне меню з іконками. Motion prototype, animation playground.">
+<style>
+:root{--k:1}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",Inter,system-ui,sans-serif;overflow-x:clip;transition:background .2s}
+main{max-width:1120px;margin:auto;padding:20px max(16px,3vw) 48px}
+h1{font-size:32px;line-height:1.05;font-weight:600;margin:0}
+h2{font-size:24px;line-height:1.15;font-weight:600;margin:44px 0 6px}
+h3{font-size:16px;font-weight:600;margin:0}
+p{margin:0;color:var(--text2);max-width:68ch}
+button,select{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.tools{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font-size:13px;color:var(--text2)}
+.tools label,.pick{display:flex;align-items:center;gap:8px}
+select{background:var(--raised);color:var(--text);border-radius:16px;height:32px;padding:0 10px;font-size:13px}
+select option{background:var(--solid);color:var(--text)}
+.picks{display:grid;gap:16px;margin:14px 0 0}
+.pick{flex-wrap:wrap}.pick>span{width:150px;font-size:14px;color:var(--text2)}
+
+/* кнопки-пігулки */
+.tabs{position:relative;isolation:isolate;display:flex;flex-wrap:wrap;gap:8px}
+.tabs svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:1;pointer-events:none}
+.tabs path{fill:var(--invert)}
+.tabs.frame path{fill:none;stroke:var(--invert);stroke-width:2}
+.tabs button{position:relative;height:32px;padding:0 15px;border-radius:16px;background:var(--raised);font-size:13px;font-weight:600;color:var(--text2);white-space:nowrap;transition:background calc(150ms*var(--k))}
+.tabs button:hover{background:var(--hover)}
+.tabs button span{position:relative;z-index:2;transition:color calc(90ms*var(--k))}
+.tabs .lit span{color:var(--itext)}
+.tabs.frame{gap:12px}.tabs.frame .lit span{color:var(--text)}
+.tabs.now svg{display:none}
+.tabs.now .lit{background:var(--invert)}.tabs.now span{transition:color calc(150ms*var(--k))}
+
+/* списки зі смужкою */
+.list{position:relative;isolation:isolate;display:grid}
+.bar{position:absolute;left:0;top:0;width:3px;border-radius:1.5px;background:var(--text);z-index:2;pointer-events:none}
+.plate{position:absolute;left:0;right:0;top:0;border-radius:12px;background:var(--raised);z-index:-1;pointer-events:none}
+.row{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:6px 12px 6px 16px;border-radius:12px;text-align:left;font-size:14px;transition:background calc(150ms*var(--k))}
+.row small{display:block;font-size:12.5px;color:var(--text2)}
+.row>div{flex:1}.row>i{font-style:normal;font-size:13px;color:var(--text2)}
+.list:not(.glide) .row:hover{background:color-mix(in srgb,var(--hover) 45%,transparent)}
+.hov{position:absolute;left:0;right:0;top:0;border-radius:12px;background:color-mix(in srgb,var(--hover) 55%,transparent);opacity:0;z-index:-2;pointer-events:none;transition:top calc(130ms*var(--k)) ease-out,height calc(130ms*var(--k)) ease-out,opacity calc(120ms*var(--k))}
+.fadeplate .row[aria-current=true]{background:var(--raised)}
+
+/* перемикач, прапорець, кнопка */
+.tg{position:relative;flex:none;width:40px;height:22px;border-radius:11px;background:var(--track);transition:background calc(150ms*var(--k))}
+.tg::after{content:"";position:absolute;top:3px;height:16px;border-radius:8px;left:3px;right:21px;background:var(--knob);transition:left calc(150ms*var(--k)) ease-out,right calc(150ms*var(--k)) ease-out,background calc(150ms*var(--k))}
+[aria-checked=true]>.tg,.tg[aria-checked=true]{background:var(--invert)}
+[aria-checked=true]>.tg::after,.tg[aria-checked=true]::after{left:21px;right:3px;background:var(--itext)}
+.x-toggle .tg::after{transition:left calc(120ms*var(--k)) ease-out,right calc(240ms*var(--k)) cubic-bezier(.5,0,.2,1),background calc(150ms*var(--k))}
+.x-toggle [aria-checked=true]>.tg::after,.x-toggle .tg[aria-checked=true]::after{transition:right calc(120ms*var(--k)) ease-out,left calc(240ms*var(--k)) cubic-bezier(.5,0,.2,1),background calc(150ms*var(--k))}
+.cb{flex:none;width:20px;height:20px;border-radius:6px;background:var(--track);transition:background calc(120ms*var(--k))}
+.cb svg{display:block;width:20px;height:20px}
+.cb path{fill:none;stroke:var(--itext);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;opacity:0;stroke-dasharray:16;transition:opacity calc(120ms*var(--k))}
+[aria-checked=true]>.cb{background:var(--invert)}[aria-checked=true]>.cb path{opacity:1}
+.x-check .cb path{stroke-dashoffset:16;transition:stroke-dashoffset calc(170ms*var(--k)) ease-out,opacity calc(60ms*var(--k))}
+.x-check [aria-checked=true]>.cb path{stroke-dashoffset:0}
+.btn{position:relative;isolation:isolate;height:36px;padding:0 18px;font-size:13px;font-weight:600;color:var(--itext)}
+.btn::before{content:"";position:absolute;inset:0;border-radius:18px;background:var(--invert);z-index:-1;transition:inset calc(90ms*var(--k)) ease-out,opacity .15s}
+.btn:hover::before{opacity:.88}.x-press .btn:active::before{inset:2px 3px}
+.btn.soft{color:var(--text)}.btn.soft::before{background:var(--raised)}
+
+/* вікно */
+.win{height:520px;display:flex;gap:12px;padding:12px;border-radius:14px;border:1px solid var(--outline);background:var(--bg);overflow:hidden;box-shadow:0 18px 50px #00000040}
+.card{background:var(--card);border:1px solid var(--border);border-radius:18px}
+.rail{flex:none;width:60px;padding:9px;display:flex;flex-direction:column;background:var(--rail);transition:width calc(180ms*var(--k)) ease-out;overflow:clip;overflow-clip-margin:12px}
+.rail.wide{width:200px}
+.eye,.nav button{display:flex;align-items:center;width:100%;height:40px;border-radius:12px;color:var(--text2);font-size:14px;white-space:nowrap;overflow:hidden;position:relative}
+.eye{color:var(--text);font-weight:600;margin-bottom:9px}
+.eye svg,.nav svg{flex:none;width:18px;height:18px;margin:0 11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:color calc(120ms*var(--k))}
+.nav{flex:1;display:flex;flex-direction:column;gap:6px}
+.nav button:last-of-type{margin-top:auto}
+.nav button{transition:color calc(120ms*var(--k)),background calc(120ms*var(--k))}
+.nav button:not([aria-current=true]):hover{background:color-mix(in srgb,var(--raised) 60%,transparent)}
+.nav [aria-current=true]{color:var(--text)}
+.nav .bar{left:-9px}
+.nav span{opacity:0;transition:opacity calc(120ms*var(--k))}.wide span{opacity:1}
+.wide .plate{background:var(--invert)}.wide .nav .lit{color:var(--itext)}
+.wide .fadeplate [aria-current=true]{background:var(--invert);color:var(--itext)}
+.wide .bar{opacity:0}
+.body{flex:1;display:flex;gap:12px;overflow:hidden}
+.page{flex:1;padding:16px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+.head{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:2px}
+.head b{font-size:20px;font-weight:600}
+.side{flex:none;width:200px;padding:18px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.num{font-size:40px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums}
+.side .btn{margin-top:auto;width:100%}
+.meter{width:100%;height:4px;border-radius:2px;background:var(--track);margin-top:8px}
+.meter i{display:block;height:4px;border-radius:2px;background:var(--text);transition:width calc(260ms*var(--k)) ease-out}
+.chart{flex:1;width:100%;min-height:0}
+.chart path{fill:none;stroke:var(--text);stroke-width:2;vector-effect:non-scaling-stroke}
+.chart .a{fill:var(--text);opacity:.1;stroke:none}
+.calm{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:14px}.calm[hidden]{display:none}
+::selection{background:var(--invert);color:var(--itext)}
+.note{font-size:13px;margin-top:10px}
+
+/* варіанти */
+.lab{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+.lab article{padding:16px;display:grid;gap:12px;align-content:start}
+.lab p{font-size:14px}
+.lab .foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;color:var(--text2)}
+.lab .btn{flex:none}
+.lab .chosen{border-color:var(--text)}
+.hd{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:12px}
+.extra{display:grid;margin-top:14px}
+.ex{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:4px 16px;align-items:center;padding:14px 0;border-top:1px solid var(--outline);width:100%;text-align:left}
+.ex p{font-size:14px}.ex small{font-size:13px;color:var(--text2);white-space:nowrap}
+.sum{margin-top:40px;padding:20px;display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;justify-content:space-between}
+.sum div{flex:1 1 320px}.sum p{color:var(--text);user-select:all}
+@media(min-width:861px){#labBar{grid-template-columns:repeat(3,minmax(0,1fr))}}
+#labBar article{grid-template-rows:auto auto 1fr auto}
+@media(max-width:680px){
+ .lab{grid-template-columns:minmax(0,1fr)}.side{display:none}
+ .win{padding:8px;gap:8px;height:540px}.pick>span{width:100%}
+ .ex{grid-template-columns:40px minmax(0,1fr)}.ex small{grid-column:2;white-space:normal}
+}
+</style>
+</head>
+<body>
+<main>
+<div class="top">
+  <h1>Анімації Opti</h1>
+  <div class="tools">
+    <label>Швидкість <select id="speed"><option value="1">звичайна</option><option value="2">удвічі повільніше</option><option value="6">у 6 разів повільніше</option></select></label>
+    <label>Тема <select id="theme"></select></label>
+    <button class="btn soft" id="play">Показати самому</button>
+  </div>
+</div>
+
+<p class="calm" id="calm" hidden>У Windows анімації вимкнено, тому все змінюється миттєво. <button class="btn soft" id="force">Показати рух тут</button></p>
+
+<div class="win" id="win">
+  <div class="card rail" id="rail">
+    <button class="eye" id="eye" aria-label="Розгорнути меню"><svg viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg><span>Opti</span></button>
+    <nav class="list nav" id="nav"></nav>
+  </div>
+  <div class="body" id="body"></div>
+</div>
+<div class="picks">
+  <div class="pick"><span>Кнопки й вкладки</span><div class="tabs" id="pickDrop"></div></div>
+  <div class="pick"><span>Меню та списки</span><div class="tabs" id="pickBar"></div></div>
+</div>
+<p class="note">Натискай усе у вікні: меню, вкладки, пункти, перемикачі. Око розгортає меню. Дані вигадані.</p>
+
+<div class="hd"><h2>Перша з малюнка: крапля</h2><button class="btn soft" id="nextDrop">Зрушити всі</button></div>
+<p>Виділення витягується від кнопки до кнопки. Варіанти стоять поруч, тож видно різницю в русі.</p>
+<div class="lab" id="labDrop"></div>
+
+<div class="hd"><h2>Друга з малюнка: смужка</h2><button class="btn soft" id="nextBar">Зрушити всі</button></div>
+<p>Мітка ліворуч росте до нового пункту, тоді стискається біля нього.</p>
+<div class="lab" id="labBar"></div>
+
+<h2>Що ще додати</h2>
+<p>Той самий характер руху: перед іде швидко, хвіст наздоганяє. Увімкни або вимкни, і вікно вгорі зміниться.</p>
+<div class="extra" id="extra"></div>
+
+<div class="card sum"><div><h3>Твій вибір</h3><p id="sum"></p></div><button class="btn" id="copy">Скопіювати</button></div>
+</main>
+
+<script>
+{
+const $=s=>document.querySelector(s), root=document.documentElement;
+const THEMES={
+ 'Пастель, темна':['#1e1934','#2b2550','#2b2550','#3a3366','#463e78','#ffffff1c','#ffffff30','#f5f2ff','#c9c2ea','#e4dbff','#17132c','#544a8a','#e9e4ff'],
+ 'Пастель, світла':['#eadff5','#f8f4fc','#f8f4fc','#efe9f8','#e5ddf3','#00000012','#00000026','#17172e','#43435f','#1c1a3c','#ffffff','#d6cfe6','#ffffff'],
+ 'Стандартна, темна':['#0b0b0c','#141415','#141415','#1f1f21','#2a2a2d','#ffffff14','#ffffff26','#ffffff','#a1a1a6','#f4f4f5','#111112','#3a3a3e','#d4d4d8'],
+ 'Стандартна, світла':['#e9e9eb','#ffffff','#ffffff','#f0f0f2','#e4e4e8','#00000014','#00000021','#111112','#55555a','#111112','#ffffff','#d1d1d7','#ffffff'],
+ 'Олива, темна':['#353c31','#262a24','#262a24','#30352e','#3b4138','#ffffff12','#ffffff2a','#f2f4ef','#c0c7b9','#a9c89e','#1c2219','#4d5449','#dfe4da'],
+ 'Беж, світла':['#e6d8c4','#f7efe5','#f7efe5','#ebe1d3','#e0d4c3','#0000000f','#0000002a','#1a1612','#4d443b','#141210','#ffffff','#d4c6b1','#ffffff']};
+const VARS=['bg','card','rail','raised','hover','border','outline','text','text2','invert','itext','track','knob'];
+const DROP={now:'Зараз',stretch:'Розтяг',drop:'Крапля',pour:'Перелив',frame:'Рамка'};
+const BAR={now:'Зараз',stretch:'Наздогін',draw:'Як на малюнку',plate:'Із плашкою'};
+const EXTRA=[
+ ['toggle','Перемикач-крапля','Кружок витягується до нового краю, тоді стискається.','120 і 240 мс',1],
+ ['check','Галочка малюється','Лінія біжить від початку до кінця, а не проступає.','170 мс',1],
+ ['hover','Підсвітка їде за курсором','У списку одна плашка ковзає між рядками, а не блимає в кожному.','130 мс',1],
+ ['page','Сторінка їде в бік переходу','Пункт нижче — сторінка приходить знизу. Вкладка праворуч — справа.','180 мс',1],
+ ['num','Числа добігають','Відсотки й гігабайти рахуються до нового значення.','260 мс',1],
+ ['press','Кнопка піддається','Під пальцем кнопка стає на 2–3 px меншою.','90 мс',1],
+ ['cascade','Рядки по черзі','Рядки списку зʼявляються один за одним. Гарно вперше, але щодня може набриднути.','6 × 25 мс',0]];
+let S={drop:'drop',bar:'stretch',theme:null,speed:'1',x:Object.fromEntries(EXTRA.map(e=>[e[0],!!e[4]]))};
+try{const o=JSON.parse(localStorage.optiMotion||'{}');if(DROP[o.drop])S.drop=o.drop;if(BAR[o.bar])S.bar=o.bar;if(THEMES[o.theme])S.theme=o.theme;Object.assign(S.x,o.x)}catch{}
+const save=()=>{try{localStorage.optiMotion=JSON.stringify(S)}catch{}};
+let K=1;const calm=matchMedia('(prefers-reduced-motion:reduce)');let still=calm.matches;
+const tempo=()=>root.style.setProperty('--k',still?.01:K);
+
+/* ── рух ── */
+const c01=v=>v<0?0:v>1?1:v, E=v=>1-(1-c01(v))**3, IO=v=>{v=c01(v);return v<.5?4*v**3:1-(2-2*v)**3/2}, L=(a,b,t)=>a+(b-a)*t;
+function run(o,ms,step){ // один рух на обʼєкт; новий перериває старий
+ cancelAnimationFrame(o.raf);if(still)return step(1,1e4);let last=performance.now(),t=0;
+ const f=n=>{t+=Math.min(n-last,50)/K;last=n;const p=Math.min(t/ms,1);step(p,t);if(p<1)o.raf=requestAnimationFrame(f)};
+ step(0,0);o.raf=requestAnimationFrame(f)}
+
+/* Контур: кілька пігулок [a,b,півависоти], злитих плавним мінімумом. */
+const dist=(q,x,y)=>{const w=(q[1]-q[0])/2,h=Math.min(q[2],w);if(h<.4)return 1e3;return Math.hypot(Math.max(Math.abs(x-(q[0]+q[1])/2)-w+h,0),y)-h};
+const field=(ps,k,x,y)=>{let d=1e3;for(const q of ps){const e=dist(q,x,y),h=k>.01?Math.max(k-Math.abs(d-e),0)/k:0;d=Math.min(d,e)-h*h*k/4}return d};
+const bis=(f,lo,hi)=>{for(let i=0;i<14;i++){const m=(lo+hi)/2;f(m)<0?lo=m:hi=m}return lo}; // lo всередині
+function outline(ps,k,cy){
+ const lo=Math.min(...ps.map(q=>q[0]))-6,hi=Math.max(...ps.map(q=>q[1]))+6,f=x=>field(ps,k,x,0),R=Math.max(...ps.map(q=>q[2]));
+ let d='',st=null,px=lo;
+ for(let x=lo;x<=hi+1.5;x+=1.5){const inside=f(x)<0;
+  if(inside&&st===null)st=bis(f,x,px);
+  if(!inside&&st!==null){const en=bis(f,px,x),up=[],dn=[],N=56,m=(st+en)/2,r=(en-st)/2;
+   for(let i=0;i<=N;i++){const X=m-r*Math.cos(Math.PI*i/N),Y=i%N?bis(y=>field(ps,k,X,y),0,R):0;up.push(X.toFixed(2)+' '+(cy-Y).toFixed(2));dn.unshift(X.toFixed(2)+' '+(cy+Y).toFixed(2))}
+   d+='M'+up.join('L')+'L'+dn.join('L')+'Z';st=null}
+  px=x}
+ return d}
+
+/* Усі форми в координатах «за напрямком»: s — звідки, t — куди. Повертає [голова, хвіст, місток]. */
+const SHAPE={
+ stretch:(p,[sa,sb],[ta,tb],r)=>{const q=[L(sa,ta,IO((p-.12)/.88)),L(sb,tb,E(p/.62)),r*(1-.16*Math.sin(Math.PI*p))];return[q,q,[0,0,0]]},
+ drop:(p,[sa,sb],[ta,tb],r)=>{
+  const h=[L(sb-1.4*r,ta,E(p/.8)),L(sb,tb,E(p/.62)),L(.6*r,r,E((p-.3)/.6))],
+   t=[L(sa,ta+.3*r,IO((p-.12)/.72)),L(sb,ta+1.6*r,IO((p-.08)/.78)),L(r,.34*r,IO((p-.1)/.65))];
+  return[h,t,[t[1]-r,h[0]+r,.3*r]]},
+ pour:(p,[sa,sb],[ta,tb],r)=>{
+  const h=[L(sb-r,ta,E((p-.04)/.6)),L(sb,tb,E(p/.52)),L(.36*r,r,E((p-.22)/.62))],
+   z=r*(1-IO((p-.15)/.72)),e=sb-.3*r*p,t=[L(sa,e-2*z,IO(p/.62)),e,z];
+  return[h,t,[t[1]-.8*r,h[0]+r,.32*r*(1-c01((p-.3)/.32))]]}};
+SHAPE.frame=SHAPE.drop;
+const MS={stretch:220,drop:300,pour:340,frame:300};
+
+class Tabs{
+ constructor(host,items,sel,mode,pick){
+  Object.assign(this,{host,items,mode,pick,sel});host.classList.add('tabs');host.setAttribute('role','tablist');
+  host.innerHTML='<svg aria-hidden="true"><path/></svg>'+items.map(([id,n])=>`<button role="tab"><span>${n}</span></button>`).join('');
+  this.path=host.querySelector('path');this.b=[...host.querySelectorAll('button')];
+  this.b.forEach((b,i)=>b.onclick=()=>this.go(i,true));
+  this.ro=new ResizeObserver(()=>this.snap());this.ro.observe(host);this.snap()}
+ box(i){const b=this.b[i],g=this.m()==='frame'?4:0;return{a:b.offsetLeft-g,b:b.offsetLeft+b.offsetWidth+g,cy:b.offsetTop+b.offsetHeight/2,r:b.offsetHeight/2+g}}
+ m(){return typeof this.mode==='function'?this.mode():this.mode}
+ snap(){cancelAnimationFrame(this.raf);const x=this.box(this.sel);if(x.b-x.a<20)return;this.cy=x.cy;this.ps=[[x.a,x.b,x.r],[x.a,x.b,x.r],[x.a,x.a,0]];this.draw(0,x.r)}
+ draw(k){const m=this.m();this.host.classList.toggle('now',m==='now');this.host.classList.toggle('frame',m==='frame');
+  if(m!=='now')this.path.setAttribute('d',outline(this.ps,k,this.cy));
+  this.b.forEach((b,i)=>{const x=this.box(i),flip=m==='now'||m==='frame';
+   b.classList.toggle('lit',flip?i===this.sel:Math.abs(x.cy-this.cy)<2&&field(this.ps,0,(x.a+x.b)/2,0)<0);b.setAttribute('aria-selected',i===this.sel)})}
+ go(i,user){if(i===this.sel)return;const old=this.sel;this.sel=i;const to=this.box(i),m=this.m();
+  if(m==='now'||Math.abs(to.cy-this.cy)>2)this.snap();
+  else{const from=this.ps.map(q=>[...q]),h=from[0],dir=to.a+to.b>h[0]+h[1]?1:-1,mir=q=>dir>0?q:[-q[1],-q[0],q[2]];
+   const s=mir([h[0],h[1]]),t=mir([to.a,to.b]),far=Math.min(Math.abs(to.a-h[0])*.15,60);
+   run(this,MS[m]+far,(p,ms)=>{const w=E(ms/90);
+    this.ps=p===1?[[to.a,to.b,to.r],[to.a,to.b,to.r],[to.a,to.a,0]]:SHAPE[m](p,s,t,to.r).map((q,j)=>mir(q).map((v,n)=>L(from[j][n],v,j===2&&n<2?1:w)));
+    this.draw(m==='stretch'?0:10*Math.sin(Math.PI*p))})}
+  if(user)this.pick?.(this.items[i][0],i-old)}}
+
+class Marker{ // смужка (і плашка) біля вибраного пункту
+ constructor(host,sel,mode,{len=18,pick}={}){Object.assign(this,{host,sel,mode,len,pick});host.classList.add('list');
+  host.insertAdjacentHTML('beforeend','<div class="plate"></div><div class="bar"></div><div class="hov"></div>');
+  [this.pl,this.bar,this.hov]=host.querySelectorAll('.plate,.bar,.hov');this.b=[...host.querySelectorAll('button')];
+  this.b.forEach((b,i)=>b.addEventListener('click',()=>this.go(i,true)));glide(host,this.b,this.hov);
+  this.ro=new ResizeObserver(()=>this.snap());this.ro.observe(host);this.snap()}
+ m(){return typeof this.mode==='function'?this.mode():this.mode}
+ box(i){const b=this.b[i],c=b.offsetTop+b.offsetHeight/2;return{s:[c-this.len/2,c+this.len/2],p:[b.offsetTop,b.offsetTop+b.offsetHeight]}}
+ snap(){cancelAnimationFrame(this.raf);const x=this.box(this.sel);this.s=x.s;this.p=x.p;this.draw()}
+ draw(){const m=this.m(),wide=this.host.closest('.wide'),plate=m==='plate'||(wide&&m!=='now');
+  this.host.classList.toggle('fadeplate',!plate);this.pl.style.display=plate?'':'none';
+  const set=(e,[a,b])=>{e.style.top=a+'px';e.style.height=Math.max(b-a,0)+'px'};set(this.bar,this.s);set(this.pl,this.p);
+  this.b.forEach((b,i)=>{const c=b.offsetTop+b.offsetHeight/2;b.setAttribute('aria-current',i===this.sel);b.classList.toggle('lit',plate&&c>this.p[0]&&c<this.p[1])})}
+ go(i,user){if(i===this.sel)return;const old=this.sel;this.sel=i;const m=this.m(),to=this.box(i),dn=i>old;
+  if(m==='now'){run(this,150,p=>{const c=(to.s[0]+to.s[1])/2,h=this.len/2*E(p);this.s=[c-h,c+h];this.p=to.p;this.draw()})}
+  else{const s=this.s,q=this.p,ed=(x,y,f,b)=>dn?[L(x[0],y[0],b),L(x[1],y[1],f)]:[L(x[0],y[0],f),L(x[1],y[1],b)];
+   run(this,m==='draw'?340:240,p=>{
+    this.s=m==='draw'?ed(s,to.s,IO(p/.45),IO((p-.52)/.48)):ed(s,to.s,E(p/.6),IO((p-.15)/.85));
+    this.p=ed(q,to.p,E(p/.65),IO((p-.08)/.82));this.draw()})}
+  if(user)this.pick?.(i,i-old)}}
+
+function glide(host,rows,hov){
+ host.addEventListener('pointerover',e=>{const r=e.target.closest('button');if(!r||!S.x.hover||host.id==='nav')return;
+  host.classList.add('glide');if(hov.style.opacity!=='1'){hov.style.transition='opacity .12s';hov.offsetTop}
+  hov.style.top=r.offsetTop+'px';hov.style.height=r.offsetHeight+'px';hov.offsetTop;hov.style.transition='';hov.style.opacity=1});
+ host.addEventListener('pointerleave',()=>{hov.style.opacity=0;if(!S.x.hover)host.classList.remove('glide')})}
+
+/* ── вікно ── */
+const I={home:'<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',sound:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',play:'<path d="M6 11h4M8 9v4M15 12h.01M18 10h.01M17.3 5H6.7a4 4 0 0 0-4 3.6l-.9 8a2.5 2.5 0 0 0 4.6 1.6L8 16h8l1.6 2.2a2.5 2.5 0 0 0 4.6-1.6l-.9-8a4 4 0 0 0-4-3.6z"/>',clean:'<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',tweaks:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',startup:'<path d="M18.4 6.6a9 9 0 1 1-12.7 0M12 2v10"/>',apps:'<path d="M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7zM3.3 7L12 12l8.7-5M12 22V12"/>',look:'<path d="M12 2a10 10 0 0 0 0 20c.9 0 1.6-.7 1.6-1.7 0-.4-.1-.8-.4-1.1-.9-1 0-2.8 1.3-2.8h2a5.500 5.500 0 0 0 5.500-5.500C22 6 17.500 2 12 2zM13.500 6.500h.01M17.500 10.500h.01M8.500 7.500h.01M6.500 12.500h.01"/>'};
+const PAGES=[
+ ['home','Головна',[['cpu','Процесор'],['ram','Памʼять'],['net','Мережа'],['disk','Диск']],'chart',[38,54,12,71],'%','навантаження','Оновити'],
+ ['sound','Звук',[['out','Вивід'],['in','Ввід']],'select',[['Рівний','без змін'],['Глибокий бас','низькі +6 дБ'],['Чіткий голос','середні +4 дБ'],['Кроки в грі','високі +5 дБ'],['Нічний','тихі низькі']],' дБ','підсилення','Зберегти'],
+ ['play','Ігри й сцени',[['s','Сцени'],['g','Ігри'],['r','Правила']],'select',[['Гра','звук, екран, живлення'],['Робота','тихий звук, 60 Гц'],['Кіно','тепле світло, бас'],['Ніч','темна тема, без звуків']],'','сцени','Увімкнути'],
+ ['clean','Очищення',[['all','Усе'],['sys','Система'],['br','Браузери']],'check',[['Тимчасові файли','1,4 ГБ',14],['Кеш оновлень Windows','3,2 ГБ',32],['Кошик','0,8 ГБ',8],['Кеш браузерів','2,1 ГБ',21],['Журнали помилок','0,3 ГБ',3]],' ГБ','буде звільнено','Очистити'],
+ ['tweaks','Оптимізація',[['all','Усі'],['rec','Рекомендовані']],'toggle',[['Прискорити появу меню','100 мс замість 400 мс'],['Пошук у «Пуску» без Bing','лише файли на компʼютері'],['Вимкнути фоновий запис ігор','Xbox Game Bar не пише геймплей'],['Ігровий режим','більше ресурсів грі'],['Показувати розширення файлів','у Провіднику']],'','увімкнено','Застосувати'],
+ ['startup','Автозапуск',[['n','Звичайний'],['x','Розширений']],'toggle',[['Discord','після входу'],['Steam','після входу'],['OneDrive','після входу'],['Клієнт відеокарти','після входу']],'','запускається','Готово'],
+ ['apps','Програми',[['u','Оновлення'],['b','Вбудовані']],'check',[['Браузер','143 → 144',1],['Плеєр','3.0 → 3.1',1],['Архіватор','24 → 25',1],['Редактор коду','1.107 → 1.108',1]],'','вибрано','Оновити'],
+ ['look','Вигляд',[['h','За наведенням'],['c','Приховане'],['o','Відкрите']],'toggle',[['Заставка під час запуску','око відкривається'],['Прозорі картки','у темах зі склом'],['Плавні переходи','усі анімації з цієї сторінки']],'','увімкнено','Готово']];
+let cur=0,num=0;const MEM={};
+function number(el,to,suf,dec){const from=num;num=to;const f=v=>el.textContent=(dec?(v/10).toFixed(1).replace('.',','):Math.round(v))+suf;
+ if(!S.x.num)return f(to);run(el,260,p=>f(L(from,to,E(p))))}
+function enter(el,dx,dy){if(!dx&&!dy)return;if(still)return void el.animate([{opacity:.4},{opacity:1}],120);
+ el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'none'}],{duration:180*K,easing:'cubic-bezier(.2,.7,.3,1)'})}
+function show(i,step){
+ cur=i;const [id,name,tabs,kind,rows,suf,what,btn]=PAGES[i],m=MEM[id]??={tab:0,sel:0,on:rows.map((_,j)=>j%3!==1)};
+ $('#body').innerHTML=`<div class="card page"><div class="head"><b>${name}</b><div></div></div><div class="cont" style="flex:1;display:grid;align-content:start"></div></div><div class="card side"><div class="num"></div><p>${what}</p><div class="meter"><i></i></div><button class="btn">${btn}</button></div>`;
+ const cont=$('.cont'),nEl=$('.num'),mt=$('.meter i');
+ const total=()=>{let v,max=100,dec=false;
+  if(kind==='chart')v=rows[m.tab];else if(kind==='select'){v=id==='play'?rows.length:[0,6,4,5,3][m.sel];max=id==='play'?4:12}
+  else{const on=rows.filter((_,j)=>m.on[j]);dec=id==='clean';v=dec?on.reduce((a,r)=>a+r[2],0):on.length;max=dec?78:rows.length}
+  number(nEl,v,suf,dec);mt.style.width=Math.min(v/max*100,100)+'%'};
+ const fill=()=>{
+  if(kind==='chart'){cont.style.display='flex';const s=rows[m.tab];let y=60,d='';for(let x=0;x<=30;x++){y=60-s*.45-Math.sin(x*.7+s)*7-Math.sin(x*1.9+s*2)*4;d+=(x?'L':'M')+x*10+' '+y.toFixed(1)}
+   cont.innerHTML=`<svg class="chart" viewBox="0 0 300 70" preserveAspectRatio="none"><path class="a" d="${d}L300 70L0 70Z"/><path d="${d}"/></svg>`;return}
+  cont.innerHTML='<div>'+rows.map((r,j)=>`<button class="row" ${kind==='select'?'':`role="${kind==='check'?'checkbox':'switch'}" aria-checked="${m.on[j]}"`}>${kind==='check'?'<span class="cb"><svg viewBox="0 0 20 20"><path d="M5.500 10.500l3 3 6-7"/></svg></span>':''}<div>${r[0]}${kind==='check'?'':`<small>${r[1]}</small>`}</div>${kind==='check'?`<i>${r[1]}</i>`:kind==='toggle'?'<span class="tg"></span>':''}</button>`).join('')+'</div>';
+  const list=cont.firstChild,bs=[...list.children];
+  if(kind==='select')new Marker(list,m.sel,()=>S.bar,{len:22,pick:j=>{m.sel=j;total()}});
+  else{list.className='list';list.insertAdjacentHTML('beforeend','<div class="hov"></div>');glide(list,bs,list.lastChild);
+   bs.forEach((b,j)=>b.onclick=()=>{m.on[j]=!m.on[j];b.setAttribute('aria-checked',m.on[j]);total()})}
+  if(S.x.cascade&&!still)bs.slice(0,6).forEach((b,j)=>b.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'none'}],{duration:160*K,delay:j*25*K,fill:'backwards',easing:'ease-out'}))};
+ pageTabs=new Tabs($('.head div'),tabs,m.tab,()=>S.drop,(_,d)=>{m.tab=tabs.findIndex(t=>t[0]===_);fill();total();if(S.x.page)enter(cont,Math.sign(d)*16,0)});
+ fill();total();if(step)S.x.page?enter($('#body'),0,Math.sign(step)*16):still||$('#body').animate([{transform:'translateY(10px)'},{transform:'none'}],{duration:180*K,easing:'ease-out'})}
+let pageTabs;
+$('#nav').innerHTML=PAGES.map(p=>`<button aria-label="${p[1]}" title="${p[1]}"><svg viewBox="0 0 24 24">${I[p[0]]}</svg><span>${p[1]}</span></button>`).join('');
+const nav=new Marker($('#nav'),0,()=>S.bar,{len:18,pick:show});
+$('#eye').onclick=()=>{$('#rail').classList.toggle('wide');nav.draw()};
+
+/* ── вибір і порівняння ── */
+const sync=()=>{save();for(const e of EXTRA)document.body.classList.toggle('x-'+e[0],S.x[e[0]]);
+ for(const a of document.querySelectorAll('.lab article')){const on=S[a.dataset.k]===a.dataset.v;a.classList.toggle('chosen',on);a.querySelector('.btn').textContent=on?'Вибрано':'Вибрати'}
+ const x=EXTRA.filter(e=>S.x[e[0]]).map(e=>e[1].toLowerCase());
+ $('#sum').textContent=`Кнопки: ${DROP[S.drop]}. Списки: ${BAR[S.bar]}. Ще: ${x.join(', ')||'нічого'}.`};
+const set=(k,v)=>{S[k]=v;pd.go(Object.keys(DROP).indexOf(S.drop));pb.go(Object.keys(BAR).indexOf(S.bar));
+ if(k==='drop')for(const t of[pageTabs,pd,pb]){if(t.m()==='now'||t.host.className.match(/now|frame/)||S.drop==='frame')t.snap()}else{nav.snap();show(cur,0)}sync()};
+const pd=new Tabs($('#pickDrop'),Object.entries(DROP),Object.keys(DROP).indexOf(S.drop),()=>S.drop,v=>set('drop',v));
+const pb=new Tabs($('#pickBar'),Object.entries(BAR),Object.keys(BAR).indexOf(S.bar),()=>S.drop,v=>set('bar',v));
+const LD=[['stretch','Пігулка тягнеться: передній край іде вперед, задній наздоганяє.','220 мс','найпростіше, малюється прямокутником'],['drop','З кнопки виходить крапля, тягне за собою хвіст і стає пігулкою. Найближче до малюнка.','300 мс','контур на кожен кадр'],['pour','Стара кнопка переливається в нову через тонкий місток. Місток рветься.','340 мс','контур на кожен кадр'],['frame','Та сама крапля, але рамкою навколо кнопки, як червона лінія на малюнку.','300 мс','контур на кожен кадр']];
+const LB=[['stretch','Верх і низ смужки рухаються майже разом, один трохи відстає.','240 мс','два прямокутники'],['draw','Три стадії одна за одною: коротка, довга на обидва пункти, знову коротка.','340 мс','два прямокутники'],['plate','Смужка наздоганяє, а разом із нею їде світла плашка під пунктом.','240 мс','три прямокутники']];
+const art=(k,names)=>([v,t,ms,c])=>`<article class="card" data-k="${k}" data-v="${v}"><h3>${names[v]}</h3><div class="demo"></div><p>${t}</p><div class="foot"><span>${ms} · ${c}</span><button class="btn soft"></button></div></article>`;
+$('#labDrop').innerHTML=LD.map(art('drop',DROP)).join('');$('#labBar').innerHTML=LB.map(art('bar',BAR)).join('');
+const labs=[...document.querySelectorAll('#labDrop article')].map(a=>new Tabs(a.querySelector('.demo'),[['a','Вивід'],['b','Ввід'],['c','Пресети']],0,a.dataset.v));
+const labb=[...document.querySelectorAll('#labBar article')].map(a=>{const d=a.querySelector('.demo');d.innerHTML=['Рівний','Глибокий бас','Чіткий голос'].map(n=>`<button class="row">${n}</button>`).join('');return new Marker(d,0,a.dataset.v,{len:22})});
+for(const a of document.querySelectorAll('.lab article'))a.querySelector('.btn').onclick=()=>set(a.dataset.k,a.dataset.v);
+let nd=0,nb=0;const ALL=[1,2,0];
+$('#nextDrop').onclick=()=>{nd=ALL[nd];labs.forEach(l=>l.go(nd))};$('#nextBar').onclick=()=>{nb=ALL[nb];labb.forEach(l=>l.go(nb))};
+$('#extra').innerHTML=EXTRA.map(e=>`<button class="ex" role="switch" aria-checked="${S.x[e[0]]}" data-x="${e[0]}"><span class="tg"></span><div><h3>${e[1]}</h3><p>${e[2]}</p></div><small>${e[3]}</small></button>`).join('');
+$('#extra').onclick=e=>{const b=e.target.closest('.ex');if(!b)return;const k=b.dataset.x;S.x[k]=!S.x[k];b.setAttribute('aria-checked',S.x[k]);sync()};
+
+/* ── панель ── */
+const paint=n=>{THEMES[n].forEach((v,i)=>root.style.setProperty('--'+VARS[i],v));root.style.setProperty('--solid',THEMES[n][1]);root.style.colorScheme=n.includes('темна')?'dark':'light';$('#theme').value=n};
+$('#theme').innerHTML=Object.keys(THEMES).map(n=>`<option>${n}</option>`).join('');
+const auto=()=>{const d=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;paint(S.theme||(d?'Пастель, темна':'Пастель, світла'))};
+new MutationObserver(auto).observe(root,{attributeFilter:['data-theme']});
+$('#theme').onchange=e=>{S.theme=e.target.value;auto();save()};
+$('#speed').onchange=e=>{K=+e.target.value;tempo()};
+$('#copy').onclick=async e=>{let ok=true;try{await navigator.clipboard.writeText($('#sum').textContent)}catch{ok=false;getSelection().selectAllChildren($('#sum'))}
+ e.target.textContent=ok?'Скопійовано':'Виділено, натисни Ctrl+C';setTimeout(()=>e.target.textContent='Скопіювати',1800)};
+let timer=0,n=0;
+$('#play').onclick=e=>{if(timer){clearInterval(timer);timer=0;e.target.textContent='Показати самому';return}
+ e.target.textContent='Зупинити';const tick=()=>{const rows=[...document.querySelectorAll('.cont .row')],j=n++%4;
+  if(j===0)nav.go((nav.sel+1)%PAGES.length,true);else if(j===3)rows[1]?.click();else pageTabs.go((pageTabs.sel+1)%pageTabs.b.length,true);if(j===2)rows[2]?.click()};
+ tick();timer=setInterval(tick,950*Math.max(1,K*.6))};
+$('#calm').hidden=!still;$('#force').onclick=()=>{still=false;$('#calm').hidden=true;tempo()};tempo();
+auto();show(0,0);sync();
+}
+</script>
+</body>
+</html>

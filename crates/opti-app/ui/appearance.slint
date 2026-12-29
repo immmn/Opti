@@ -2,7 +2,7 @@
 // Every choice applies at once: the whole window is the preview.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, FocusRing, IconButton, Keycap, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
+import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
 
 // One theme on the page: the colours of its mini window in the current mode.
 export struct ThemeTile {
@@ -304,18 +304,15 @@ component ThemeCard inherits Card {
             }
         }
         Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 6px;
-            TabPill {
-                text: Tr.t("appearance.light");
-                selected: Appearance.mode == "light";
-                clicked => { Appearance.set-theme("light"); }
-            }
-            TabPill {
-                text: Tr.t("appearance.dark");
-                selected: Appearance.mode == "dark";
-                clicked => { Appearance.set-theme("dark"); }
-            }
+        PillBar {
+            tabs: true;
+            none: Appearance.mode == "auto";
+            items: [
+                { id: "light", label: Tr.t("appearance.light") },
+                { id: "dark", label: Tr.t("appearance.dark") },
+            ];
+            selected: Appearance.mode;
+            picked(id) => { Appearance.set-theme(id); }
         }
         TabPill {
             width: root.panel;
@@ -560,10 +557,15 @@ export component AppearancePage inherits Rectangle {
                     title: Tr.t("appearance.menu");
                     sub: Tr.t("appearance.menu.sub");
                     note: Appearance.nav-note;
-                    for m in ["hover", "hidden", "open"] : TabPill {
-                        text: Tr.t("appearance.menu." + m);
-                        selected: Appearance.nav-mode == m;
-                        clicked => { Appearance.set-nav-mode(m); }
+                    PillBar {
+                        tabs: true;
+                        items: [
+                            { id: "hover", label: Tr.t("appearance.menu.hover") },
+                            { id: "hidden", label: Tr.t("appearance.menu.hidden") },
+                            { id: "open", label: Tr.t("appearance.menu.open") },
+                        ];
+                        selected: Appearance.nav-mode;
+                        picked(id) => { Appearance.set-nav-mode(id); }
                     }
                 }
                 Section {
@@ -571,10 +573,15 @@ export component AppearancePage inherits Rectangle {
                     title: Tr.t("appearance.motion");
                     sub: Tr.t("appearance.motion.sub");
                     note: Appearance.motion-note;
-                    for m in ["auto", "off", "transitions"] : TabPill {
-                        text: Tr.t("appearance.motion." + m);
-                        selected: Appearance.motion == m;
-                        clicked => { Appearance.set-motion(m); }
+                    PillBar {
+                        tabs: true;
+                        items: [
+                            { id: "auto", label: Tr.t("appearance.motion.auto") },
+                            { id: "off", label: Tr.t("appearance.motion.off") },
+                            { id: "transitions", label: Tr.t("appearance.motion.transitions") },
+                        ];
+                        selected: Appearance.motion;
+                        picked(id) => { Appearance.set-motion(id); }
                     }
                 }
             }
@@ -597,15 +604,14 @@ export component AppearancePage inherits Rectangle {
                             height: 32px;
                             spacing: 6px;
                             alignment: start;
-                            TabPill {
-                                text: "Українська";
-                                selected: Appearance.lang == "uk";
-                                clicked => { Appearance.set-lang("uk"); }
-                            }
-                            TabPill {
-                                text: "English";
-                                selected: Appearance.lang == "en";
-                                clicked => { Appearance.set-lang("en"); }
+                            PillBar {
+                                tabs: true;
+                                items: [
+                                    { id: "uk", label: "Українська" },
+                                    { id: "en", label: "English" },
+                                ];
+                                selected: Appearance.lang;
+                                picked(id) => { Appearance.set-lang(id); }
                             }
                         }
                     }

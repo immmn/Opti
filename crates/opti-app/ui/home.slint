@@ -2,7 +2,7 @@
 // праворуч — шкала стану комп'ютера та відомості про систему.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Card, Chip, PillButton, Dot, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, ApoStatus, Card, PillButton, Dot, Tip, TipDelay, PillBar } from "widgets.slint";
 
 export struct StatCard {
     label: string,
@@ -189,15 +189,15 @@ component Stats inherits Card {
 // ---------------------------------------------------------------- великий графік
 
 component LoadChart inherits Card {
-    property <[{ id: int, key: string }]> tabs: [
-        { id: 0, key: "home.cpu" },
-        { id: 1, key: "home.ram" },
-        { id: 3, key: "home.gpu" }
+    property <[{id: string, label: string}]> tabs: [
+        { id: "0", label: Tr.t("home.cpu") },
+        { id: "1", label: Tr.t("home.ram") },
+        { id: "3", label: Tr.t("home.gpu") }
     ];
     // Без лічильника відеокарти (віртуальна машина, старий драйвер) вкладки «Відеокарта» немає.
-    property <[{ id: int, key: string }]> tabs-no-gpu: [
-        { id: 0, key: "home.cpu" },
-        { id: 1, key: "home.ram" }
+    property <[{id: string, label: string}]> tabs-no-gpu: [
+        { id: "0", label: Tr.t("home.cpu") },
+        { id: "1", label: Tr.t("home.ram") }
     ];
 
     VerticalLayout {
@@ -225,14 +225,11 @@ component LoadChart inherits Card {
             VerticalLayout {
                 alignment: start;
                 spacing: 8px;
-                HorizontalLayout {
+                PillBar {
                     spacing: 4px;
-                    for tab in Home.gpu-available ? root.tabs : root.tabs-no-gpu : Chip {
-                        compact: true;
-                        text: Tr.t(tab.key);
-                        selected: Home.metric == tab.id;
-                        clicked => { Home.select-metric(tab.id); }
-                    }
+                    items: Home.gpu-available ? root.tabs : root.tabs-no-gpu;
+                    selected: Home.metric;
+                    picked(id) => { Home.select-metric(id.to-float()); }
                 }
                 Text {
                     text: Home.chart-peak;
