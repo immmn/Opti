@@ -332,7 +332,7 @@ def ram(i):
     # Пластина тепловідводу: чорна основа, біла й срібна грані, напис і смуга рівня — як на великій памʼяті
     X, Y = x+.24, y+.27; w = L-.48; q = lambda *p: [(X+a, Y+b) for a, b in p]
     plate(q((.0, .0), (w, .0), (w, 1.32), (w-.12, 1.44), (.12, 1.44), (0, 1.32)), .43, .12, M('blk'), (), .025)
-    plate(q((.06, .06), (2.0, .06), (1.2, .92), (.06, .92)), .545, .03, M('wht'), (), .008); plate(q((2.1, .06), (2.42, .06), (1.62, .92), (1.3, .92)), .545, .025, M('silver'), (), .008); plate(q((2.52, .06), (2.6, .06), (1.8, .92), (1.72, .92)), .545, .025, M('cyan'), (), .006)
+    plate(q((.06, .06), (2.0, .06), (1.2, .92), (.06, .92)), .545, .03, M('wht'), (), .008); plate(q((2.1, .06), (2.42, .06), (1.62, .92), (1.3, .92)), .545, .025, M('steel2'), (), .008); plate(q((2.52, .06), (2.6, .06), (1.8, .92), (1.72, .92)), .545, .025, M('cyan'), (), .006)
     [plate(q((.2+k*.13, .2), (.25+k*.13, .2), (.25+k*.13, .62-k*.05), (.2+k*.13, .62-k*.05)), .57, .012, M('blk2'), (), .002) for k in range(6)]; label('OPTI', X+.44, Y+.78, .578, .17, M('dark'))
     label('RAM', X+3.35, Y+.5, .556, .66, M('glow')); strip(X+.14, Y+1.1, .54, w-.28, .17, .05, .62, 'ram_on'); h.make(); group(f'lram{i}', set())
 def nvme(i):
@@ -379,14 +379,16 @@ def trays():
 # ——— Як деталі виймаються ———
 UP = dict(cool=4.2, chip=1.0, ram=2.5, nvme=2.3, bat=1.9)
 def pose(part=None, t=0):
-    # t: 0 — на місці, 1 — вийнято. Спершу гвинти чи тримачі, далі сама деталь
+    # t: 0 — на місці, 1 — вийнято; кілька деталей разом — через «+». Спершу гвинти чи тримачі, далі сама деталь
     a = span(t, 0, .38); spin = 900*a
     for n in G: put(n)
+    for p in (part or '').split('+'): take(p, t, a, spin)
+def take(part, t, a, spin):
     if part in ('cpu', 'gpu'):  # охолодження спільне: піднімається цілим, а під ним — вибраний кристал
         h = UP['cool']*span(t, .32, .82); dy = -.5*span(t, .5, .82); put('lcool', (0, dy, h)); [put(f'cb{k}', (0, dy, .3*a+h), spin) for k in range(len(COOL))]; put('l'+part, (0, 0, UP['chip']*span(t, .68, 1)))
-    elif part and part[:3] == 'ram':
+    elif part[:3] == 'ram':
         i = part[3]; o = .16*span(t, 0, .3); put(f'clip{i}_0', (-o, 0, 0)); put(f'clip{i}_1', (o, 0, 0)); put(f'lram{i}', (0, .24*span(t, .25, .5), UP['ram']*span(t, .42, 1)))
-    elif part and part[:4] == 'nvme':
+    elif part[:4] == 'nvme':
         i = part[4]; put(f'lnvme{i}_bolt', (.5*span(t, .34, .6), 0, .5*a), spin); put(f'lnvme{i}', (.36*span(t, .42, .68), 0, UP['nvme']*span(t, .58, 1)))
     elif part == 'bat': h = UP['bat']*span(t, .38, 1); put('lbat', (0, 0, h)); [put(f'bb{k}', (0, 0, .3*a+h), spin) for k in range(4)]
 G = Q.G; PREVIEW = True
