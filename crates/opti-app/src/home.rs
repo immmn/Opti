@@ -19,6 +19,7 @@ use opti_win::metrics::{self, CpuMeter, Memory};
 use opti_win::{gputemp, info, system};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -156,8 +157,12 @@ pub fn tier() -> Tier {
     live().tier
 }
 
+/// The live Home is shown: only it needs a reading of every device.
+static EACH_DEVICE: AtomicBool = AtomicBool::new(false);
+
 /// Вмикає або присипляє виміри. Вмикати — коли Головну видно.
 pub fn watch(on: bool) {
+    EACH_DEVICE.store(livepc::shown(), Ordering::Relaxed);
     let w = watch_state();
     *w.on.lock().unwrap_or_else(|e| e.into_inner()) = on;
     w.wake.notify_all();
@@ -177,6 +182,7 @@ fn watched() -> bool {
 
 fn sampler() {
     let mut sensors: Option<Sensors> = None;
+    let mut cards = Vec::new();
     loop {
         wait_until_watched();
         // Після паузи лічильники починаються наново: інакше перший вимір усереднив би весь час сну.
@@ -184,14 +190,10 @@ fn sampler() {
         let interval = {
             let mut l = live();
             let now = Instant::now();
-            if l.sampled_at.is_some_and(|at| now.duration_since(at) > MAX_GAP) {
-                sensors = None;
-            }
             l.drop_old_history(now);
             l.gpu_at = Some(now);
             l.tier.interval()
         };
-        let sensors = sensors.get_or_insert_with(|| Sensors::new(live().tier.history_len()));
         let (mut cpu, helper) = (CpuMeter::default(), Helper::spawn(interval));
         cpu.sample();
         load_slow_if_stale();
@@ -201,18 +203,25 @@ fn sampler() {
             wait = interval;
             let gpu = helper.as_ref().and_then(Helper::latest);
             // Only where the card reports its load: no display driver data, no temperature either.
-            let cards = gputemp::cards();
+            cards = gputemp::cards().unwrap_or(cards);
             let gpu_temp = gpu.as_ref().and_then(|_| gputemp::hottest(&cards));
             let memory = metrics::memory();
             // Диск, що прокидається, відповідає кілька секунд, а замок потрібен вікну: питаємо без нього.
             let drives_stale = live().drives_at.is_none_or(|t| t.elapsed() >= DRIVES_EVERY);
             let drives = drives_stale.then(fixed_drives);
             let cpu_now = cpu.sample();
-            let parts = {
+            // After a pause the devices start anew too: their first reading would average all of it.
+            if live().sampled_at.is_some_and(|at| at.elapsed() > MAX_GAP) || !EACH_DEVICE.load(Ordering::Relaxed) {
+                sensors = None;
+            }
+            let parts = if EACH_DEVICE.load(Ordering::Relaxed) {
                 let known = if drives.is_none() { live().drives.clone() } else { Vec::new() };
                 let drives = drives.as_deref().unwrap_or(&known);
-                let gpu = gpu.as_ref().map(|(_, load)| load);
+                let gpu = gpu.as_ref().filter(|(at, _)| at.elapsed() < GPU_PATIENCE).map(|(_, load)| load);
+                let sensors = sensors.get_or_insert_with(|| Sensors::new(live().tier.history_len()));
                 sensors.sample(&Measured { cpu: cpu_now, memory, drives, gpu, cards: &cards }).to_vec()
+            } else {
+                Vec::new()
             };
             {
                 let mut l = live();
@@ -407,14 +416,10 @@ pub fn fill_chart(home: &Home) {
     let history = metric_history(&l, metric);
     let values: Vec<f64> = history.values().collect();
     let ceiling = 100.0;
-    let (w, h) = (f64::from(home.get_chart_width()), f64::from(home.get_chart_height()));
     let step = l.tier.interval().as_secs_f64();
     let min_points = (MIN_SPAN.as_secs_f64() / step).round() as usize;
     let span = values.len().max(min_points).min(history.capacity());
-    let (line, area, points) = chart::series(&values, span, ceiling, w, h);
-    home.set_chart_line(line.into());
-    home.set_chart_area(area.into());
-    home.set_chart_capacity(span as i32);
+    let points = chart::share(&values, ceiling);
     let span_secs = ((span.saturating_sub(1)) as f64 * step).round() as u64;
     home.set_chart_sub(
         if span >= history.capacity() {
@@ -446,6 +451,46 @@ pub fn fill_chart(home: &Home) {
     let peak =
         if values.is_empty() { String::new() } else { i18n::tv("home.chart.peak", &[("value", &pct(history.max()))]) };
     home.set_chart_peak(peak.into());
+    drop(l);
+    draw_wave(home);
+}
+
+thread_local! {
+    static WAVE: slint::Timer = slint::Timer::default();
+}
+
+/// The wave of the chart as it is at this moment.
+fn draw_wave(home: &Home) {
+    let l = live();
+    let history = metric_history(&l, home.get_metric());
+    let values: Vec<f64> = history.values().collect();
+    let every = l.tier.interval();
+    let running = WAVE.with(slint::Timer::running);
+    let behind = l.sampled_at.filter(|_| running).map_or(0.0, |at| chart::late(at, every));
+    let least = MIN_SPAN.as_secs_f64() / every.as_secs_f64();
+    // Two readings of a full history are past the edges.
+    let span = (values.len() as f64 - behind).max(least.round()).min(history.capacity() as f64 - 2.0);
+    let (w, h) = (f64::from(home.get_chart_width()), f64::from(home.get_chart_height()));
+    let (line, area) = chart::wave(&values, span, behind, 100.0, w, h);
+    home.set_chart_line(line.into());
+    home.set_chart_area(area.into());
+    home.set_chart_span(span as f32);
+    home.set_chart_behind(behind as f32);
+}
+
+/// The wave runs while someone can see it.
+fn run_wave(ui: &MainWindow, on: bool) {
+    let on = on && crate::ui::motion_on() && crate::ui::home_shown() && crate::ui::in_sight(ui);
+    WAVE.with(|t| {
+        if !on {
+            t.stop();
+        } else if !t.running() {
+            t.start(slint::TimerMode::Repeated, chart::FRAME, || match crate::ui::window() {
+                Some(ui) if crate::ui::home_shown() => draw_wave(&ui.global()),
+                _ => WAVE.with(slint::Timer::stop),
+            });
+        }
+    });
 }
 
 pub fn fill(ui: &MainWindow) {
@@ -513,12 +558,17 @@ pub fn fill(ui: &MainWindow) {
         home.set_metric(METRIC_CPU);
     }
     home.set_gpu_available(!l.gpu.is_empty() || home.get_metric() == METRIC_GPU);
-    let parts_now = if livepc::shown() { l.parts.clone() } else { Vec::new() };
+    let each = livepc::shown();
+    EACH_DEVICE.store(each, Ordering::Relaxed);
+    let parts_now = if each { l.parts.clone() } else { Vec::new() };
+    let (sampled_at, every) = (l.sampled_at, l.tier.interval());
     drop(l);
+    run_wave(ui, parts_now.is_empty());
     if parts_now.is_empty() {
+        livepc::rest();
         fill_chart(&home);
     } else {
-        livepc::fill(ui, &parts_now);
+        livepc::fill(ui, &parts_now, sampled_at, every);
     }
 
     // Оцінка стану.

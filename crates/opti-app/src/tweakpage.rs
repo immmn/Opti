@@ -34,6 +34,15 @@ struct Page {
 }
 
 impl Page {
+    /// Whether Windows will ask for rights to apply the waiting changes of these.
+    fn needs_rights(&self, ids: &[&str]) -> bool {
+        let mut waiting = ids.iter().filter(|id| self.pending.contains_key(*id)).peekable();
+        // Точку відновлення теж створює виконавець з правами, навіть коли самим змінам вони не потрібні.
+        let needs = |id: &&&str| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin);
+        let elevated = waiting.peek().is_some() && (self.restore_point || waiting.any(|id| needs(&id)));
+        elevated && !self.env.is_some_and(|e| e.admin)
+    }
+
     fn prune_pending(&mut self) {
         self.pending.retain(|id, want| {
             self.states.iter().any(|s| s.tweak.id == *id && s.needs_change(*want) && (!*want || s.available.is_ok()))
@@ -161,13 +170,24 @@ pub fn set_only_recommended(on: bool) {
 }
 
 pub fn apply() {
+    apply_those(|_| true);
+}
+
+/// Applies only the chosen changes of these.
+pub fn apply_only(ids: &[&str]) {
+    apply_those(|id| ids.contains(&id));
+}
+
+fn apply_those(fits: impl Fn(&str) -> bool) {
     let Some((changes, restore)) = with(|p| {
-        if p.busy || p.pending.is_empty() {
+        let changes: Vec<_> =
+            p.pending.iter().filter(|(id, _)| fits(id)).map(|(id, on)| (id.to_string(), *on)).collect();
+        if p.busy || changes.is_empty() {
             return None;
         }
         p.busy = true;
         p.result = None;
-        Some((p.pending.iter().map(|(id, on)| (id.to_string(), *on)).collect::<Vec<_>>(), p.restore_point))
+        Some((changes, p.restore_point))
     }) else {
         return;
     };
@@ -256,6 +276,14 @@ pub fn rows_of(ids: &[&str]) -> Vec<LiveTweak> {
     })
 }
 
+/// How many of these changes wait to be applied, and whether Windows will ask for administrator rights.
+pub fn pending_of(ids: &[&str]) -> (usize, bool) {
+    with(|p| {
+        let count = ids.iter().filter(|id| p.pending.contains_key(*id)).count();
+        (count, p.needs_rights(ids))
+    })
+}
+
 pub fn fill(ui: &MainWindow) {
     let g = ui.global::<Tweaks>();
     PAGE.with(|p| {
@@ -294,10 +322,7 @@ pub fn fill(ui: &MainWindow) {
         let (on, off) = p.pending.values().fold((0, 0), |(a, b), v| if *v { (a + 1, b) } else { (a, b + 1) });
         g.set_pending_on(on);
         g.set_pending_off(off);
-        // Точку відновлення теж створює виконавець з правами, навіть коли самим змінам вони не потрібні.
-        let needs_admin = |id: &str| opti_core::tweaks::catalog::tweak(id).is_some_and(|t| t.admin);
-        let elevated = !p.pending.is_empty() && (p.restore_point || p.pending.keys().any(|id| needs_admin(id)));
-        g.set_pending_admin(elevated && !admin);
+        g.set_pending_admin(p.needs_rights(&p.pending.keys().copied().collect::<Vec<_>>()));
         g.set_loading(p.loading && p.states.is_empty());
         g.set_busy(p.busy);
         g.set_restore_point(p.restore_point);

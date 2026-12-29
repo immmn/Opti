@@ -88,6 +88,11 @@ impl Signals {
         Signals { tracks, pulses: Vec::new(), seed: 0x9E37_79B9, width: (unit * 0.045).max(0.9) }
     }
 
+    /// The model has moved sideways; the pulses go with it.
+    pub fn shift(&mut self, dx: f32) {
+        self.tracks.iter_mut().flat_map(|t| &mut t.points).for_each(|p| p[0] += dx);
+    }
+
     /// Looks again at what is seen of every lane: call it when a part has moved.
     pub fn aim(&mut self, covered: impl Fn(i32, i32) -> bool) {
         for t in &mut self.tracks {

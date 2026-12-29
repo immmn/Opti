@@ -16,8 +16,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Fast enough for a fan, and half the work of a full frame rate.
-const FRAME: Duration = Duration::from_millis(33);
+/// 60 frames per second.
+const FRAME: Duration = Duration::from_micros(16_666);
 /// The area keeps its size this long before the model is made anew for it; until then it stretches.
 const SETTLE_TIME: Duration = Duration::from_millis(120);
 /// The largest scene unit, logical pixels: a bigger model would cost more than it shows.
@@ -29,6 +29,17 @@ const THUMB: (f32, f32) = (70.0, 60.0);
 /// More cards than this do not fit in a row: the most numerous kind becomes one card.
 const MOST_CARDS: usize = 6;
 
+/// What the details on the right are about.
+#[derive(Default, Clone, PartialEq)]
+enum Choice {
+    /// Nothing: there are no details, the model has the whole width.
+    #[default]
+    Nothing,
+    /// The state of the whole PC.
+    State,
+    Part(String),
+}
+
 #[derive(Default)]
 struct Page {
     rig: Option<Rig>,
@@ -37,12 +48,25 @@ struct Page {
     /// Left, top, width, height of the model in the window, physical pixels.
     area: [i32; 4],
     scale: f32,
-    /// The model being made; an older one that ends later is dropped.
+    /// The width the open details leave to the model.
+    room: i32,
+    /// The number of the model wanted now: one that began for something else is dropped.
     making: u64,
-    /// The chosen device; `None` — the state of the whole PC.
-    choice: Option<String>,
+    /// A model is being made; `again` — another one is wanted after it.
+    busy: bool,
+    again: bool,
+    /// The model was made for other devices: nothing is drawn or found on it until the new one comes.
+    stale: bool,
+    choice: Choice,
     hot: Option<String>,
     last: Option<Instant>,
+    /// When the last reading was taken and when it came here, and how often they come.
+    sampled_at: Option<Instant>,
+    wave_from: Option<Instant>,
+    every: Duration,
+    /// The top of a disk's chart, bytes per second, and the time of the last wave.
+    top: f64,
+    waved_at: Option<Instant>,
     thumbs: HashMap<&'static str, Image>,
     patches: Rc<VecModel<LivePatch>>,
     cards: Rc<VecModel<LiveCard>>,
@@ -51,8 +75,15 @@ struct Page {
     tweaks: Rc<VecModel<LiveTweak>>,
 }
 
+impl Page {
+    fn chosen(&self) -> Option<usize> {
+        let Choice::Part(id) = &self.choice else { return None };
+        self.parts.iter().position(|part| part.device.id == *id)
+    }
+}
+
 thread_local! {
-    static PAGE: RefCell<Page> = RefCell::new(Page { choice: Some("cpu".into()), ..Page::default() });
+    static PAGE: RefCell<Page> = RefCell::default();
     static FRAMES: Timer = Timer::default();
     static SETTLE: Timer = Timer::default();
 }
@@ -71,13 +102,15 @@ pub fn connect(window: &MainWindow) {
     live.on_resized(resized);
     live.on_point(|x, y| light(at(x, y)));
     live.on_leave(|| light(None));
-    live.on_press(|x, y| {
-        if let Some(id) = at(x, y) {
-            choose(Some(id));
+    live.on_press(|x, y| toggle(at(x, y).map_or(Choice::Nothing, Choice::Part)));
+    live.on_hover(|device| light(id_of(device)));
+    live.on_pick(|device| toggle(id_of(device).map_or(Choice::State, Choice::Part)));
+    live.on_close(|| toggle(Choice::Nothing));
+    live.on_apply(|| {
+        if let Some(ids) = with(|p| p.chosen().map(|c| tweaks_of(&p.parts[c].device))) {
+            tweakpage::apply_only(ids);
         }
     });
-    live.on_hover(|device| light(id_of(device)));
-    live.on_pick(|device| choose(id_of(device)));
     // `pixel` — the length of a physical pixel; the window size makes the glass follow the backdrop.
     live.on_plate(|x, y, w, h, radius, window_w, window_h, pixel| {
         let scale = 1.0 / pixel;
@@ -86,13 +119,18 @@ pub fn connect(window: &MainWindow) {
     });
 }
 
+/// Another Home is shown now: the model stands still.
+pub fn rest() {
+    FRAMES.with(Timer::stop);
+}
+
 /// The window is gone: so is everything made for it. The choice stays.
 pub fn forget() {
     FRAMES.with(Timer::stop);
     SETTLE.with(Timer::stop);
     with(|p| {
-        let (choice, making) = (p.choice.take(), p.making + 1);
-        *p = Page { choice, making, ..Page::default() };
+        let (choice, making, busy) = (std::mem::take(&mut p.choice), p.making + 1, p.busy);
+        *p = Page { choice, making, busy, ..Page::default() };
     });
 }
 
@@ -102,7 +140,7 @@ fn id_of(device: i32) -> Option<String> {
 
 fn at(x: f32, y: f32) -> Option<String> {
     with(|p| {
-        let device = p.rig.as_ref()?.hit((x * p.scale) as i32, (y * p.scale) as i32)?;
+        let device = p.rig.as_ref().filter(|_| !p.stale)?.hit((x * p.scale) as i32, (y * p.scale) as i32)?;
         Some(p.parts.get(device)?.device.id.clone())
     })
 }
@@ -113,8 +151,15 @@ fn light(id: Option<String>) {
     }
 }
 
-fn choose(id: Option<String>) {
-    with(|p| p.choice = id);
+/// Shows these details; the ones shown already are closed.
+fn toggle(choice: Choice) {
+    let part = with(|p| {
+        p.choice = if p.choice == choice { Choice::Nothing } else { choice };
+        matches!(p.choice, Choice::Part(_))
+    });
+    if part {
+        tweakpage::open();
+    }
     aim();
 }
 
@@ -127,7 +172,7 @@ fn aim() {
     }
 }
 
-fn resized(x: f32, y: f32, w: f32, h: f32) {
+fn resized(x: f32, y: f32, w: f32, h: f32, room: f32) {
     let Some(window) = ui::window() else { return };
     let scale = window.window().scale_factor();
     let area = [x, y, w, h].map(|v| (v * scale).round() as i32);
@@ -137,10 +182,13 @@ fn resized(x: f32, y: f32, w: f32, h: f32) {
     let (same, first) = with(|p| {
         let same = p.area == area && p.scale == scale;
         (p.area, p.scale) = (area, scale);
+        p.room = (room * scale).round() as i32;
         if !same {
             p.patches.set_vec(Vec::new());
+            // What is being made is for the old area.
+            p.making += 1;
         }
-        (same, p.rig.is_none())
+        (same, p.rig.is_none() && !p.busy)
     });
     if same {
         return;
@@ -161,9 +209,14 @@ fn make() {
             return None;
         }
         p.making += 1;
+        if p.busy {
+            p.again = true;
+            return None;
+        }
+        p.busy = true;
         let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
         let items = place(&devices, p.laptop);
-        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], (MOST_UNIT * p.scale).min(super::layers::K));
+        let fit = fit(&items, p.laptop, [p.area[2], p.area[3]], p.room, (MOST_UNIT * p.scale).min(super::layers::K));
         let names = layer_names(&items, p.laptop);
         let old = p.rig.as_ref().filter(|r| r.fit.unit == fit.unit).map(|r| r.layers.clone());
         let thumbs: Vec<&'static str> = p.parts.iter().map(|part| thumb(&part.device, p.laptop)).collect();
@@ -184,7 +237,15 @@ fn make() {
             None => Arc::new(Layers::load(names, fit.unit)),
         };
         let _ = slint::invoke_from_event_loop(move || {
+            let again = with(|p| {
+                p.busy = false;
+                std::mem::take(&mut p.again)
+            });
             let Some(window) = ui::window() else { return };
+            if again {
+                make();
+                return;
+            }
             let motion = window.global::<crate::Theme>().get_motion();
             let made = with(|p| {
                 if p.making != no {
@@ -195,6 +256,7 @@ fn make() {
                 }
                 let sky = sky(&window, p.area);
                 p.rig = Some(Rig::new(items, laptop, fit, layers, sky, p.rig.as_ref(), motion));
+                p.stale = false;
                 true
             });
             if made {
@@ -204,7 +266,9 @@ fn make() {
             }
         });
     };
-    let _ = std::thread::Builder::new().name("opti-scene".into()).spawn(load);
+    if std::thread::Builder::new().name("opti-scene".into()).spawn(load).is_err() {
+        with(|p| p.busy = false);
+    }
 }
 
 /// The window backdrop under the model.
@@ -235,6 +299,13 @@ fn run() {
             t.start(TimerMode::Repeated, FRAME, || {
                 if ui::home_shown() {
                     frame();
+                    let due = with(|p| {
+                        let open = matches!(p.choice, Choice::Part(_));
+                        open && p.waved_at.is_none_or(|at| at.elapsed() + FRAME / 2 >= chart::FRAME)
+                    });
+                    if let Some(window) = ui::window().filter(|_| due) {
+                        draw_wave(&window.global());
+                    }
                 } else {
                     FRAMES.with(Timer::stop);
                 }
@@ -251,14 +322,16 @@ fn frame() {
     with(|p| {
         let now = Instant::now();
         let dt = p.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
-        let index = |id: &Option<String>| p.parts.iter().position(|part| Some(&part.device.id) == id.as_ref());
-        let (chosen, hot) = (index(&p.choice), index(&p.hot));
-        let Some(rig) = &mut p.rig else { return };
+        let index = |id: &String| p.parts.iter().position(|part| part.device.id == *id);
+        let (chosen, hot) = (p.chosen(), p.hot.as_ref().and_then(index));
+        let open = p.choice != Choice::Nothing;
+        let Some(rig) = p.rig.as_mut().filter(|_| !p.stale) else { return };
         // While the area changes its size the old picture stretches.
         if rig.fit.size != [p.area[2], p.area[3]] {
             return;
         }
         rig.set_motion(motion);
+        rig.make_room(open);
         rig.choose(chosen);
         rig.light(hot);
         rig.set_loads(p.parts.iter().map(Part::load).collect());
@@ -291,17 +364,25 @@ fn frame() {
 }
 
 /// New readings (`home::fill`).
-pub fn fill(window: &MainWindow, parts: &[Part]) {
-    let new = with(|p| {
+pub fn fill(window: &MainWindow, parts: &[Part], sampled_at: Option<Instant>, every: Duration) {
+    let (new, details) = with(|p| {
         let new = p.parts.len() != parts.len() || p.parts.iter().zip(parts).any(|(a, b)| a.device != b.device);
+        p.stale |= new;
         p.parts = parts.to_vec();
+        // Other refreshes come with the same readings.
+        if p.sampled_at != sampled_at {
+            (p.sampled_at, p.wave_from) = (sampled_at, Some(Instant::now()));
+        }
+        p.every = every;
         p.laptop = parts.iter().any(|part| part.device.kind == Kind::Battery);
-        new
+        (new, matches!(p.choice, Choice::Part(_)))
     });
     if new {
         make();
     }
-    tweakpage::open();
+    if details {
+        tweakpage::open();
+    }
     show_texts(window);
     if window.global::<crate::Theme>().get_motion() {
         run();
@@ -328,7 +409,7 @@ fn thumb(d: &Device, laptop: bool) -> &'static str {
         Kind::Gpu { .. } => "gpu",
         Kind::Disk { bus: Bus::Nvme, .. } if laptop => "lnvme",
         Kind::Disk { bus: Bus::Nvme, .. } => "nvme",
-        Kind::Disk { bus: Bus::Ssd, .. } => "ssd",
+        Kind::Disk { bus: Bus::Ssd | Bus::Unknown, .. } => "ssd",
         Kind::Disk { bus: Bus::Hdd, .. } => "hdd",
         Kind::Battery => "lbat",
     }
@@ -343,10 +424,22 @@ fn name(d: &Device, many: bool) -> String {
     match &d.kind {
         Kind::Cpu { .. } => t("home.cpu"),
         Kind::Ram { .. } => t("home.ram"),
-        Kind::Gpu { name, .. } if many => short_gpu(name),
+        Kind::Gpu { name, .. } if many && !name.is_empty() => short_gpu(name),
         Kind::Gpu { .. } => t("home.gpu"),
         Kind::Disk { letters, .. } => tv("live.disk", &[("letters", &drive_letters(letters))]),
         Kind::Battery => t("live.battery"),
+    }
+}
+
+/// The name of the device `i` among all of them; the same names are numbered.
+fn title(parts: &[Part], i: usize) -> String {
+    let kind = |part: &Part| std::mem::discriminant(&part.device.kind);
+    let many = parts.iter().filter(|part| kind(part) == kind(&parts[i])).count() > 1;
+    let own = name(&parts[i].device, many);
+    let same = |part: &&Part| name(&part.device, many) == own;
+    match (parts.iter().filter(same).count(), parts[..=i].iter().filter(same).count()) {
+        (0 | 1, _) => own,
+        (_, n) => format!("{own} ({n})"),
     }
 }
 
@@ -419,27 +512,32 @@ fn facts(p: &Part, minute: usize) -> Vec<(String, String)> {
             let mut rows = Vec::new();
             if let Some(degrees) = p.temperature {
                 rows.push(row("live.temperature", format!("{degrees:.0} °C")));
-                let fan = p.fan.map_or_else(|| t("live.fans_still"), |rpm| tv("live.rpm", &[("n", &rpm.to_string())]));
-                rows.push(row("live.fans", fan));
+            }
+            if let Some(rpm) = p.fan {
+                let still = rpm == 0;
+                let turns = if still { t("live.fans_still") } else { tv("live.rpm", &[("n", &rpm.to_string())]) };
+                rows.push(row("live.fans", turns));
             }
             rows.push(row("live.average", p.history.average(minute).map_or_else(|| "—".into(), percent)));
             rows
         }
         Kind::Disk { bus, .. } => {
             let (free, total) = p.space;
-            vec![
-                row("live.free", tv("home.ram.of", &[("used", &bytes(free)), ("total", &bytes(total))])),
-                row(
-                    "live.type",
-                    t(match bus {
-                        Bus::Nvme => "live.nvme",
-                        Bus::Ssd => "live.ssd",
-                        Bus::Hdd => "live.hdd",
-                    }),
-                ),
-            ]
+            let mut rows =
+                vec![row("live.free", tv("home.ram.of", &[("used", &bytes(free)), ("total", &bytes(total))]))];
+            let kind = match bus {
+                Bus::Nvme => "live.nvme",
+                Bus::Ssd => "live.ssd",
+                Bus::Hdd => "live.hdd",
+                Bus::Unknown => return rows,
+            };
+            rows.push(row("live.type", t(kind)));
+            rows
         }
-        Kind::Battery => vec![row("live.power", t(if p.plugged { "live.mains" } else { "live.from_battery" }))],
+        Kind::Battery => {
+            let from = |plugged| t(if plugged { "live.mains" } else { "live.from_battery" });
+            p.plugged.map(|plugged| row("live.power", from(plugged))).into_iter().collect()
+        }
     }
 }
 
@@ -468,14 +566,12 @@ fn model_name(d: &Device) -> String {
 fn show_texts(window: &MainWindow) {
     let live = window.global::<LiveHome>();
     with(|p| {
-        let chosen = p.choice.as_ref().and_then(|id| p.parts.iter().position(|part| part.device.id == *id));
-        // A device that went away: the processor is always there.
-        let chosen = if p.choice.is_some() { chosen.or((!p.parts.is_empty()).then_some(0)) } else { None };
+        // The chosen device has gone.
+        if matches!(p.choice, Choice::Part(_)) && p.chosen().is_none() {
+            p.choice = Choice::Nothing;
+        }
+        let chosen = p.chosen();
         let hot = p.hot.as_ref().and_then(|id| p.parts.iter().position(|part| part.device.id == *id));
-        let several = |i: usize| {
-            let kind = |part: &Part| std::mem::discriminant(&part.device.kind);
-            p.parts.iter().filter(|part| kind(part) == kind(&p.parts[i])).count() > 1
-        };
         let groups = groups(&p.parts);
         let cards: Vec<LiveCard> = groups
             .iter()
@@ -483,7 +579,7 @@ fn show_texts(window: &MainWindow) {
                 let on = chosen.filter(|c| g.contains(c));
                 let first = &p.parts[g[0]];
                 let (name, value) = match g.len() {
-                    1 => (name(&first.device, several(g[0])), value(first)),
+                    1 => (title(&p.parts, g[0]), value(first)),
                     n => (kind_name(&first.device), tv("live.pieces", &[("n", &n.to_string())])),
                 };
                 LiveCard {
@@ -498,7 +594,11 @@ fn show_texts(window: &MainWindow) {
             .collect();
         bind(&p.cards, cards, || live.get_cards(), |v| live.set_cards(v));
         live.set_hot(hot.is_some());
-        live.set_state(chosen.is_none());
+        live.set_open(p.choice != Choice::Nothing);
+        // Closed details keep what they showed: they are still sliding away.
+        if p.choice != Choice::Nothing {
+            live.set_state(p.choice == Choice::State);
+        }
         let Some(c) = chosen else { return };
         let part = &p.parts[c];
 
@@ -507,7 +607,7 @@ fn show_texts(window: &MainWindow) {
             let d = &p.parts[*i].device;
             let label = match &d.kind {
                 Kind::Disk { letters, .. } => drive_letters(letters),
-                _ => name(d, true),
+                _ => title(&p.parts, *i),
             };
             LiveChip { label: label.into(), device: *i as i32, on: *i == c }
         };
@@ -516,26 +616,50 @@ fn show_texts(window: &MainWindow) {
 
         let is_disk = matches!(part.device.kind, Kind::Disk { .. });
         let last = part.history.last();
-        live.set_title(name(&part.device, several(c)).into());
+        live.set_title(title(&p.parts, c).into());
         live.set_value(last.map_or_else(|| "—".into(), if is_disk { speed } else { percent }).into());
         live.set_model(model_name(&part.device).into());
         let minute = (part.history.capacity() / 2).max(2);
-        let mut values: Vec<f64> = part.history.values().collect();
-        values.drain(..values.len().saturating_sub(minute));
-        // A quiet disk draws a low line, not a mountain of its few kilobytes.
-        let top = if is_disk { values.iter().copied().fold(20e6, f64::max) } else { 100.0 };
-        let (line, area, _) = chart::series(&values, minute, top, CHART.0, CHART.1);
-        live.set_chart_line(line.into());
-        live.set_chart_area(area.into());
         let rows =
             facts(part, minute).into_iter().map(|(label, value)| FactRow { label: label.into(), value: value.into() });
         bind(&p.facts, rows.collect(), || live.get_facts(), |v| live.set_facts(v));
-        let tweaks = tweakpage::rows_of(tweaks_of(&part.device));
+        let own = tweaks_of(&part.device);
+        let (pending, admin) = tweakpage::pending_of(own);
+        live.set_pending(pending as i32);
+        live.set_pending_admin(admin);
+        let tweaks = tweakpage::rows_of(own);
         bind(&p.tweaks, tweaks, || live.get_tweaks(), |v| live.set_tweaks(v));
         let modelled = place(&p.parts.iter().map(|q| q.device.clone()).collect::<Vec<_>>(), p.laptop);
         live.set_unseen(is_disk && !modelled.iter().any(|i| i.stands_for(c)));
     });
     tweakpage::fill(window);
+    draw_wave(&live);
+}
+
+/// The wave of the details' chart as it is at this moment.
+fn draw_wave(live: &LiveHome) {
+    let running = FRAMES.with(Timer::running);
+    let (line, area) = with(|p| {
+        let part = &p.parts[p.chosen()?];
+        let dt = p.waved_at.replace(Instant::now()).map_or(1.0, |at| at.elapsed().as_secs_f64());
+        let minute = (part.history.capacity() / 2).max(2);
+        let mut values: Vec<f64> = part.history.values().collect();
+        // Three more are on their way past the edges.
+        values.drain(..values.len().saturating_sub(minute + 3));
+        let top = if matches!(part.device.kind, Kind::Disk { .. }) {
+            // A quiet disk draws a low line, not a mountain of its few kilobytes.
+            let goal = values.iter().copied().fold(20e6, f64::max);
+            p.top = if running { goal + (p.top - goal) * (-5.0 * dt).exp() } else { goal };
+            p.top
+        } else {
+            100.0
+        };
+        let behind = p.wave_from.filter(|_| running).map_or(0.0, |at| chart::late(at, p.every));
+        Some(chart::wave(&values, minute as f64, behind, top, CHART.0, CHART.1))
+    })
+    .unwrap_or_default();
+    live.set_chart_line(line.into());
+    live.set_chart_area(area.into());
 }
 
 #[cfg(test)]
@@ -552,7 +676,8 @@ mod tests {
             temperature: Some(40.0),
             fan: None,
             space: (1 << 30, 4 << 30),
-            plugged: false,
+            plugged: Some(false),
+            at: None,
         };
         pc(kit).0.into_iter().map(part).collect()
     }
@@ -562,6 +687,23 @@ mod tests {
         assert_eq!(groups(&parts("my")).len(), 5);
         assert_eq!(groups(&parts("disks")), [vec![0], vec![1], vec![2], vec![3, 4, 5, 6, 7]]);
         assert_eq!(groups(&parts("note")).len(), 6);
+    }
+
+    #[test]
+    fn the_same_cards_are_numbered() {
+        let mut two = parts("gpus");
+        let gpus: Vec<usize> =
+            (0..two.len()).filter(|i| matches!(two[*i].device.kind, Kind::Gpu { .. })).take(2).collect();
+        for i in &gpus {
+            two[*i].device.kind = Kind::Gpu { name: "NVIDIA GeForce RTX 4090".into(), integrated: false };
+        }
+        let [a, b] = [0, 1].map(|n| title(&two, gpus[n]));
+        assert!(a.ends_with(" (1)") && b.ends_with(" (2)"), "{a}, {b}");
+        for i in &gpus {
+            two[*i].device.kind = Kind::Gpu { name: String::new(), integrated: false };
+        }
+        assert_eq!(title(&two, gpus[0]), format!("{} (1)", t("home.gpu")));
+        assert_eq!(title(&two, 0), t("home.cpu"));
     }
 
     #[test]

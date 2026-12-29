@@ -14,16 +14,20 @@ use windows_sys::Win32::System::Ioctl::{
     DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
     STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
 };
-use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Power::{
+    GetPwrCapabilities, GetSystemPowerStatus, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
+};
 use windows_sys::Win32::System::SystemInformation::GetSystemFirmwareTable;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bus {
     Nvme,
-    /// A solid-state drive on SATA or anything else.
+    /// A solid-state drive, not NVMe.
     Ssd,
     Hdd,
+    /// The driver does not say: a RAID array, a virtual disk.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +49,7 @@ impl Device {
         let handle = unsafe {
             CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
         };
-        (handle != INVALID_HANDLE_VALUE).then_some(Device(handle))
+        (handle != INVALID_HANDLE_VALUE).then(|| Device(handle))
     }
 
     /// Bytes the driver put into `out`; `None` — it does not answer this question.
@@ -109,36 +113,45 @@ fn describe(number: u32) -> Option<(String, Bus)> {
     let mut seek = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
     let penalty = device
         .ask(IOCTL_STORAGE_QUERY_PROPERTY, Some(&query(StorageDeviceSeekPenaltyProperty)), &mut seek)
-        .is_some_and(|_| seek.IncursSeekPenalty);
-    let bus = if d.BusType == BusTypeNvme {
-        Bus::Nvme
-    } else if penalty {
-        Bus::Hdd
-    } else {
-        Bus::Ssd
+        .map(|_| seek.IncursSeekPenalty);
+    let bus = match penalty {
+        _ if d.BusType == BusTypeNvme => Bus::Nvme,
+        Some(true) => Bus::Hdd,
+        Some(false) => Bus::Ssd,
+        None => Bus::Unknown,
     };
     Some((text(d.ProductIdOffset), bus))
 }
 
-/// Read and written bytes of one disk between two calls.
+/// Read and written bytes of one disk between two calls. The counters are never turned off after it:
+/// one `IOCTL_DISK_PERFORMANCE_OFF` stops them for every program, whatever the documentation says.
 pub struct DiskMeter {
     device: Device,
     last: Option<(Instant, i64)>,
+    /// It has answered and does not any more: the disk is gone.
+    lost: bool,
 }
 
 impl DiskMeter {
     pub fn open(number: u32) -> Option<DiskMeter> {
-        Some(DiskMeter { device: Device::open(&format!(r"\\.\PhysicalDrive{number}"))?, last: None })
+        Some(DiskMeter { device: Device::open(&format!(r"\\.\PhysicalDrive{number}"))?, last: None, lost: false })
     }
 
     /// Bytes per second since the last call.
     pub fn sample(&mut self) -> Option<f64> {
         let mut p = DISK_PERFORMANCE::default();
-        self.device.ask(IOCTL_DISK_PERFORMANCE, None::<&()>, &mut p)?;
+        if self.device.ask(IOCTL_DISK_PERFORMANCE, None::<&()>, &mut p).is_none() {
+            self.lost = self.last.is_some();
+            return None;
+        }
         let now = (Instant::now(), p.BytesRead.wrapping_add(p.BytesWritten));
         let last = self.last.replace(now)?;
         let secs = now.0.duration_since(last.0).as_secs_f64();
         (secs > 0.0).then(|| now.1.wrapping_sub(last.1).max(0) as f64 / secs)
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lost
     }
 }
 
@@ -194,15 +207,32 @@ fn modules_of(mut tables: &[u8]) -> Modules {
     found
 }
 
-/// Battery charge, %, and whether the PC runs from the mains; `None` — no battery.
-pub fn battery() -> Option<(u8, bool)> {
+/// The battery of a laptop; what Windows does not know is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    /// %.
+    pub charge: Option<u8>,
+    /// Runs from the mains.
+    pub plugged: Option<bool>,
+}
+
+/// `None` — no battery, or only that of an uninterruptible power supply.
+pub fn battery() -> Option<Battery> {
     const NO_BATTERY: u8 = 128;
+    const UNKNOWN: u8 = 255;
     let mut s = SYSTEM_POWER_STATUS::default();
     // SAFETY: the pointer is to a local variable.
     let ok = unsafe { GetSystemPowerStatus(&mut s) } != 0;
-    // 255 — unknown, for both fields.
-    (ok && s.BatteryFlag & NO_BATTERY == 0 && s.BatteryLifePercent <= 100)
-        .then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
+    if !ok || s.BatteryFlag & NO_BATTERY != 0 && s.BatteryFlag != UNKNOWN {
+        return None;
+    }
+    let mut can = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: the pointer is to a local variable.
+    let known = unsafe { GetPwrCapabilities(&mut can) };
+    (known && can.SystemBatteriesPresent && !can.BatteriesAreShortTerm).then(|| Battery {
+        charge: (s.BatteryLifePercent <= 100).then_some(s.BatteryLifePercent),
+        plugged: (s.ACLineStatus != UNKNOWN).then_some(s.ACLineStatus == 1),
+    })
 }
 
 #[cfg(test)]
@@ -219,6 +249,24 @@ mod tests {
         assert_eq!(meter.sample(), None);
         std::thread::sleep(std::time::Duration::from_millis(30));
         assert!(meter.sample().is_some_and(|v| v >= 0.0));
+    }
+
+    #[test]
+    fn a_closed_meter_does_not_stop_the_others() {
+        let number = disks(&[crate::metrics::system_letter()])[0].number;
+        let mut meter = DiskMeter::open(number).expect("opens without rights");
+        meter.sample();
+        let mut other = DiskMeter::open(number).expect("opens without rights");
+        other.sample();
+        drop(other);
+        let path = std::env::temp_dir().join(format!("opti-meter-{}", std::process::id()));
+        let mut file = std::fs::File::create(&path).expect("a temporary file");
+        std::io::Write::write_all(&mut file, &vec![7; 4 << 20]).expect("written");
+        file.sync_all().expect("on the disk");
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        assert!(meter.sample().is_some_and(|v| v > 0.0), "still counts");
+        assert!(!meter.lost());
     }
 
     fn device(size: u16, kind: u8, speed: u16) -> Vec<u8> {

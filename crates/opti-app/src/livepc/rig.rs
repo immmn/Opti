@@ -164,7 +164,7 @@ pub fn place(devices: &[Device], laptop: bool) -> Vec<Item> {
                 items.push(Item::new(i, "nvme", 2.0 * nvme as f32, 0.0, 2.6));
                 nvme += 1;
             }
-            Kind::Disk { bus: bus @ (Bus::Ssd | Bus::Hdd), .. } if side.len() < 2 => side.push((i, *bus)),
+            Kind::Disk { bus, .. } if side.len() < 2 => side.push((i, *bus)),
             _ => {}
         }
     }
@@ -208,10 +208,15 @@ pub struct Fit {
     pub size: [i32; 2],
     pub unit: f32,
     origin: [i32; 2],
+    /// Left end of the model: beside the open details, and in the middle of the picture without them.
+    beside: i32,
+    alone: i32,
 }
 
 /// Fits the parts, each with the room to rise, into a picture; `most` — the largest unit, pixels.
-pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], most: f32) -> Fit {
+/// `room` — how much of the width stays free of the details. The model has the same size with them and
+/// without, so opening them only moves it.
+pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: i32, most: f32) -> Fit {
     let mut a = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     let mut take = |name: &str, dx: f32, dy: f32, z: f32| {
         let ([x, y, w, h], [ox, oy]) = (frame(name), iso(dx, dy, z));
@@ -224,10 +229,11 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], most: f32) -> Fit {
         take(i.layer, i.dx, i.dy, 0.0);
         take(i.layer, i.dx, i.dy, i.up + i.z0);
     }
-    let [w, h] = size.map(|v| v as f32);
+    let ([full, h], w) = (size.map(|v| v as f32), room as f32);
     let unit = (w / (a[2] - a[0])).min(h / (a[3] - a[1])).min(most).max(1.0);
     let middle = |low: f32, high: f32, room: f32| ((room - (low + high) * unit) / 2.0).round() as i32;
-    Fit { size, unit, origin: [middle(a[0], a[2], w), middle(a[1], a[3], h)] }
+    let (beside, alone) = (middle(a[0], a[2], w), middle(a[0], a[2], full));
+    Fit { size, unit, origin: [alone, middle(a[1], a[3], h)], beside, alone }
 }
 
 /// The layers these parts are drawn with.
@@ -296,7 +302,10 @@ pub struct Rig {
     chosen: Option<usize>,
     hot: Option<usize>,
     /// The window backdrop with the bare board on it, and the whole model without what moves.
-    ground: Vec<[u8; 3]>,
+    sky: Vec<[u8; 3]>,
+    /// The details are open; how far the model has stepped aside for them, 0–1.
+    open: bool,
+    aside: f32,
     rest: Vec<[u8; 3]>,
     moving: Vec<Moving>,
     overlays: Vec<Area>,
@@ -333,7 +342,7 @@ impl Rig {
             }
         }
         let set = if laptop { &lanes().lap } else { &lanes().desk };
-        let mut rig = Rig {
+        Rig {
             signals: Signals::new(set, fit.origin, fit.unit),
             loads: vec![Load::default(); devices.len()],
             fit,
@@ -343,7 +352,9 @@ impl Rig {
             layers,
             chosen: None,
             hot: None,
-            ground: Vec::new(),
+            sky,
+            open: false,
+            aside: 0.0,
             rest: Vec::new(),
             moving: Vec::new(),
             overlays: Vec::new(),
@@ -352,23 +363,7 @@ impl Rig {
             arm: 0,
             stale: true,
             motion,
-        };
-        rig.set_sky(sky);
-        rig
-    }
-
-    pub fn set_sky(&mut self, mut sky: Vec<[u8; 3]>) {
-        let mut view = View { area: self.whole(), px: &mut sky };
-        let layers: &[(&str, f32)] = if self.laptop {
-            &[("sh_lap", 0.75), ("lid", 1.0), ("lap", 1.0)]
-        } else {
-            &[("sh_board", 0.75), ("board", 1.0)]
-        };
-        for (name, alpha) in layers {
-            view.over(self.layers.get(name), self.fit.origin, *alpha);
         }
-        self.ground = sky;
-        self.stale = true;
     }
 
     pub fn whole(&self) -> Area {
@@ -384,6 +379,25 @@ impl Rig {
 
     pub fn set_motion(&mut self, on: bool) {
         self.motion = on;
+    }
+
+    /// The details are open: the model steps aside for them.
+    pub fn make_room(&mut self, open: bool) {
+        self.open = open;
+        if self.rest.is_empty() {
+            self.slide(f32::from(u8::from(open)));
+        }
+    }
+
+    fn slide(&mut self, aside: f32) {
+        let Fit { beside, alone, .. } = self.fit;
+        self.aside = aside;
+        let left = alone + ((beside - alone) as f32 * aside).round() as i32;
+        if left != self.fit.origin[0] {
+            self.signals.shift((left - self.fit.origin[0]) as f32);
+            self.fit.origin[0] = left;
+            self.stale = true;
+        }
     }
 
     pub fn choose(&mut self, device: Option<usize>) {
@@ -407,9 +421,13 @@ impl Rig {
         origin(&self.fit, i, dx)
     }
 
-    /// A part is on its way up or down.
+    fn sliding(&self) -> bool {
+        self.aside != f32::from(u8::from(self.open))
+    }
+
+    /// A part is on its way up or down, or the whole model aside.
     pub fn rising(&self) -> bool {
-        self.items.iter().any(|i| i.shown < 1.0 || i.speed != 0.0)
+        self.sliding() || self.items.iter().any(|i| i.shown < 1.0 || i.speed != 0.0)
     }
 
     fn load(&self, device: usize) -> Load {
@@ -423,6 +441,11 @@ impl Rig {
     /// Moves the model on by `dt` seconds. `true` — the parts themselves have to be drawn again.
     pub fn step(&mut self, dt: f32) -> bool {
         self.time += dt;
+        if self.sliding() {
+            let goal = f32::from(u8::from(self.open));
+            let next = self.aside + (goal - self.aside) * (1.0 - (-11.0 * dt).exp());
+            self.slide(if self.motion && (goal - next).abs() > 0.004 { next } else { goal });
+        }
         for n in 0..self.items.len() {
             let i = &self.items[n];
             let goal = if self.raised(i) { i.up } else { 0.0 };
@@ -457,7 +480,8 @@ impl Rig {
             // Fans pick up and lose speed slowly.
             i.spin += (spin - i.spin) * (dt * 1.6).min(1.0);
             if i.spin >= 0.01 {
-                i.turn = (i.turn + (14.0 + i.spin * 52.0) * dt) % 8.0;
+                // Never slower than one of its eight pictures per frame: it would look jerky.
+                i.turn = (i.turn + (48.0 + i.spin * 72.0) * dt) % 8.0;
             }
             if lamp {
                 i.light = (i.light - dt * 9.0).max(0.0);
@@ -484,7 +508,7 @@ impl Rig {
         let cpu = most(|k| matches!(k, Kind::Cpu { .. }));
         let gpu = most(|k| matches!(k, Kind::Gpu { .. }));
         let nvme = most(|k| matches!(k, Kind::Disk { bus: Bus::Nvme, .. }));
-        let side = most(|k| matches!(k, Kind::Disk { bus: Bus::Ssd | Bus::Hdd, .. }));
+        let side = most(|k| matches!(k, Kind::Disk { bus: Bus::Ssd | Bus::Hdd | Bus::Unknown, .. }));
         Rates {
             ram: 0.35 + cpu * 3.0,
             gpu: 0.25 + gpu * 3.0,
@@ -499,7 +523,7 @@ impl Rig {
     pub fn draw(&mut self) -> Vec<[u8; 3]> {
         if std::mem::take(&mut self.stale) {
             let mut rest = std::mem::take(&mut self.rest);
-            rest.clone_from(&self.ground);
+            rest.clone_from(&self.sky);
             self.draw_parts(&mut View { area: self.whole(), px: &mut rest });
             self.rest = rest;
             self.find_moving();
@@ -526,6 +550,14 @@ impl Rig {
 
     fn draw_parts(&self, view: &mut View) {
         let origin = self.fit.origin;
+        let ground: &[(&str, f32)] = if self.laptop {
+            &[("sh_lap", 0.75), ("lid", 1.0), ("lap", 1.0)]
+        } else {
+            &[("sh_board", 0.75), ("board", 1.0)]
+        };
+        for (name, alpha) in ground {
+            view.over(self.layers.get(name), origin, *alpha);
+        }
         // A shadow that reaches past the picture fades out before its edge.
         let ([w, h], soft) = (self.fit.size, self.fit.unit * 0.9);
         let shadow = |view: &mut View, name: &str, at: [i32; 2], alpha: f32| {
@@ -809,7 +841,7 @@ mod tests {
     fn rig(kit: &str, motion: bool) -> Rig {
         let (devices, laptop) = pc(kit);
         let items = place(&devices, laptop);
-        let fit = fit(&items, laptop, [400, 300], 26.0);
+        let fit = fit(&items, laptop, [500, 300], 400, 26.0);
         // Unpacking takes seconds in a test build: once for each PC.
         static LOADED: Mutex<Vec<(String, Arc<Layers>)>> = Mutex::new(Vec::new());
         let mut loaded = LOADED.lock().expect("no test failed here");
@@ -820,7 +852,7 @@ mod tests {
             new
         });
         drop(loaded);
-        Rig::new(devices, laptop, fit, layers, vec![[200; 3]; 400 * 300], None, motion)
+        Rig::new(devices, laptop, fit, layers, vec![[200; 3]; 500 * 300], None, motion)
     }
 
     fn settle(r: &mut Rig) {
@@ -838,6 +870,7 @@ mod tests {
             for name in layer_names(&r.items, r.laptop) {
                 assert!(r.layers.get(&name).w > 0, "{kit}: {name}");
             }
+            r.make_room(true);
             for d in 0..r.devices.len() {
                 r.choose(Some(d));
                 settle(&mut r);
@@ -868,7 +901,7 @@ mod tests {
                 r.draw_overlay(area, &mut px);
                 let width = (area[2] - area[0]) as usize;
                 for (y, row) in (area[1]..area[3]).zip(px.chunks_exact(width)) {
-                    let from = (y * 400 + area[0]) as usize;
+                    let from = (y * 500 + area[0]) as usize;
                     patched[from..from + width].copy_from_slice(row);
                 }
             }
@@ -915,10 +948,29 @@ mod tests {
         r.choose(Some(0));
         settle(&mut r);
         let (devices, laptop) = pc("my");
-        let mut new = Rig::new(devices, laptop, r.fit, r.layers.clone(), vec![[200; 3]; 400 * 300], Some(&r), true);
+        let mut new = Rig::new(devices, laptop, r.fit, r.layers.clone(), vec![[200; 3]; 500 * 300], Some(&r), true);
         new.choose(Some(0));
         new.step(0.033);
         assert!(new.items.iter().zip(&r.items).all(|(a, b)| (a.z - b.z).abs() < 0.01 && a.shown == 1.0));
+    }
+
+    #[test]
+    fn the_model_steps_aside_for_the_details() {
+        let mut r = rig("my", true);
+        r.make_room(false);
+        settle(&mut r);
+        let alone = r.fit.origin[0];
+        let free = r.overlays().to_vec();
+        r.make_room(true);
+        r.step(0.033);
+        assert!(r.rising() && r.fit.origin[0] < alone, "on its way");
+        settle(&mut r);
+        let moved = r.fit.origin[0] - alone;
+        assert_eq!(moved, r.fit.beside - r.fit.alone);
+        assert!(moved < -30);
+        // The pulses and the fans moved with it.
+        assert_eq!(r.overlays().len(), free.len());
+        assert!(r.overlays().iter().all(|a| a[2] <= 401));
     }
 
     #[test]

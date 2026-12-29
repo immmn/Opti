@@ -346,7 +346,7 @@ fn ensure_window() -> Option<MainWindow> {
 }
 
 /// Whether the interface moves: the chosen level, or by the PC and Windows (`effective_motion`).
-fn motion_on() -> bool {
+pub fn motion_on() -> bool {
     // A separate `let`: `home::tier` must not run under the settings guard.
     let setting = state::app().settings().motion;
     effective_motion(setting, home::tier(), system::animations_on()) != Motion::Off

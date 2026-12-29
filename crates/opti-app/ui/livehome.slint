@@ -2,7 +2,7 @@
 // every device below it, the details of the chosen one on the right.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Dot, FocusRing, PillButton, Toggle } from "widgets.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Toggle } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
 
@@ -50,7 +50,9 @@ export global LiveHome {
     in property <[LiveCard]> cards;
     // The cursor is on a part of the model.
     in property <bool> hot;
-    // The state of the whole PC is shown instead of a device.
+    // Something is chosen: its details are on the right. Without them the model has the whole width.
+    in property <bool> open;
+    // The details are about the state of the whole PC, not a device.
     in property <bool> state;
     in property <[LiveChip]> chips;
     in property <string> title;
@@ -60,18 +62,25 @@ export global LiveHome {
     in property <string> chart-area;
     in property <[FactRow]> facts;
     in property <[LiveTweak]> tweaks;
+    // Of these: waiting to be applied, and whether Windows will ask for rights.
+    in property <int> pending;
+    in property <bool> pending-admin;
     // The chosen disk has no place on the model.
     in property <bool> unseen;
     out property <color> accent: #0f7ad1;
 
-    // The model's place in the window.
-    callback resized(length, length, length, length);
+    // The model's place in the window, and the width it has beside open details.
+    callback resized(length, length, length, length, length);
     callback point(length, length);
     callback leave();
     callback press(length, length);
-    // A card under the cursor (-1 — none) and a chosen one (-1 — the state of the PC).
+    // A card under the cursor (-1 — none) and a chosen one (-1 — the state of the PC); choosing it
+    // again closes the details.
     callback hover(int);
     callback pick(int);
+    callback close();
+    // Applies the waiting changes of the chosen device; those of "Tweaks" keep waiting.
+    callback apply();
     // Frosted glass for a card: its place in the window, the corner radius, the window, a physical pixel.
     pure callback plate(length, length, length, length, length, length, length, length) -> image;
 }
@@ -250,9 +259,11 @@ component DeviceDetails inherits VerticalLayout {
     spacing: 0px;
     if LiveHome.chips.length > 0 : VerticalLayout {
         padding-bottom: 12px;
-        HorizontalLayout {
+        alignment: start;
+        // Beside the close button; a set width, or the layout counts one row only.
+        FlexboxLayout {
+            width: 206px;
             spacing: 6px;
-            alignment: start;
             for chip in LiveHome.chips : Rectangle {
                 width: max(38px, label.preferred-width + 18px);
                 height: 30px;
@@ -262,7 +273,7 @@ component DeviceDetails inherits VerticalLayout {
                 accessible-label: chip.label;
                 accessible-item-selectable: true;
                 accessible-item-selected: chip.on;
-                accessible-action-default => { LiveHome.pick(chip.device); }
+                accessible-action-default => { if (!chip.on) { LiveHome.pick(chip.device); } }
                 label := Text {
                     text: chip.label;
                     color: chip.on ? Theme.invert-text : Theme.text;
@@ -273,7 +284,7 @@ component DeviceDetails inherits VerticalLayout {
                     mouse-cursor: pointer;
                     clicked => {
                         kb.take();
-                        LiveHome.pick(chip.device);
+                        if (!chip.on) { LiveHome.pick(chip.device); }
                     }
                 }
                 kb := FocusRing {
@@ -282,7 +293,7 @@ component DeviceDetails inherits VerticalLayout {
                     width: parent.width + 6px;
                     height: parent.height + 6px;
                     radius: 18px;
-                    activate => { LiveHome.pick(chip.device); }
+                    activate => { if (!chip.on) { LiveHome.pick(chip.device); } }
                 }
             }
         }
@@ -326,6 +337,7 @@ component DeviceDetails inherits VerticalLayout {
                 height: 60px;
                 viewbox-width: 242;
                 viewbox-height: 58;
+                stroke-line-join: round;
                 commands: LiveHome.chart-line;
                 stroke: LiveHome.accent;
                 stroke-width: 2px;
@@ -347,17 +359,16 @@ component DeviceDetails inherits VerticalLayout {
         spacing: 12px;
         Heading { text: Tr.t("live.tweaks"); }
         for tweak in LiveHome.tweaks : TweakLine { tweak: tweak; }
-        // The changes wait for the same button as on "Tweaks".
-        if Tweaks.pending-on + Tweaks.pending-off > 0 || Tweaks.busy : VerticalLayout {
+        if LiveHome.pending > 0 || Tweaks.busy : VerticalLayout {
             spacing: 8px;
             PillButton {
                 primary: true;
                 enabled: !Tweaks.busy;
                 text: Tweaks.busy ? Tr.t("tweaks.applying")
-                    : Tr.t("tweaks.apply") + " (" + (Tweaks.pending-on + Tweaks.pending-off) + ")";
-                clicked => { Tweaks.apply(); }
+                    : Tr.t("tweaks.apply") + " (" + LiveHome.pending + ")";
+                clicked => { LiveHome.apply(); }
             }
-            if Tweaks.pending-admin && !Tweaks.busy : Text {
+            if LiveHome.pending-admin && !Tweaks.busy : Text {
                 text: Tr.t("tweaks.uac");
                 color: Theme.text-2;
                 font-size: 12px;
@@ -480,26 +491,39 @@ export component LiveHomePage inherits Rectangle {
     property <length> panel-w: 282px;
     property <length> strip-h: 104px;
     property <length> strip-y: root.snap(root.height - root.strip-h);
+    // Where the details stand when open; closed, they are past the edge of the window, shadow and all.
     property <length> panel-x: root.snap(root.width - root.panel-w);
+    property <length> panel-now: LiveHome.open ? root.panel-x : root.width + Theme.window-pad + 36px;
+    animate panel-now { duration: Theme.ms(260ms); easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     // Between the score and the details: two pills, one in a narrow window.
-    property <length> pills: root.panel-x - 170px - root.gap;
+    property <length> pills-end: LiveHome.open ? root.panel-x - root.gap : root.width;
+    property <length> pills: root.pills-end - 170px;
     property <bool> two: root.pills >= 460px;
     property <length> pill-w: root.snap(min(276px, root.two ? (root.pills - root.gap) / 2 : root.pills));
 
     model := Rectangle {
         x: 0px;
         y: 34px;
-        width: root.panel-x - root.gap;
+        width: root.width;
         height: root.strip-y - self.y - 6px;
-        // One value that changes with any of them: Rust is told once.
-        property <length> place: root.left * 7 + root.top * 5 + self.width * 3 + self.height + (root.settled ? 0px : 1px) + 1phx * 11;
+        property <length> left: root.left;
+        property <length> top: root.top;
+        property <length> pixel: 1phx;
+        property <bool> settled: root.settled;
         function tell() {
             if (root.settled) {
-                LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height);
+                LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height,
+                    root.panel-x - root.gap);
             }
         }
         init => { self.tell(); }
-        changed place => { self.tell(); }
+        // Several of them at once are one change: Rust skips a place it knows.
+        changed left => { self.tell(); }
+        changed top => { self.tell(); }
+        changed width => { self.tell(); }
+        changed height => { self.tell(); }
+        changed pixel => { self.tell(); }
+        changed settled => { self.tell(); }
         accessible-role: image;
         accessible-label: Tr.t("live.scene");
 
@@ -542,7 +566,7 @@ export component LiveHomePage inherits Rectangle {
         accessible-role: button;
         accessible-label: Tr.t("score.title") + ": " + Home.score + ", " + Home.verdict;
         accessible-item-selectable: true;
-        accessible-item-selected: LiveHome.state;
+        accessible-item-selected: LiveHome.open && LiveHome.state;
         accessible-action-default => { LiveHome.pick(-1); }
         Text {
             x: 0px;
@@ -564,7 +588,7 @@ export component LiveHomePage inherits Rectangle {
                 y: parent.height + 1px;
                 height: 2px;
                 border-radius: 1px;
-                background: score-touch.has-hover || LiveHome.state ? Theme.bg-text : transparent;
+                background: score-touch.has-hover || (LiveHome.open && LiveHome.state) ? Theme.bg-text : transparent;
             }
         }
         score-touch := TouchArea {
@@ -587,7 +611,7 @@ export component LiveHomePage inherits Rectangle {
         // Only the first ones; the state of the PC lists them all.
         if i < (root.two ? 2 : 1) : AdvicePill {
             property <int> shown: min(Home.advice.length, root.two ? 2 : 1);
-            x: root.snap(root.panel-x - root.gap - (shown - i) * (root.pill-w + root.gap) + root.gap);
+            x: root.snap(root.pills-end - (shown - i) * (root.pill-w + root.gap) + root.gap);
             y: 0px;
             width: root.pill-w;
             height: 48px;
@@ -601,14 +625,18 @@ export component LiveHomePage inherits Rectangle {
         height: 0px;
     }
 
-    Glass {
-        x: root.panel-x;
+    details-panel := Glass {
+        x: root.snap(root.panel-now);
+        visible: self.x < root.width + Theme.window-pad + 36px;
         y: 0px;
         width: root.panel-w;
         height: root.snap(root.strip-y - root.gap);
-        left: root.left + self.x;
+        // The glass of its open place: it does not change on the way.
+        left: root.left + root.panel-x;
         top: root.top;
         radius: 28px;
+        // Clicks do not reach the model under it.
+        TouchArea { }
         details := Flickable {
             x: 0px;
             y: 6px;
@@ -632,6 +660,16 @@ export component LiveHomePage inherits Rectangle {
             height: max(24px, details.height / details.content-height * (details.height - 28px));
             border-radius: 1.5px;
             background: Theme.text-3.with-alpha(0.55);
+        }
+        IconButton {
+            x: parent.width - self.width - 12px;
+            y: 12px;
+            diameter: 32px;
+            glyph: 14px;
+            icon: @image-url("icons/x.svg");
+            tint: Theme.text;
+            label: Tr.t("a11y.close");
+            clicked => { LiveHome.close(); }
         }
     }
 

@@ -10,7 +10,7 @@ mod sensors;
 mod signals;
 mod view;
 
-pub use page::{connect, fill, forget, shown};
+pub use page::{connect, fill, forget, rest, shown};
 pub use sensors::{Measured, Part, Sensors};
 
 use opti_win::hardware::{Bus, Modules};

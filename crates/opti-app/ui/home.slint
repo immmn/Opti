@@ -58,7 +58,9 @@ export global Home {
     in property <string> chart-mid;
     in property <string> chart-line;
     in property <string> chart-area;
-    in property <int> chart-capacity: 2;
+    // Readings in the width, and how many of them the right edge is late (`chart::wave`).
+    in property <float> chart-span: 2;
+    in property <float> chart-behind;
     in property <[float]> chart-points;
     in property <[string]> chart-labels;
     in property <[string]> chart-times;
@@ -290,12 +292,14 @@ component LoadChart inherits Card {
                 stroke-width: 0px;
             }
             Path {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
+                // Slint shrinks a path by its stroke; the extra 2 px keep the line on the area's edge.
+                x: -1px;
+                y: -1px;
+                width: parent.width + 2px;
+                height: parent.height + 2px;
+                viewbox-width: parent.width / 1px;
+                viewbox-height: parent.height / 1px;
+                stroke-line-join: round;
                 commands: Home.chart-line;
                 stroke: Theme.text;
                 stroke-width: 2px;
@@ -303,10 +307,12 @@ component LoadChart inherits Card {
 
             // Підказка під курсором: значення й час точки.
             hover := TouchArea { }
-            property <int> global-index: Math.round(hover.mouse-x / max(1px, self.width) * (Home.chart-capacity - 1));
-            property <int> index: self.global-index - (Home.chart-capacity - Home.chart-points.length);
+            property <length> step: self.width / max(1, Home.chart-span - 1);
+            // Readings back from the newest one.
+            property <int> back: max(Math.ceil(Home.chart-behind), Math.round((self.width - hover.mouse-x) / max(0.1px, self.step) + Home.chart-behind));
+            property <int> index: Home.chart-points.length - 1 - self.back;
             property <bool> show-tip: hover.has-hover && self.index >= 0 && self.index < Home.chart-points.length;
-            property <length> tip-x: self.width * self.global-index / max(1, Home.chart-capacity - 1);
+            property <length> tip-x: max(0px, self.width - (self.back - Home.chart-behind) * self.step);
             property <length> tip-y: self.height * (1 - Home.chart-points[self.index]);
             if plot.show-tip : Rectangle {
                 x: plot.tip-x;
