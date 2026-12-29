@@ -390,6 +390,7 @@ component AdviceCard inherits Card {
                             horizontal-stretch: 1;
                             text: row.text;
                             color: index == 0 ? Theme.text : Theme.text-2;
+                            animate color { duration: Theme.ms(150ms); }
                             font-size: index == 0 ? 16px : 12px;
                             font-weight: index == 0 ? 600 : 400;
                             wrap: word-wrap;
@@ -452,6 +453,7 @@ component DrivesCard inherits Card {
                             Text {
                                 text: drive.detail;
                                 color: drive.low ? Theme.bad-text : Theme.text-3;
+                                animate color { duration: Theme.ms(150ms); }
                                 font-size: 11px;
                             }
                         }
@@ -466,6 +468,8 @@ component DrivesCard inherits Card {
                                 height: parent.height;
                                 border-radius: 4px;
                                 background: drive.low ? Theme.bad : Theme.text;
+                                animate background { duration: Theme.ms(150ms); }
+                                animate width { duration: Theme.ms(300ms); easing: ease-out; }
                             }
                         }
                     }
@@ -595,6 +599,8 @@ component ScoreCard inherits Card {
                     height: parent.height;
                     border-radius: 1.5px;
                     background: part.value >= 0.7 ? Theme.text : part.value >= 0.4 ? Theme.warn : Theme.bad;
+                    animate background { duration: Theme.ms(150ms); }
+                    animate width { duration: Theme.ms(300ms); easing: ease-out; }
                 }
             }
         }

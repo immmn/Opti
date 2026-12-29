@@ -91,6 +91,15 @@ component ItemRow inherits Rectangle {
     background: touch.has-hover ? Theme.raised : transparent;
     animate background { duration: Theme.ms(120ms); }
     touch := TouchArea { }
+    // Позначена, ще не застосована зміна: смужка в лівому полі, назва стоїть на місці.
+    Rectangle {
+        x: 3px;
+        width: 3px;
+        height: root.item.changed ? 18px : 0px;
+        border-radius: 1.5px;
+        background: Theme.warn;
+        animate height { duration: Theme.ms(140ms); easing: ease-out; }
+    }
 
     HorizontalLayout {
         padding-left: 12px;
@@ -104,26 +113,21 @@ component ItemRow inherits Rectangle {
             horizontal-stretch: 1;
             HorizontalLayout {
                 spacing: 8px;
-                // Позначена, ще не застосована зміна.
-                if root.item.changed : VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: Theme.warn;
-                    }
-                }
                 Text {
                     text: root.item.title;
                     color: root.item.blocked ? Theme.text-3 : Theme.text;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
                 }
                 if root.item.recommended : VerticalLayout {
                     alignment: center;
-                    Keycap { text: Tr.t("tweaks.rec"); }
+                    // As high as the title: a taller tag pushed the title up.
+                    Keycap {
+                        height: 18px;
+                        text: Tr.t("tweaks.rec");
+                    }
                 }
                 if root.item.elevate : VerticalLayout {
                     alignment: center;
@@ -138,13 +142,13 @@ component ItemRow inherits Rectangle {
             }
             WrapText {
                 text: root.item.desc;
-                tint: Theme.text-3;
+                tint: Theme.text-2;
                 font-size: 11px;
             }
             if root.item.note != "" : WrapText {
                 text: root.item.note;
                 tint: root.item.blocked ? Theme.warn-text : Theme.text-2;
-                font-size: 10px;
+                font-size: 11px;
             }
         }
         VerticalLayout {
@@ -274,6 +278,7 @@ component SummaryCard inherits Card {
             text: Tweaks.pending-on + Tweaks.pending-off == 0 ? Tr.t("tweaks.no_changes")
                 : Tr.t("tweaks.pending") + ": +" + Tweaks.pending-on + "  −" + Tweaks.pending-off;
             color: Tweaks.pending-on + Tweaks.pending-off == 0 ? Theme.text-3 : Theme.text;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
         }
         if Tweaks.pending-admin : Text {
@@ -307,6 +312,7 @@ component SummaryCard inherits Card {
         if Tweaks.result != "" : Text {
             text: Tweaks.result;
             color: Tweaks.result-ok ? Theme.ok-text : Theme.warn-text;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -372,7 +378,7 @@ component ProfileButton inherits Rectangle {
         }
         Text {
             text: Tr.t("profile." + root.id + ".desc");
-            color: Theme.text-3;
+            color: Theme.text-2;
             font-size: 11px;
             overflow: elide;
         }

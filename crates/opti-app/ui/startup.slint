@@ -107,9 +107,11 @@ component Row inherits Rectangle {
                 height: 36px;
                 border-radius: 18px;
                 background: touch.has-hover ? Theme.hover : Theme.raised;
+                animate background { duration: Theme.ms(150ms); }
                 Text {
                     text: root.item.letter;
                     color: root.item.enabled ? Theme.text-2 : Theme.text-3;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 14px;
                     font-weight: 600;
                 }
@@ -124,6 +126,7 @@ component Row inherits Rectangle {
                 Text {
                     text: root.item.title;
                     color: root.item.enabled ? Theme.text : Theme.text-2;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
@@ -136,7 +139,7 @@ component Row inherits Rectangle {
             }
             Text {
                 text: root.item.path;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -145,7 +148,7 @@ component Row inherits Rectangle {
             alignment: center;
             Text {
                 text: root.item.source;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 11px;
                 horizontal-alignment: right;
             }
@@ -186,6 +189,7 @@ component MenuItem inherits Rectangle {
     height: 32px;
     border-radius: 7px;
     background: touch.has-hover && root.enabled ? Theme.raised : transparent;
+    animate background { duration: Theme.ms(150ms); }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -197,6 +201,7 @@ component MenuItem inherits Rectangle {
         height: parent.height;
         text: root.text;
         color: root.enabled ? Theme.text : Theme.text-3;
+        animate color { duration: Theme.ms(150ms); }
         font-size: 12px;
         vertical-alignment: center;
         overflow: elide;
@@ -274,9 +279,11 @@ component ExtLine inherits Rectangle {
                 height: 36px;
                 border-radius: 18px;
                 background: touch.has-hover ? Theme.hover : Theme.raised;
+                animate background { duration: Theme.ms(150ms); }
                 Text {
                     text: root.item.letter;
                     color: root.item.enabled ? Theme.text-2 : Theme.text-3;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 14px;
                     font-weight: 600;
                 }
@@ -291,6 +298,7 @@ component ExtLine inherits Rectangle {
                 Text {
                     text: root.item.name;
                     color: root.item.enabled ? Theme.text : Theme.text-2;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
                     overflow: elide;
@@ -303,13 +311,13 @@ component ExtLine inherits Rectangle {
             }
             Text {
                 text: root.item.path;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 11px;
                 overflow: elide;
             }
             Text {
                 text: root.item.place;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -322,6 +330,7 @@ component ExtLine inherits Rectangle {
                     : root.item.sign == 2 ? Tr.t("autoruns.unsigned")
                     : root.item.sign == 0 ? Tr.t("autoruns.checking") : "";
                 color: root.item.sign == 2 ? Theme.warn-text : root.item.sign == 1 ? Theme.text-2 : Theme.text-3;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 11px;
                 horizontal-alignment: right;
                 overflow: elide;
@@ -405,6 +414,7 @@ component MicrosoftSwitch inherits Rectangle {
         Text {
             text: Tr.t("autoruns.microsoft");
             color: touch.has-hover ? Theme.text : Theme.text-2;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
             vertical-alignment: center;
         }
@@ -534,6 +544,7 @@ component SummaryCard inherits Card {
                     height: 8px;
                     border-radius: 4px;
                     background: Startup.level == 2 ? Theme.bad : Startup.level == 1 ? Theme.warn : Theme.ok;
+                    animate background { duration: Theme.ms(150ms); }
                 }
             }
             Text {

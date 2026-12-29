@@ -5,6 +5,12 @@ import { Theme, Tr } from "theme.slint";
 import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, TabPill, Keyboard, SearchField, Scrim, FocusRing } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
+// The frequency response as two paths: the line and the fill under it.
+export struct Curve {
+    line: string,
+    area: string,
+}
+
 export struct PresetRow {
     id: string,
     name: string,
@@ -62,8 +68,10 @@ export global Sound {
     // Підсилення пресета («Гучність  +6 дБ») — лише для читання; порожньо — його немає.
     in property <string> view-gain;
     in property <string> filters-label;
-    in property <string> curve-line;
-    in property <string> curve-area;
+    // The curve flows from the last preset's shape to this one's: `curve-no` grows with every new
+    // shape, and Rust draws the way to it (`ui::curve_at`).
+    in property <int> curve-no;
+    pure callback curve-at(/* done */ bool, /* step */ float, /* width */ length, /* height */ length) -> Curve;
     // Розмір області кривої в пікселях: шлях будується точно під нього.
     in-out property <length> chart-width;
     in-out property <length> chart-height;
@@ -238,6 +246,7 @@ component Stepper inherits Rectangle {
             horizontal-stretch: 1;
             text: root.value;
             color: root.enabled ? Theme.text : Theme.text-3;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -288,7 +297,23 @@ component Hero inherits Card {
                     spacing: 7px;
                     VerticalLayout {
                         alignment: center;
-                        Dot { background: Sound.editing ? Theme.warn : Sound.view-active ? Theme.ok : Theme.text-3; }
+                        // The ring opens around the dot when the preset starts to play.
+                        Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            property <length> d: Sound.view-active && !Sound.editing ? 14px : 8px;
+                            animate d { duration: Theme.ms(180ms); easing: ease-out; }
+                            width: 8px;
+                            height: 8px;
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.d;
+                                height: parent.d;
+                                border-radius: parent.d / 2;
+                                background: Theme.ok.with-alpha(0.28);
+                            }
+                            Dot { background: Sound.editing ? Theme.warn : Sound.view-active ? Theme.ok : Theme.text-3; }
+                        }
                     }
                     Text {
                         text: Sound.editing ? Tr.t("edit.title") : Sound.view-active ? Tr.t("sound.active") : Tr.t("sound.preview");
@@ -411,6 +436,10 @@ component Hero inherits Card {
                 Sound.chart-height = self.height;
                 Sound.chart-resized();
             }
+            // Dragged in the editor, the curve follows the cursor at once.
+            property <float> morph: Sound.curve-no;
+            animate morph { duration: Sound.editing ? 0ms : Theme.ms(180ms); }
+            property <Curve> curve: Sound.curve-at(self.morph == Sound.curve-no, self.morph, self.width, self.height);
             for line in [0.25, 0.5, 0.75] : Rectangle {
                 x: 0;
                 y: parent.height * line;
@@ -432,7 +461,7 @@ component Hero inherits Card {
                 height: parent.height;
                 viewbox-width: self.width / 1px;
                 viewbox-height: self.height / 1px;
-                commands: Sound.curve-area;
+                commands: parent.curve.area;
                 // Суцільна напівпрозора заливка: програмний рендерер не малює градієнт у Path.
                 fill: Theme.text.with-alpha(0.08);
                 stroke-width: 0px;
@@ -444,7 +473,7 @@ component Hero inherits Card {
                 height: parent.height;
                 viewbox-width: self.width / 1px;
                 viewbox-height: self.height / 1px;
-                commands: Sound.curve-line;
+                commands: parent.curve.line;
                 stroke: Theme.text;
                 stroke-width: 2px;
             }
@@ -461,6 +490,7 @@ component Hero inherits Card {
                 border-width: 2px;
                 border-color: Theme.text;
                 background: handle.selected ? Theme.text : Theme.card;
+                animate background { duration: Theme.ms(150ms); }
                 drag := TouchArea {
                     mouse-cursor: move;
                     pointer-event(event) => {
@@ -567,6 +597,7 @@ component Hero inherits Card {
             if Sound.status != "" : Text {
                 text: Sound.status;
                 color: Sound.status-ok ? Theme.ok-text : Theme.warn-text;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 12px;
                 vertical-alignment: center;
                 // Довге повідомлення займає два рядки: стільки й уміщається.
@@ -665,6 +696,7 @@ component PresetItem inherits Rectangle {
         enabled: root.enabled;
         radius: root.border-radius;
         color: root.lit ? Theme.invert-text : Theme.text;
+        animate color { duration: Theme.ms(150ms); }
         activate => { root.activate(); }
     }
     HorizontalLayout {
@@ -678,9 +710,11 @@ component PresetItem inherits Rectangle {
                 height: 34px;
                 border-radius: 17px;
                 background: root.lit ? Theme.invert-text.with-alpha(0.1) : root.on-raised ? Theme.hover : Theme.raised;
+                animate background { duration: Theme.ms(150ms); }
                 Text {
                     text: root.item.letter;
                     color: root.lit ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
                 }
@@ -693,6 +727,7 @@ component PresetItem inherits Rectangle {
             Text {
                 text: root.item.name;
                 color: root.lit ? Theme.invert-text : root.enabled ? Theme.text : Theme.text-3;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 13px;
                 font-weight: 600;
                 overflow: elide;
@@ -700,7 +735,8 @@ component PresetItem inherits Rectangle {
             // Без опису назва стає посередині рядка.
             if root.item.desc != "" : Text {
                 text: root.item.desc;
-                color: root.lit ? Theme.invert-text.with-alpha(0.62) : Theme.text-3;
+                color: root.lit ? Theme.invert-text.mix(Theme.invert, 0.8) : root.enabled ? Theme.text-2 : Theme.text-3;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 11px;
                 overflow: elide;
             }
@@ -820,8 +856,9 @@ component PresetList inherits Card {
         Rectangle {
             vertical-stretch: 1;
             list := Flickable {
+            animate content-y { duration: Theme.ms(200ms); easing: ease-out; }
             content-width: self.width;
-            content-height: max(self.height, items.preferred-height);
+                content-height: max(self.height, items.preferred-height);
             items := VerticalLayout {
                 alignment: start;
                 spacing: 2px;
@@ -959,6 +996,7 @@ component QuickCard inherits Card {
                     diameter: 40px;
                     icon: @image-url("icons/chevron-left.svg");
                     label: Tr.t("a11y.prev");
+                    nudge: -2px;
                     clicked => { Sound.step(-1); }
                 }
             }
@@ -1017,6 +1055,7 @@ component QuickCard inherits Card {
                     diameter: 40px;
                     icon: @image-url("icons/chevron-right.svg");
                     label: Tr.t("a11y.next");
+                    nudge: 2px;
                     clicked => { Sound.step(1); }
                 }
             }
@@ -1060,6 +1099,7 @@ component EngineCard inherits Card {
                 alignment: center;
                 Dot {
                     background: !Sound.engine-found ? Theme.bad : !Sound.engine-writable ? Theme.warn : Theme.ok;
+                    animate background { duration: Theme.ms(150ms); }
                 }
             }
         }
@@ -1158,6 +1198,7 @@ component FavoritesOrder inherits Card {
                         Rectangle {
                             border-radius: 10px;
                             background: slot.lifted ? Theme.hover : slot.hovered ? Theme.raised : transparent;
+                            animate background { duration: Theme.ms(150ms); }
                             HorizontalLayout {
                                 padding-left: 6px;
                                 padding-right: 4px;
@@ -1170,7 +1211,7 @@ component FavoritesOrder inherits Card {
                                 Text {
                                     width: 18px;
                                     text: i + 1;
-                                    color: Theme.text-3;
+                                    color: Theme.text-2;
                                     font-size: 12px;
                                     font-weight: 600;
                                     horizontal-alignment: right;
@@ -1314,6 +1355,7 @@ component LinkText inherits Rectangle {
     label := Text {
         text: root.text;
         color: !root.enabled ? Theme.text-3 : touch.has-hover ? Theme.text : Theme.text-2;
+        animate color { duration: Theme.ms(150ms); }
         font-size: 12px;
         vertical-alignment: center;
     }
@@ -1323,6 +1365,7 @@ component LinkText inherits Rectangle {
         width: label.preferred-width;
         height: 1px;
         background: touch.has-hover && root.enabled ? Theme.text-2 : Theme.outline;
+        animate background { duration: Theme.ms(150ms); }
     }
 }
 
@@ -1378,6 +1421,7 @@ component DevicesDialog inherits Card {
                         height: root.row-height;
                         border-radius: 10px;
                         background: row-touch.has-hover && !Sound.fx-busy ? Theme.raised : transparent;
+                        animate background { duration: Theme.ms(150ms); }
                         // Клік по всьому рядку — те саме, що по перемикачу.
                         row-touch := TouchArea {
                             enabled: !Sound.fx-busy;
@@ -1507,6 +1551,7 @@ component DevicesDialog inherits Card {
                 x: 0;
                 y: 5px;
                 background: Sound.fx-busy ? Theme.text-3 : Sound.fx-status-ok ? Theme.ok : Theme.bad;
+                animate background { duration: Theme.ms(150ms); }
             }
             status := Text {
                 x: 16px;
@@ -1715,6 +1760,7 @@ component MicCard inherits Card {
                     x: 0;
                     y: 5px;
                     background: Sound.denoise-busy ? Theme.text-3 : Sound.denoise-ready ? Theme.ok : Theme.bad;
+                    animate background { duration: Theme.ms(150ms); }
                 }
                 status := Text {
                     x: 16px;
@@ -1751,6 +1797,7 @@ component MicCard inherits Card {
                     Text {
                         text: "github.com/werman/noise-suppression-for-voice";
                         color: license-touch.has-hover ? Theme.text : Theme.text-2;
+                        animate color { duration: Theme.ms(150ms); }
                         font-size: 11px;
                         overflow: elide;
                     }
@@ -1801,7 +1848,7 @@ export component SoundPage inherits Rectangle {
             if Sound.tab != "input" : QuickCard { horizontal-stretch: 1; }
             if Sound.tab == "input" : MicCard { horizontal-stretch: 1; }
             // Вужче не можна: нотатка про нові пристрої стає в три рядки й виштовхує кнопку за картку.
-            EngineCard { width: Theme.window-width < 1060px ? 290px : 320px; }
+            EngineCard { width: Theme.window-width < 1060px ? 290px : 340px; }
         }
     }
     // Затемнення під вікном порядку; клік повз вікно закриває його.

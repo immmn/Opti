@@ -183,6 +183,7 @@ component SceneCard inherits Rectangle {
     accessible-checked: root.item.active;
     accessible-action-default => { Play.toggle-scene(root.item.id); }
     property <color> fg: root.item.active ? Theme.invert-text : Theme.text;
+    animate fg, fg-2 { duration: Theme.ms(150ms); }
     property <color> fg-2: root.item.active ? Theme.invert-text.mix(Theme.invert, 0.7) : Theme.text-2;
 
     border-radius: 16px;
@@ -214,11 +215,13 @@ component SceneCard inherits Rectangle {
                 border-radius: 17px;
                 // Плитка залита `raised`, тож кружок — кольором картки, щоб не злитися з нею.
                 background: root.item.active ? Theme.invert-text : Theme.card;
+                animate background { duration: Theme.ms(150ms); }
                 SceneIcon {
                     id: root.item.id;
                     width: 16px;
                     height: 16px;
                     colorize: root.item.active ? Theme.invert : Theme.text;
+                    animate colorize { duration: Theme.ms(150ms); }
                 }
             }
             Rectangle { }
@@ -317,6 +320,7 @@ component GameLine inherits Rectangle {
                 height: 32px;
                 border-radius: 16px;
                 background: touch.has-hover ? Theme.hover : Theme.raised;
+                animate background { duration: Theme.ms(150ms); }
                 Text {
                     text: root.item.letter;
                     color: Theme.text-2;
@@ -338,7 +342,7 @@ component GameLine inherits Rectangle {
             }
             Text {
                 text: root.item.detail;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -405,6 +409,7 @@ component ExcludedToggle inherits Rectangle {
     height: 36px;
     border-radius: 10px;
     background: touch.has-hover ? Theme.raised : transparent;
+    animate background { duration: Theme.ms(150ms); }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -422,7 +427,7 @@ component ExcludedToggle inherits Rectangle {
         alignment: start;
         label := Text {
             text: Tr.t("play.excluded") + ": " + Play.excluded.length;
-            color: Theme.text-3;
+            color: Theme.text-2;
             font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
@@ -519,6 +524,7 @@ component OptionRow inherits HorizontalLayout {
         Text {
             text: root.title;
             color: root.enabled ? Theme.text : Theme.text-3;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
             font-weight: 600;
             overflow: elide;
@@ -568,6 +574,15 @@ component GameModeCard inherits Card {
         Rectangle {
             border-radius: 14px;
             background: Theme.raised;
+            // A game is running.
+            Rectangle {
+                x: 4px;
+                width: 3px;
+                height: Play.now-title != "" ? 24px : 0px;
+                border-radius: 1.5px;
+                background: Theme.ok;
+                animate height { duration: Theme.ms(180ms); easing: ease-out; }
+            }
             VerticalLayout {
                 padding: 14px;
                 spacing: Play.now-title != "" ? 6px : 4px;
@@ -603,13 +618,14 @@ component GameModeCard inherits Card {
                 Text {
                     text: Play.now-title != "" ? Play.now-title : Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
                     color: Play.now-title != "" ? Theme.text : Theme.text-2;
+                    animate color { duration: Theme.ms(150ms); }
                     font-size: Play.now-title != "" ? 18px : 12px;
                     font-weight: Play.now-title != "" ? 600 : 400;
                     wrap: word-wrap;
                 }
                 if Play.now-detail != "" : Text {
                     text: Play.now-detail;
-                    color: Theme.text-3;
+                    color: Theme.text-2;
                     font-size: 11px;
                     wrap: word-wrap;
                 }
@@ -682,6 +698,7 @@ component PinCard inherits Card {
             Text {
                 text: Play.pin-status != "" ? Play.pin-status : Tr.t("pin.desc");
                 color: Play.pin-status != "" ? Theme.bad-text : Theme.text-3;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -694,6 +711,7 @@ component PinCard inherits Card {
                 height: 30px;
                 border-radius: 8px;
                 background: pin-key-touch.has-hover ? Theme.raised : transparent;
+                animate background { duration: Theme.ms(150ms); }
                 pin-key-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { Keys.show(); }
@@ -705,7 +723,7 @@ component PinCard inherits Card {
                     alignment: end;
                     if Play.pin-keys.length == 0 : Text {
                         text: Tr.t("play.edit.hotkey_none");
-                        color: Theme.text-3;
+                        color: Theme.text-2;
                         font-size: 11px;
                         vertical-alignment: center;
                     }
@@ -782,6 +800,7 @@ component Picker inherits Card {
                     height: 38px;
                     border-radius: 10px;
                     background: c.selected ? Theme.raised : ct.has-hover ? Theme.raised.with-alpha(0.6) : transparent;
+                    animate background { duration: Theme.ms(150ms); }
                     ct := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
@@ -800,6 +819,7 @@ component Picker inherits Card {
                             horizontal-stretch: 1;
                             text: c.name;
                             color: c.id == "" ? Theme.text-2 : Theme.text;
+                            animate color { duration: Theme.ms(150ms); }
                             font-size: 13px;
                             font-weight: c.selected ? 600 : 400;
                             vertical-alignment: center;
@@ -922,6 +942,7 @@ component SceneEditor inherits Card {
                 min-width: 0px;
                 text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
                 color: Play.edit-hotkey-status != "" ? Theme.bad-text : Theme.text-3;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 11px;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -1042,9 +1063,11 @@ component Letter inherits Rectangle {
     height: 32px;
     border-radius: 16px;
     background: root.strong ? Theme.invert : root.hovered ? Theme.hover : Theme.raised;
+    animate background { duration: Theme.ms(150ms); }
     Text {
         text: root.text;
         color: root.strong ? Theme.invert-text : Theme.text-2;
+        animate color { duration: Theme.ms(150ms); }
         font-size: 13px;
         font-weight: 600;
     }
@@ -1180,7 +1203,7 @@ component RuleLine inherits Rectangle {
             }
             Text {
                 text: root.item.path;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: 10px;
                 overflow: elide;
             }
@@ -1367,6 +1390,7 @@ component RunningChooser inherits Card {
                     height: 48px;
                     border-radius: 10px;
                     background: at.has-hover ? Theme.raised : transparent;
+                    animate background { duration: Theme.ms(150ms); }
                     at := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
@@ -1393,7 +1417,7 @@ component RunningChooser inherits Card {
                             }
                             Text {
                                 text: a.path;
-                                color: Theme.text-3;
+                                color: Theme.text-2;
                                 font-size: 10px;
                                 overflow: elide;
                             }

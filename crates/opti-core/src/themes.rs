@@ -362,6 +362,10 @@ mod tests {
             let (ratio, what) = min_contrast(&p);
             eprintln!("{id} dark={dark}: min {ratio:.2} ({what})");
             assert!(ratio >= 4.5, "{id} dark={dark}: {what} = {ratio:.2}");
+            // The description of the preset that plays: 80 % `invert-text`, the rest `invert`.
+            let invert = over(c(&p.invert), c(&p.bg));
+            let ratio = contrast(over(Rgba { a: 0.8, ..c(&p.invert_text) }, invert), invert);
+            assert!(ratio >= 4.5, "{id} dark={dark}: description on invert = {ratio:.2}");
         }
     }
 

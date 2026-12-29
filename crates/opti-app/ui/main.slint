@@ -1,8 +1,8 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, FocusRing, Keyboard, Tip, TipDelay } from "widgets.slint";
-import { Sound, SoundPage, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
+import { ApoSetup, Card, FocusRing, Keyboard, Rise, Tip, TipDelay } from "widgets.slint";
+import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, HomePage, StatCard, ScorePart, AdviceRow, DriveRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
 import { Startup, StartupPage, StartupRow, ExtRow } from "startup.slint";
@@ -119,6 +119,7 @@ component RailRow inherits Rectangle {
         height: 1px;
         // On the dark capsule of "glass" 8 % of white is almost the rail itself.
         background: Theme.rail-text.with-alpha(Theme.rail-capsule ? 0.18 : 0.08);
+        animate background { duration: Theme.ms(150ms); }
     }
     Image {
         x: (Theme.rail-tile-size - self.width) / 2;
@@ -140,6 +141,7 @@ component RailRow inherits Rectangle {
             height: parent.height;
             text: root.label;
             color: root.active ? Theme.rail-pill-text : Theme.rail-text-2;
+            animate color { duration: Theme.ms(150ms); }
             font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -150,6 +152,7 @@ component RailRow inherits Rectangle {
             height: parent.height;
             text: root.key;
             color: root.active ? Theme.rail-pill-text.mix(Theme.rail-pill, 0.7) : Theme.rail-text-3;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 11px;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -212,6 +215,7 @@ component Rail inherits Card {
     // The cursor is on the rail, its buttons included ("on hover" opens the menu by it).
     out property <bool> hovered: hover.has-hover;
     background: root.over ? Theme.rail-solid : Theme.rail;
+    animate background { duration: Theme.ms(150ms); }
     // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
     // the appearance and theme buttons and the four gaps around them. Each button gets up to 48 px.
     property <int> buttons: Shell.sound-available ? 7 : 6;
@@ -238,6 +242,7 @@ component Rail inherits Card {
                     height: parent.height;
                     border-radius: 12px;
                     background: Shell.splash ? transparent : eye-row.tile;
+                    animate background { duration: Theme.ms(150ms); }
                     if !Shell.splash : Eye {
                         size: Theme.rail-eye-size;
                         ink: Theme.rail-text;
@@ -376,6 +381,7 @@ component CaptionButton inherits Rectangle {
     background: root.close
         ? (touch.pressed ? #c42b1ce6 : touch.has-hover ? #c42b1c : transparent)
         : (touch.pressed ? Theme.bg-text.with-alpha(0.14) : touch.has-hover ? Theme.bg-text.with-alpha(0.08) : transparent);
+    animate background, glyph { duration: Theme.ms(100ms); }
     touch := TouchArea {
         clicked => { root.clicked(); }
     }
@@ -641,15 +647,15 @@ export component MainWindow inherits Window {
                     y: (1 - Shell.splash-intro) * Theme.window-height / 3;
                     width: parent.width;
                     height: parent.height;
-                    if Shell.page == "home" : HomePage { width: parent.width; height: parent.height; }
-                    if Shell.page == "sound" : SoundPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "play" : PlayPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "clean" : CleanPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "tweaks" : TweaksPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "startup" : StartupPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "health" : HealthPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "apps" : AppsPage { width: parent.width; height: parent.height; }
-                    if Shell.page == "appearance" : AppearancePage { width: parent.width; height: parent.height; }
+                    if Shell.page == "home" : Rise { width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "sound" : Rise { width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "play" : Rise { width: parent.width; height: parent.height; PlayPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "clean" : Rise { width: parent.width; height: parent.height; CleanPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "tweaks" : Rise { width: parent.width; height: parent.height; TweaksPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "startup" : Rise { width: parent.width; height: parent.height; StartupPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "health" : Rise { width: parent.width; height: parent.height; HealthPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "apps" : Rise { width: parent.width; height: parent.height; AppsPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "appearance" : Rise { width: parent.width; height: parent.height; AppearancePage { width: parent.width; height: parent.height; } }
                 }
             }
         }

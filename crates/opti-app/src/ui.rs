@@ -63,6 +63,7 @@ thread_local! {
     /// Лише для знімків (`OPTI_SCREENSHOT_MIC=1`): показувати мікрофон так, ніби він має Equalizer APO.
     static SCREENSHOT_MIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Таймер заставки: живе лише поки йде заставка, після неї його звільнено.
+    static CURVE: RefCell<CurveMotion> = RefCell::default();
     static SPLASH_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     /// Завантаження плагіна шумоприглушення: (чи триває, текст перебігу чи підсумку).
     static DENOISE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
@@ -992,17 +993,13 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         }
     });
     sound.on_filter_changed(refresh);
-    // Розмір вікна змінився: перебудовуємо лише криву й точки, не весь стан.
+    // Розмір вікна змінився: крива йде за ним сама, точки редактора перебудовуємо.
     let weak = ui.as_weak();
+    sound.on_curve_at(|done, _, width, height| curve_at(done, width, height));
     sound.on_chart_resized(move || {
         let Some(ui) = weak.upgrade() else { return };
         if editor::active() {
             editor::sync(&ui);
-            return;
-        }
-        let sound = ui.global::<Sound>();
-        if let Some(preset) = app.preset(&sound.get_view_id()) {
-            set_curve(&sound, &preset.filters);
         }
     });
 
@@ -1210,11 +1207,45 @@ fn row(preset: &Preset, favorite: bool, active: bool, viewed: bool) -> PresetRow
     }
 }
 
-/// Будує криву під поточний розмір її області у вікні.
+/// The curve on "Sound": the shape it flows from, the one it flows to, and since when.
+#[derive(Default)]
+struct CurveMotion {
+    from: Vec<f64>,
+    to: Vec<f64>,
+    since: Option<Instant>,
+}
+
+impl CurveMotion {
+    /// The shape at this moment.
+    fn shown(&self) -> Vec<f64> {
+        let at = self.since.map_or(1.0, |t| t.elapsed().as_secs_f64() / CURVE_TIME.as_secs_f64());
+        curve::between(&self.from, &self.to, at)
+    }
+}
+
+/// As long as `morph` in `sound.slint` runs.
+const CURVE_TIME: Duration = Duration::from_millis(180);
+
+/// A new shape of the curve; the page flows to it from what it shows now (`curve_at`).
 pub(crate) fn set_curve(sound: &Sound, filters: &[Filter]) {
-    let (line, area) = curve::paths(filters, f64::from(sound.get_chart_width()), f64::from(sound.get_chart_height()));
-    sound.set_curve_line(line.into());
-    sound.set_curve_area(area.into());
+    let to = curve::levels(filters);
+    let new = CURVE.with_borrow_mut(|c| {
+        let new = c.to != to;
+        if new {
+            *c = CurveMotion { from: c.shown(), to, since: Some(Instant::now()) };
+        }
+        new
+    });
+    if new {
+        sound.set_curve_no(sound.get_curve_no() + 1);
+    }
+}
+
+/// The curve as it is drawn now; `done` — the motion is over (or there is none).
+fn curve_at(done: bool, width: f32, height: f32) -> crate::Curve {
+    let levels = CURVE.with_borrow(|c| if done { c.to.clone() } else { c.shown() });
+    let (line, area) = curve::paths(&levels, f64::from(width), f64::from(height));
+    crate::Curve { line: line.into(), area: area.into() }
 }
 
 /// Число зі знаком «мінус» замість дефіса: «−5».

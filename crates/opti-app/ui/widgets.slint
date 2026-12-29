@@ -53,10 +53,25 @@ export component FocusRing inherits FocusScope {
     }
 }
 
+// What has just appeared (a page, a dialog) settles upwards into its place. A part of the window
+// moves, nothing fades: a layer with opacity over a whole page costs the software renderer a frame.
+export component Rise inherits Rectangle {
+    property <length> dy: 10px;
+    animate dy { duration: Theme.ms(180ms); easing: ease-out; }
+    init => { root.dy = 0px; }
+    Rectangle {
+        y: root.dy;
+        width: parent.width;
+        height: parent.height;
+        @children
+    }
+}
+
 export component Card inherits Rectangle {
     // Popups over the page: an opaque card, so the page does not show through a translucent one.
     in property <bool> solid;
     background: root.solid ? Theme.card-solid : Theme.card;
+    animate background { duration: Theme.ms(150ms); }
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;
@@ -76,6 +91,8 @@ export component IconButton inherits Rectangle {
     // An on/off button (the star): screen readers read its state too.
     in property <bool> checkable;
     in property <bool> checked;
+    // How far the icon steps aside while the button is pressed (the arrows).
+    in property <length> nudge;
     callback clicked();
 
     accessible-role: button;
@@ -102,10 +119,13 @@ export component IconButton inherits Rectangle {
         }
     }
     Image {
+        x: (parent.width - self.width) / 2 + (touch.pressed ? root.nudge : 0px);
+        animate x { duration: Theme.ms(90ms); easing: ease-out; }
         source: root.icon;
         width: root.glyph;
         height: root.glyph;
         colorize: root.enabled ? root.tint : Theme.disabled-fill;
+        animate colorize { duration: Theme.ms(150ms); }
     }
     kb := FocusRing {
         x: -3px;
@@ -133,8 +153,9 @@ export component PillButton inherits Rectangle {
     border-radius: self.height / 2;
     // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
     background: root.primary && root.enabled
-        ? (touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
-        : (touch.has-hover && root.enabled ? Theme.border : Theme.raised);
+        ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
+            : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
+        : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
     animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
@@ -151,6 +172,7 @@ export component PillButton inherits Rectangle {
         Text {
             text: root.text;
             color: !root.enabled ? Theme.text-3 : root.primary ? Theme.invert-text : Theme.text;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
@@ -201,6 +223,7 @@ export component Chip inherits Rectangle {
         Text {
             text: root.text;
             color: root.selected ? Theme.invert-text : Theme.text-2;
+            animate color { duration: Theme.ms(150ms); }
             font-size: root.compact ? 11px : 12px;
             font-weight: 500;
             vertical-alignment: center;
@@ -255,7 +278,8 @@ export component SearchField inherits Rectangle {
                 source: @image-url("icons/search.svg");
                 width: 15px;
                 height: 15px;
-                colorize: Theme.text-3;
+                colorize: input.has-focus ? Theme.text : Theme.text-3;
+                animate colorize { duration: Theme.ms(150ms); }
             }
         }
         input := TextInput {
@@ -278,12 +302,22 @@ export component SearchField inherits Rectangle {
             }
         }
     }
+    // The field has the keyboard: a short line grows under the magnifier.
+    Rectangle {
+        x: 12px + (15px - self.width) / 2;
+        y: parent.height - 7px;
+        width: input.has-focus ? 15px : 0px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.text;
+        animate width { duration: Theme.ms(140ms); easing: ease-out; }
+    }
     if root.text == "" : Text {
         x: 35px;
         y: 0;
         height: parent.height;
         text: root.placeholder;
-        color: Theme.text-3;
+        color: Theme.text-2;
         font-size: 13px;
         vertical-alignment: center;
     }
@@ -338,6 +372,7 @@ export component Toggle inherits Rectangle {
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
             : root.checked ? Theme.invert-text : Theme.knob;
+        animate background { duration: Theme.ms(150ms); }
         animate x { duration: Theme.ms(150ms); easing: ease-out; }
     }
     TouchArea {
@@ -375,6 +410,7 @@ export component Keycap inherits Rectangle {
         Text {
             text: root.text;
             color: root.dimmed ? Theme.text-3 : Theme.text-2;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
@@ -449,6 +485,7 @@ export component Grip inherits Image {
     width: 14px;
     height: 14px;
     colorize: root.active ? Theme.text-2 : Theme.text-3;
+    animate colorize { duration: Theme.ms(150ms); }
 }
 
 // Кругла позначка стану.
@@ -456,6 +493,7 @@ export component Dot inherits Rectangle {
     width: 8px;
     height: 8px;
     border-radius: 4px;
+    animate background { duration: Theme.ms(150ms); }
 }
 
 // Підказка біля курсора: майже чорний прямокутник із закругленими кутами в обох темах, білий текст.
@@ -466,6 +504,10 @@ export component Tip inherits Rectangle {
     in property <string> detail;
     in property <length> max-w: 280px;
 
+    property <float> shown: 0;
+    animate shown { duration: Theme.ms(110ms); easing: ease-out; }
+    init => { root.shown = 1; }
+    opacity: root.shown;
     width: min(lay.preferred-width, root.max-w);
     height: lay.preferred-height;
     border-radius: 8px;
@@ -529,6 +571,7 @@ export component ApoButton inherits PillButton {
 export component ApoStatus inherits Text {
     text: ApoSetup.status;
     color: ApoSetup.failed ? Theme.bad-text : Theme.text-2;
+    animate color { duration: Theme.ms(150ms); }
     font-size: 12px;
     wrap: word-wrap;
 }
@@ -542,11 +585,14 @@ export component CheckBox inherits Rectangle {
     background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
         : root.enabled ? Theme.track : Theme.raised;
     animate background { duration: Theme.ms(120ms); }
-    if root.checked : Image {
+    // Always there, so that the mark comes up out of the colour of the box.
+    Image {
+        visible: root.checked;
         source: @image-url("icons/check.svg");
         width: 13px;
         height: 13px;
-        colorize: Theme.invert-text;
+        colorize: root.checked ? Theme.invert-text : Theme.track;
+        animate colorize { duration: Theme.ms(150ms); }
     }
 }
 
@@ -582,6 +628,7 @@ export component TabPill inherits Rectangle {
     Text {
         text: root.text;
         color: root.selected && root.enabled ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
+        animate color { duration: Theme.ms(150ms); }
         font-size: 12px;
         font-weight: 600;
         horizontal-alignment: center;
@@ -605,7 +652,10 @@ export component TabPill inherits Rectangle {
 // is open (main.slint).
 export component Scrim inherits Rectangle {
     callback dismiss();
-    background: Theme.bg.with-alpha(0.72);
+    property <float> dim: 0;
+    animate dim { duration: Theme.ms(140ms); easing: ease-out; }
+    init => { root.dim = 0.72; }
+    background: Theme.bg.with-alpha(root.dim);
     TouchArea { clicked => { root.dismiss(); } }
     start := FocusScope {
         width: 0px;
@@ -623,7 +673,11 @@ export component Scrim inherits Rectangle {
             reject
         }
     }
-    @children
+    Rise {
+        width: parent.width;
+        height: parent.height;
+        @children
+    }
     end := FocusScope {
         width: 0px;
         height: 0px;

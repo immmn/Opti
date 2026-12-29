@@ -92,6 +92,7 @@ component TopCard inherits Card {
                 text: Health.status != "" ? Health.status : Tr.t("health.subtitle");
                 color: Health.status == "" ? Theme.text-3 : Health.status-neutral ? Theme.text-2
                     : Health.status-ok ? Theme.ok-text : Theme.warn-text;
+                animate color { duration: Theme.ms(150ms); }
                 font-size: 12px;
                 overflow: elide;
             }
@@ -203,6 +204,7 @@ component SummaryCard inherits Card {
                 alignment: center;
                 Dot {
                     background: Health.state == "ready" ? Health.level-color(Health.summary-level) : Theme.text-3;
+                    animate background { duration: Theme.ms(150ms); }
                 }
             }
             Text {
@@ -252,6 +254,7 @@ component LineRow inherits Rectangle {
         Text {
             text: root.line.title;
             color: root.info ? Theme.text-2 : Theme.text;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 13px;
             font-weight: root.info ? 400 : 600;
             wrap: word-wrap;
@@ -259,6 +262,7 @@ component LineRow inherits Rectangle {
         if root.line.text != "" : Text {
             text: root.line.text;
             color: root.info ? Theme.text-3 : Theme.text-2;
+            animate color { duration: Theme.ms(150ms); }
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -363,6 +367,8 @@ export component HealthPage inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             list := Flickable {
+                // A click on a point of the summary glides to its card.
+                animate content-y { duration: Theme.ms(220ms); easing: ease-out; }
                 content-width: self.width;
                 content-height: max(self.height, grid.height);
                 // Ruling 8: від 900 px — дві колонки (ліва: безпека, точки, завантаження;
