@@ -499,10 +499,9 @@ component StateDetails inherits VerticalLayout {
 }
 
 export component LiveHomePage inherits Rectangle {
-    // The page's corner in the window; `settled` — the page has flown into its place (the splash).
+    // The page's corner in the window.
     in property <length> left;
     in property <length> top;
-    in property <bool> settled: true;
 
     // Whole physical pixels: pictures from Rust are neither stretched nor blurred.
     pure function snap(v: length) -> length {
@@ -540,12 +539,9 @@ export component LiveHomePage inherits Rectangle {
         property <length> left: root.left;
         property <length> top: root.top;
         property <length> pixel: 1phx;
-        property <bool> settled: root.settled;
         function tell() {
-            if (root.settled) {
-                LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height,
-                    root.panel-x - root.gap, root.colors-y - self.y - 6px);
-            }
+            LiveHome.resized(root.left + self.x, root.top + self.y, self.width, self.height,
+                root.panel-x - root.gap, root.colors-y - self.y - 6px);
         }
         init => { self.tell(); }
         // Several of them at once are one change: Rust skips a place it knows.
@@ -554,11 +550,10 @@ export component LiveHomePage inherits Rectangle {
         changed width => { self.tell(); }
         changed height => { self.tell(); }
         changed pixel => { self.tell(); }
-        changed settled => { self.tell(); }
         accessible-role: image;
         accessible-label: Tr.t("live.scene");
 
-        if root.settled : Rectangle {
+        Rectangle {
             // From whole physical pixels in the window.
             x: root.snap(root.left + model.x) - root.left - model.x;
             y: root.snap(root.top + model.y) - root.top - model.y;

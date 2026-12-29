@@ -5,18 +5,11 @@ use std::borrow::Cow;
 pub fn sign(id: &str, size: u32, dark: bool) -> Option<Pixmap> {
     let i = index(id)?;
     let mut pm = Pixmap::new(size, size)?;
-    draw(&mut pm, i, dark, 1., 2);
+    draw(&mut pm, i, dark, 1.);
     Some(pm)
 }
 
-/// The sign as it takes shape: 0 — the lids, 1 — with the iris, 2 — with the star.
-pub(super) fn stage(i: usize, size: u32, dark: bool, stage: usize) -> Pixmap {
-    let mut pm = Pixmap::new(size, size).expect("not empty");
-    draw(&mut pm, i, dark, 1., stage);
-    pm
-}
-
-fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32, stage: usize) {
+fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32) {
     let data = ART[i].split_once("sign ").expect("sign").1;
     let mut lines = data.lines();
     let (color, glow) = lines.next().expect("colours").split_once(' ').expect("glow");
@@ -38,9 +31,6 @@ fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32, stage: usize) {
         if size > 16 {
             fill(tail, outline, detail.pre_translate(-20., -20.));
         }
-        if stage == 0 {
-            return;
-        }
         fill("M -8 -3 L -3 -8 L 3 -8 L 8 -3 L 8 3 L 3 8 L -3 8 L -8 3 Z", color, detail);
         if large {
             fill(
@@ -48,9 +38,6 @@ fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32, stage: usize) {
                 "888888",
                 detail,
             );
-        }
-        if stage == 1 {
-            return;
         }
         fill("M 0 -7 L 2.3 -2.3 L 7 0 L 2.3 2.3 L 0 7 L -2.3 2.3 L -7 0 L -2.3 -2.3 Z", "ffffff", detail);
         return;
@@ -60,9 +47,6 @@ fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32, stage: usize) {
     let accent = if dark { glow } else { color };
     if large {
         fill(tail, accent, offset);
-    }
-    if stage == 0 {
-        return;
     }
     let circle = PathBuilder::from_circle(0., 0., if large { 8. } else { 3.1 }).expect("pupil");
     draw_path(pm, &circle, &solid(color), 0., center);
@@ -85,9 +69,6 @@ fn draw(pm: &mut Pixmap, i: usize, dark: bool, scale: f32, stage: usize) {
     if size == 24 {
         draw_path(pm, &path("M -2.8 0 C -2.8 -1.55 -1.55 -2.8 0 -2.8 Q 1.2 -2.8 2 -2"), &solid(glow), 0.7, center);
         draw_path(pm, &path(tail), &solid(accent), 0., detail.pre_translate(-20., -20.));
-    }
-    if stage == 1 {
-        return;
     }
     if large || size == 24 {
         let scale = if large { 0.126 } else { 0.068 };
@@ -125,7 +106,7 @@ pub fn icon(id: &str, dark: bool) -> Cow<'static, [u8]> {
         let mut pm = Pixmap::new(size, size).expect("icon size");
         let k = size as f32 / 100.;
         draw_path(&mut pm, &tile, &paint, 0., Transform::from_scale(k, k));
-        draw(&mut pm, i, dark, 0.72, 2);
+        draw(&mut pm, i, dark, 0.72);
         let start = ico.len();
         for field in [40, size, size * 2, 1 | (32 << 16), 0, 0, 0, 0, 0, 0] {
             ico.extend(field.to_le_bytes());

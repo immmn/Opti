@@ -16,7 +16,7 @@ pub fn eye(id: &str, time: f32, unit: f32) -> Pixmap {
     let w = (unit * 3.9).round().max(8.0) as u32;
     let h = (w as f32 * RATIO).round() as u32;
     // The eye opens after the parts are in place.
-    let state = eyes::State { open: ((time - 0.9) / 0.9).clamp(0.0, 1.0), time, ..Default::default() };
+    let state = eyes::State { open: ((time - 0.9) / eyes::WAKE).clamp(0.0, 1.0), time, ..Default::default() };
     eyes::frame_again(id, false, w, h, state).unwrap_or_else(|| own(w, h, state))
 }
 

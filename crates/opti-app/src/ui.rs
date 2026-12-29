@@ -492,29 +492,40 @@ fn uncloak(why: &str) {
     }
 }
 
-/// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
-fn apply_splash(ui: &MainWindow, ms: u32) -> bool {
+/// Puts the launch screen of this moment on the window. Returns whether it goes on; at its end the window
+/// is as if there had been none.
+fn apply_splash(ui: &MainWindow, ms: u32, ready: Option<u32>) -> bool {
     let shell = ui.global::<Shell>();
-    shell.set_splash_time(ms as f32 / 1000.);
-    if ui.global::<crate::Appearance>().get_eye() != "opti" {
-        let frame = splash::waves(ms, Some(0));
-        shell.set_splash(!frame.done);
-        shell.set_splash_open(frame.open);
-        shell.set_splash_bar(frame.bar);
-        shell.set_splash_leave(frame.leave.map_or(-1., |ms| ms as f32));
-        shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
-        if frame.done {
-            crate::eyes::waves::forget();
-        }
-        return !frame.done;
+    let frame = splash::frame(ms, ready);
+    if frame.veil < 1.0 {
+        crate::livepc::splash::hand_over();
     }
-    let frame = splash::frame(ms, Some(0));
+    if frame.veil > 0.0 {
+        let size = ui.window().size();
+        let eye = ui.global::<crate::Appearance>().get_eye();
+        let picture = crate::livepc::splash::picture(
+            [size.width as i32, size.height as i32],
+            &eye,
+            ms as f32 / 1000.0,
+            frame.pull,
+        );
+        shell.set_splash_picture(picture);
+    }
     shell.set_splash(!frame.done);
-    shell.set_splash_open(frame.open);
-    shell.set_splash_bar(if frame.done { 1.0 } else { frame.bar });
-    shell.set_splash_fly(if frame.done { 1.0 } else { frame.fly });
-    shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
+    shell.set_splash_veil(frame.veil);
+    shell.set_splash_label(frame.label);
+    shell.set_splash_bar(frame.bar);
+    shell.set_splash_intro(frame.intro);
+    if frame.done {
+        end_splash(&shell);
+    }
     !frame.done
+}
+
+/// Frees the pictures of the launch screen.
+fn end_splash(shell: &Shell) {
+    shell.set_splash_picture(slint::Image::default());
+    crate::livepc::splash::end();
 }
 
 /// Один обробник подій winit на кожне створене вікно: перший `RedrawRequested` рушає годинник
@@ -626,10 +637,12 @@ pub fn launch(splash: bool) {
         show();
         return;
     }
+    crate::livepc::splash::begin();
     let Some(ui) = ensure_window() else {
+        crate::livepc::splash::end();
         return;
     };
-    apply_splash(&ui, 0);
+    apply_splash(&ui, 0, None);
     // Годинник заставки йде від першого малювання вікна: рідне вікно створюється й малюється вже в циклі
     // подій, тож відлік від `show()` з'їв би початок (заплющене око) ще за кадром. Програмний рендерер
     // не має `set_rendering_notifier`, тому беремо `RedrawRequested` з winit (див. `watch_redraws`).
@@ -642,6 +655,7 @@ pub fn launch(splash: bool) {
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = window() else {
             SPLASH_TIMER.with(|t| t.borrow_mut().take());
+            crate::livepc::splash::end();
             return;
         };
         // Вікно, що так і не намалювалося (згорнуте, сховане), не тримає заставку вічно.
@@ -659,8 +673,8 @@ fn splash_step(ui: &MainWindow) -> bool {
     let Some(start) = FIRST_PAINT.get() else {
         return true;
     };
-    // Вікно вже заповнене першим кадром — готове; смужка може дійти до кінця.
-    let running = apply_splash(ui, elapsed_ms(start));
+    let ms = elapsed_ms(start);
+    let running = apply_splash(ui, ms, crate::livepc::splash::ready_at(ms));
     if !running {
         SPLASH_TIMER.with(|t| t.borrow_mut().take());
     }
@@ -1609,12 +1623,19 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     if page() == "health" {
         healthpage::screenshot_load();
     }
-    show();
-    // OPTI_SCREENSHOT_SPLASH=<мс> — кадр заставки на цю мілісекунду (вікно вважається готовим одразу).
-    if let Some(ms) = std::env::var("OPTI_SCREENSHOT_SPLASH").ok().and_then(|v| v.parse().ok()) {
-        if let Some(ui) = window() {
-            apply_splash(&ui, ms);
-        }
+    // OPTI_SCREENSHOT_SPLASH=<ms> — the launch screen at this moment, as if the PC had been ready at once. The
+    // PC comes from another thread, so the frame is drawn again and again. `run` — the whole launch as it goes.
+    let moment = std::env::var("OPTI_SCREENSHOT_SPLASH").unwrap_or_default();
+    launch(moment == "run");
+    let moment = moment.parse().ok();
+    let again = slint::Timer::default();
+    if let Some(ms) = moment {
+        crate::livepc::splash::begin();
+        again.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            if let Some(ui) = window() {
+                apply_splash(&ui, ms, crate::livepc::splash::ready_at(ms).map(|_| 0));
+            }
+        });
     }
     // OPTI_SCREENSHOT_SIZE=<ширина>x<висота> — знімок вікна іншого розміру (логічні пікселі),
     // щоб перевіряти, як сторінки поводяться у вузькому чи низькому вікні.

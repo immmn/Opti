@@ -44,9 +44,9 @@ pub struct Settings {
     pub palette: String,
     #[serde(deserialize_with = "lenient_eye")]
     pub eye: String,
-    /// The colours of the PC on the live Home.
-    #[serde(skip_serializing_if = "PcLook::is_default")]
-    pub pc_look: PcLook,
+    /// The colours of the PC on the live Home; `None` — those of the eye (`pclook::of_eye`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pc_look: Option<PcLook>,
     /// The old menu switch (before `nav_mode`): the expanded menu instead of the icon rail. Read
     /// only to pick the mode of a settings file that has no `nav_mode` yet (see `Settings::nav`).
     #[serde(deserialize_with = "lenient_off")]
@@ -385,7 +385,7 @@ impl Default for Settings {
             apps_skip: Vec::new(),
             palette: "standard".into(),
             eye: EYES[0].into(),
-            pc_look: PcLook::default(),
+            pc_look: None,
             nav_expanded: false,
             nav_mode: None,
             sorts: BTreeMap::new(),

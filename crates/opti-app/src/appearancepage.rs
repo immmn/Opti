@@ -72,6 +72,7 @@ pub fn connect(ui: &MainWindow) {
         if EYES.contains(&id.as_str()) {
             change(|s| s.eye = id.to_string());
             ui::apply_icon();
+            crate::livepc::follow_eye();
         }
     });
     page.on_sign(|id, size, tile| image(eyes::sign(&id, size.max(1) as u32, dark_tile(tile))));
@@ -82,19 +83,6 @@ pub fn connect(ui: &MainWindow) {
             round_corners(pm, radius);
         }
         image(pixels)
-    });
-    page.on_waves(|id, dark, w, h, time, open, leave, sign| {
-        let view = eyes::waves::View {
-            w: w.max(1) as u32,
-            h: h.max(1) as u32,
-            sign: (sign.x, sign.y, sign.size),
-            dark_tile: dark_tile(sign.tile),
-        };
-        image(eyes::waves::frame(&id, dark, view, time * 1000., open, (leave >= 0.).then_some(leave)))
-    });
-    page.on_waves_ink(|id, dark| {
-        let c = eyes::waves::ink(&id, dark).unwrap_or(tiny_skia::Color::BLACK).to_color_u8();
-        slint::Color::from_rgb_u8(c.red(), c.green(), c.blue())
     });
     page.on_opti_open(|open, time| eyes::opening(0, eyes::State { open, time, ..Default::default() }));
     page.on_pick_theme(|id| {

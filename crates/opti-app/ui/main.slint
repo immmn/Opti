@@ -76,12 +76,13 @@ export global Shell {
     // Заставка запуску (див. splash.slint): властивості ставить `ui::launch`.
     // Без заставки вони в стані «скінчилось» — нічого не зсунуто.
     in property <bool> splash: false;
-    in property <float> splash-time;
-    in property <float> splash-open: 1;
+    in property <image> splash-picture;
+    in property <float> splash-veil: 1;
+    in property <float> splash-label: 1;
     in property <float> splash-bar: 1;
-    in property <float> splash-fly: 1;
-    in property <float> splash-leave: -1;
     in property <float> splash-intro: 1;
+    // The launch screen hides everything below: it is not drawn.
+    out property <bool> covered: root.splash && root.splash-veil >= 1;
 }
 
 // A row of the rail: an icon in a 40 px square and, while the rail is wider than the strip, the
@@ -271,7 +272,7 @@ component Rail inherits Card {
             padding: Theme.rail-pad;
             spacing: 8px;
 
-            // The eye tile opens and closes the menu. While the splash runs, its tile flies to this place.
+            // The eye tile opens and closes the menu.
             eye-row := Rectangle {
                 height: Theme.rail-tile-size;
                 // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
@@ -284,20 +285,19 @@ component Rail inherits Card {
                     width: Theme.rail-tile-size;
                     height: parent.height;
                     border-radius: 12px;
-                    background: Shell.splash ? transparent : eye-row.tile;
-                    animate background { duration: Theme.ms(150ms); }
-                    if !Shell.splash && Appearance.eye != "opti" : Image {
+                    background: eye-row.tile;
+                    if Appearance.eye != "opti" : Image {
                         width: Theme.rail-eye-size;
                         height: self.width;
                         source: Appearance.sign(Appearance.eye, round(Theme.rail-eye-size / 1phx), Theme.rail-tile);
                     }
-                    if !Shell.splash && Appearance.eye == "opti" : Eye {
+                    if Appearance.eye == "opti" : Eye {
                         size: Theme.rail-eye-size;
                         ink: Theme.rail-text;
                         paper: eye-row.tile;
                     }
                 }
-                if root.wide && !Shell.splash : Rectangle {
+                if root.wide : Rectangle {
                     clip: true;
                     x: 0px;
                     y: 0px;
@@ -315,7 +315,6 @@ component Rail inherits Card {
                     }
                 }
                 eye-touch := TouchArea {
-                    enabled: !Shell.splash;
                     mouse-cursor: Shell.nav-clickable ? pointer : default;
                     clicked => { Shell.toggle-menu(); }
                     changed has-hover => {
@@ -615,6 +614,7 @@ export component MainWindow inherits Window {
         y: 0px;
         width: root.width;
         height: root.height;
+        visible: !Shell.covered;
         source: Theme.backdrop;
     }
 
@@ -691,6 +691,7 @@ export component MainWindow inherits Window {
             vertical-alignment: center;
         }
         HorizontalLayout {
+            visible: !Shell.covered;
             padding-left: Theme.window-pad;
             padding-right: Theme.window-pad;
             padding-bottom: Theme.window-pad;
@@ -703,7 +704,8 @@ export component MainWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 Rectangle {
-                    y: (1 - Shell.splash-intro) * Theme.window-height / 3;
+                    // The live Home stays where it is: the launch screen ends on its model.
+                    y: Shell.page == "home" && LiveHome.on ? 0px : (1 - Shell.splash-intro) * Theme.window-height / 3;
                     width: parent.width;
                     height: parent.height;
                     // It does not rise: it lies in the window backdrop, and the parts of the model come down instead.
@@ -712,7 +714,6 @@ export component MainWindow inherits Window {
                         height: parent.height;
                         left: Theme.window-pad + (root.slot-w > 0 ? root.slot-w + Theme.gap : 0px);
                         top: Theme.title-h + (Shell.settings-unsaved ? 24px : 0px);
-                        settled: Shell.splash-intro >= 1;
                     }
                     if Shell.page == "home" && !LiveHome.on : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HomePage { width: parent.width; height: parent.height; } }
                     if Shell.page == "sound" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
@@ -739,6 +740,7 @@ export component MainWindow inherits Window {
             source: Theme.dark ? Shell.nav-shadow-dark : Shell.nav-shadow;
         }
         rail := Rail {
+            visible: !Shell.covered;
             x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px) - root.hide-dx;
             y: Theme.title-h;
             width: root.rail-w;
@@ -784,14 +786,9 @@ export component MainWindow inherits Window {
     if Shell.splash : Splash {
         width: parent.width;
         height: parent.height;
-        open: Shell.splash-open;
-        time: Shell.splash-time;
+        picture: Shell.splash-picture;
+        veil: Shell.splash-veil;
+        label: Shell.splash-label;
         bar: Shell.splash-bar;
-        fly: Shell.splash-fly;
-        leave: Shell.splash-leave;
-        // With the hidden menu the tile lands on the menu button's lines.
-        to-x: Shell.nav-hidden ? 16px : Theme.rail-tile-x;
-        to-y: Shell.nav-hidden ? 9px : Theme.rail-tile-y;
-        to-size: Shell.nav-hidden ? 14px : Theme.rail-tile-size;
     }
 }

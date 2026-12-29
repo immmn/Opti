@@ -4,7 +4,6 @@
 mod sign;
 #[cfg(test)]
 mod tests;
-pub mod waves;
 
 pub use sign::{icon, sign};
 use std::sync::{Mutex, OnceLock};
@@ -109,11 +108,13 @@ fn ease(x: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 
+/// How long an eye wakes up, seconds. It blinks at the same pace.
+pub(crate) const WAKE: f32 = 0.9;
+
 pub(crate) fn opening(i: usize, state: State) -> f32 {
-    // How long a lid goes down and up, and when the second of two blinks starts, seconds.
-    const DOWN: f32 = 0.2;
-    const UP: f32 = 0.36;
-    const AGAIN: f32 = 0.64;
+    // How long a lid goes down, and when the second of two blinks starts, seconds.
+    const DOWN: f32 = 0.65;
+    const AGAIN: f32 = 1.6;
     let (lift, first, period) = [
         (0.39, 9.1, 10.7),
         (0.32, 7.4, 12.),
@@ -122,9 +123,11 @@ pub(crate) fn opening(i: usize, state: State) -> f32 {
         (0.35, 5.9, 15.9),
         (0.46, 8.2, 17.2),
     ][i];
+    let wake =
+        |p: f32| lift * ease(p / 0.35) + (1.014 - lift) * ease((p - 0.32) / 0.4) - 0.014 * ease((p - 0.72) / 0.1);
     let p = state.open;
     if p < 0.82 {
-        return lift * ease(p / 0.35) + (1.014 - lift) * ease((p - 0.32) / 0.4) - 0.014 * ease((p - 0.72) / 0.1);
+        return wake(p);
     }
     let t = state.time - first;
     if p != 1. || t < 0. {
@@ -136,9 +139,13 @@ pub(crate) fn opening(i: usize, state: State) -> f32 {
         local -= AGAIN;
     }
     if local < DOWN {
-        1. - ease(local / DOWN)
+        return 1. - ease(local / DOWN);
+    }
+    let p = (local - DOWN) / WAKE;
+    if p < 0.82 {
+        wake(p)
     } else {
-        ease((local - DOWN) / UP)
+        1.
     }
 }
 
@@ -169,16 +176,13 @@ fn path(d: &str) -> Path {
     builder.finish().expect("eye path")
 }
 
-fn gradient(name: &str, stops: &str, shutter: bool, lift: Option<Color>) -> Paint<'static> {
+fn gradient(name: &str, stops: &str, shutter: bool) -> Paint<'static> {
     let stops = stops
         .split_ascii_whitespace()
         .map(|stop| {
             let mut fields = stop.split(':');
             let at = number(fields.next().expect("stop"));
             let mut c = color(fields.next().expect("colour"));
-            if let Some(to) = lift.filter(|_| name == "ink") {
-                c = lifted(c, to);
-            }
             if let Some(alpha) = fields.next() {
                 c.set_alpha(number(alpha));
             }
@@ -206,22 +210,6 @@ fn gradient(name: &str, stops: &str, shutter: bool, lift: Option<Color>) -> Pain
     Paint { shader: shader.expect("eye gradient"), ..Paint::default() }
 }
 
-/// Dark ink on a dark backdrop: the darker the colour, the closer it moves to `to`.
-fn lifted(c: Color, to: Color) -> Color {
-    let bright = 0.3 * c.red() + 0.59 * c.green() + 0.11 * c.blue();
-    let part = (0.5 - bright).max(0.) * 1.2;
-    let mix = |a: f32, b: f32| (a + (b - a) * part).clamp(0., 1.);
-    Color::from_rgba(mix(c.red(), to.red()), mix(c.green(), to.green()), mix(c.blue(), to.blue()), 1.).expect("colour")
-}
-
-/// What to draw of the iris: all of it, all but the star, or the star with its halo.
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    All,
-    Iris,
-    Star,
-}
-
 /// Cuts the opening between the lids out of a path.
 fn cut(mut path: PathBuilder, top: &Path, bottom: &Path) -> Path {
     path.push_path(top);
@@ -230,9 +218,6 @@ fn cut(mut path: PathBuilder, top: &Path, bottom: &Path) -> Path {
     path.close();
     path.finish().expect("eye opening")
 }
-
-/// Size of the glow around the star.
-const HALO: f32 = 0.59;
 
 struct Shape {
     layer: &'static str,
@@ -320,17 +305,16 @@ impl Eye {
     pub fn new(id: &str, dark: bool) -> Option<&'static Self> {
         static CACHE: [OnceLock<Eye>; 7] = [const { OnceLock::new() }; 7];
         let i = index(id)?;
-        Some(CACHE[i + usize::from(i == 5 && dark)].get_or_init(|| Self::parse(i, dark, None)))
+        Some(CACHE[i + usize::from(i == 5 && dark)].get_or_init(|| Self::parse(i, dark)))
     }
 
-    /// `lift` lightens the dark ink for a dark backdrop.
-    fn parse(i: usize, dark: bool, lift: Option<Color>) -> Self {
+    fn parse(i: usize, dark: bool) -> Self {
         let (art, shadow) = ART[i].split_once("shadow ").expect("shadow");
         let mut lines = art.lines();
         let mut paints = Vec::new();
         for _ in 0..if i == 5 { 9 } else { 8 } {
             let (name, stops) = lines.next().expect("gradient").split_once(' ').expect("stops");
-            paints.push((name, gradient(name, stops, i == 5, lift)));
+            paints.push((name, gradient(name, stops, i == 5)));
         }
         let paint = |name: &str| {
             if name.starts_with('#') {
@@ -349,7 +333,7 @@ impl Eye {
             let layer = field();
             let transform = match field() {
                 "mirror" => Transform::from_scale(-1., 1.),
-                "halo" => Transform::from_scale(HALO, HALO),
+                "halo" => Transform::from_scale(0.59, 0.59),
                 angle => Transform::from_rotate(number(angle)),
             };
             let mut paint = paint(field());
@@ -423,7 +407,7 @@ impl Eye {
         let breath = 1. + 0.024 * phase.sin();
         let iris = base.pre_translate(x, y).pre_scale(breath, breath);
         if amount > 0. {
-            group(pm, (amount * 10.).min(1.), |pm| self.draw_iris(pm, iris, state, phase, amount, Part::All));
+            group(pm, (amount * 10.).min(1.), |pm| self.draw_iris(pm, iris, state, phase, amount));
         }
     }
 
@@ -484,7 +468,7 @@ impl Eye {
         }
     }
 
-    fn draw_iris(&self, pm: &mut Pixmap, iris: Transform, state: State, phase: f32, amount: f32, part: Part) {
+    fn draw_iris(&self, pm: &mut Pixmap, iris: Transform, state: State, phase: f32, amount: f32) {
         let State { time: t, open, .. } = state;
         let (twist, turn, tall) = match self.i {
             0 => (3. * (phase * 0.65).sin(), -4. * phase.sin(), 0.),
@@ -501,10 +485,6 @@ impl Eye {
         let hinge = 11. * (1. - amount) + 3. * (t * 1.5).sin();
         let mut shapes = self.iris.iter().peekable();
         while let Some(s) = shapes.next() {
-            let bright = s.layer == "star" || s.transform.sx == HALO;
-            if part != Part::All && (part == Part::Star) != bright {
-                continue;
-            }
             match s.layer {
                 "iris" => s.draw(pm, iris),
                 "star" => s.draw(pm, star),

@@ -60,10 +60,10 @@ fn the_same_eye_again_looks_the_same() {
 fn dawn_blinks_twice_and_reopens() {
     let at = |time| opening(2, State { time, ..Default::default() });
     assert_eq!(at(6.5), 1.);
-    assert!(at(6.7) < 0.001);
-    assert_eq!(at(7.1), 1.);
-    assert!(at(7.34) < 0.001);
-    assert_eq!(at(7.75), 1.);
+    assert!(at(7.15) < 0.001);
+    assert_eq!(at(7.95), 1.);
+    assert!(at(8.75) < 0.001);
+    assert_eq!(at(9.55), 1.);
 }
 
 #[test]
@@ -96,29 +96,4 @@ fn windows_icon_sizes() {
             }
         }
     }
-}
-
-#[test]
-fn waves_leave_without_a_jump_and_end_with_the_sign() {
-    let sign = (35., 40., 26.);
-    let view = waves::View { w: 560, h: 360, sign, dark_tile: false };
-    for id in IDS {
-        for dark in [false, true] {
-            let wait = waves::frame(id, dark, view, 3000., 1., None).expect("waiting");
-            let start = waves::frame(id, dark, view, 3000., 1., Some(0.)).expect("first frame of the flight");
-            let differs = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 60;
-            let jump = wait.data().iter().zip(start.data()).filter(differs).count();
-            assert!(jump * 500 < wait.data().len(), "{id} {dark}: {jump} bytes jump");
-
-            let end = opti_core::splash::FLOW_MS as f32 + 200.;
-            let end = waves::frame(id, dark, view, 3000. + end, 1., Some(end)).expect("last frame");
-            for (i, p) in end.pixels().iter().enumerate() {
-                let (x, y) = ((i % 560) as f32 + 0.5, (i / 560) as f32 + 0.5);
-                let inside = (x - sign.0).abs() < 14. && (y - sign.1).abs() < 14.;
-                assert!(inside || p.alpha() == 0, "{id} {dark}: paint left at {x}, {y}");
-            }
-            assert!(end.pixels().iter().any(|p| p.alpha() == 255), "{id} {dark}: no sign");
-        }
-    }
-    waves::forget();
 }
