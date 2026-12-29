@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Панель кольорів — макет</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header class="mock">
+  <b>Макет</b>
+  <div class="seg" role="group" aria-label="Варіант панелі">
+    <button data-v="1">1. Список деталей</button><button data-v="2">2. Просто на моделі</button><button data-v="3">3. Готові набори</button>
+  </div>
+  <p id="about"></p>
+</header>
+<div class="win" id="win">
+  <svg class="sky" viewBox="0 0 1120 752" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="k1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bfe3f7"/><stop offset=".55" stop-color="#e9f3f8"/><stop offset="1" stop-color="#ffd9c2"/></linearGradient><linearGradient id="k2"><stop offset="0" stop-color="#7cc6ee"/><stop offset="1" stop-color="#d9eefa"/></linearGradient><linearGradient id="k3" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ffe0c9"/><stop offset="1" stop-color="#ffab86"/></linearGradient></defs><rect width="1120" height="752" fill="url(#k1)"/><path d="M0 60C200 0 260 230 470 190S760 0 1120 40V0H0Z" fill="url(#k2)"/><path d="M0 640C220 560 420 740 700 620S1000 360 1120 330V752H0Z" fill="url(#k3)"/></svg>
+  <div class="stage" id="stage"><canvas id="ring" aria-hidden="true"></canvas><canvas id="pc" role="img" aria-label="Модель вашого ПК"></canvas></div>
+  <div inert>
+    <nav class="glass rail" id="rail"></nav>
+    <div class="score"><b>92</b><span>Стан: відмінно</span></div>
+    <div class="glass pill">2,4 ГБ зайвого<i>Очистити</i></div>
+    <div class="wc"><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg><svg viewBox="0 0 12 12"><path d="M1.5 1.5h9v9h-9z"/></svg><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></div>
+    <div class="cards" id="cards"></div>
+  </div>
+  <div class="tools"><button class="glass open" id="open" aria-expanded="false" aria-controls="ui"></button><button class="glass open" id="undo" hidden>Повернути все</button><span class="hint" id="hint" hidden>Натисніть деталь на моделі</span></div>
+  <div id="ui"></div>
+</div>
+<script src="layers.js"></script>
+<script src="model.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>
