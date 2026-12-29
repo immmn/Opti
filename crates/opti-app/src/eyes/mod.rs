@@ -4,6 +4,7 @@
 mod sign;
 #[cfg(test)]
 mod tests;
+pub mod waves;
 
 pub use sign::{icon, sign};
 use std::sync::OnceLock;
@@ -45,25 +46,38 @@ impl Default for State {
 /// The result is premultiplied RGBA.
 pub fn frame(id: &str, dark: bool, w: u32, h: u32, state: State) -> Option<Pixmap> {
     let eye = Eye::new(id, dark)?;
-    let mut whole = Pixmap::new(w, h)?;
-    // A large frame takes longer than a screen refresh on one thread, so each thread draws a strip.
-    let rows =
-        h.div_ceil(if w < 200 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8) as u32) });
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(strips(w, h, |pm, top| eye.draw(pm, (top, h), state)))
+}
+
+/// Rows of a picture that one thread draws.
+fn band(w: u32, h: u32) -> u32 {
+    h.div_ceil(if w < 200 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().min(8) as u32) })
+}
+
+/// A picture drawn in strips, one a thread: a large one takes longer than a screen refresh on one.
+/// `draw` gets a strip and the row of the picture that it starts from.
+fn strips(w: u32, h: u32, draw: impl Fn(&mut Pixmap, f32) + Sync) -> Pixmap {
+    let mut whole = Pixmap::new(w, h).expect("not empty");
+    let rows = band(w, h);
     std::thread::scope(|scope| {
         for (n, out) in (0u32..).zip(whole.data_mut().chunks_mut((w * rows * 4) as usize)) {
+            let draw = &draw;
             scope.spawn(move || {
                 // Lines cut by the border of a pixmap look different there, so a strip is drawn with
                 // spare rows around it.
                 const SPARE: u32 = 4;
                 let line = w * 4;
                 let mut strip = Pixmap::new(w, out.len() as u32 / line + 2 * SPARE).expect("not empty");
-                eye.draw(&mut strip, (n as f32 * rows as f32 - SPARE as f32, h), state);
+                draw(&mut strip, n as f32 * rows as f32 - SPARE as f32);
                 let start = (SPARE * line) as usize;
                 out.copy_from_slice(&strip.data()[start..start + out.len()]);
             });
         }
     });
-    Some(whole)
+    whole
 }
 
 fn ease(x: f32) -> f32 {
@@ -127,13 +141,16 @@ fn path(d: &str) -> Path {
     builder.finish().expect("eye path")
 }
 
-fn gradient(name: &str, stops: &str, shutter: bool) -> Paint<'static> {
+fn gradient(name: &str, stops: &str, shutter: bool, lift: Option<Color>) -> Paint<'static> {
     let stops = stops
         .split_ascii_whitespace()
         .map(|stop| {
             let mut fields = stop.split(':');
             let at = number(fields.next().expect("stop"));
             let mut c = color(fields.next().expect("colour"));
+            if let Some(to) = lift.filter(|_| name == "ink") {
+                c = lifted(c, to);
+            }
             if let Some(alpha) = fields.next() {
                 c.set_alpha(number(alpha));
             }
@@ -160,6 +177,34 @@ fn gradient(name: &str, stops: &str, shutter: bool) -> Paint<'static> {
     };
     Paint { shader: shader.expect("eye gradient"), ..Paint::default() }
 }
+
+/// Dark ink on a dark backdrop: the darker the colour, the closer it moves to `to`.
+fn lifted(c: Color, to: Color) -> Color {
+    let bright = 0.3 * c.red() + 0.59 * c.green() + 0.11 * c.blue();
+    let part = (0.5 - bright).max(0.) * 1.2;
+    let mix = |a: f32, b: f32| (a + (b - a) * part).clamp(0., 1.);
+    Color::from_rgba(mix(c.red(), to.red()), mix(c.green(), to.green()), mix(c.blue(), to.blue()), 1.).expect("colour")
+}
+
+/// What to draw of the iris: all of it, all but the star, or the star with its halo.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    All,
+    Iris,
+    Star,
+}
+
+/// Cuts the opening between the lids out of a path.
+fn cut(mut path: PathBuilder, top: &Path, bottom: &Path) -> Path {
+    path.push_path(top);
+    path.close();
+    path.push_path(bottom);
+    path.close();
+    path.finish().expect("eye opening")
+}
+
+/// Size of the glow around the star.
+const HALO: f32 = 0.59;
 
 struct Shape {
     layer: &'static str,
@@ -247,16 +292,17 @@ impl Eye {
     pub fn new(id: &str, dark: bool) -> Option<&'static Self> {
         static CACHE: [OnceLock<Eye>; 7] = [const { OnceLock::new() }; 7];
         let i = index(id)?;
-        Some(CACHE[i + usize::from(i == 5 && dark)].get_or_init(|| Self::parse(i, dark)))
+        Some(CACHE[i + usize::from(i == 5 && dark)].get_or_init(|| Self::parse(i, dark, None)))
     }
 
-    fn parse(i: usize, dark: bool) -> Self {
+    /// `lift` lightens the dark ink for a dark backdrop.
+    fn parse(i: usize, dark: bool, lift: Option<Color>) -> Self {
         let (art, shadow) = ART[i].split_once("shadow ").expect("shadow");
         let mut lines = art.lines();
         let mut paints = Vec::new();
         for _ in 0..if i == 5 { 9 } else { 8 } {
             let (name, stops) = lines.next().expect("gradient").split_once(' ').expect("stops");
-            paints.push((name, gradient(name, stops, i == 5)));
+            paints.push((name, gradient(name, stops, i == 5, lift)));
         }
         let paint = |name: &str| {
             if name.starts_with('#') {
@@ -275,7 +321,7 @@ impl Eye {
             let layer = field();
             let transform = match field() {
                 "mirror" => Transform::from_scale(-1., 1.),
-                "halo" => Transform::from_scale(0.59, 0.59),
+                "halo" => Transform::from_scale(HALO, HALO),
                 angle => Transform::from_rotate(number(angle)),
             };
             let mut paint = paint(field());
@@ -326,7 +372,7 @@ impl Eye {
     fn draw(&self, pm: &mut Pixmap, whole: (f32, u32), state: State) {
         let i = self.i;
         let amount = opening(i, state);
-        let phase = state.time * (1.34 + i as f32 * 0.16);
+        let phase = self.phase(state);
         let x = state.gaze.0.clamp(-1., 1.) * 10. + 0.52 * (phase * 0.83).sin();
         let y = state.gaze.1.clamp(-1., 1.) * 6. + 0.33 * (phase * 1.19).sin();
         let (w, h) = (pm.width() as f32, whole.1 as f32);
@@ -340,7 +386,7 @@ impl Eye {
         let breath = 1. + 0.024 * phase.sin();
         let iris = base.pre_translate(x, y).pre_scale(breath, breath);
         if amount > 0. {
-            group(pm, (amount * 10.).min(1.), |pm| self.draw_iris(pm, iris, state, phase, amount));
+            group(pm, (amount * 10.).min(1.), |pm| self.draw_iris(pm, iris, state, phase, amount, Part::All));
             let shadow = &self.shadow;
             let mut paint = shadow.paint.clone();
             paint.shader.apply_opacity(0.21 * amount.min(1.));
@@ -348,32 +394,15 @@ impl Eye {
             pm.fill_path(&path, &paint, FillRule::Winding, lids, None);
         }
 
-        let top = contour(&self.top, &self.seam, amount);
-        let bottom = contour(&self.bottom, &self.seam, amount);
         // Cut the same opening out of the backdrop and the outer lid.
-        let cut = |mut b: PathBuilder| {
-            b.push_path(&top);
-            b.close();
-            b.push_path(&bottom);
-            b.close();
-            b.finish().expect("eye opening")
-        };
+        let [top, bottom] = self.edges(amount);
         let mut cover = PathBuilder::new();
         cover.push_rect(rect);
-        pm.fill_path(&cut(cover), &self.bg, FillRule::EvenOdd, lids, None);
+        pm.fill_path(&cut(cover, &top, &bottom), &self.bg, FillRule::EvenOdd, lids, None);
         for s in &self.ribbons {
             s.draw(pm, lids.pre_scale(1., 0.76 + 0.24 * amount));
         }
-        for (j, s) in self.lids.iter().enumerate() {
-            let p = contour(&s.path, &s.closed, amount);
-            if j == 0 {
-                let mut b = PathBuilder::new();
-                b.push_path(&p);
-                pm.fill_path(&cut(b), &s.paint, FillRule::EvenOdd, lids, None);
-            } else {
-                draw_path(pm, &p, &s.paint, s.width, lids.pre_concat(s.transform));
-            }
-        }
+        self.draw_lids(pm, lids, amount, &top, &bottom);
         let mut ink = self.ink.clone();
         if i == 5 {
             ink.shader.apply_opacity((amount * 4.).min(1.));
@@ -385,7 +414,29 @@ impl Eye {
         }
     }
 
-    fn draw_iris(&self, pm: &mut Pixmap, iris: Transform, state: State, phase: f32, amount: f32) {
+    fn phase(&self, state: State) -> f32 {
+        state.time * (1.34 + self.i as f32 * 0.16)
+    }
+
+    /// Edges of the opening: upper and lower.
+    fn edges(&self, amount: f32) -> [Path; 2] {
+        [&self.top, &self.bottom].map(|path| contour(path, &self.seam, amount))
+    }
+
+    fn draw_lids(&self, pm: &mut Pixmap, ts: Transform, amount: f32, top: &Path, bottom: &Path) {
+        for (j, s) in self.lids.iter().enumerate() {
+            let p = contour(&s.path, &s.closed, amount);
+            if j == 0 {
+                let mut b = PathBuilder::new();
+                b.push_path(&p);
+                pm.fill_path(&cut(b, top, bottom), &s.paint, FillRule::EvenOdd, ts, None);
+            } else {
+                draw_path(pm, &p, &s.paint, s.width, ts.pre_concat(s.transform));
+            }
+        }
+    }
+
+    fn draw_iris(&self, pm: &mut Pixmap, iris: Transform, state: State, phase: f32, amount: f32, part: Part) {
         let State { time: t, open, .. } = state;
         let (twist, turn, tall) = match self.i {
             0 => (3. * (phase * 0.65).sin(), -4. * phase.sin(), 0.),
@@ -402,6 +453,10 @@ impl Eye {
         let hinge = 11. * (1. - amount) + 3. * (t * 1.5).sin();
         let mut shapes = self.iris.iter().peekable();
         while let Some(s) = shapes.next() {
+            let bright = s.layer == "star" || s.transform.sx == HALO;
+            if part != Part::All && (part == Part::Star) != bright {
+                continue;
+            }
             match s.layer {
                 "iris" => s.draw(pm, iris),
                 "star" => s.draw(pm, star),

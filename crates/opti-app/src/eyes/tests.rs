@@ -76,3 +76,28 @@ fn windows_icon_sizes() {
         }
     }
 }
+
+#[test]
+fn waves_leave_without_a_jump_and_end_with_the_sign() {
+    let sign = (35., 40., 26.);
+    let view = waves::View { w: 560, h: 360, sign, dark_tile: false };
+    for id in IDS {
+        for dark in [false, true] {
+            let wait = waves::frame(id, dark, view, 3000., 1., None).expect("waiting");
+            let start = waves::frame(id, dark, view, 3000., 1., Some(0.)).expect("first frame of the flight");
+            let differs = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 60;
+            let jump = wait.data().iter().zip(start.data()).filter(differs).count();
+            assert!(jump * 500 < wait.data().len(), "{id} {dark}: {jump} bytes jump");
+
+            let end = opti_core::splash::FLOW_MS as f32 + 200.;
+            let end = waves::frame(id, dark, view, 3000. + end, 1., Some(end)).expect("last frame");
+            for (i, p) in end.pixels().iter().enumerate() {
+                let (x, y) = ((i % 560) as f32 + 0.5, (i / 560) as f32 + 0.5);
+                let inside = (x - sign.0).abs() < 14. && (y - sign.1).abs() < 14.;
+                assert!(inside || p.alpha() == 0, "{id} {dark}: paint left at {x}, {y}");
+            }
+            assert!(end.pixels().iter().any(|p| p.alpha() == 255), "{id} {dark}: no sign");
+        }
+    }
+    waves::forget();
+}

@@ -68,6 +68,45 @@ pub fn frame(elapsed_ms: u32, ready_at_ms: Option<u32>) -> Frame {
     }
 }
 
+/// The "paper waves" screen: when the eye may leave for the menu sign at the earliest.
+pub const WAVES_FLY_AT: u32 = 1200;
+/// How long the ribbons, lids, iris and star fly.
+pub const FLOW_MS: u32 = 1300;
+/// The star lights the sign up just before the end; the glow outlasts the flight by this much.
+const GLOW_MS: u32 = 120;
+
+/// The "paper waves" screen at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Waves {
+    /// Progress of the lids and of the bar, 0..=1.
+    pub open: f32,
+    pub bar: f32,
+    /// Since the eye left for the sign, ms; `None` while Opti starts.
+    pub leave: Option<u32>,
+    pub intro: f32,
+    pub done: bool,
+}
+
+/// The "paper waves" screen `elapsed_ms` after it was shown. Until the window is ready, the bar slows
+/// down but never gets to the end, and the eye stays alive in place.
+pub fn waves(elapsed_ms: u32, ready_at_ms: Option<u32>) -> Waves {
+    let open = progress(elapsed_ms, 100, 800);
+    let wait = |ms: u32| 0.94 * (1.0 - (-(ms as f32) / 700.0).exp());
+    let Some(fly_at) = ready_at_ms.map(|ready| WAVES_FLY_AT.max(ready.saturating_add(2 * AFTER_READY))) else {
+        return Waves { open, bar: wait(elapsed_ms), leave: None, intro: 0.0, done: false };
+    };
+    let full_from = fly_at - 2 * AFTER_READY;
+    let rest = progress(elapsed_ms, full_from, 2 * AFTER_READY);
+    let held = wait(elapsed_ms.min(full_from));
+    Waves {
+        open,
+        bar: held + (1.0 - held) * rest,
+        leave: elapsed_ms.checked_sub(fly_at),
+        intro: ease_out_cubic(progress(elapsed_ms, fly_at + INTRO_DELAY, INTRO_MS)),
+        done: elapsed_ms >= fly_at + FLOW_MS + GLOW_MS,
+    }
+}
+
 /// Чи показувати заставку: лише при справжньому запуску з вікном, коли її не вимкнено.
 pub fn wanted(tray: bool, screenshot: bool, setting: bool) -> bool {
     !tray && !screenshot && setting
@@ -120,6 +159,27 @@ mod tests {
                 assert!(f.intro >= prev.intro, "intro, ready {ready}, t {t}");
                 prev = f;
             }
+        }
+    }
+
+    #[test]
+    fn waves_wait_for_the_window_and_then_leave() {
+        let slow = waves(60_000, None);
+        assert!(slow.bar < 0.95 && slow.leave.is_none() && !slow.done);
+        assert_eq!(waves(1199, Some(0)).leave, None);
+        assert_eq!(waves(1200, Some(0)).leave, Some(0));
+        assert_eq!(waves(5200, Some(5000)).leave, Some(0));
+        for ready in [0, 5000] {
+            let mut prev = waves(0, Some(ready));
+            let mut t = 0;
+            while !prev.done {
+                t += 10;
+                let f = waves(t, Some(ready));
+                assert!(f.open >= prev.open && f.bar >= prev.bar && f.intro >= prev.intro, "ready {ready}, t {t}");
+                assert!(f.leave.is_none_or(|_| f.bar == 1.0), "the bar is full when the eye leaves, t {t}");
+                prev = f;
+            }
+            assert_eq!(prev.intro, 1.0);
         }
     }
 

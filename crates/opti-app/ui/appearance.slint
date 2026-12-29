@@ -18,6 +18,14 @@ export struct ThemeTile {
     accent: color,
 }
 
+// Where the menu sign is, in physical pixels: centre, size and the colour of its tile.
+export struct WavesSign {
+    x: float,
+    y: float,
+    size: float,
+    tile: color,
+}
+
 export global Appearance {
     in property <[ThemeTile]> tiles;
     in property <[string]> eyes;
@@ -26,6 +34,9 @@ export global Appearance {
     pure callback sign(string, int, color) -> image;
     // Eye, dark mode, width, height and corner radius in physical pixels, opening, seconds.
     pure callback art(string, bool, int, int, float, float, float) -> image;
+    // The "paper waves" launch screen: eye, dark, width, height, seconds, lids, ms of the flight, sign.
+    pure callback waves(string, bool, int, int, float, float, float, WavesSign) -> image;
+    pure callback waves-ink(string, bool) -> color;
     pure callback opti-open(float, float) -> float;
     in property <string> palette: "standard";
     // "light", "dark" or "auto" (as in Windows).

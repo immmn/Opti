@@ -83,6 +83,19 @@ pub fn connect(ui: &MainWindow) {
         }
         image(pixels)
     });
+    page.on_waves(|id, dark, w, h, time, open, leave, sign| {
+        let view = eyes::waves::View {
+            w: w.max(1) as u32,
+            h: h.max(1) as u32,
+            sign: (sign.x, sign.y, sign.size),
+            dark_tile: dark_tile(sign.tile),
+        };
+        image(eyes::waves::frame(&id, dark, view, time * 1000., open, (leave >= 0.).then_some(leave)))
+    });
+    page.on_waves_ink(|id, dark| {
+        let c = eyes::waves::ink(&id, dark).unwrap_or(tiny_skia::Color::BLACK).to_color_u8();
+        slint::Color::from_rgb_u8(c.red(), c.green(), c.blue())
+    });
     page.on_opti_open(|open, time| eyes::opening(0, eyes::State { open, time, ..Default::default() }));
     page.on_pick_theme(|id| {
         if themes::THEMES.contains(&id.as_str()) {

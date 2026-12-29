@@ -1,7 +1,8 @@
 // Заставка: велика плитка із заплющеним оком, під нею «Opti» і смуга. Коли вікно готове,
 // плитка летить у плитку бічної панелі (її положення — з Theme, те саме, що в Rail), а зі
 // схованим меню — на його кнопку (`to-x`, `to-y`, `to-size`).
-// Намальоване око займає все вікно, а в польоті стискається до тієї самої плитки.
+// Намальоване око має свою заставку, «Паперові хвилі» (eyes/waves.rs): стрічки, повіки, райдужка й
+// зоря самі злітаються в плитку.
 
 import { Theme } from "theme.slint";
 import { Appearance } from "appearance.slint";
@@ -12,6 +13,8 @@ export component Splash inherits Rectangle {
     in property <float> time;
     in property <float> bar;
     in property <float> fly;
+    // «Паперові хвилі»: мілісекунди від початку польоту, до нього — менше нуля.
+    in property <float> leave: -1;
     in property <length> to-x: Theme.rail-tile-x;
     in property <length> to-y: Theme.rail-tile-y;
     in property <length> to-size: Theme.rail-tile-size;
@@ -25,7 +28,7 @@ export component Splash inherits Rectangle {
     property <length> eye-size: big * 0.72 + (Theme.rail-eye-size * to-size / Theme.rail-tile-size - big * 0.72) * fly;
 
     // Поки йде заставка, вікно під нею не отримує ні кліків, ні прокрутки, ні курсора руки.
-    TouchArea {
+    if !root.custom || root.leave < 400 : TouchArea {
         scroll-event(e) => {
             accept
         }
@@ -81,59 +84,51 @@ export component Splash inherits Rectangle {
         }
     }
 
+    // The menu tile shows up as the paper goes, then the elements land on it.
     if root.custom : Rectangle {
-        // The tile under the art shows as the art fades into the sign.
-        property <length> radius: 12px * root.to-size / Theme.rail-tile-size * min(1, root.fly * 4);
-        x: root.to-x * root.fly;
-        y: root.to-y * root.fly;
-        width: root.width + (root.to-size - root.width) * root.fly;
-        height: root.height + (root.to-size - root.height) * root.fly;
-        border-radius: self.radius;
-        background: root.fly > 0.7 ? Theme.rail-tile : transparent;
-        if root.fly < 0.95 : Image {
-            width: parent.width;
-            height: parent.height;
-            image-fit: fill;
-            source: Appearance.art(Appearance.eye, Theme.dark, round(self.width / 1phx), round(self.height / 1phx), parent.radius / 1phx, root.open, root.time);
-            opacity: clamp((0.95 - root.fly) * 5, 0, 1);
-        }
-        if root.fly >= 0.75 : Image {
-            width: Theme.rail-eye-size * root.to-size / Theme.rail-tile-size;
-            height: self.width;
-            source: Appearance.sign(Appearance.eye, round(Theme.rail-eye-size / 1phx), Theme.rail-tile);
-            opacity: clamp((root.fly - 0.75) * 5, 0, 1);
-        }
+        x: root.to-x;
+        y: root.to-y;
+        width: root.to-size;
+        height: root.to-size;
+        border-radius: 12px * root.to-size / Theme.rail-tile-size;
+        background: Theme.rail-tile;
+        opacity: clamp(root.leave / 400, 0, 1);
     }
-    if root.custom && root.fly < 0.1 : caption := Rectangle {
-        property <bool> light: Appearance.eye == "tide" || Appearance.eye == "dawn" || (Appearance.eye == "shutter" && !Theme.dark);
-        property <color> ink: self.light ? #10243f : #ffffff;
-        x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 28px;
-        width: 220px;
-        height: 72px;
-        opacity: 1 - root.fly * 10;
-        // Black ribbons of the shutter run under the text.
-        border-radius: 20px;
-        background: Appearance.eye != "shutter" ? transparent : Theme.dark ? #000000a0 : #ffffffd8;
+    if root.custom : Image {
+        width: root.width;
+        height: root.height;
+        image-fit: fill;
+        source: Appearance.waves(Appearance.eye, Theme.dark, round(root.width / 1phx), round(root.height / 1phx), root.time, root.open, root.leave, {
+            x: (root.to-x + root.to-size / 2) / 1phx,
+            y: (root.to-y + root.to-size / 2) / 1phx,
+            size: Theme.rail-eye-size * root.to-size / Theme.rail-tile-size / 1phx,
+            tile: Theme.rail-tile,
+        });
+    }
+    if root.custom && root.leave < 130 : Rectangle {
+        property <color> ink: Appearance.waves-ink(Appearance.eye, Theme.dark);
+        opacity: 1 - clamp(root.leave / 130, 0, 1);
         Text {
-            y: 8px;
+            y: root.height * 0.76;
+            width: parent.width;
+            horizontal-alignment: center;
             text: "Opti";
-            color: caption.ink;
-            font-size: 26px;
-            font-weight: 600;
+            color: parent.ink;
+            font-size: 46px;
+            font-weight: 700;
         }
         Rectangle {
-            y: 54px;
-            width: 160px;
+            y: root.height * 0.76 + 76px;
+            width: 190px;
             height: 3px;
             border-radius: 1.5px;
-            background: caption.ink.with-alpha(0.25);
+            background: parent.ink.with-alpha(0.2);
             Rectangle {
                 x: 0px;
                 width: parent.width * root.bar;
                 height: parent.height;
                 border-radius: 1.5px;
-                background: caption.ink;
+                background: Appearance.waves-ink(Appearance.eye, Theme.dark);
             }
         }
     }

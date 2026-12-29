@@ -78,6 +78,7 @@ export global Shell {
     in property <float> splash-open: 1;
     in property <float> splash-bar: 1;
     in property <float> splash-fly: 1;
+    in property <float> splash-leave: -1;
     in property <float> splash-intro: 1;
 }
 
@@ -783,6 +784,7 @@ export component MainWindow inherits Window {
         time: Shell.splash-time;
         bar: Shell.splash-bar;
         fly: Shell.splash-fly;
+        leave: Shell.splash-leave;
         // With the hidden menu the tile lands on the menu button's lines.
         to-x: Shell.nav-hidden ? 16px : Theme.rail-tile-x;
         to-y: Shell.nav-hidden ? 9px : Theme.rail-tile-y;

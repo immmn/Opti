@@ -489,17 +489,23 @@ fn uncloak(why: &str) {
 
 /// Ставить кадр заставки на вікно; кінець — заставку знято, усе на місці.
 fn apply_splash(ui: &MainWindow, ms: u32) -> bool {
-    let frame = splash::frame(ms, Some(0));
     let shell = ui.global::<Shell>();
     shell.set_splash_time(ms as f32 / 1000.);
+    if ui.global::<crate::Appearance>().get_eye() != "opti" {
+        let frame = splash::waves(ms, Some(0));
+        shell.set_splash(!frame.done);
+        shell.set_splash_open(frame.open);
+        shell.set_splash_bar(frame.bar);
+        shell.set_splash_leave(frame.leave.map_or(-1., |ms| ms as f32));
+        shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
+        if frame.done {
+            crate::eyes::waves::forget();
+        }
+        return !frame.done;
+    }
+    let frame = splash::frame(ms, Some(0));
     shell.set_splash(!frame.done);
-    // The new eyes ease the linear lid progress themselves.
-    let open = if ui.global::<crate::Appearance>().get_eye() == "opti" {
-        frame.open
-    } else {
-        (ms.saturating_sub(splash::LID_FROM) as f32 / splash::LID_MS as f32).min(1.)
-    };
-    shell.set_splash_open(open);
+    shell.set_splash_open(frame.open);
     shell.set_splash_bar(if frame.done { 1.0 } else { frame.bar });
     shell.set_splash_fly(if frame.done { 1.0 } else { frame.fly });
     shell.set_splash_intro(if frame.done { 1.0 } else { frame.intro });
