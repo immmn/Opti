@@ -6,7 +6,7 @@ import parts as P
 from parts import box, cyl, tube, plate, rrect, label, screw, fan, coll, finish, add, near, R
 P.MATS.update(
  blk=('23272f', 0, .44, .2, 0, 0, .06), blk2=('30353f', .3, .38, .15), metal=('4a515c', .9, .38, 0, 0, .25), edge=('8a93a0', 1, .28), gloss=('0b0d11', 0, .16, .6), silver=('c3c9d2', 1, .3, 0, 0, .2),
- line=('8791a0', .8, .35), cyan=('22e8e0', 0, .4, 0, 2.6), mag=('f03fd2', 0, .4, 0, 2.6), glow=('24efe4', 0, .4, 0, 3.4), wht=('eef1f6', 0, .34, .35), wht2=('d9dee6', 0, .42, .2), glass=('05070b', 0, .06, 1), braid=('e6e9ee', 0, .62, 0, 0, 0, .5), slotb=('1c2027', 0, .4, .25), ceram=('d3a677', 0, .45), coral2=('2a2e36', 0, .5, .2), lit=('3dffa0', 0, .4, 0, 3.2), unlit=('20262b', 0, .5), tin=('dfe3e8', 1, .24), pcbw=('cfd6df', 0, .55), goldcap=('c9a04e', .9, .3), pin=('f0c969', 1, .22), bladeb=('14171c', 0, .24, .5), redc=('ff5a4d', 0, .4, 0, 1.2))
+ line=('8791a0', .8, .35), cyan=('22e8e0', 0, .4, 0, 2.6), mag=('f03fd2', 0, .4, 0, 2.6), glow=('24efe4', 0, .4, 0, 3.4), wht=('eef1f6', 0, .34, .35), wht2=('d9dee6', 0, .42, .2), glass=('05070b', 0, .06, 1), braid=('e6e9ee', 0, .62, 0, 0, 0, .5), slotb=('1c2027', 0, .4, .25), ceram=('d3a677', 0, .45), coral2=('2a2e36', 0, .5, .2), steel2=('aeb6c2', 1, .32), grip=('aab3c0', .35, .36), rail=('a3adba', .3, .36, .2), lit=('3dffa0', 0, .4, 0, 3.2), unlit=('20262b', 0, .5), tin=('dfe3e8', 1, .24), pcbw=('cfd6df', 0, .55), goldcap=('c9a04e', .9, .3), pin=('f0c969', 1, .22), bladeb=('14171c', 0, .24, .5), redc=('ff5a4d', 0, .4, 0, 1.2))
 WHITE = os.environ.get('COOL') == 'white'
 P.MATS.update(dict(cool=('eef1f6', 0, .34, .35), cool2=('d9dee6', 0, .42, .2), hose=('e6e9ee', 0, .62, 0, 0, 0, .5), frame=('c3c9d2', 1, .3, 0, 0, .2)) if WHITE else
  dict(cool=('262a32', 0, .38, .3, 0, 0, .04), cool2=('3a404b', .6, .4), hose=('1d2026', 0, .6, .1, 0, 0, .7), frame=('6b7380', .95, .3, 0, 0, .2)))
@@ -98,6 +98,57 @@ def bits():
         if free(x, y, W2, D2, .03): taken.append((x, y, W2, D2)); [two(x+(k*st if turn else 0), y+(0 if turn else k*st), l, w, l*.42, body, turn) for k in range(n)]
     heap.make()
 
+# ——— Кріплення: що відкручується й відходить, перш ніж деталь підійметься ———
+G = {}  # рухома група → [(обʼєкт, місце у спокої)]; точка, навколо якої обертається
+def group(name, before, pivot=None): bpy.context.view_layer.update(); G[name] = ([(o, o.matrix_basis.copy()) for o in P.COL.objects if o not in before and not o.parent], pivot and Vector((pivot[0], -pivot[1], pivot[2])))
+def put(name, move=(0, 0, 0), turn=0, axis='Z'):
+    if name not in G: return
+    obs, c = G[name]; T = Matrix.Translation((move[0], -move[1], move[2]))
+    if turn: T = T @ Matrix.Translation(c) @ Matrix.Rotation(R(turn), 4, axis) @ Matrix.Translation(-c)
+    for o, m in obs: o.matrix_basis = T @ m
+def bolt(name, x, y, z, rad=.24):
+    # Гвинт із насіченою голівкою; стрижень видно, коли він викручений
+    b = set(P.COL.objects); cyl(x, y, z-.42, rad*.42, .45, M('silver'), .01, 24); cyl(x, y, z, rad, .16, M('steel2'), .025)
+    for k in range(18): a = k*math.tau/18; box(x+rad*math.cos(a)-.014, y+rad*math.sin(a)-.014, z+.025, .028, .028, .11, M('dark'), 0)
+    cyl(x, y, z+.15, rad*.72, .02, M('silver'), .005); [box(x-rad*.55, y-.028, z+.165, rad*1.1, .056, .012, M('dark'), 0, q) for q in (45, -45)]; group(name, b, (x, y, z))
+def latch(i, e):
+    # Защіпка памʼяті: гачок тримає планку за край, вісь — унизу слота
+    b = set(P.COL.objects); x = 12.4+i; y, s = ((1.35, -1), (8.85, 1))[e]; f = lambda *p: [(v*s, z) for v, z in p][::s]
+    wall(f((.02, 0), (.4, 0), (.4, .8), (.52, 1.12), (.44, 1.22), (.04, 1.16), (-.12, 1.02), (-.12, .92), (.02, .9)), x, .42, M('grip'), .03, y, .04)
+    box(x+.06, y+(.2 if s > 0 else -.38), 1.17, .3, .18, .05, M('metal'), .01); group(f'latch{i}_{e}', b, (x, y+.2*s, .12))
+def slot_latch(y):
+    # Защіпка на кінці слота тримає хвіст карти; відхиляється назовні
+    b = set(P.COL.objects); box(11.24, y+.02, .02, .34, .46, .82, M('grip'), .06); box(11.1, y+.1, .72, .3, .3, .12, M('grip'), .04); box(11.5, y+.02, .06, .55, .46, .12, M('grip'), .04)
+    if y < 12: group('gpu_latch', b, (11.4, y+.25, .06))
+def rails():
+    # Дві планки притискають помпу до сокета з боків
+    for n, (x0, s) in enumerate(((9.17, 1), (4.63, -1))):
+        coll(f'rail{n}'); b = set(P.COL.objects); X = lambda a, w: x0+a if s > 0 else x0-a-w
+        box(X(0, .42), 3.2, .17, .42, 4.6, .2, M('rail'), .05); box(X(.1, .1), 3.9, .365, .1, 3.2, .02, M('line'), 0); [cyl(x0+.21*s, y, .0, .3, .38, M('rail'), .04) for y in (3.4, 7.6)]
+        box(X(-.35, .4), 4.7, .32, .4, 1.6, .12, M('silver'), .03); group(f'rail{n}', b)
+        for k, y in enumerate((3.4, 7.6)): coll(f'rail{n}_bolt{k}'); bolt(f'rail{n}_bolt{k}', x0+.21*s, y, .39, .24)
+def post(at=(0, 0), name='gpu'):
+    # Стійка корпусу, до якої пригвинчено планку відеокарти
+    coll(name+'_post'); b = set(P.COL.objects); Y = 10.5+at[1]; box(-.66, Y-.05, -.3, .54, 5.7, 3.24, M('blk2'), .06); [box(-.6, Y+.35+k*1.3, 2.93, .42, .9, .02, M('blk2'), .006) for k in range(4)]; group(name+'_post', b)
+    for k, y in enumerate((Y+1.0, Y+4.6)): coll(f'{name}_bolt{k}'); bolt(f'{name}_bolt{k}', -.38, y, 3.04, .26)
+def ease(t): t = max(0, min(1, t)); return t*t*t*(t*(t*6-15)+10)
+def span(t, a, b): return ease((t-a)/(b-a))
+RISE = dict(cpu=3.4, ram=3.0, gpu=3.2, nvme=2.6, ssd=2.4, hdd=2.4)
+def pose(part, t, rams=(1, 3), nvme='n1'):
+    # t: 0 — на місці, 1 — вийнято. Гвинти → планки й защіпки → сама деталь
+    a, b, c = span(t, 0, .45), span(t, .36, .66), span(t, .56, 1); h = RISE[part]*c; spin = 900*a
+    if part == 'cpu':
+        for n, d in ((0, 1.25), (1, -.6)):
+            put(f'rail{n}', (d*b, 0, 0)); [put(f'rail{n}_bolt{k}', (d*b, 0, .5*a), spin) for k in (0, 1)]
+    elif part == 'ram':
+        for i in rams: [put(f'latch{i}_{e}', turn=(-38, 38)[e]*span(t, 0, .4), axis='X') for e in (0, 1)]
+        h = RISE[part]*span(t, .3, 1)
+    elif part == 'gpu': put('gpu_latch', turn=62*b, axis='Y'); [put(f'gpu_bolt{k}', (0, 0, .42*a+h), spin) for k in (0, 1)]
+    elif part == 'nvme': put(nvme+'_bolt', (0, .85*b, .62*a-.6*span(t, .5, .8)), spin); put(nvme, (0, .42*span(t, .45, .72), RISE[part]*span(t, .6, 1))); return h
+    else: put(part, (.9*span(t, 0, .5), 0, RISE[part]*span(t, .4, 1))); return h
+    for n in ([f'ram{i}' for i in rams] if part == 'ram' else [part]): put(n, (0, 0, h))
+    return h
+
 def board(tex):
     coll('board'); m = P.pcb(tex, 'dark', 20.4, 17)
     plate(rrect(0, 0, 20.4, 17, .45), -.3, .3, m, [(.6, .6, .2), (19.8, .6, .2), (.6, 16.4, .2), (19.8, 16.4, .2)], .03)
@@ -119,13 +170,10 @@ def board(tex):
     for x, y in CAPS: cyl(x, y, 0, .2, .5, M('gloss'), .05); cyl(x, y, .49, .16, .02, M('silver'), .005)
     # Сокет: рамка, важіль, гвинти
     plate(rrect(4.75, 3.15, 4.5, 4.7, .3), 0, .16, M('blk2'), (), .03); plate(rrect(5.0, 3.4, 4.0, 4.2, .25), .14, .2, M('silver'), (), .05); box(5.4, 3.8, .3, 3.2, 3.2, .14, M('nickel'), .08)
-    for x in (5.05, 8.95):
-        for y in (3.25, 7.75): cyl(x, y, .1, .26, .22, M('silver'), .04); screw(x, y, .3, .16)
-    tube([(9.15, 3.5, .4), (9.35, 5, .42), (9.35, 7.2, .42), (9.1, 7.7, .4)], .05, M('silver'))
     # Памʼять: чорні слоти зі сталевими кромками
     for i in range(4):
         x = 12.35+i; box(x, 1.1, 0, .52, 8, .42, M('slotb'), .05); box(x+.16, 1.4, .4, .2, 7.4, .04, M('dark'), 0); [box(x+dx, 1.4, .1, .03, 7.4, .33, M('edge'), 0) for dx in (-.015, .505)]
-        for y in (.95, 8.85): box(x+.05, y, 0, .42, .4, .85, M('blk2'), .06)
+        for e in (0, 1): latch(i, e)
     # Живлення 24 контакти, індикатор, кнопки
     box(17.4, 1.7, 0, 1.0, 4.6, 1.0, M('slotb'), .06)
     for i in range(12):
@@ -133,7 +181,7 @@ def board(tex):
     score(' 98')
     box(16.5, .3, 0, .5, .5, .2, M('slotb'), .05); cyl(16.75, .55, .2, .17, .1, M('redc'), .03)
     # Слоти відеокарт у сталі, маленький слот, батарейка
-    for y in (11.2, 14.7): box(2.6, y, 0, 8.6, .5, .55, M('silver'), .06); box(2.75, y+.16, .5, 8.3, .18, .06, M('dark'), 0); box(11.2, y+.05, 0, .4, .4, .7, M('blk2'), .05)
+    for y in (11.2, 14.7): box(2.6, y, 0, 8.6, .5, .55, M('silver'), .06); box(2.75, y+.16, .5, 8.3, .18, .06, M('dark'), 0); slot_latch(y)
     box(2.6, 13.1, 0, 2.4, .42, .5, M('slotb'), .05); cyl(8.6, 13.28, 0, .72, .14, M('dark'), .03); cyl(8.6, 13.28, .1, .62, .14, M('nickel'), .04)
     # Чипсет: гранована плита з дугами й сяйним рядком
     plate([(12.0, 11.3), (14.6, 11.3), (15.2, 11.9), (15.2, 15.2), (12.6, 15.2), (12.0, 14.6)], 0, .5, M('blk'), (), .08); plate([(12.2, 11.5), (14.5, 11.5), (15.0, 12.0), (15.0, 15.0), (12.7, 15.0), (12.2, 14.5)], .47, .12, M('metal'), (), .04)
@@ -192,6 +240,7 @@ def gpu(name='gpu', at=(0, 0)):
     box(X+W-3.6, Y-.02, Z+.55, 1.9, .5, .6, M('gloss'), .04); [box(X+W-3.45+k*.27, Y-.05, Z+.72+j*.2, .15, .06, .12, M('pin'), .01) for k in range(6) for j in range(2)]
     for k in range(5): box(X+W+.0, Y+1.0+k*.9, Z+1.52, .03, .35, .05, M('line'), 0)
     box(X-.22, Y-.25, Z-.35, .12, D+.5, 2.4, M('silver'), .03); [box(X-.27, Y+.6+i*1.15, Z+.3, .1, .85, .38, M('dark'), .02) for i in range(4)]
+    box(X-1.36, Y+.2, Z+1.99, 1.26, D-.4, .08, M('metal'), .02)
     box(X+2, Y+1.05, Z-.55, 7.6, .14, .5, M('pcbk'), 0); [box(X+2.1+i*.2, Y+1.17, Z-.53, .12, .05, .34, M('gold'), 0) for i in range(37) if i != 7]
     fans = []
     for i, (x, y) in enumerate(cs):
@@ -208,7 +257,7 @@ def nvme(i, name=None):
     plate([(x+.02, y+.5), (x+1.43, y+.5), (x+1.43, y+4.3), (x+1.1, y+4.68), (x+.35, y+4.68), (x+.02, y+4.3)], z+.08, .3, M('blk'), (), .06)
     plate([(x+.1, y+.6), (x+.95, y+.6), (x+1.35, y+1.5), (x+1.35, y+2.3), (x+.1, y+3.2)], z+.36, .1, M('blk2'), (), .03); plate([(x+1.35, y+2.55), (x+1.35, y+4.2), (x+1.05, y+4.5), (x+.4, y+4.5), (x+.1, y+4.1), (x+.1, y+3.45)], z+.36, .07, M('metal'), (), .03)
     for k in range(7): plate([(x+.2+k*.16, y+.75+k*.05), (x+.27+k*.16, y+.75+k*.05), (x+.27+k*.16, y+2.85-k*.115), (x+.2+k*.16, y+2.9-k*.115)], z+.45, .035, M('mag' if k == 6 else 'silver'), (), .006)
-    label('NVMe', x+.72, y+3.72, z+.445, .4, M('sticker'), -90); box(x+.12, y+4.8, z+.08, .16, .12, .07, M('led'), .01); cyl(x+.725, y+4.95, z+.08, .26, .07, M('silver'), .03); return []
+    label('NVMe', x+.72, y+3.72, z+.445, .4, M('sticker'), -90); box(x+.12, y+4.8, z+.08, .16, .12, .07, M('led'), .01); coll(f'{name or f"nvme{i}"}_bolt'); bolt((name or f'nvme{i}')+'_bolt', x+.725, y+4.95, z+.08, .24); return []
 
 def ssd(name='ssd'):
     coll(name); x, y = 22.2, 2; plate(rrect(x, y, 4.6, 6.6, .3), 0, .56, M('blk'), (), .07); plate(rrect(x+.16, y+.16, 4.28, 6.28, .2), .55, .02, M('blk2'), (), .008)

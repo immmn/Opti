@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Opti · Три заставки</title>
+  <script defer src="../eye-variants/eyes.js"></script>
+  <script defer src="splash.js"></script>
+  <style>
+    * { box-sizing: border-box }
+    body {
+      background: #eaeae7;
+      color: #172439;
+      margin: auto;
+      width: 1120px;
+      font: 600 14px "Segoe UI", sans-serif;
+    }
+    main { display: flex; flex-direction: column }
+    header, nav, button, label, section { display: flex; align-items: center }
+    header { justify-content: space-between; height: 68px }
+    section, nav { gap: 4px }
+    button, label {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: transparent;
+      padding: 0 13px;
+      gap: 8px;
+      height: 40px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    button:hover, label:hover { background: #ffffffa8 }
+    button[aria-pressed=true] { background: #172439; color: white }
+    #eyes button { padding: 0; width: 44px; justify-content: center; background: #fafaf8 }
+    #eyes button.dark { background: #192030 }
+    #eyes button[aria-pressed=true] { outline: 2px solid #0969ba; outline-offset: 1px }
+    #eyes { gap: 8px }
+    #replay { background: #fff }
+    label { padding-right: 4px }
+    input { margin: 0; width: 16px; height: 16px; accent-color: #086abd }
+    :focus-visible { outline: 3px solid #086abd; outline-offset: 3px }
+    canvas { display: block }
+    @media (height < 819px) { header { order: 1 } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <nav aria-label="Заставка">
+        <button>Паперові хвилі</button>
+        <button>Об’єктив</button>
+        <button>Скляна сфера</button>
+      </nav>
+      <section id="eyes" aria-label="Око"></section>
+      <section aria-label="Відтворення">
+        <button id="replay">
+          <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" d="M3 8a7 7 0 1 1 1 6M3 3v5h5"/>
+          </svg>Повторити
+        </button>
+        <label><input type="checkbox" id="slow">Повільно ×0,25</label>
+      </section>
+    </header>
+    <canvas width="1120" height="751" aria-label="Заставка Opti"></canvas>
+  </main>
+</body>
+</html>
