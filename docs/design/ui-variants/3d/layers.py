@@ -1,6 +1,6 @@
 # Шари нової моделі ПК для програми: blender -b --factory-startup -P layers.py -- <тека> <набір>
 # ONLY=gpu,gpu_on — лише ці шари набору, решта лишається з минулого разу.
-# Набори: parts (деталі), small (гвинти, планки, защіпки, трубки), fans, shadow, mask. Кадр спільний, як у render.py.
+# Набори: parts (деталі), small (гвинти, планки, защіпки, згин трубок), fans, shadow, mask, water (після shadow). Кадр спільний, як у render.py.
 import sys, os, json, math, time; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import setup as S, parts as P, real as Q, bpy
 from mathutils import Matrix, Vector
@@ -101,4 +101,38 @@ if what == 'mask':
     for c in stand:
         for o in C[c].objects: ms = o.data.materials; top = any(m and m.name.startswith('pcb_') for m in ms); ms.clear(); ms.append(W1 if top else B1)
     show(stand); shot('_mask_board', border(C['board'].objects), 16)
+if what == 'water':
+    # Прозорі шланги й колба. Для перефарбування кожен шар ще тричі: з чорною водою (_0), білою (_1) і сірою за місцем у переливі (_t)
+    import water as A
+    def passes(name, b, mats, top=False):
+        shot(name, b, 160)
+        def paint(v):
+            for m, turned in mats:
+                n = m.node_tree.nodes; r = [q for q in n if q.type == 'VALTORGB']
+                if r: e = r[0].color_ramp.elements; [setattr(q, 'color', (*(v((1-i/(len(e)-1)) if turned else i/(len(e)-1)),)*3, 1)) for i, q in enumerate(e)]
+                else: [setattr(n['Principled BSDF'].inputs[k], 'default_value', (*(v(0),)*3, 1)) for k in ('Base Color', 'Emission Color')]
+        s.view_settings.view_transform = 'Standard'
+        for k, v in (('0', lambda t: 0), ('1', lambda t: 1), ('t', lambda t: t)):
+            if not top or k != 't': paint(v); shot(f'_{name}_{k}', b, 64)
+        s.view_settings.view_transform = 'Khronos PBR Neutral'
+    def drop(c):
+        for o in list(C[c].objects): D.objects.remove(o)
+        D.collections.remove(C[c])
+    A.hoses(0, fizz=False); t = list(C['tubes'].objects); P.coll('tank0'); D.collections.remove(C['tank0'])
+    for k in (0, 1):
+        own = [o for o in t if o.data.materials[0].name == f'flow{k}']+[t[k]]; show(['tubes', 'rad'], STAY+['cpu'])
+        for o in C['rad'].objects: o.is_holdout = True
+        for o in t: o.hide_render = o not in own
+        passes(f'tube{k}', border(own), [(D.materials[f'flow{k}'], k == 1)])
+    for o in C['rad'].objects: o.is_holdout = False
+    drop('tubes'); box = None
+    for kind in ('wet', 'dry', 'top'):
+        A.tank(kind); show(['tank', 'rad'], STAY); box = box or border(C['tank'].objects)
+        for o in C['rad'].objects: o.is_holdout = True
+        if kind == 'dry': shot('tank_dry', box, 160)
+        else: passes(f'tank_{kind}', box, [(D.materials['water' if kind == 'wet' else 'surface'], True)], kind == 'top')
+        for o in C['rad'].objects: o.is_holdout = False
+        if kind != 'top': drop('tank')
+    s.render.resolution_percentage = 50; b = json.load(open(f'{out}/shadow.json'))['_sh_board']; big = [b[0]+W//2, b[1]+H//2, b[0]+b[2]+W//2, b[1]+b[3]+H//2]
+    show(['floor'], ['board', 'rad', 'tank']); shot('_sh_board', big, 128)
 json.dump(meta, open(f'{out}/{what}.json', 'w')); print('DONE', what, round(time.time()-T0))

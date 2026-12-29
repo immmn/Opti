@@ -13,6 +13,7 @@ mod screen;
 mod sensors;
 mod signals;
 mod view;
+mod water;
 
 pub use page::{connect, drawn, fill, forget, rest, shown};
 pub use sensors::{Measured, Part, Sensors};

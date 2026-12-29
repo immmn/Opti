@@ -8,7 +8,7 @@ use super::rig::CPU_UP;
 const RADIUS: f32 = 0.26;
 
 /// The middle of hose `n` with the pump `up` above its place, pixels from the scene's origin.
-fn middle(n: usize, up: f32, unit: f32) -> Vec<[f32; 2]> {
+pub fn middle(n: usize, up: f32, unit: f32) -> Vec<[f32; 2]> {
     let poses = tubes();
     let at = (up / CPU_UP).clamp(0.0, 1.0) * (poses.len() - 1) as f32;
     let low = (at as usize).min(poses.len() - 2);

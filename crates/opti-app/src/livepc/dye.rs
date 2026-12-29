@@ -32,7 +32,7 @@ fn file() -> &'static (HashMap<String, Head>, &'static [u8]) {
 /// The part whose colours a layer takes. The slots of the board light the disks on it.
 pub fn part_of(layer: &str) -> Option<usize> {
     match layer {
-        "cpu" | "rad" | "tube0" | "tube1" => Some(COOLER),
+        "cpu" | "rad" | "tube0" | "tube1" | "tank" | "tank_wet" | "tank_top" => Some(COOLER),
         _ if layer.starts_with("fan_rad") => Some(COOLER),
         "gpu" | "gpu_on" => Some(GPU),
         "ram" | "ram_on" => Some(RAM),
@@ -212,7 +212,15 @@ fn ramp(name: &str, look: &PcLook) -> Vec<Lin> {
     let step = |i: i32| {
         let t = i as f32 / 255.0;
         if name != "board" {
-            return lamp(&own, name.ends_with("_on"), t);
+            // Water without light is clear, only a little blue.
+            let water = name.starts_with("tube") || name.starts_with("tank");
+            let c = if water && !own.on { [0.2, 0.3, 0.36] } else { lamp(&own, name.ends_with("_on"), t) };
+            // The hose back to the pump and the surface are paler, as in the render (`3d/water.py`).
+            return match name {
+                "tube1" => mix(c, [1.0; 3], 0.28),
+                "tank_top" => mix(c, [1.0; 3], 0.345),
+                _ => c,
+            };
         }
         // The lower half of the board's map is its own light, the upper one that of the fans on it.
         let share = |t: f32| (t / 0.46).clamp(0.0, 1.0);
@@ -291,7 +299,21 @@ mod tests {
     use super::*;
     use opti_core::pclook::sets;
 
-    const NAMES: [&str; 10] = ["cpu", "rad", "tube0", "gpu", "gpu_on", "ram", "ram_on", "board", "nvme", "fan_rad_s3"];
+    const NAMES: [&str; 13] = [
+        "cpu",
+        "rad",
+        "tube0",
+        "tube1",
+        "tank",
+        "tank_top",
+        "gpu",
+        "gpu_on",
+        "ram",
+        "ram_on",
+        "board",
+        "nvme",
+        "fan_rad_s3",
+    ];
 
     fn dyes() -> &'static Dyes {
         static DYES: OnceLock<Dyes> = OnceLock::new();
@@ -321,7 +343,7 @@ mod tests {
     #[test]
     fn a_new_body_leaves_the_light_as_it_was() {
         let d = dyes();
-        for (name, most) in [("fan_rad_s3", 12.0), ("gpu", 3.0), ("board", 3.0)] {
+        for (name, most) in [("fan_rad_s3", 12.0), ("gpu", 3.0), ("board", 3.0), ("tube1", 3.0), ("tank", 12.0)] {
             let s = d.plain.get(name);
             let same = dye(name, s, &d.maps[name], &PcLook::default());
             let off = s.px.iter().zip(&same.px).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0));

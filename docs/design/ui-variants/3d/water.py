@@ -2,11 +2,12 @@
 # Кадр ПК цілком і зблизька: blender -b --factory-startup -P water.py -- <тека> <кадр ока> <wide,close,tank> <якість> <частка розміру>
 import sys, os, math, random; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import setup as S, parts as P, real as Q, bpy
+from waterline import AT, RAD, LOW, TOP, LEVEL
 from mathutils import Vector
 from parts import box, cyl, finish, add, R
 M = P.M
 WATER = ('ff3cc0', '8a45ff', '3f8bff', '38e6ff')  # знизу вгору; ті самі кольори, що у вентиляторів радіатора
-AT = (21.4, Q.AIO['y']+.475); RAD, LOW, TOP, LEVEL = .84, .86, 4.95, 4.35  # вісь колби, радіус скла, низ, верх і рівень води
+SURFACE = ('a4f2ff', 0, .06, .6, .5)
 EYE = Vector((1, -1, 1)).normalized()  # звідки дивиться камера
 
 def nodes(name):
@@ -35,7 +36,8 @@ def bubble():
 def ball(at, r, m):
     bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=r, location=at); return finish(add(bpy.context.object, m), 0)
 
-def tank():
+def tank(kind='water'):
+    # kind: water — як на картинці; для програми: dry — порожня, wet — повна по кришку, top — повна кольору поверхні
     P.coll('tank'); x, y = AT; c = Vector((x, -y, 0))
     # Кришка й дно з чорного корпусу, тонкі сріблясті кільця тримають скло
     cyl(x, y, .1, RAD+.14, .72, M('cool'), .09, 96); cyl(x, y, .8, RAD+.07, .09, M('frame'), .03, 96)
@@ -48,18 +50,20 @@ def tank():
     for k in (-.17, .17): cyl(x0+w/2, y+k, TOP+.46, .07, .05, M('silver'), .01, 24)
     bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=RAD, depth=TOP-LOW, end_fill_type='NOTHING', location=(x, -y, (TOP+LOW)/2)); finish(add(bpy.context.object, clear('tankglass', .04, .5, ((turned(-44), .988, .62), (turned(52), .996, .3)))), 0)
     # Вода: стінка з переливом і хвиляста поверхня з меніском
+    if kind == 'dry': return
     ra, n = RAD-.07, 128; wave = lambda px, py: LEVEL+.05*math.sin(3.1*px+1.2*py+.6)+.03*math.sin(4.3*py-2*px)
     v, f = [], []
     for z in (LOW-.03, None):
-        for i in range(n): a = i*math.tau/n; q = (ra*math.cos(a), ra*math.sin(a)); v.append((q[0], q[1], z if z else wave(*q)+.03))
+        for i in range(n): a = i*math.tau/n; q = (ra*math.cos(a), ra*math.sin(a)); v.append((q[0], q[1], z if z else wave(*q)+.03 if kind == 'water' else TOP))
     f = [(i, (i+1) % n, n+(i+1) % n, n+i) for i in range(n)]
     me = bpy.data.meshes.new('water'); me.from_pydata(v, [], f); o = bpy.data.objects.new('water', me); o.location = c; P.COL.objects.link(o)
-    m = flow('water', (x, -y, (LOW+LEVEL)/2), (0, 0, 1), LEVEL-LOW, WATER, .5, .1); me.materials.append(m); finish(o, 0)
+    m = flow('water', (x, -y, (LOW+LEVEL)/2), (0, 0, 1), LEVEL-LOW, WATER, .5, .1) if kind != 'top' else P.mat('surface', *SURFACE); me.materials.append(m); finish(o, 0)
+    if kind != 'water': return
     v, f, K = [(0, 0, wave(0, 0))], [], 10
     for k in range(1, K+1):
         for i in range(n): a = i*math.tau/n; q = (ra*k/K*math.cos(a), ra*k/K*math.sin(a)); v.append((*q, wave(*q)+(.03 if k == K else 0)))
     f = [(0, 1+i, 1+(i+1) % n) for i in range(n)]+[(1+k*n+i, 1+(k+1)*n+i, 1+(k+1)*n+(i+1) % n, 1+k*n+(i+1) % n) for k in range(K-1) for i in range(n)]
-    me = bpy.data.meshes.new('surface'); me.from_pydata(v, [], f); o = bpy.data.objects.new('surface', me); o.location = c; P.COL.objects.link(o); me.materials.append(P.mat('surface', 'a4f2ff', 0, .06, .6, .5)); finish(o, 0)
+    me = bpy.data.meshes.new('surface'); me.from_pydata(v, [], f); o = bpy.data.objects.new('surface', me); o.location = c; P.COL.objects.link(o); me.materials.append(P.mat('surface', *SURFACE)); finish(o, 0)
     rim = bpy.data.curves.new('rim', 'CURVE'); rim.dimensions = '3D'; rim.bevel_depth = .014; q = rim.splines.new('POLY'); q.points.add(n-1); q.use_cyclic_u = True
     for i, d in enumerate(q.points): d.co = (*v[-n+i], 1)
     o = bpy.data.objects.new('rim', rim); o.location = c; P.COL.objects.link(o); rim.materials.append(P.mat('rim', 'e8fdff', 0, .2, 0, .9))
@@ -68,7 +72,9 @@ def tank():
     for a, z, r in ((-38, 1.35, .062), (12, 1.75, .045), (-14, 2.3, .078), (24, 2.75, .05), (-4, 3.2, .06), (34, 3.62, .072), (-24, 3.8, .04)):
         t = front+R(a); ball((x+ra*math.cos(t), -y+ra*math.sin(t), z), r, b)
 
-def hoses(up=0, seed=4):
+PALE = ('ff98d4', 'b69aff', '98b6ff', '97edff')  # зворотна світліша на 0,28 білого, щоб трубки не зливалися на перехресті; так само в dye.rs
+FLOWS = WATER[::-1], PALE
+def hoses(up=0, seed=4, fizz=True):
     # Ті самі шланги, але прозорі: стінка, вода всередині й бульбашки. Перший несе воду до радіатора, другий — назад.
     Q.tubes(up); wall = clear('hosewall', .05, .4, ((Vector((-.25, -.2, 1)).normalized(), .985, .5),), .08); b = bpy.data.materials.get('bubble') or bubble(); rnd = random.Random(seed)
     x0, x1 = Q.TUBES[0][0], Q.AIO['x']+Q.AIO['l']+.45
@@ -77,8 +83,9 @@ def hoses(up=0, seed=4):
         o.data.bevel_depth = 0; bpy.context.view_layer.update(); e = o.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = e.to_mesh(); line = [q.co.copy() for q in me.vertices]; e.to_mesh_clear()
         water = o.copy(); water.data = o.data.copy(); P.COL.objects.link(water); water.data.bevel_depth = .2; o.data.bevel_depth = .26
         for d in (o, water): d.data.bevel_resolution = 10
-        o.data.materials[0] = wall; g = flow(f'flow{k}', ((x0+x1)/2, 0, 0), (1, 0, 0), x1-x0, WATER[::-1] if k == 0 else WATER, .42, .06)
+        o.data.materials[0] = wall; g = flow(f'flow{k}', ((x0+x1)/2, 0, 0), (1, 0, 0), x1-x0, FLOWS[k], .42, .06)
         water.data.materials[0] = g
+        if not fizz: continue
         run = [0]
         for a, c in zip(line, line[1:]): run.append(run[-1]+(c-a).length)
         s = 1.2+k*.7

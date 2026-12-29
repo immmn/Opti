@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 N = 'D:/opti-3d/out/new/'; OUT = sys.argv[1]; K = 52; SS = 3
 P = {}
-for j in ('parts', 'small', 'fans', 'shadow', 'mask'): P.update({k: v for k, v in json.load(open(N+j+'.json')).items() if not k.startswith('_t')})
+for j in ('parts', 'small', 'fans', 'shadow', 'mask', 'water'): P.update({k: v for k, v in json.load(open(N+j+'.json')).items() if not k.startswith('_t')})
 iso = lambda x, y, z=0: ((x-y)*.70710678*K, ((x+y)*.40824829-z*.81649658)*K)
 rgba = lambda n: np.asarray(Image.open(N+n+'.png').convert('RGBA')).astype(np.float32)
 lin = lambda c: np.where(c <= .04045, c/12.92, ((c+.055)/1.055)**2.4)
@@ -144,7 +144,22 @@ def cpu():
     F.poly([(5.0, y0, 3.95), (6.38, y0, 3.99), (6.38, y1, 3.99), (5.0, y1, 3.95)], .96); F.poly([(6.38, y0, 3.99), (9.1, y0, 1.67), (9.1, y1, 1.67), (6.38, y1, 3.99)], .9); F.poly([(9.1, y0, 1.0), (9.1, y1, 1.0), (9.1, y1, 1.67), (9.1, y0, 1.67)], .8); F.poly([(x, y1, z) for x, z in pr], .72)
     o, a, b = (6.68, 7.875, 3.727), (6.68, 3.125, 3.727), (8.773, 7.875, 1.91); ex = lambda u, v: tuple(o[i]+(a[i]-o[i])*u+(b[i]-o[i])*v for i in range(3)); F.poly([ex(-.045, -.075), ex(1.045, -.075), ex(1.045, 1.075), ex(-.045, 1.075)], 0)
     run('cpu', F, blank(F), .02)
-    for k in (0, 1): F = Faces(f'tube{k}'); F.add(blank(F)+1, .84, 0, .42); run(f'tube{k}', F, blank(F), .02, aq=74)
+def water():
+    # Вода у шлангах і колбі: силу світла й місце в переливі дають окремі рендери з чорною, білою й сірою водою (layers.py)
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../ui-variants/3d')); import waterline as L
+    def light(n, top=False):
+        a = rgba(n)/255; g = lambda k: lin(rgba(f'_{n}_{k}')[..., :3]/255).mean(2); lo, hi = g('0'), g('1'); s = np.clip(hi-lo, 0, 1); s = np.where(s > .02, s, 0); t = np.zeros(s.shape) if top else np.where(s > 0, np.clip((g('t')-lo)/np.maximum(s, 1e-3), 0, 1), .5); return a[..., 3], lin(a[..., :3]), s, t if top else smooth(t, s)
+    def out(n, A, px, s, t, E=None, pale=0.): c = pick(AUR, t)*(1-pale)+pale; save(n, P[n], np.clip(px-s[..., None]*c, 0, 1), A, s, t, E, aq=84); r = RES[n]; print(n, 's', s.max().round(2), 't', t[s > .05].min().round(2), t[s > .05].max().round(2), len(r['aux'])//1024, r['k'])
+    for k in (0, 1): out(f'tube{k}', *light(f'tube{k}'), pale=.28*k)
+    P['tank'] = P['tank_wet']; b = P['tank'][:2]; A, px, s, t = light('tank_wet'); m, z = L.wet(b, s.shape), L.zone(b, s.shape); d = rgba('tank_dry')/255
+    F = Faces('tank'); x, y = L.AT; c = lambda r: [(x+math.cos(i*math.tau/64)*r, y+math.sin(i*math.tau/64)*r) for i in range(64)]; e = 20.15
+    def drum(z, h):  # круглий бік однією гранню, інакше видно смужки
+        a = [math.radians(-45+i*6) for i in range(31)]; q = lambda v, zz: (x+math.cos(v)*(L.RAD+.14), y+math.sin(v)*(L.RAD+.14), zz); F.poly([q(v, z) for v in a]+[q(v, z+h) for v in a[::-1]], .84); F.disc(x, y, z+h, L.RAD+.14, .97)
+    drum(.1, .72); F.disc(x, y, .83, L.RAD+.07, 0); F.box(e, y-.3, L.TOP+.12, .5, .6, .36, .9); drum(L.TOP+.04, .6); F.disc(x, y, L.TOP+.72, .56, .92, flip=2)
+    q = L.RAD*.7071; glass = F.mask([iso(x-q, y+q, .95), iso(x-q, y+q, 4.9), iso(x+q, y-q, 4.9), iso(x+q, y-q, .95)])
+    F.add(np.minimum(glass, 1-F.mask([iso(*q, L.TOP+.04) for q in c(L.RAD+.14)])), 0); rest = np.clip(px-s[..., None]*pick(AUR, t), 0, 1)*m[..., None]+lin(d[..., :3])*(1-m[..., None])
+    al = A*m+d[..., 3]*(1-m); save('tank', P['tank'], rest, al, s*m, t, F.shade(rest.mean(2)), aq=84); print('tank', RES['tank']['k'], len(RES['tank']['aux'])//1024)
+    out('tank_wet', A*z, px, s, t); A, px, s, t = light('tank_top', True); out('tank_top', A*z, px, s, t, pale=.345)
 def ram():
     F = Faces('ram'); X, y0, z0 = 12.45, 1.35, .78; L = 7.5; pt = lambda dx, *p: [(X+dx, y0+a, z0+b) for a, b in p]
     F.add(blank(F)+1, .8); F.poly([(X-.2, y0-.2, .2), (X+.5, y0-.2, .2), (X+.5, y0+L+.3, .2), (X+.5, y0+L+.3, z0), (X+.45, y0-.2, z0), (X-.2, y0-.2, z0)], 0); F.poly(pt(.42, (0, 0), (L, 0), (L, .34), (0, .34)), 0)

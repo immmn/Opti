@@ -4,7 +4,7 @@
 import io, json, math, os, re, struct, sys, numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFilter
-import lanes
+import lanes, waterline
 new, old, js, dst = sys.argv[1:]; K = 52; Image.MAX_IMAGE_PIXELS = None
 meta = lambda s: json.load(open(f'{new}/{s}.json'))
 read = lambda n: json.loads(re.search(r'const ' + n + r' = (.*?);\n', open(js, encoding='utf-8').read()).group(1))
@@ -29,12 +29,17 @@ FLOOR, PLATE = gray('_floor'), gray('_plate')
 def shade(n, b):
     al = 1-np.clip(gray(n)/(FLOOR if n == '_sh_board' else PLATE), 0, 1); al = np.clip((al-.03)*1.03, 0, .8); im = Image.new('RGBA', (al.shape[1], al.shape[0]), (13, 24, 48, 0))
     im.putalpha(Image.fromarray((al*255).astype('uint8')).filter(ImageFilter.GaussianBlur(.8))); return pack(im, b[0], b[1], 2, 60)
+def tank():
+    # Колба без верхівки води; ту — воду й колір поверхні окремо — програма малює щокадру: вона хитається
+    b = meta('water')['tank_wet']; wet, dry, top = (np.asarray(Image.open(f'{new}/tank_{n}.png').convert('RGBA'), float) for n in ('wet', 'dry', 'top')); im = lambda a: Image.fromarray(np.clip(a+.5, 0, 255).astype('uint8'), 'RGBA')
+    m, z = waterline.wet(b, wet.shape)[..., None], waterline.zone(b, wet.shape); al = wet[..., 3:]*m+dry[..., 3:]*(1-m); mix = (wet[..., :3]*wet[..., 3:]*m+dry[..., :3]*dry[..., 3:]*(1-m))/np.maximum(al, 1)
+    cut = lambda a: im(np.dstack([a[..., :3], a[..., 3]*z])); return {'tank': pack(im(np.dstack([mix, al])), b[0], b[1]), 'tank_wet': pack(cut(wet), b[0], b[1]), 'tank_top': pack(cut(top), b[0], b[1])}
 small = meta('small'); bend = small.pop('_tubes'); jobs = {}
 with ThreadPoolExecutor(8) as pool:
-    for n, b in {**meta('parts'), **small, **meta('fans')}.items(): jobs[n] = pool.submit(layer, n, b)
-    for n, b in sh.items():
+    for n, b in {**meta('parts'), **small, **{k: v for k, v in meta('water').items() if k.startswith('tube')}, **meta('fans')}.items(): jobs[n] = pool.submit(layer, n, b)
+    for n, b in {**sh, '_sh_board': meta('water')['_sh_board']}.items():
         if n.startswith('_sh_'): jobs[n[1:]] = pool.submit(shade, n, b)
-sprites = {n: j.result() for n, j in jobs.items()}
+sprites = {n: j.result() for n, j in jobs.items()} | tank()
 LAP = re.compile(r'^(lap|lid|l(cool|ram|nvme|bat)(_on)?|fan_lap_.*|c[cg]pu|sh_(lap|l(cool|ram|nvme|bat)(_up)?))$')
 for n, box in read('SPR').items():
     if LAP.match(n): sprites[n] = (box, open(f'{old}/{n}.webp', 'rb').read())

@@ -10,6 +10,7 @@ use super::layers::{frame, iso, lanes, Layers, Sprite};
 use super::screen::{self, Look};
 use super::signals::{Rates, Signals};
 use super::view::{cover, cross, inside, is_empty, size, union, Area, View, FULL};
+use super::water::{share, Water};
 use super::{Device, Kind, Load};
 use opti_core::pclook::PcLook;
 use opti_win::hardware::Bus;
@@ -289,7 +290,7 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: [i32; 2], most: f
         let ([x, y, w, h], [ox, oy]) = (frame(name), iso(dx, dy, z));
         a = [a[0].min(x + ox), a[1].min(y + oy), a[2].max(x + w + ox), a[3].max(y + h + oy)];
     };
-    for name in if laptop { ["lap", "lid"].as_slice() } else { &["board", "rad", "gpu_post"] } {
+    for name in if laptop { ["lap", "lid"].as_slice() } else { &["board", "rad", "tank", "gpu_post"] } {
         take(name, 0.0, 0.0, 0.0);
     }
     for i in items {
@@ -306,7 +307,11 @@ pub fn fit(items: &[Item], laptop: bool, size: [i32; 2], room: [i32; 2], most: f
 
 /// The layers these parts are drawn with.
 pub fn layer_names(items: &[Item], laptop: bool) -> Vec<String> {
-    let ground = if laptop { ["sh_lap", "lid", "lap"].as_slice() } else { &["sh_board", "board", "rad"] };
+    let ground = if laptop {
+        ["sh_lap", "lid", "lap"].as_slice()
+    } else {
+        &["sh_board", "board", "rad", "tank", "tank_wet", "tank_top"]
+    };
     let mut names: Vec<String> = ground.iter().map(|n| (*n).into()).collect();
     if !laptop {
         let few = ["tube0", "tube1", "rail0", "rail1", "shaft", "gpu_post"];
@@ -375,6 +380,9 @@ enum What {
     /// The screen of the pump: its corners.
     Eye([[f32; 2]; 3]),
     Lamp([f32; 2]),
+    /// The bubbles of a hose, and the reservoir with its surface.
+    Hose(usize),
+    Tank,
     /// The head of a hard disk and the glint on its platter: the part's origin and the platter's centre.
     Platter([i32; 2], [f32; 2]),
 }
@@ -394,10 +402,14 @@ enum Role {
     /// The board, with the digits on it.
     Board,
     Radiator,
+    /// The reservoir of the cooling.
+    Tank,
     /// The part itself, with its levels, fans and lights.
     Body,
-    /// Screws, latches, hoses.
+    /// Screws, latches.
     Small,
+    /// One of the two, of clear plastic.
+    Hose(usize),
 }
 
 /// One picture of the scene in its place.
@@ -427,6 +439,8 @@ impl Piece<'_> {
 struct Hoses {
     up: f32,
     sprites: Vec<Sprite>,
+    /// Their middle lines, pixels from the scene's origin.
+    lines: Vec<Vec<[f32; 2]>>,
 }
 
 pub struct Rig {
@@ -455,6 +469,7 @@ pub struct Rig {
     time: f32,
     arm: usize,
     hoses: Hoses,
+    water: Water,
     /// The eye on the pump, its picture and when that was drawn.
     eye: String,
     look: Option<Look>,
@@ -498,6 +513,7 @@ fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, l
     let cooler = items.iter().position(|i| i.layer == "cpu");
     scene.put(layers.get("sh_board"), zero, 0.75, None, Role::Ground);
     scene.put(layers.get("rad"), zero, 1.0, cooler, Role::Radiator);
+    scene.put(layers.get("tank"), zero, 1.0, cooler, Role::Tank);
     scene.put(layers.get("board"), zero, 1.0, None, Role::Board);
     for (n, i) in items.iter().enumerate() {
         if let Some(cable) = i.cable {
@@ -507,8 +523,8 @@ fn pieces<'a>(items: &[Item], fit: &Fit, layers: &'a Layers, hoses: &'a Hoses, l
             continue;
         }
         let pose = i.pose();
-        for hose in &hoses.sprites {
-            scene.put(hose, zero, i.shown, Some(n), Role::Small);
+        for (k, hose) in hoses.sprites.iter().enumerate() {
+            scene.put(hose, zero, i.shown, Some(n), Role::Hose(k));
         }
         // The far rail lies behind the pump, the near one in front of it.
         for (rail, away) in [("rail1", -0.6), ("rail0", 1.25)] {
@@ -632,6 +648,7 @@ impl Rig {
             time: same.map_or(0.0, |b| b.time),
             arm: 0,
             hoses: Hoses::default(),
+            water: same.map_or_else(Water::default, |b| b.water),
             eye: String::new(),
             look: None,
             looking: None,
@@ -807,6 +824,8 @@ impl Rig {
         }
         if self.motion {
             self.signals.step(dt, &self.rates());
+            let cpu = self.items.iter().find(|i| i.layer == "cpu").map_or(0.0, |i| self.load(i.device).level);
+            self.water.step(dt, cpu);
         }
         if !self.stale && !changed.is_empty() {
             self.redraw(&changed, &before);
@@ -873,7 +892,7 @@ impl Rig {
     /// The rectangle with everything that moves when a part is taken out.
     fn reach(&self, n: usize) -> Area {
         let pad = (EDGE * self.fit.unit / super::layers::K).ceil() as i32 + 1;
-        let own = |p: &&Piece| p.item == Some(n) && p.role != Role::Radiator;
+        let own = |p: &&Piece| p.item == Some(n) && !matches!(p.role, Role::Radiator | Role::Tank);
         let pieces = self.pieces(&self.layers);
         let parts = pieces.iter().filter(own).map(|p| {
             let [x0, y0, x1, y1] = p.area();
@@ -913,7 +932,7 @@ impl Rig {
             }
         }
         // Colours belong to more than the devices: the radiator and the board have them too.
-        let own = self.items.iter().map(|i| i.layer).filter(|l| *l != "nvme").chain(["rad", "board"]);
+        let own = self.items.iter().map(|i| i.layer).filter(|l| *l != "nvme").chain(["rad", "tank", "board"]);
         for layer in own.filter(|l| self.dyed.is_some() && part_of(l) == self.dyed) {
             self.rims.entry(layer).or_insert_with(|| outline(self.layers.get(layer), self.fit.unit));
         }
@@ -1008,7 +1027,8 @@ impl Rig {
                 let other = scope.spawn(|| bend(1));
                 vec![bend(0), other.join().expect("a bent hose")]
             });
-            self.hoses = Hoses { up, sprites };
+            let lines = (0..2).map(|n| hose::middle(n, up, self.fit.unit)).collect();
+            self.hoses = Hoses { up, sprites, lines };
         }
     }
 
@@ -1030,7 +1050,8 @@ impl Rig {
     fn draw_parts(&self, view: &mut View) {
         let origin = self.fit.origin;
         let pieces = self.pieces(&self.layers);
-        let ground = pieces.iter().take_while(|p| matches!(p.role, Role::Ground | Role::Radiator | Role::Board));
+        let ground =
+            pieces.iter().take_while(|p| matches!(p.role, Role::Ground | Role::Radiator | Role::Tank | Role::Board));
         let ground = ground.count();
         self.draw_pieces(view, &pieces[..ground]);
         // A shadow that reaches past the picture fades out before its edge.
@@ -1062,6 +1083,7 @@ impl Rig {
             Role::Ground => "",
             Role::Board => "board",
             Role::Radiator => "rad",
+            Role::Tank => "tank",
             _ => p.item.map_or("board", |n| self.items[n].layer),
         }
     }
@@ -1069,7 +1091,7 @@ impl Rig {
     fn draw_pieces(&self, view: &mut View, pieces: &[Piece]) {
         for p in pieces {
             let layer = self.layer_of(p);
-            if self.dyed.is_some() && p.role != Role::Small && part_of(layer) == self.dyed {
+            if self.dyed.is_some() && !matches!(p.role, Role::Small | Role::Hose(_)) && part_of(layer) == self.dyed {
                 if let Some(line) = self.rims.get(layer) {
                     view.over(line, p.at, p.alpha);
                 }
@@ -1156,6 +1178,15 @@ impl Rig {
         for (p, piece) in pieces.iter().enumerate() {
             let Some(n) = piece.item.filter(|n| self.items[*n].shown >= 1.0) else { continue };
             let i = &self.items[n];
+            let water = match piece.role {
+                Role::Tank => Some(What::Tank),
+                Role::Hose(k) => Some(What::Hose(k)),
+                _ => None,
+            };
+            if let Some(what) = water {
+                moving.push((p, n, what, piece.area()));
+                continue;
+            }
             let (fan, shifts): (_, &[f32]) = match piece.role {
                 Role::Radiator => ("fan_rad", &RAD_FANS),
                 Role::Body => i.fans(),
@@ -1204,7 +1235,8 @@ impl Rig {
         };
         let mut known = std::mem::take(&mut self.moving);
         // What stands on the board hides its lanes.
-        let over: Vec<_> = pieces.iter().filter(|p| matches!(p.role, Role::Body | Role::Small)).collect();
+        let over: Vec<_> =
+            pieces.iter().filter(|p| matches!(p.role, Role::Body | Role::Small | Role::Hose(_))).collect();
         let signals = &mut self.signals;
         self.moving = std::thread::scope(|scope| {
             let seen = &seen;
@@ -1258,6 +1290,16 @@ impl Rig {
                     if let Some(look) = &self.look {
                         look.shine(view, within, corners, |x, y| m.seen(x, y));
                     }
+                }
+                What::Hose(n) => {
+                    if let Some(line) = self.hoses.lines.get(n) {
+                        let scene = (self.fit.origin, self.fit.unit);
+                        self.water.draw_hose(view, within, (line, n), scene, |x, y| share(m.seen(x, y)));
+                    }
+                }
+                What::Tank => {
+                    let scene = (self.fit.origin, self.fit.unit);
+                    self.water.draw_tank(view, within, &self.layers, scene, |x, y| share(m.seen(x, y)));
                 }
                 What::Platter(at, center) => {
                     let arm = self.layers.get(&format!("hdd_arm{}", self.arm));
@@ -1321,7 +1363,9 @@ impl Rig {
         };
         let (u, v) = at(0.0);
         let fans = p.role == Role::Radiator && RAD_FANS.iter().any(fan);
-        Some((part, fans || (p.role != Role::Small && dyes.shines(layer, u, v))))
+        // A hose is nothing but its water.
+        let water = matches!(p.role, Role::Hose(_));
+        Some((part, fans || water || (p.role != Role::Small && dyes.shines(layer, u, v))))
     }
 }
 
