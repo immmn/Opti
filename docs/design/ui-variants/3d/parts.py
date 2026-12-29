@@ -56,6 +56,8 @@ def rrect(x, y, w, d, r, n=8):
     return out
 def label(t, x, y, z, s, m, rot=0, lie='z'):
     c = bpy.data.curves.new('l', 'FONT'); c.body = t; c.size = s; c.extrude = .004; c.font = bpy.data.fonts.load('C:/Windows/Fonts/bahnschrift.ttf', check_existing=True); o = bpy.data.objects.new('l', c); COL.objects.link(o); c.materials.append(m)
+    # Точка (x, y, z) — середина напису, а не його початок.
+    bpy.context.view_layer.update(); b = o.bound_box; c.offset_x, c.offset_y = -(b[0][0]+b[6][0])/2, -(b[0][1]+b[6][1])/2
     o.location = (x, -y, z); o.rotation_euler = {'z': (0, 0, -R(rot)), 'y': (R(90), 0, 0), 'x': (R(90), 0, R(90))}[lie]; return o
 def screw(x, y, z, r=.16):
     cyl(x, y, z, r, .1, M('steel'), .03, 32); box(x-r*.7, y-.025, z+.085, r*1.4, .05, .03, M('dark'), 0, 45); box(x-r*.7, y-.025, z+.085, r*1.4, .05, .03, M('dark'), 0, -45)
@@ -110,7 +112,7 @@ def board(tex):
     # Порти на задньому краї
     box(-.25, 1.5, 0, 2.3, 7.4, 2.1, M('alu'), .1)
     for y, w, h, z, k in ((1.8, 1.2, .5, 1.2, 'usb'), (1.8, 1.2, .5, .4, 'usb'), (3.4, 1.2, .5, 1.2, 'dark'), (3.4, 1.2, .5, .4, 'dark'), (5, 1.4, 1.2, .4, 'dark'), (6.8, 1.6, .4, .5, 'dark'), (6.8, 1.6, .4, 1.2, 'dark')): box(-.3, y, z, .2, w, h, M(k), .02)
-    box(.1, 1.8, 2.05, 1.7, 6.8, .1, M('white'), .06); label('OPTI', .6, 6.6, 2.16, .8, M('chipt'), -90)
+    box(.1, 1.8, 2.05, 1.7, 6.8, .1, M('white'), .06); label('OPTI', .95, 5.2, 2.16, .8, M('chipt'), -90)
     # Радіатори живлення
     for i in range(9): box(4.1+i*.62, .5, 0, .5, 1.35, 1.25-.05*(i % 2), M('alu'), .05)
     box(4, .75, 0, 5.6, .8, .95, M('white'), .06)
@@ -157,6 +159,59 @@ def cpu():
     for a in (45, 135, 225, 315): r = 2; o = box(cx-.09+math.cos(R(a))*2.0, cy-1.1+math.sin(R(a))*2.0, z+.05, .18, 2.2, .14, M('white'), .03, a-90)
     f = fan(cx, cy, z+.72, 2.9, 9, 'blade', .82, name='fan_cpu'); return [f]
 
+def stand(S, at, facing, name, D=1.25, blade='blade'):
+    # Вентилятор у рамці, що стоїть: робимо лежачим біля початку координат і повертаємо. facing: 'x' — праворуч-униз, 'y' — ліворуч-униз.
+    from mathutils import Matrix
+    old = set(COL.objects); c = S/2; r = c-.28; t = .2
+    for z in (0, D-t): plate(rrect(-c, -c, S, S, .5), z, t, M('white'), [(0, 0, r)], .05)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=r+.1, depth=D-.05, end_fill_type='NOTHING', location=(0, 0, D/2)); o = add(bpy.context.object, M('white')); finish(o, 0); m = o.modifiers.new('s', 'SOLIDIFY'); m.thickness = .1
+    e = c-.45
+    for x in (-e, e):
+        for y in (-e, e): cyl(x, y, .05, .29, D-.1, M('white'), .02); cyl(x, y, D-.01, .24, .05, M('soft'), .02); cyl(x, y, D+.03, .12, .05, M('steel'), .02)
+    bpy.ops.mesh.primitive_torus_add(major_radius=r+.08, minor_radius=.08, major_segments=128, minor_segments=16, location=(0, 0, D)); finish(add(bpy.context.object, M('ring')), 0)
+    for a in (45, 135, 225, 315): box(-.08+math.cos(R(a))*r*.68, -r*.35+math.sin(R(a))*r*.68, .02, .16, r*.7, .12, M('white'), .03, a-90)
+    f = fan(0, 0, D*.52, r-.12, 9, blade, D*.66, name=name); f.rotation_mode = 'ZYX'
+    T = Matrix.Translation((at[0], -at[1], at[2])) @ Matrix.Rotation(R(90), 4, 'Y' if facing == 'x' else 'X')
+    for o in set(COL.objects)-old:
+        if not o.parent: o.matrix_basis = T @ o.matrix_basis
+    return f
+
+def tower():
+    # Баштовий кулер: ребра лежать стосом, трубки йдуть крізь них угору, вентилятор жене повітря вздовж плати.
+    coll('cpu'); S = 5.5; cy = 5.5; X, W = 4.95, 3.0; Y = cy-S/2; z0 = 1.15
+    box(5.5, cy-1.5, .4, 3, 3, .32, M('copper'), .05); box(5.75, cy-1.75, .7, 2.5, 3.5, .3, M('nickel'), .06)
+    for i in range(4):
+        x = X+.5+i*.67
+        for s in (-1, 1): y = cy+s*(1.75 if i % 2 else 2.15); tube([(x, cy+s*.4, .62), (x, cy+s*1.3, .62), (x, y, 1.15), (x, y, 2.2), (x, y, z0+S+.12)], .16, M('copper')); cyl(x, y, z0+S+.05, .16, .2, M('copper'), .07)
+    for i in range(25): plate([(X, Y+.12), (X+.35, Y), (X+W, Y), (X+W, Y+S), (X+.35, Y+S), (X, Y+S-.12)], z0+i*.212, .055, M('fin'), (), 0)
+    plate(rrect(X-.03, Y-.03, W+.06, S+.06, .16), z0+S-.14, .14, M('white'), (), .04); label('OPTI', X+W/2, cy, z0+S+.012, .95, M('chipt'), -90)
+    return [stand(S, (X+W+.05, cy, z0+S/2), 'x', 'fan_cpu')]
+
+AIO = dict(cx=7, cy=5.5, x=4.7, y=-2.75, l=12.2, h=6.1, z=.1)
+AIO_TUBES = (-.45, 1.15), (.45, 1.75)  # збоку від середини помпи, висота штуцера
+def aio():
+    # Водяне охолодження: помпа на процесорі, радіатор із двома вентиляторами за платою. Трубки — окремо.
+    pump(); return radiator()
+def pump():
+    coll('cpu'); cx, cy = AIO['cx'], AIO['cy']
+    box(cx-1.6, cy-1.6, .4, 3.2, 3.2, .3, M('copper'), .05); plate(rrect(cx-1.95, cy-1.95, 3.9, 3.9, .6), .68, .3, M('steel'), (), .06)
+    cyl(cx, cy, .95, 1.8, 1.15, M('white'), .12, 128); cyl(cx, cy, 2.08, 1.52, .06, M('soft'), .02, 128)
+    bpy.ops.mesh.primitive_torus_add(major_radius=1.62, minor_radius=.09, major_segments=128, minor_segments=16, location=(cx, -cy, 2.12)); finish(add(bpy.context.object, M('ring')), 0)
+    label('OPTI', cx, cy, 2.15, .8, M('sticker'), -90)
+    for dy, z in AIO_TUBES: cyl(cx+1.85, cy+dy, z, .27, .5, M('steel'), .05, axis='x')
+def radiator():
+    coll('rad'); RX, RY, L, H, z0 = (AIO[k] for k in 'xylhz')
+    box(RX, RY, z0, L, .95, .3, M('soft'), .05); box(RX, RY, z0+H-.3, L, .95, .3, M('soft'), .05); box(RX-.55, RY, z0, .6, .95, H, M('soft'), .1); box(RX+L-.05, RY, z0, .9, .95, H, M('soft'), .1)
+    for i in range(58): box(RX+.1+i*.207, RY+.08, z0+.3, .05, .8, H-.6, M('fin'), 0)
+    for k in range(2): cyl(RX+L+.4, RY+1.05, AIO_TUBES[k][1]+.3+k*.35, .3, .35, M('steel'), .05, axis='y')
+    return [stand(6.0, (RX+3.05+i*6.1, RY+.95, z0+H/2), 'y', f'fan_rad{i}', 1.15) for i in range(2)]
+def aio_tubes(up=0):
+    # Трубки, коли помпу піднято на up: кінець біля помпи йде за нею, кінець біля радіатора стоїть, між ними згин.
+    coll('tubes'); cx, cy = AIO['cx'], AIO['cy']; ex, RY = AIO['x']+AIO['l']+.4, AIO['y']
+    for k, (dy, z) in enumerate(AIO_TUBES):
+        pts = [(cx+1.8, cy+dy, z, 1), (cx+2.7, cy+dy-.1, z, 1), (cx+3.9, cy-2.2+dy*.6, z+.5, .86), (cx+4.7, .35+dy*.7, z+.75, .5), (cx+7.2, -.45+dy*.6, z+.6, .16), (ex-.6, -.5+dy*.45, z+.35+k*.3, .02), (ex, -1.1, z+.3+k*.35, 0), (ex, RY+.8, z+.3+k*.35, 0)]
+        tube([(x, y, q+up*w) for x, y, q, w in pts], .23, M('black'))
+
 def ram(i, name=None):
     c = coll(name or f'ram{i}'); x = 12.35+i*1.0+.05; y, L, z = 1.35, 7.5, .42
     box(x+.16, y+.1, z, .1, L-.2, 1.5, M('pcbk'), .01); [box(x+.14, y+.35+k*.21, z+.02, .14, .13, .28, M('gold'), 0) for k in range(33) if k != 17]
@@ -167,7 +222,7 @@ def ram(i, name=None):
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free(); o = bpy.data.objects.new('hs', me); COL.objects.link(o); me.materials.append(M(k)); finish(o, .035)
     fx = x+.42
     for u in (.8, 1.15, 1.5, 5.75, 6.1, 6.45): o = box(fx-.005, y+u, z+.75, .03, .13, 1.05, M('teal2'), .01)
-    box(fx-.01, y+2.35, z+.8, .03, 2.8, .72, M('tag'), .02); label('RAM', fx+.025, y+4.55, z+1.0, .42, M('sticker'), lie='x')
+    box(fx-.01, y+2.35, z+.8, .03, 2.8, .72, M('tag'), .02); label('RAM', fx+.025, y+3.75, z+1.16, .42, M('sticker'), lie='x')
     box(x+.04, y+.75, z+2.42, .34, L-1.5, .34, M('ram_on'), .08)
     return []
 
@@ -201,14 +256,13 @@ def nvme(i, name=None):
     box(x, y, z, 1.45, 5.1, .08, M('pcbk'), .01); [box(x+.1+k*.1, y+.02, z+.07, .06, .3, .02, M('gold'), 0) for k in range(13) if k != 9]
     box(x+.25, y+.55, z+.08, .95, .95, .13, M('nickel'), .03); box(x+.2, y+1.65, z+.08, 1.05, .62, .13, M('chip'), .03)
     for k in range(2): box(x+.16, y+2.42+k*1.22, z+.08, 1.13, 1.08, .16, M('chip'), .03)
-    box(x+.09, y+2.3, z+.235, 1.27, 2.45, .015, M('yellow'), .003); box(x+.09, y+2.3, z+.25, 1.27, .5, .006, M('tag'), 0); label('NVMe', x+.2, y+4.55, z+.256, .42, M('tag'), -90); label('SSD', x+.72, y+4.55, z+.256, .3, M('tag'), -90)
-    for k in range(5): box(x+1.05, y+3.0+k*.3, z+.25, .22, .12+.05*(k % 2), .005, M('tag'), 0)
+    box(x+.09, y+2.3, z+.235, 1.27, 2.45, .015, M('yellow'), .003); box(x+.09, y+2.3, z+.25, 1.27, .5, .006, M('tag'), 0); label('NVMe', x+.725, y+3.775, z+.256, .56, M('tag'), -90)
     box(x+.12, y+4.72, z+.08, .16, .1, .07, M('led'), .01)
     for a, b in ((.1, 1.55), (1.28, 1.7), (.08, 2.05), (1.3, .7)): box(x+a, y+b, z+.08, .08, .14, .06, M('brass'), .01)
     cyl(x+.725, y+4.95, z+.08, .26, .07, M('steel'), .03); return []
 
 def ssd(name='ssd'):
-    coll(name); x, y = 22.2, 2; box(x, y, 0, 4.6, 6.6, .55, M('soft'), .16); box(x+.45, y+.5, .55, 3.7, 4.4, .02, M('sticker'), .005); box(x+.45, y+.5, .57, 3.7, 1.0, .008, M('yellow'), 0); label('SATA SSD', x+1.2, y+4.6, .585, .62, M('tag'), -90); box(x+.8, y+6.45, .12, 3, .25, .28, M('black'), .03); [screw(x+a, y+b, .52, .13) for a in (.3, 4.3) for b in (.3, 6.3)]; return []
+    coll(name); x, y = 22.2, 2; box(x, y, 0, 4.6, 6.6, .55, M('soft'), .16); box(x+.45, y+.5, .55, 3.7, 4.4, .02, M('sticker'), .005); box(x+.45, y+.5, .57, 3.7, 1.0, .008, M('yellow'), 0); label('SATA SSD', x+2.3, y+3.2, .585, .62, M('tag'), -90); box(x+.8, y+6.45, .12, 3, .25, .28, M('black'), .03); [screw(x+a, y+b, .52, .13) for a in (.3, 4.3) for b in (.3, 6.3)]; return []
 
 PORT = 5.9, 7.15  # середина роз'ємів SATA на платі
 CABLES = dict(cab_ssd=(5.2, 0), cab_hdd=(6.0, 0), cab2_ssd=(5.2+7.8, 1), cab2_hdd=(6.0+7.8, 1), cab3_hdd=(6.0+9.6, 1))
@@ -230,13 +284,13 @@ def riser():
 def battery(name='battery'):
     coll(name); x, y = 22.2, 2; box(x, y, 0, 5.4, 9.2, .75, M('soft'), .2)
     for i in range(3): box(x+.35, y+.4+i*2.85, .7, 4.7, 2.65, .1, M('pcbk'), .08)
-    box(x+.7, y+3.4, .8, 4.0, 2.3, .015, M('sticker'), .004); label('Li-ion', x+1.3, y+5.1, .82, .95, M('tag')); box(x+.35, y+9.0, .25, 4.7, .28, .3, M('bar'), .04)
+    box(x+.7, y+3.4, .8, 4.0, 2.3, .015, M('sticker'), .004); label('Li-ion', x+2.7, y+4.55, .82, .95, M('tag')); box(x+.35, y+9.0, .25, 4.7, .28, .3, M('bar'), .04)
     tube([(20.2, 8.4, .3), (20.9, 8.4, .3), (21.7, 6.2, .1), (22.4, 6.0, .4)], .12, M('coral2')); return []
 def hdd(name='hdd'):
     # Диск зі знятою кришкою: пластина крутиться, голівка ходить
     coll(name); x, y, W, D = 22.2, 1.4, 6.2, 8.8; cx, cy = x+W/2, y+3.2
     box(x, y, 0, W, D, .7, M('alu'), .12); plate(rrect(x, y, W, D, .4), .7, .5, M('alu'), [(cx, cy, 2.86)], .06)
-    box(x+.35, y+6.2, 1.18, W-.7, 2.2, .06, M('soft'), .04); label('HDD', x+.7, y+8.1, 1.25, 1.0, M('chipt'))
+    box(x+.35, y+6.2, 1.18, W-.7, 2.2, .06, M('soft'), .04); label('HDD', x+W/2, y+7.3, 1.25, 1.0, M('chipt'))
     p = cyl(cx, cy, .86, 2.75, .07, M('nickel'), .02, 128); p.name = 'platter'; cyl(cx, cy, .92, .75, .12, M('steel'), .04); [cyl(cx+.5*math.cos(a), cy+.5*math.sin(a), 1.03, .09, .03, M('dark'), 0, 16) for a in [k*math.tau/6 for k in range(6)]]
     a = box(cx+1.9, cy-.1, 1.0, .28, 3.0, .08, M('steel'), .03, 28); a.name = 'arm'; cyl(cx+2.35, cy+2.35, .9, .42, .26, M('steel'), .05); return []
 
@@ -289,15 +343,15 @@ def lcool():
     return fans
 def lram():
     coll('lram'); x, y, z = 4.6, 6.85, .42; box(x, y, z, 6.8, 2.5, .09, M('pcbk'), .02); [box(x+.1+k*.165, y+2.32, z+.075, .1, .2, .03, M('gold'), 0) for k in range(40) if k != 17]
-    [box(x+.3+k*1.62, y+.5, z+.09, 1.32, 1.05, .13, M('chip'), .03) for k in range(4)]; box(x+.25, y+.42, z+.225, 6.3, 1.2, .02, M('teal'), .005); label('RAM', x+.6, y+1.3, z+.25, .62, M('sticker')); box(x+.2, y+1.85, z+.09, 6.4, .24, .12, M('ram_on'), .04)
+    [box(x+.3+k*1.62, y+.5, z+.09, 1.32, 1.05, .13, M('chip'), .03) for k in range(4)]; box(x+.25, y+.42, z+.225, 6.3, 1.2, .02, M('teal'), .005); label('RAM', x+3.4, y+1.02, z+.25, .62, M('sticker')); box(x+.2, y+1.85, z+.09, 6.4, .24, .12, M('ram_on'), .04)
     return []
 def lnvme():
     coll('lnvme'); x, y, z = 14.8, 7.4, .42; box(x, y, z, 5.1, 1.45, .08, M('pcbk'), .01); box(x+.5, y+.25, z+.08, .95, .95, .13, M('nickel'), .03); box(x+1.6, y+.2, z+.08, .62, 1.05, .13, M('chip'), .03); [box(x+2.38+k*1.2, y+.16, z+.08, 1.08, 1.13, .16, M('chip'), .03) for k in range(2)]
-    box(x+2.3, y+.09, z+.235, 2.4, 1.27, .015, M('yellow'), .003); box(x+2.3, y+.09, z+.25, .5, 1.27, .006, M('tag'), 0); label('SSD', x+2.95, y+1.0, z+.256, .62, M('tag')); box(x+4.78, y+.12, z+.08, .1, .16, .07, M('led'), .01); cyl(x+4.95, y+.725, z+.08, .24, .07, M('steel'), .03); [box(x+.02, y+.1+k*.1, z+.07, .3, .06, .02, M('gold'), 0) for k in range(13) if k != 4]; return []
+    box(x+2.3, y+.09, z+.235, 2.4, 1.27, .015, M('yellow'), .003); box(x+2.3, y+.09, z+.25, .5, 1.27, .006, M('tag'), 0); label('SSD', x+3.75, y+.725, z+.256, .62, M('tag')); box(x+4.78, y+.12, z+.08, .1, .16, .07, M('led'), .01); cyl(x+4.95, y+.725, z+.08, .24, .07, M('steel'), .03); [box(x+.02, y+.1+k*.1, z+.07, .3, .06, .02, M('gold'), 0) for k in range(13) if k != 4]; return []
 def lbat():
     coll('lbat'); x, y, z, W, D = 1.2, 10.1, .06, 19.6, 4.1; box(x, y, z, W, D, .5, M('soft'), .14)
     for i in range(4): box(x+.3+i*4.78, y+.3, z+.46, 4.66, D-1.05, .12, M('pcbk'), .1)
-    box(x+5.4, y+.65, z+.58, 8.8, 2.0, .015, M('sticker'), .004); label('Li-ion', x+5.8, y+2.2, z+.6, 1.25, M('tag')); [box(x+10.6+k*.34, y+1.0, z+.596, .12+.08*(k % 3 == 0), 1.3, .004, M('tag'), 0) for k in range(9)]
+    box(x+5.4, y+.65, z+.58, 8.8, 2.0, .015, M('sticker'), .004); label('Li-ion', x+7.9, y+1.65, z+.6, 1.25, M('tag')); [box(x+10.6+k*.34, y+1.0, z+.596, .12+.08*(k % 3 == 0), 1.3, .004, M('tag'), 0) for k in range(9)]
     box(x+.6, y+D-.52, z+.47, W-1.2, .26, .1, M('bar'), .04); box(12, 9.62, .3, .95, .6, .22, M('black'), .04); return []
 def chips():
     for n, k, s in (('ccpu', 'tag', (1.9, 1.3)), ('cgpu', 'teal2', (1.7, 1.7))):
