@@ -43,6 +43,8 @@
     label { padding-right: 4px }
     input { margin: 0; width: 16px; height: 16px; accent-color: #086abd }
     :focus-visible { outline: 3px solid #086abd; outline-offset: 3px }
+    #exit { min-height: 48px; padding: 0 8px 8px 21px; gap: 8px; flex-wrap: wrap }
+    #flows { display: flex; gap: 4px; flex-wrap: wrap }
     canvas { display: block; width: 100%; height: auto; aspect-ratio: 1120 / 751 }
     .night body { background: #0a0f1a; color: #e6ecf6 }
     .night button:hover, .night label:hover { background: #ffffff1c }
@@ -73,6 +75,7 @@
         <label><input type="checkbox" id="slow">Повільно ×0,25</label>
       </section>
     </header>
+    <section id="exit" hidden>Перехід ока в знак:<div id="flows"></div></section>
     <canvas width="1120" height="751" aria-label="Заставка Opti"></canvas>
   </main>
 </body>
