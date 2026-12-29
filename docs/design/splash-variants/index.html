@@ -18,7 +18,7 @@
     }
     main { display: flex; flex-direction: column }
     header, nav, button, label, section { display: flex; align-items: center }
-    header { justify-content: space-between; min-height: 68px; flex-wrap: wrap; padding: 8px }
+    header { justify-content: space-between; flex-wrap: wrap; gap: 8px 20px; padding: 12px 8px }
     section, nav { gap: 4px }
     button, label {
       font: inherit;
@@ -27,7 +27,7 @@
       background: transparent;
       padding: 0 13px;
       gap: 8px;
-      height: 40px;
+      min-height: 44px;
       border-radius: 7px;
       cursor: pointer;
     }
@@ -36,6 +36,7 @@
     #eyes button { padding: 0; width: 44px; justify-content: center; background: #fafaf8 }
     #eyes button[aria-pressed=true] { outline: 2px solid #0969ba; outline-offset: 1px }
     #eyes { gap: 8px }
+    section { flex-wrap: wrap }
     #replay { background: #fff }
     #done { background: #086abd; color: #fff }
     #done:hover { background: #0a5ca3 }
@@ -43,7 +44,8 @@
     label { padding-right: 4px }
     input { margin: 0; width: 16px; height: 16px; accent-color: #086abd }
     :focus-visible { outline: 3px solid #086abd; outline-offset: 3px }
-    #exit { min-height: 48px; padding: 0 8px 8px 21px; gap: 8px; flex-wrap: wrap }
+    ::selection { background: #086abd; color: #fff }
+    #exit { padding: 0 8px 12px 21px; gap: 8px; flex-wrap: wrap }
     #flows { display: flex; gap: 4px; flex-wrap: wrap }
     canvas { display: block; width: 100%; height: auto; aspect-ratio: 1120 / 751 }
     .night body { background: #0a0f1a; color: #e6ecf6 }
@@ -52,7 +54,6 @@
     .night #replay { background: #1d273a }
     .night #eyes button { background: #fafaf8 }
     [hidden] { display: none !important }
-    @media (height < 819px) { header { order: 1 } }
   </style>
 </head>
 <body>
@@ -76,7 +77,7 @@
       </section>
     </header>
     <section id="exit" hidden>Перехід ока в знак:<div id="flows"></div></section>
-    <canvas width="1120" height="751" aria-label="Заставка Opti"></canvas>
+    <canvas width="1120" height="751" role="img" aria-label="Заставка Opti"></canvas>
   </main>
 </body>
 </html>

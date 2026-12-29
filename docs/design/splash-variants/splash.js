@@ -20,7 +20,13 @@ function linear(x,y,u,v,...colors) {
 function radial(x,y,r,...colors) {
   return stops(c.createRadialGradient(x,y,0,0,0,r),colors);
 }
+// Колір під напівпрозорими частинами, коли елемент готуємо до польоту.
+let backing;
 function fill(path, color, opacity=1, rule='nonzero') {
+  if (backing && opacity<1) {
+    c.fillStyle = backing;
+    c.fill(path,rule);
+  }
   const alpha = c.globalAlpha;
   c.globalAlpha *= opacity;
   c.fillStyle = color;
@@ -118,10 +124,11 @@ function artwork(eye,dark) {
   }
   const get = key => read(layer(source,key));
   const iris = layer(source,'iris');
+  const rim = attr(layer(source,'edge').querySelector('path'),'d').match(/-?[\d.]+/g).map(Number);
   const edges = get('edge');
   const back = source.querySelector('defs + path');
   return {
-    id:eye.id, icon:read(layer(icon,'icon')), edges,
+    id:eye.id, corners:[rim.slice(0,2),rim.slice(-2)], icon:read(layer(icon,'icon')), edges,
     white:paint(attr(back,'fill')), bg:gradient('bg'), ink:gradient('ink'),
     rim:[...iris.children].slice(0,2).flatMap(node=>read(node)),
     rays:get('rays'), star:get('star'),
@@ -216,65 +223,63 @@ function blink(t) {
   return 1;
 }
 
-// Краї аркушів проходять повз камеру швидше за райдужку.
-function paper(t,open,exit) {
-  const [,deep,ink,light,accent] = palette;
-  const idle = smooth((t-900)/1600);
+// Далекі стрічки за оком.
+function farRibbons(t) {
+  const [,,ink] = palette, idle = smooth((t-900)/1600), near = smooth(t/1420);
   const pan = 1-smooth(t/1500)+.5*idle*sway(t,1);
-  const near = smooth(t/1420);
-  const fade = 1-smooth(exit*2.4);
-  const s = .68+.23*near+.02*sin(t*.0017);
   c.save();
-  c.globalAlpha *= fade;
   c.translate(-pan*48,-9*pan+9*idle*sway(t,5));
   c.scale(2.2-.06*near,1.17+.11*near+.05*idle*sway(t,2));
   c.transform(1,.045*pan,0,1,0,0);
   // Зріз паперу, пофарбований зісподу.
-  const sheet = art.ribbons.find(p=>!p.width);
   c.save();
   c.translate(-pan*6,7);
-  fill(sheet.path,ink,.62);
+  fill(art.ribbons.find(p=>!p.width).path,ink,.62);
   c.restore();
   draw(art.ribbons);
   c.restore();
-
-  const turn = .85*near+.00055*t;
-  if (!exit) {
-    c.save();
-    c.scale(s,s);
-    eyeFace(open,turn,7);
-    c.restore();
-  } else snapshot(s,open,turn);
-
+}
+// Ближня стрічка: 0 — ліва, 1 — права. Хвиля біжить від краю вікна до ока.
+function nearRibbon(t,i) {
+  const [,deep,ink,light,accent] = palette, idle = smooth((t-900)/1600), near = smooth(t/1420);
+  const pan = 1-smooth(t/1500)+.5*idle*sway(t,1);
+  const wave = [0,1,2].map(k=>Math.round(10*idle*[34,30,9][k]*sin(t*.00105-k*1.15+i*2.4))/10);
+  const top = `M-698 122C-458 ${-232+wave[0]} -367 ${105+wave[1]} -155 ${28+wave[2]}`;
+  const ribbon = new Path2D(`${top}C-354 ${159+wave[1]} -470 ${-138+wave[0]} -698 218Z`);
+  const shine = 95*idle*sway(t,3+i);
   c.save();
-  c.globalAlpha *= fade;
   c.translate(70*pan,12*pan);
   c.scale(1+.07*near,1+.1*near);
-  // Дві ближні стрічки огинають кутики ока. Хвиля біжить від краю вікна до ока.
-  for (let i=0;i<2;i++) {
-    const wave = [0,1,2].map(k=>Math.round(10*idle*[34,30,9][k]*sin(t*.00105-k*1.15+i*2.4))/10);
-    const top = `M-698 122C-458 ${-232+wave[0]} -367 ${105+wave[1]} -155 ${28+wave[2]}`;
-    const ribbon = new Path2D(`${top}C-354 ${159+wave[1]} -470 ${-138+wave[0]} -698 218Z`);
-    const shine = 95*idle*sway(t,3+i);
-    c.save();
-    c.translate(0,27*(1-near));
-    c.save();
-    c.translate(pan*20,18);
-    fill(ribbon,deep,.19);
-    c.translate(-pan*13,-10);
-    fill(ribbon,deep);
-    c.restore();
-    fill(ribbon,linear(-570+shine,0,-165+shine,0,ink,light,'#fff',light,ink));
-    stroke(new Path2D(top.replace('122','117')),accent,2.4);
-    c.restore();
-    c.rotate(PI);
-  }
+  if (i) c.rotate(PI);
+  c.translate(0,27*(1-near));
+  c.save();
+  c.translate(pan*20,18);
+  fill(ribbon,deep,.19);
+  c.translate(-pan*13,-10);
+  fill(ribbon,deep);
   c.restore();
+  fill(ribbon,linear(-570+shine,0,-165+shine,0,ink,light,'#fff',light,ink));
+  stroke(new Path2D(top.replace('122','117')),accent,2.4);
+  c.restore();
+}
+const eyeSize = t => .68+.23*smooth(t/1420)+.02*sin(t*.0017);
+const eyeTurn = t => .85*smooth(t/1420)+.00055*t;
+
+function paper(t,open) {
+  const [,,,light,accent] = palette;
+  farRibbons(t);
+  c.save();
+  c.scale(eyeSize(t),eyeSize(t));
+  eyeFace(open,eyeTurn(t),7);
+  c.restore();
+  nearRibbon(t,0);
+  nearRibbon(t,1);
+  const idle = smooth((t-900)/1600);
 
   // Іскри спалахують кожна у своєму ритмі.
   c.save();
   for (let i=0;i<9;i++) {
-    const glow = Math.max(0,sin(t*(.0008+.00013*i)+i*2.1))**6*idle*fade;
+    const glow = Math.max(0,sin(t*(.0008+.00013*i)+i*2.1))**6*idle;
     if (glow<.02) continue;
     const a = i*2.4+.6, d = 9*glow;
     const u = 430*cos(a)*(.75+.25*sin(i*5)), v = 205*sin(a);
@@ -292,11 +297,16 @@ const screen = (()=>{
   return [corner(-1,1),corner(1,1),corner(-1,-1)];
 })();
 const shots = {};
-for (const name of ['near','wide','near-night','wide-night']) {
-  // Розпакований знімок лежить у пам'яті, інакше повтор починається ривком.
-  const im = new Image();
-  im.onload = async ()=>{ shots[name] = await createImageBitmap(im); };
-  im.src = name+'.webp';
+// Знімки лише поточної теми. Лежать розпаковані, щоб повтор не смикався.
+function load() {
+  for (const n of ['near',...Array.from({length:8},(_,i)=>'spin-'+i)]) {
+    const name = n+(night?'-night':'');
+    if (name in shots) continue;
+    shots[name] = undefined;
+    const im = new Image();
+    im.onload = async ()=>{ shots[name] = await createImageBitmap(im); };
+    im.src = name+'.webp';
+  }
 }
 function shot(name,units,center,k,at) {
   const im = shots[name+(night?'-night':'')];
@@ -319,7 +329,8 @@ function zoom(t,ready) {
   if (far<1) shot('near',13,pumpAt,k,at);
   if (far) {
     c.globalAlpha = far;
-    shot('wide',36,sceneAt,k,at);
+    // Вентилятори: вісім кадрів по 5° — це крок між сусідніми лопатями.
+    shot('spin-'+(Math.floor(t*.045)%8),36,sceneAt,k,at);
     c.globalAlpha = 1;
   }
 
@@ -358,17 +369,13 @@ function bar(x,y,w,color,t,ready) {
   rect(x,y,w*part,3,color,1.5);
 }
 
-function mock(exit) {
+function mock() {
   const [ink,muted,page,panel,line,pick,link,good,track] = night
     ? ['#e9eef7','#9aa8bd','#111827','#1a2437','#253149','#223657','#9cc7ff','#5fd6b4','#2a3750']
     : ['#203049','#556579','#f4f6f9','white','#e1e7ee','#e7f1ff','#1259a3','#087b67','#edf1f7'];
   rect(0,0,1120,751,page);
   rect(0,0,218,751,panel);
   rect(217,0,1,751,line);
-  c.save();
-  c.globalAlpha = smooth((exit-.965)/.035);
-  label('Opti',75,51,25,ink);
-  c.restore();
   rect(14,93,190,42,pick,8);
   ['Головна','Стан ПК','Твіки','Очищення','Автозапуск','Програми','Звук','Ігровий режим','Налаштування']
     .forEach((item,i)=>label(item,30,120+i*48,15,i?muted:link,i?400:600));
@@ -388,131 +395,254 @@ function mock(exit) {
   });
 }
 
-// ── Перехід: око частинами перетікає в знак меню ──
+// ── Перехід: елементи ока й стрічки самі перетікають у знак меню ──
 const EYE = {x:560, y:313}, SIGN = {x:42, y:42}, TINY = 42/560;
-const HALF = {w:330, h:200};
-const copy = document.createElement('canvas');
-copy.width = HALF.w*3; copy.height = HALF.h*3;
-const copyContext = copy.getContext('2d');
-// Око малюємо окремо, щоб потім різати готову картинку.
-function snapshot(s,open,turn) {
-  const main = c;
-  c = copyContext;
-  c.setTransform(1,0,0,1,0,0);
-  c.clearRect(0,0,copy.width,copy.height);
-  c.setTransform(1.5*s,0,0,1.5*s,copy.width/2,copy.height/2);
-  eyeFace(open,turn,7);
-  c = main;
-}
-const noise = n => Math.abs(sin(n*12.9898+4.1)*43758.5453%1);
 const clamp = t => Math.min(1,Math.max(0,t));
-// Шлях хвилею: вниз-ліворуч, потім угору до знака. bend зсуває частину вбік від решти.
-function route(u,bend=0) {
-  const v = 1-u, at = (a,b,d,e) => v*v*v*a+3*v*v*u*b+3*v*u*u*d+u*u*u*e;
-  const go = (a,b,d,e) => 3*(v*v*(b-a)+2*v*u*(d-b)+u*u*(e-d));
-  const dx = go(EYE.x,350,190,SIGN.x), dy = go(EYE.y,505,40,SIGN.y), len = Math.hypot(dx,dy);
-  const side = bend*sin(PI*u);
-  return {x:at(EYE.x,350,190,SIGN.x)-dy/len*side, y:at(EYE.y,505,40,SIGN.y)+dx/len*side, dx, dy};
-}
 const shrink = u => mix(1,TINY,smooth(u));
-// Частина ока: контур у координатах ока, зсув, поворот, розмір.
-function piece(path,center,at,angle,size,flip) {
+
+// Елементи в координатах ока. Кожен — окремий малюнок, нічого не ріжемо.
+const elements = {
+  far:   {x0:-700,x1:700,h:240,draw:t=>farRibbons(t)},
+  left:  {x0:-790,x1:-120,h:270,draw:t=>nearRibbon(t,0)},
+  right: {x0:120,x1:790,h:270,draw:t=>nearRibbon(t,1)},
+  white: {x0:-230,x1:230,h:150,eye:true,draw(){
+    const hole = new Path2D(art.edges[0].animate(1));
+    hole.addPath(art.edges[1].animate(1));
+    c.clip(hole,'evenodd');
+    rect(-225,-130,450,260,art.white);
+    draw(art.shadow);
+  }},
+  lower: {x0:-320,x1:320,h:190,eye:true,draw:()=>lid(1)},
+  upper: {x0:-320,x1:320,h:190,eye:true,draw:()=>lid(0)},
+  iris:  {x0:-115,x1:115,h:115,eye:true,draw(t){
+    draw(art.rim);
+    c.save();
+    c.rotate(eyeTurn(t));
+    draw(art.rays);
+    c.restore();
+    draw(art.glints);
+  }},
+  star:  {x0:-90,x1:90,h:90,eye:true,draw(t){
+    const size = 1+.045*sin(3*eyeTurn(t));
+    c.scale(size,size);
+    c.rotate(-eyeTurn(t)*.19);
+    draw(art.star);
+  }}
+};
+function lid(side) {
+  const [,deep,pigment,light] = palette, [[ax,ay],[bx,by]] = art.corners;
+  const slope = (by-ay)/(bx-ax), at = x => ay+(x-ax)*slope, end = side?400:-400;
   c.save();
-  c.translate(at.x,at.y);
-  c.rotate(angle);
-  c.scale(size*flip,size);
-  c.translate(-center[0],-center[1]);
-  c.clip(path);
-  c.drawImage(copy,-HALF.w,-HALF.h,HALF.w*2,HALF.h*2);
+  c.clip(new Path2D(`M-400 ${at(-400)}L400 ${at(400)}V${end}H-400Z`));
+  const lower = art.edges[1].animate(1);
+  if (side) {
+    c.save();
+    c.translate(0,5);
+    stroke(lower,deep,10,.88);
+    c.restore();
+  }
+  draw(art.lid);
+  if (side) stroke(lower,art.ink,3);
+  else stroke(art.edges[0].animate(1),linear(-185,0,178,36,pigment,light,'#fff',light,pigment),2.3);
+  draw(art.front);
   c.restore();
 }
-const polygon = points => new Path2D('M'+points.map(p=>p.join(' ')).join('L')+'Z');
-
-const sheets = Array.from({length:15},(_,k)=>{
-  const w = HALF.w*2/15, x = -HALF.w+k*w, edge = (x,k) => Array.from({length:9},(_,i)=>[x+(k%15?13*sin(i*.8+k*1.7):0),-HALF.h+i*HALF.h/4]);
-  return {center:[x+w/2,0], path:polygon([...edge(x,k),...edge(x+w+.7,k+1).reverse()]), late:k/14, k};
-});
-const mosaic = (()=>{
-  const cols = 12, rows = 7, dot = (i,j) => [
-    -HALF.w+i*HALF.w*2/cols+(i%cols?(noise(i*7+j*31)-.5)*34:0),
-    -HALF.h+j*HALF.h*2/rows+(j%rows?(noise(i*17+j*5)-.5)*34:0)];
-  const all = [];
-  for (let i=0;i<cols;i++) for (let j=0;j<rows;j++) {
-    const [a,b,d,e] = [dot(i,j),dot(i+1,j),dot(i+1,j+1),dot(i,j+1)];
-    for (const tri of (i+j)%2?[[a,b,d],[a,d,e]]:[[a,b,e],[b,d,e]]) {
-      const center = [0,1].map(n=>(tri[0][n]+tri[1][n]+tri[2][n])/3), k = all.length;
-      const grown = tri.map(p=>p.map((v,n)=>v+Math.sign(v-center[n])*.5));
-      all.push({center,path:polygon(grown),late:clamp((center[0]+HALF.w)/HALF.w/2*.72+noise(k)*.28),k});
-    }
+// Малюнки готуємо раз, на початку переходу, далі лише рухаємо.
+let packed;
+function pack(t) {
+  if (packed && packed.t===t && packed.art===art) return packed;
+  packed = {t,art};
+  const main = c, sharp = 1.5;
+  for (const [name,e] of Object.entries(elements)) {
+    const image = document.createElement('canvas');
+    image.width = (e.x1-e.x0)*sharp;
+    image.height = e.h*2*sharp;
+    c = image.getContext('2d');
+    c.setTransform(sharp,0,0,sharp,-e.x0*sharp,e.h*sharp);
+    if (e.eye) c.scale(eyeSize(t),eyeSize(t));
+    // Смужки перекриваються, тож напівпрозорий елемент пішов би смугами.
+    backing = e.eye ? undefined : palette[0];
+    e.draw(t);
+    packed[name] = image;
   }
-  return all;
-})();
-const swirl = [0,44,84,128,180,245,340].flatMap((from,ring,radii)=>{
-  if (ring===radii.length-1) return [];
-  const to = radii[ring+1], count = ring?5+2*ring:1;
-  return Array.from({length:count},(_,k)=>{
-    const a = tau*k/count+ring*.4, b = a+tau/count+.012, m = (a+b)/2, path = new Path2D();
-    path.arc(0,0,to+.6,a,b);
-    path.arc(0,0,from,b,a,true);
-    path.closePath();
-    return {center:ring?[(from+to)/2*cos(m),(from+to)/2*sin(m)]:[0,0],path,late:(1-ring/5)*.88+.12*noise(k+ring*9),k:k+ring*20};
-  });
-});
-
-// Кожен варіант малює частини для моменту t (0–1) і повертає, скільки вже на місці.
-const flows = {
-  'Течія'(t) {
-    const count = 120, edges = [];
-    for (let i=0;i<=count;i++) {
-      const u = smoother((t-.42*i/count)/.58), x = -HALF.w+i*HALF.w*2/count;
-      const p = route(u), size = shrink(u), lean = sin(PI*u)**.6;
-      const angle = Math.atan2(-p.dy,-p.dx)*lean;
-      // Посередині шляху стрічка вужча, як струмінь.
-      const tall = size*(1-.45*lean);
-      edges.push({x:p.x+x*size*cos(angle),y:p.y+x*size*sin(angle),nx:-sin(angle)*tall,ny:cos(angle)*tall,u});
-    }
-    for (let i=0;i<count;i++) {
-      const a = edges[i], b = edges[i+1], w = HALF.w*2/count;
-      if (a.u===1) continue;
-      const nx = (a.nx+b.nx)/2, ny = (a.ny+b.ny)/2, dx = (b.x-a.x)/w, dy = (b.y-a.y)/w, len = Math.hypot(dx,dy)*w;
-      // Смужка заходить під сусідню, щоб між ними не було швів.
-      const over = Math.min(6,1+1.6/Math.max(.1,len)), part = Math.min(over,count-i), step = copy.width/count;
-      c.save();
-      c.transform(dx,dy,nx,ny,a.x,a.y);
-      c.drawImage(copy,i*step,0,part*step,copy.height,0,-HALF.h,w*part,HALF.h*2);
-      c.restore();
-    }
-    return edges.filter(e=>e.u>.97).length/edges.length;
-  },
-  'Аркуші'(t) { return scatter(sheets,t,.5,(p,u)=>({
-    bend:(p.k%2?1:-1)*(38+30*noise(p.k)), angle:sin(PI*u)*(p.k%2?.9:-.7), flip:1-.75*sin(PI*u)*Math.abs(sin(u*7+p.k))})); },
-  'Мозаїка'(t) { return scatter(mosaic,t,.55,(p,u)=>({
-    bend:(noise(p.k+50)-.5)*230, angle:sin(PI*u)*(noise(p.k+90)-.5)*5, flip:1})); },
-  'Вихор'(t) { return scatter(swirl,t,.5,(p,u)=>({bend:0, angle:tau*smooth(u), flip:1, orbit:true})); }
-};
-function scatter(parts,t,spread,how) {
-  let landed = 0;
-  for (const p of parts) {
-    const u = smoother((t-spread*p.late)/(1-spread));
-    if (u>.97) landed++;
-    if (u===1) continue;
-    const {bend,angle,flip,orbit} = how(p,u), size = shrink(u), at = route(u,bend);
-    const [x,y] = p.center, q = orbit ? angle : 0;
-    // «Вихор»: частини кружляють навколо спільного центра й лише потім стискаються.
-    const out = orbit ? size*(1+.35*sin(PI*u)) : size;
-    c.globalAlpha = 1-smooth((u-.9)/.1);
-    piece(p.path,p.center,{x:at.x+(x*cos(q)-y*sin(q))*out,y:at.y+(x*sin(q)+y*cos(q))*out},angle,size,flip);
-  }
-  c.globalAlpha = 1;
-  return landed/parts.length;
+  backing = undefined;
+  c = main;
+  return packed;
 }
-const FLOW = 1050;
+
+// Головна течія: вниз-ліворуч, тоді вгору до знака.
+function river(u) {
+  const v = 1-u, at = (a,b,d,e) => v*v*v*a+3*v*v*u*b+3*v*u*u*d+u*u*u*e;
+  return {x:at(EYE.x,350,190,SIGN.x),y:at(EYE.y,505,40,SIGN.y)};
+}
+// Рукав, що переплітається з течією: side — з якого боку, turns — скільки разів перетне.
+const braid = (side,turns=1) => track(u => {
+  const p = river(u), q = river(Math.min(1,u+.01)), o = river(Math.max(0,u-.01));
+  const dx = q.x-o.x, dy = q.y-o.y, len = Math.hypot(dx,dy)||1;
+  const off = side*sin(PI*u)*cos(PI*turns*u);
+  return {x:p.x-dy/len*off,y:p.y+dx/len*off};
+});
+// Кружляння навколо райдужки, що летить. Починається плавно, з ходу течії.
+const orbit = (radius,from,turns) => track(u => {
+  const p = river(u), a = from+tau*turns*u, d = radius*sin(PI*u)**2*(1-.35*u);
+  return {x:p.x+d*cos(a),y:p.y+d*.75*sin(a)};
+});
+// Шлях із нахилом у кожній точці. Нахил рахуємо від початку, щоб він не стрибав на повному оберті.
+function track(at) {
+  const count = 160, lean = [];
+  for (let i=0;i<=count;i++) {
+    const o = at(Math.max(0,(i-1)/count)), q = at(Math.min(1,(i+1)/count));
+    let a = Math.atan2(o.y-q.y,o.x-q.x);
+    if (i) a += tau*Math.round((lean[i-1]-a)/tau);
+    lean.push(a);
+  }
+  return u => {
+    const v = u*count, i = Math.min(count-1,Math.floor(v));
+    return {...at(u),angle:mix(lean[i],lean[i+1],v-i)};
+  };
+}
+const straight = track(river);
+// Елемент тече: ближчий до знака край рушає першим, решта тягнеться за ним.
+function stream(name,t,{start,stretch,dur,path,neck=.4,fade}) {
+  const {x0,x1,h} = elements[name], image = packed[name], count = Math.round((x1-x0)/4), w = (x1-x0)/count;
+  const edges = [];
+  for (let i=0;i<=count;i++) {
+    const u = smoother((t-start-stretch*i/count)/dur), x = x0+i*w, size = shrink(u);
+    const p = path(u), lean = sin(PI*u)**.6, angle = p.angle*lean;
+    // У русі краї тоншають, як у краплі: обрізаних хвостів не видно.
+    const taper = smooth(Math.min(i,count-i)/count/.4), tall = size*(1-neck*lean)*mix(1,taper,Math.min(1,lean*1.3));
+    edges.push({x:p.x+x*size*cos(angle),y:p.y+x*size*sin(angle),nx:-sin(angle)*tall,ny:cos(angle)*tall,u});
+  }
+  const step = image.width/count, alpha = c.globalAlpha;
+  for (let i=0;i<count;i++) {
+    const a = edges[i], b = edges[i+1];
+    if (a.u===1) continue;
+    const dx = (b.x-a.x)/w, dy = (b.y-a.y)/w, part = Math.min(6,1+1.6/Math.max(.1,Math.hypot(dx,dy)*w),count-i);
+    c.save();
+    c.globalAlpha = alpha*(1-smooth((a.u-.88)/.12))*(fade?fade(a.u):1);
+    c.transform(dx,dy,(a.nx+b.nx)/2,(a.ny+b.ny)/2,a.x,a.y);
+    c.drawImage(image,i*step,0,part*step,image.height,0,-h,w*part,h*2);
+    c.restore();
+  }
+}
+// Райдужка й зоря летять цілими, за ними лишається слід.
+function fly(name,t,{start,dur,path,roll=0,ghosts=0,grow=0}) {
+  const {x0,x1,h} = elements[name];
+  for (let g=ghosts;g>=0;g--) {
+    const u = smoother((t-start-g*.022)/dur);
+    if (u===1 || g && u===0) continue;
+    const p = path(u), size = shrink(u)*(1+grow*sin(PI*u));
+    c.save();
+    c.globalAlpha *= (g?.2*(1-g/(ghosts+1)):1)*(1-smooth((u-.9)/.1));
+    c.translate(p.x,p.y);
+    c.rotate(roll*u);
+    c.scale(size,size);
+    c.drawImage(packed[name],x0,-h,x1-x0,h*2);
+    c.restore();
+  }
+}
+function sparks(t,{start,dur,path},count) {
+  const [,,,light,accent] = palette;
+  for (let k=1;k<=count;k++) {
+    const u = smoother((t-start-k*.018)/dur);
+    if (u<=.01 || u>=.99) continue;
+    const p = path(u), a = k*2.4, d = (3+5*noise(k))*(1-k/(count+4)), off = 16*noise(k+9)*(1-u);
+    const x = p.x+off*cos(a), y = p.y+off*sin(a);
+    fill(new Path2D(`M${x} ${y-d*1.5}L${x+d} ${y}L${x} ${y+d*1.5}L${x-d} ${y}Z`),k%3?light:accent,.9*(1-k/(count+1)));
+  }
+}
+const noise = n => Math.abs(sin(n*12.9898+4.1)*43758.5453%1);
+// Поки повіки не відійшли, вони закривають райдужку; далі отвір ширшає.
+function iris(t,open,motion) {
+  c.save();
+  if (t<open) {
+    const s = eyeSize(packed.t)*(1+3*smooth(t/open)), hole = new Path2D();
+    const edges = new Path2D(art.edges[0].animate(1));
+    edges.addPath(art.edges[1].animate(1));
+    hole.addPath(edges,new DOMMatrix([s,0,0,s,EYE.x,EYE.y]));
+    c.clip(hole,'evenodd');
+  }
+  fly('iris',t,motion);
+  c.restore();
+}
+
+// Рукави течії; рахуємо їх раз, а не щокадру.
+const ways = [
+  braid(-46), // 0
+  braid(80), // 1
+  braid(-95,2), // 2
+  braid(62,2), // 3
+  braid(-62,2), // 4
+  braid(70), // 5
+  braid(-120,0), // 6
+  braid(60), // 7
+  braid(-110,0), // 8
+  braid(100,0), // 9
+  braid(24,0), // 10
+  braid(-150,0), // 11
+  braid(150,0), // 12
+  orbit(170,0,1), // 13
+  orbit(120,1.6,-1.25), // 14
+  orbit(210,0,1.1), // 15
+  orbit(120,4.7,-1.25), // 16
+  orbit(200,PI,1.1), // 17
+];
+// Кожен перехід малює елементи й каже, коли прилітають повіки, райдужка та зоря.
+const flows = {
+  // Стрічки й повіки сплітаються в один струмінь, райдужка котиться ним, зоря — остання.
+  'Течія'(t) {
+    const star = {start:.3,dur:.56,path:ways[0],roll:-5,grow:.5};
+    stream('far',t,{start:0,stretch:.34,dur:.5,path:ways[1],neck:.55,fade:u=>1-.5*u});
+    stream('right',t,{start:.08,stretch:.24,dur:.5,path:ways[2]});
+    stream('white',t,{start:.1,stretch:.14,dur:.5,path:straight,fade:u=>1-smooth(u/.6)});
+    stream('lower',t,{start:.08,stretch:.24,dur:.48,path:ways[3],neck:.25});
+    iris(t,.3,{start:.2,dur:.54,path:straight,roll:-9,ghosts:4});
+    stream('upper',t,{start:.12,stretch:.24,dur:.48,path:ways[4],neck:.25});
+    stream('left',t,{start:0,stretch:.2,dur:.44,path:ways[5]});
+    sparks(t,star,16);
+    fly('star',t,star);
+    return [.52,.63,.76];
+  },
+  // Елементи знімаються по одному, кожен летить своєю дугою й стає на місце.
+  'Збирання'(t) {
+    const star = {start:.42,dur:.46,path:ways[6],roll:-6,grow:.7};
+    stream('far',t,{start:0,stretch:.3,dur:.42,path:ways[7],neck:.6,fade:u=>1-smooth(u/.7)});
+    c.save();
+    c.globalAlpha = 1-smooth(t/.2);
+    c.drawImage(packed.white,EYE.x-230,EYE.y-150,460,300);
+    c.restore();
+    stream('right',t,{start:.02,stretch:.2,dur:.44,path:ways[8]});
+    stream('left',t,{start:0,stretch:.16,dur:.4,path:ways[9]});
+    iris(t,.26,{start:.26,dur:.48,path:ways[10],roll:-9,ghosts:3});
+    fly('lower',t,{start:.08,dur:.5,path:ways[11],ghosts:2});
+    fly('upper',t,{start:.16,dur:.5,path:ways[12],ghosts:2});
+    sparks(t,star,10);
+    fly('star',t,star);
+    return [.55,.68,.8];
+  },
+  // Райдужка летить першою, повіки й стрічки кружляють навколо неї, як супутники.
+  'Орбіта'(t) {
+    const core = {start:.1,dur:.72,path:straight,roll:-11,ghosts:5};
+    stream('far',t,{start:0,stretch:.3,dur:.55,path:ways[13],neck:.6,fade:u=>1-.4*u});
+    stream('white',t,{start:.08,stretch:.1,dur:.5,path:straight,fade:u=>1-smooth(u/.45)});
+    stream('lower',t,{start:.04,stretch:.26,dur:.6,path:ways[14],neck:.35});
+    stream('right',t,{start:.06,stretch:.26,dur:.56,path:ways[15]});
+    iris(t,.24,core);
+    fly('star',t,{...core,roll:5,grow:.25,ghosts:0});
+    stream('upper',t,{start:.04,stretch:.26,dur:.6,path:ways[16],neck:.35});
+    stream('left',t,{start:0,stretch:.22,dur:.5,path:ways[17]});
+    sparks(t,core,14);
+    return [.6,.7,.74];
+  }
+};
+const FLOW = 1300;
 
 function waves(t,ready) {
+  const start = ready+250;
   const open = smooth((t-150)/950)*(t<ready?blink(t):1);
-  const exit = smooth((t-ready-250)/500);
-  const [bg,,,,,text] = palette;
-  if (exit>.25) mock(exit);
+  const exit = smooth((t-start)/500);
+  const [bg,,,light,accent,text] = palette;
+  if (exit>.25) mock();
   c.save();
   c.globalAlpha = 1-smooth((exit-.25)/.56);
   rect(0,0,1120,751,bg);
@@ -521,43 +651,86 @@ function waves(t,ready) {
   label('Opti',560,620,55,text,700);
   bar(465,658,190,text,t,ready);
   c.restore();
+  if (t<=start) {
+    c.save();
+    c.translate(EYE.x,EYE.y);
+    paper(t,open);
+    c.restore();
+    return;
+  }
 
+  const go = clamp((t-start)/FLOW);
+  let lids = .1, core = .1, star = .1;
+  if (!calm.matches) {
+    pack(start);
+    [lids,core,star] = flows[flow](go);
+  }
+  // Знак складається так само: повіки, райдужка, зоря. Зоря запалює його.
+  const flash = calm.matches ? 1 : clamp((t-start-star*FLOW)/420);
   c.save();
-  c.translate(EYE.x,EYE.y);
-  paper(t,open,exit);
-  c.restore();
-  if (!exit) return;
-  const go = clamp((t-ready-250)/FLOW);
-  const landed = go===1 ? 1 : flows[flow](go);
-  if (!landed) return;
-  // Знак проступає, поки частини сходяться, і наприкінці ледь пружинить.
-  const kick = clamp((t-ready-250-FLOW*.9)/320);
-  const size = (mix(.7,1,smooth(landed))+.16*sin(PI*kick))*TINY*14;
-  c.save();
-  c.globalAlpha = smooth(landed);
   c.translate(SIGN.x,SIGN.y);
+  if (flash>0 && flash<1) {
+    const p = circle(14+62*smoother(flash));
+    stroke(p,accent,3*(1-flash),.8*(1-flash));
+    fill(circle(30),radial(0,0,30,'#ffffff',light+'00'),1-flash);
+    for (let k=0;k<8;k++) {
+      const a = tau*k/8+.3, d = 20+46*smooth(flash), z = 4.5*(1-flash), x = d*cos(a), y = d*sin(a);
+      fill(new Path2D(`M${x} ${y-z*1.5}L${x+z} ${y}L${x} ${y+z*1.5}L${x-z} ${y}Z`),k%2?light:accent);
+    }
+  }
+  const size = (1+.22*sin(PI*flash)*(1-flash))*TINY*14;
   c.scale(size,size);
-  draw(art.icon);
+  art.icon.forEach((part,i,all)=>{
+    const land = i===0 ? lids : i<all.length-1 ? core : star;
+    const seen = smooth((go-land+.06)/.08);
+    if (!seen) return;
+    c.save();
+    c.globalAlpha = seen;
+    draw([part]);
+    c.restore();
+  });
   c.restore();
+  // Напис виходить із-за знака, коли той загорівся.
+  const name = smooth((t-start-star*FLOW-60)/260);
+  if (name) {
+    c.save();
+    c.globalAlpha = name;
+    label('Opti',mix(63,75,name),51,25,night?'#e9eef7':'#203049');
+    c.restore();
+  }
 }
 
 const eyes = document.querySelector('#eyes');
 const slow = document.querySelector('#slow');
 const theme = document.querySelector('#night');
 const done = document.querySelector('#done');
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const flowList = document.querySelector('#flows');
 const [zoomTab,paperTab] = document.querySelectorAll('nav button');
 let request, elapsed, last, ready, zooming, flow = 'Течія';
 
 function frame(t,ready=Infinity) {
+  // Вимкнені анімації: розплющене око стоїть, рухається лише смуга, знак просто проступає.
+  if (calm.matches && t<ready) return still(t,ready);
+  if (calm.matches && zooming) return zoom(1500,-3000);
   (zooming?zoom:waves)(t,ready);
+}
+function still(t,ready) {
+  (zooming?zoom:waves)(1500,Infinity);
+  if (zooming) {
+    rect(44,707,140,3,'#0b1020');
+    bar(44,707,140,'#ffffff',t,ready);
+  } else {
+    rect(465,658,190,3,palette[0]);
+    bar(465,658,190,palette[5],t,ready);
+  }
 }
 function animate(now) {
   elapsed += Math.min(100,Math.max(0,now-last))*(slow.checked ? .25 : 1);
   last = now;
   frame(elapsed,ready);
-  // Після фіналу кадр уже не змінюється.
-  if (elapsed<ready+1700) request = requestAnimationFrame(animate);
+  // ПК живе й далі, а в «Паперових хвилях» після фіналу лишається звичайне вікно.
+  if (zooming || elapsed<ready+2300) request = requestAnimationFrame(animate);
 }
 function replay() {
   cancelAnimationFrame(request);
@@ -571,6 +744,7 @@ function show(zoom,index=selection) {
   zooming = zoom;
   document.querySelector('#exit').hidden = zoom;
   night = theme.checked;
+  if (zoom) load();
   selection = index;
   document.documentElement.classList.toggle('night',night);
   zoomTab.setAttribute('aria-pressed',zoom);
