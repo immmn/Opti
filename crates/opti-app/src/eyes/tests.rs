@@ -39,10 +39,10 @@ fn strips_join_without_a_seam() {
 fn dawn_blinks_twice_and_reopens() {
     let at = |time| opening(2, State { time, ..Default::default() });
     assert_eq!(at(6.5), 1.);
-    assert!(at(6.59) < 0.001);
-    assert_eq!(at(6.8), 1.);
-    assert!(at(6.95) < 0.001);
-    assert_eq!(at(7.2), 1.);
+    assert!(at(6.7) < 0.001);
+    assert_eq!(at(7.1), 1.);
+    assert!(at(7.34) < 0.001);
+    assert_eq!(at(7.75), 1.);
 }
 
 #[test]

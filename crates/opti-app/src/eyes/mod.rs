@@ -86,6 +86,10 @@ fn ease(x: f32) -> f32 {
 }
 
 pub(crate) fn opening(i: usize, state: State) -> f32 {
+    // How long a lid goes down and up, and when the second of two blinks starts, seconds.
+    const DOWN: f32 = 0.2;
+    const UP: f32 = 0.36;
+    const AGAIN: f32 = 0.64;
     let (lift, first, period) = [
         (0.39, 9.1, 10.7),
         (0.32, 7.4, 12.),
@@ -104,13 +108,13 @@ pub(crate) fn opening(i: usize, state: State) -> f32 {
     }
     let cycle = (t / period).floor();
     let mut local = t - cycle * period;
-    if local >= 0.36 && (cycle as usize + i) % 4 == 2 {
-        local -= 0.36;
+    if local >= AGAIN && (cycle as usize + i) % 4 == 2 {
+        local -= AGAIN;
     }
-    if local < 0.09 {
-        1. - ease(local / 0.09)
+    if local < DOWN {
+        1. - ease(local / DOWN)
     } else {
-        ease((local - 0.09) / 0.16)
+        ease((local - DOWN) / UP)
     }
 }
 

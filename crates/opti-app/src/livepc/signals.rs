@@ -1,5 +1,5 @@
 //! Pulses that run along the traces of the board. A trace is seen only where no part covers it: before
-//! a part the pulse fades out, behind it comes back.
+//! a part the pulse fades out, behind it comes back. From its own contacts it runs at full strength.
 
 use super::layers::{iso, Lane};
 use super::view::{cross, is_empty, Area, View};
@@ -7,7 +7,7 @@ use super::view::{cross, is_empty, Area, View};
 /// Length of one step along a lane, scene units.
 const STEP: f32 = 0.1;
 /// This many steps before an obstacle the pulse has already faded.
-const FADE: f32 = 9.0;
+const FADE: f32 = 4.0;
 /// Data and power: on the dark board of a desktop and on the light one of a notebook.
 const COLORS: [[[f32; 3]; 2]; 2] =
     [[[64.0, 190.0, 255.0], [255.0, 146.0, 62.0]], [[0.0, 119.0, 184.0], [226.0, 87.0, 11.0]]];
@@ -110,13 +110,13 @@ impl Signals {
                 continue;
             }
             let marks = t.lane.v.as_bytes();
-            let mut run = 0.0;
+            let mut run = FADE;
             for (i, [x, y]) in t.points.iter().enumerate() {
                 let free = marks[i] == b'1' && !covered(x.floor() as i32, y.floor() as i32);
                 run = if free { run + 1.0 } else { 0.0 };
                 t.goal[i] = run;
             }
-            run = 0.0;
+            run = FADE;
             for g in t.goal.iter_mut().rev() {
                 run = if *g > 0.0 { run + 1.0 } else { 0.0 };
                 let near = (g.min(run) / FADE).min(1.0);
@@ -215,6 +215,15 @@ mod tests {
             count += 1;
         }
         assert!(count > 200, "{count}");
+    }
+
+    #[test]
+    fn pulses_reach_the_contacts() {
+        let (s, _) = run(|_, _| false);
+        for t in &s.tracks {
+            let stub = t.lane.v.bytes().take_while(|v| *v == b'1').count();
+            assert!(stub < 4 || t.goal[0] == 1.0, "{} {stub}: {}", t.lane.g, t.goal[0]);
+        }
     }
 
     #[test]
