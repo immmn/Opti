@@ -130,15 +130,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(target) = value_of("--preset") {
-        let action = match target.as_str() {
-            "next" => Action::Step(1),
-            "prev" => Action::Step(-1),
-            "bypass" => Action::Bypass,
-            "compare" => Action::Compare,
-            "off" => Action::Detach,
-            id => Action::Apply(id.to_string()),
-        };
-        let outcome = app.perform(action);
+        // Дві копії, що пишуть settings.json, затирали б зміни одна одної: перемикає запущена.
+        // Тестова копія зі своєю текою даних справжньої не чіпає.
+        if std::env::var_os("OPTI_DATA_DIR").is_none() && bg::post_preset(&target) {
+            return Ok(());
+        }
+        let outcome = app.perform(preset_action(&target));
         // Запущена копія покаже підказку й оновить вікно.
         bg::post_to_running(bg::EXTERNAL_REFRESH);
         std::process::exit(if outcome.is_ok() { 0 } else { 1 });
@@ -257,6 +254,18 @@ fn rotate_log(dir: &std::path::Path) {
     }
 }
 
+/// Дія за значенням `--preset`.
+fn preset_action(target: &str) -> Action {
+    match target {
+        "next" => Action::Step(1),
+        "prev" => Action::Step(-1),
+        "bypass" => Action::Bypass,
+        "compare" => Action::Compare,
+        "off" => Action::Detach,
+        id => Action::Apply(id.to_string()),
+    }
+}
+
 /// Події трея й гарячих клавіш. Викликається в потоці фонової служби.
 fn on_event(event: Event) {
     let app = state::app();
@@ -271,6 +280,11 @@ fn on_event(event: Event) {
     match event {
         Event::TrayClick => ui::request_toggle(),
         Event::External(bg::EXTERNAL_SHOW) => ui::request_show(),
+        Event::Preset(atom) => {
+            if let Some(target) = bg::take_text(atom) {
+                act(preset_action(&target));
+            }
+        }
         Event::Hotkey(state::HOTKEY_NEXT) => act(Action::Step(1)),
         Event::Hotkey(state::HOTKEY_PREV) => act(Action::Step(-1)),
         Event::Hotkey(state::HOTKEY_BYPASS) => act(Action::Bypass),

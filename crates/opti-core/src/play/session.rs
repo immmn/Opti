@@ -145,6 +145,16 @@ pub struct AutoSession {
     pub seq: u64,
 }
 
+/// Гра, що закінчилась: те, що піде в журнал (`GameLog::record`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Played {
+    pub path: String,
+    pub title: String,
+    pub seconds: u64,
+    /// Коли закінчилась (Unix, с).
+    pub ended: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayState {
     #[serde(default)]
@@ -156,6 +166,9 @@ pub struct PlayState {
     /// Сесія вже закінчилася, але ці зміни ще не вдалося повернути.
     #[serde(default, skip_serializing_if = "Undo::is_empty")]
     pub pending: Undo,
+    /// Зіграні ігри, які не вдалося дописати в журнал (`games.json` був зайнятий).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub played: Vec<Played>,
     /// Номер останньої розпочатої сесії: за ним видно, яка з сесій почалася пізніше.
     #[serde(default)]
     pub last_seq: u64,
@@ -225,6 +238,31 @@ impl PlayState {
             || self.game.as_ref().is_some_and(|g| below(g.seq, g.undo.sound.is_some()))
     }
 
+    /// A scene or game with its own sound started after the rule: it holds the sound now.
+    pub fn session_over_rule(&self) -> bool {
+        let Some(auto) = &self.auto else { return false };
+        let above = |seq: u64, own: bool| own && seq > auto.seq;
+        self.scene.as_ref().is_some_and(|s| above(s.seq, s.undo.sound.is_some()))
+            || self.game.as_ref().is_some_and(|g| above(g.seq, g.undo.sound.is_some()))
+    }
+
+    /// Preset `id` is deleted: whatever was to return to it returns to `instead`. A new preset may
+    /// get the same id. `true` — something changed.
+    pub fn forget_sound(&mut self, id: &str, instead: &str) -> bool {
+        let sounds = [
+            self.game.as_mut().and_then(|g| g.undo.sound.as_mut()),
+            self.scene.as_mut().and_then(|s| s.undo.sound.as_mut()),
+            self.auto.as_mut().map(|a| &mut a.change),
+            self.pending.sound.as_mut(),
+        ];
+        let mut changed = false;
+        for change in sounds.into_iter().flatten().filter(|c| c.before.as_deref() == Some(id)) {
+            change.before = Some(instead.to_string());
+            changed = true;
+        }
+        changed
+    }
+
     /// A scene or game with sound `wanted` starts while a rule holds the sound and outranks it:
     /// the sound is not switched. The new session goes under the rule: its change starts where the
     /// rule would have returned, the rule now returns to `wanted`, and the rule is renumbered after
@@ -258,9 +296,13 @@ impl PlayState {
         }
     }
 
-    /// Жодної сесії й нічого повертати.
+    /// Жодної сесії, нічого повертати й дописувати в журнал.
     pub fn is_empty(&self) -> bool {
-        self.game.is_none() && self.scene.is_none() && self.auto.is_none() && self.pending.is_empty()
+        self.game.is_none()
+            && self.scene.is_none()
+            && self.auto.is_none()
+            && self.pending.is_empty()
+            && self.played.is_empty()
     }
 
     /// Порожній стан не тримаємо на диску.
@@ -726,6 +768,7 @@ mod tests {
                 change: Change { before: Some("balanced".into()), after: Some("bass".into()) },
                 seq: 1,
             }),
+            played: Vec::new(),
             last_seq: 2,
         };
         state.save(&path).expect("запис");

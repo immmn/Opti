@@ -662,7 +662,7 @@ pub fn fill(ui: &MainWindow) {
             .map(|(path, preset)| {
                 format!("{} {} · {}", i18n::t("auto.now"), app_name(&path), state::app().name_of(&preset))
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| if play::auto_paused() { i18n::t("auto.paused") } else { String::new() })
             .into(),
     );
     let (rules_open, running) = PAGE.with(|p| {

@@ -145,20 +145,45 @@ fn older_values_are_on(t: &Tweak, vals: &[V], sys: &dyn Sys, journal: &Journal) 
         && vals.iter().filter(|v| saved.iter().any(|e| own_entry(v, e))).all(|v| value_is_on(v, sys))
 }
 
+/// Позначка в журналі: застосування почалося й не закінчилося (див. [`stopped_halfway`]).
+fn unfinished(t: &Tweak) -> String {
+    format!("{}:unfinished", t.id)
+}
+
+/// Чи зупинилося застосування посередині: запис відмовив, а повернути зроблене не вдалося, або Opti
+/// тоді впала. Частина значень уже наша, тож зміну треба дати вимкнути.
+fn stopped_halfway(t: &Tweak, vals: &[V], sys: &dyn Sys, journal: &Journal) -> bool {
+    journal.has(t.id) && journal.has(&unfinished(t)) && vals.iter().any(|v| value_is_on(v, sys))
+}
+
+/// Чи лишилася сама копія схеми живлення: схему вже повернуто, а видалити копію не вдалося.
+fn plan_left_over(t: &Tweak, journal: &Journal) -> bool {
+    matches!(t.kind, Kind::PowerPlan) && !journal.has(t.id) && !created_plans(journal).is_empty()
+}
+
 /// Стан будь-якої оптимізації, включно зі схемою живлення.
 pub fn state(t: &Tweak, sys: &mut dyn Sys, env: &Env, journal: &Journal) -> bool {
     match t.kind {
-        Kind::PowerPlan => env.commands && power_state(sys, journal),
+        Kind::PowerPlan => env.commands && (power_state(sys, journal) || plan_left_over(t, journal)),
         Kind::Services(list, _) if journal.has(t.id) => list.iter().any(|(s, _)| service_start(sys, s) == Some(4)),
-        Kind::Reg(vals) | Kind::Ucpd(vals) => is_applied(t, sys, env) || older_values_are_on(t, vals, sys, journal),
+        Kind::Reg(vals) | Kind::Ucpd(vals) => {
+            is_applied(t, sys, env)
+                || older_values_are_on(t, vals, sys, journal)
+                || stopped_halfway(t, vals, sys, journal)
+        }
         _ => is_applied(t, sys, env),
     }
 }
 
 /// Чи діє оптимізація лише частково: частину служб не вдалося вимкнути, частину значень — повернути,
-/// або її ввімкнула стара версія Opti, що знала менше значень. `applied` — відповідь [`state`].
-pub fn is_partial(t: &Tweak, sys: &dyn Sys, env: &Env, applied: bool) -> bool {
-    applied && matches!(t.kind, Kind::Services(..) | Kind::Reg(_) | Kind::Ucpd(_)) && !is_applied(t, sys, env)
+/// або її ввімкнула стара версія Opti, що знала менше значень, або лишилася копія схеми живлення.
+/// `applied` — відповідь [`state`].
+pub fn is_partial(t: &Tweak, sys: &dyn Sys, env: &Env, journal: &Journal, applied: bool) -> bool {
+    let whole = match t.kind {
+        Kind::Services(..) | Kind::Reg(_) | Kind::Ucpd(_) => is_applied(t, sys, env),
+        _ => !plan_left_over(t, journal),
+    };
+    applied && !whole
 }
 
 fn validate_backup(t: &Tweak, journal: &Journal) -> Result<()> {
@@ -333,7 +358,15 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
         let old = previous.as_ref().and_then(Value::as_array).and_then(|a| a.iter().find(|e| own_entry(v, e)));
         old.filter(|_| ours).unwrap_or(now).clone()
     });
-    journal.backup(t.id, backup.collect())?;
+    // Невдала повторна спроба вертає журнал, яким він був, разом із позначкою попередньої.
+    let was_unfinished = journal.has(&unfinished(t));
+    journal.set(&unfinished(t), json!(true));
+    if let Err(e) = journal.backup(t.id, backup.collect()) {
+        if !was_unfinished {
+            journal.remove(&unfinished(t));
+        }
+        return Err(e);
+    }
     for (done, v) in vals.iter().enumerate() {
         if let Err(e) = reg_write(sys, v, &v.on.value(current[done].as_ref()), via_secedit) {
             let mut failures = Vec::new();
@@ -349,9 +382,13 @@ fn reg_apply(t: &Tweak, vals: &[V], sys: &mut dyn Sys, journal: &mut Journal, vi
                 Some(old) => journal.set(t.id, old),
                 None => journal.remove(t.id),
             }
+            if !was_unfinished {
+                journal.remove(&unfinished(t));
+            }
             return Err(err(e));
         }
     }
+    journal.remove(&unfinished(t));
     Ok(())
 }
 
@@ -373,6 +410,7 @@ fn reg_revert(
         restore_entries(t, vals, defaults, sys, journal, via_secedit)?;
     }
     journal.remove(t.id);
+    journal.remove(&unfinished(t));
     // Збій запису журналу посеред відкату не зупиняв його; тут він стане помилкою, якщо не минув.
     journal.flush()
 }
@@ -547,6 +585,10 @@ fn power_apply(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()
 fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<()> {
     active_scheme(sys)?;
     let listing = power_list(sys)?;
+    // Схему повернув ще попередній відкат: лишилося прибрати копію.
+    if plan_left_over(t, journal) {
+        return drop_plans(t, sys, journal, &listing);
+    }
     let high = high_plans(journal);
     let previous = journal
         .get(t.id)
@@ -562,6 +604,11 @@ fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<(
         }
         run_ok(sys, "powercfg", &["/setactive", BALANCED])?;
     }
+    drop_plans(t, sys, journal, &listing)
+}
+
+/// Видаляє створені копії схеми. Що не вдалося — лишається в журналі ([`plan_left_over`]).
+fn drop_plans(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal, listing: &[String]) -> Result<()> {
     let mut failed = Vec::new();
     let mut errors = Vec::new();
     for g in created_plans(journal) {
@@ -572,11 +619,11 @@ fn power_revert(t: &Tweak, sys: &mut dyn Sys, journal: &mut Journal) -> Result<(
             }
         }
     }
+    journal.remove(t.id);
     if !failed.is_empty() {
         journal.set(CREATED_PLANS, json!(failed));
         return Err(errors.join("; "));
     }
-    journal.remove(t.id);
     journal.remove(CREATED_PLANS);
     Ok(())
 }

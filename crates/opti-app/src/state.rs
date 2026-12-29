@@ -657,7 +657,10 @@ impl App {
     }
 
     fn run(&self, action: Action) -> Outcome {
-        let engine = self.engine().ok_or(Failure::NoEngine)?;
+        self.run_on(&self.engine().ok_or(Failure::NoEngine)?, action)
+    }
+
+    fn run_on(&self, engine: &Engine, action: Action) -> Outcome {
         let step = match action {
             Action::Detach => {
                 engine.detach().map_err(Failure::from_io)?;
@@ -674,9 +677,21 @@ impl App {
         let library = self.library();
         let mut settings = self.settings();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
-        let switched = control::perform(&engine, &library, &mut settings.sound, &step, known.devices())
+        // Пресети закріплених пристроїв є лише в налаштуваннях: не збереглися — конфіг теж вертаємо.
+        let pins = !settings.sound.devices.is_empty();
+        let before = pins.then(|| engine.snapshot()).transpose().map_err(Failure::from_io)?;
+        let mut next = settings.clone();
+        let switched = control::perform(engine, &library, &mut next.sound, &step, known.devices())
             .map_err(Failure::from_control)?;
-        self.save_settings(&settings);
+        match before {
+            Some(before) if matches!(switched.target, control::Target::Device(_)) => {
+                self.save_pins(&mut settings, next, Some((engine, before)))?;
+            }
+            _ => {
+                *settings = next;
+                self.save_settings(&settings);
+            }
+        }
         Ok(Some(switched.preset))
     }
 
@@ -992,7 +1007,10 @@ impl App {
         // ухвалюється заново (без жодних замків тут — `auto_changed` бере їх сама). У тестах — ні:
         // потік, який вона запускає, втрутився б у тести `play`.
         #[cfg(not(test))]
-        crate::play::auto_changed();
+        {
+            crate::play::forget_preset(id);
+            crate::play::auto_changed();
+        }
         Ok(())
     }
 
@@ -1444,6 +1462,23 @@ mod tests {
             assert_eq!(app.settings().sound, sound);
             assert_eq!(files(&dir.0), before);
         }
+    }
+
+    /// Інакше після перезапуску вікно показувало б «voice», а грав би «bass».
+    #[test]
+    fn a_pinned_preset_that_cannot_be_saved_is_not_switched() {
+        let (dir, app, engine, _) = speakers_and_headphones("pinned-unsaved");
+        let to = |id: &str| Action::ApplyTo(control::Target::Device(SPEAKERS.into()), id.into());
+        app.run_on(&engine, to("voice")).expect("запис");
+        let (before, sound) = (files(&dir.0), app.settings().sound.clone());
+        block_settings(&dir.0);
+        assert_eq!(app.run_on(&engine, to("bass")), Err(Failure::Settings));
+        assert_eq!(app.settings().sound, sound);
+        assert_eq!(files(&dir.0), before);
+        std::fs::remove_dir(dir.0.join("settings.json")).expect("дозволити запис");
+        assert_eq!(app.run_on(&engine, to("bass")), Ok(Some("bass".into())));
+        let saved = App::load(dir.0.clone()).settings().sound.clone();
+        assert_eq!(saved.device(SPEAKERS).map(|d| d.preset.as_str()), Some("bass"));
     }
 
     /// Програма з пресетом `custom_1`, обраним і згаданим у правилі, та підставний Equalizer APO.

@@ -269,7 +269,7 @@ fn security() -> Security {
 // ---- Диски ----
 
 fn disks(session: &Session) -> Option<Vec<Disk>> {
-    let fields = ["DeviceId", "FriendlyName", "MediaType", "BusType", "Size", "HealthStatus"];
+    let fields = ["DeviceId", "UniqueId", "FriendlyName", "MediaType", "BusType", "Size", "HealthStatus"];
     let wql = format!("SELECT {} FROM MSFT_PhysicalDisk", fields.join(", "));
     let rows = session.query(r"root\Microsoft\Windows\Storage", &wql, &fields).ok()?;
     let mut disks: Vec<Disk> = rows
@@ -277,6 +277,7 @@ fn disks(session: &Session) -> Option<Vec<Disk>> {
         .filter_map(|row| {
             Some(Disk {
                 device_id: row.text("DeviceId")?.to_string(),
+                unique_id: row.text("UniqueId").unwrap_or_default().trim().to_string(),
                 name: row.text("FriendlyName").unwrap_or_default().trim().to_string(),
                 media: model::media_of(row.int("MediaType").unwrap_or(-1)),
                 bus: row.int("BusType").map_or(Bus::Other, model::bus_of),
@@ -303,8 +304,8 @@ fn reliability_query(relpath: &str) -> String {
 fn reliability(session: &Session) -> Vec<Reliability> {
     const NAMESPACE: &str = r"root\Microsoft\Windows\Storage";
     let fields = ["Wear", "Temperature", "PowerOnHours", "ReadErrorsTotal", "WriteErrorsTotal"];
-    let wql = "SELECT DeviceId, __RELPATH FROM MSFT_PhysicalDisk";
-    let Ok(disks) = session.query(NAMESPACE, wql, &["DeviceId", "__RELPATH"]) else { return Vec::new() };
+    let wql = "SELECT DeviceId, UniqueId, __RELPATH FROM MSFT_PhysicalDisk";
+    let Ok(disks) = session.query(NAMESPACE, wql, &["DeviceId", "UniqueId", "__RELPATH"]) else { return Vec::new() };
     disks
         .iter()
         .filter_map(|disk| {
@@ -313,6 +314,7 @@ fn reliability(session: &Session) -> Vec<Reliability> {
             let row = rows.first()?;
             Some(Reliability {
                 device_id: device_id.to_string(),
+                unique_id: disk.text("UniqueId").unwrap_or_default().trim().to_string(),
                 wear: counter(row, "Wear").and_then(|n| u8::try_from(n).ok()),
                 temperature: counter(row, "Temperature").and_then(|n| u16::try_from(n).ok()),
                 hours: counter(row, "PowerOnHours").and_then(|n| u32::try_from(n).ok()),

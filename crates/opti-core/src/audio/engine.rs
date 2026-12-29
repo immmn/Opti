@@ -25,6 +25,10 @@ const CONFIG_HEAD: &str = "# Managed by Opti. Your previous settings are kept in
 pub(crate) const CONFIG_TEXT: &str = "# Managed by Opti. Your previous settings are kept in config.before-opti.txt;\n\
                            # \"Restore my config\" in Opti brings them back.\n\
                            Include: opti-preset.txt\n";
+/// Після цих рядків у конфігу із секціями — дописане кимось іншим. Воно діє на всі пристрої, як у
+/// звичайному конфігу, а не лише на пристрій останньої секції.
+const EVERYWHERE: &str = "Device: all\nStage: post-mix capture\n";
+const LAYOUT_END: &str = "# Opti ends here. Lines you add below this one are kept.";
 /// Рядок у `config.txt`: там чернетка редактора, а не пресети з бібліотеки.
 const DRAFT_MARKER: &str = "# Opti draft";
 /// Рядок у файлі пресета з чернеткою: який загальний пресет був до неї або [`USER_CONFIG`].
@@ -148,6 +152,8 @@ impl Engine {
             // Одразу після заголовка: `Device:` і рядок із його пристроєм лишаються поруч.
             text = text.replacen(CONFIG_HEAD, &format!("{CONFIG_HEAD}{DRAFT_MARKER}\n"), 1);
         }
+        let (above, below) = added(&config);
+        let text = [above, text.into_bytes(), below].concat();
         write_atomic(&preset, preset_text)?;
         // config.txt переписуємо щоразу: Equalizer APO стежить саме за ним і може
         // не помітити зміну підключеного файла.
@@ -221,12 +227,27 @@ impl Engine {
     }
 
     /// Повертає конфіг, який був до Opti. Резервну копію після цього прибирає,
-    /// щоб наступне підключення зберегло вже свіжий конфіг користувача.
+    /// щоб наступне підключення зберегло вже свіжий конфіг користувача. Рядки, дописані в конфіг
+    /// Opti, лишаються (крім копії в UTF-16: рядки в іншому кодуванні її зіпсували б).
     pub fn detach(&self) -> io::Result<()> {
-        if !read_bytes(&self.path(CONFIG_FILE))?.is_some_and(|bytes| managed(&bytes)) {
+        let config = read_bytes(&self.path(CONFIG_FILE))?.unwrap_or_default();
+        if !managed(&config) {
             return Ok(());
         }
-        let before = fs::read(self.path(BACKUP_FILE))?;
+        let mut before = fs::read(self.path(BACKUP_FILE))?;
+        if std::str::from_utf8(&before).is_ok() {
+            let known: Vec<Vec<u8>> = before.split(|b| *b == b'\n').map(|l| l.trim_ascii().to_vec()).collect();
+            let new = |lines: Vec<u8>| -> Vec<u8> {
+                let lines = lines.split_inclusive(|b| *b == b'\n');
+                lines.filter(|l| !known.iter().any(|k| k == l.trim_ascii())).collect::<Vec<_>>().concat()
+            };
+            let (above, below) = added(&config);
+            let (above, below) = (new(above), new(below));
+            if !below.is_empty() && !before.is_empty() && !before.ends_with(b"\n") {
+                before.push(b'\n');
+            }
+            before = [above, before, below].concat();
+        }
         write_atomic(&self.path(CONFIG_FILE), &before)?;
         write_atomic(&self.path(PRESET_FILE), DETACHED_TEXT)?;
         remove(&self.path(BACKUP_FILE))
@@ -258,7 +279,7 @@ fn config_text(layout: &Layout) -> String {
         CONFIG_TEXT.to_string()
     } else {
         // Із секціями загальний файл не підключається: він наклався б на пристрої зі своїм пресетом.
-        format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}")
+        format!("{CONFIG_HEAD}{LAYOUT_MARKER}\n{sections}{EVERYWHERE}{LAYOUT_END}\n")
     }
 }
 
@@ -269,6 +290,27 @@ fn managed(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     text.lines().map(str::trim).any(|l| l == INCLUDE_LINE || l == LAYOUT_MARKER)
+}
+
+/// Рядки, дописані в конфіг Opti: вище за її заголовок і нижче за її частину.
+fn added(config: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    if !managed(config) {
+        return Default::default();
+    }
+    let config = config.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(config);
+    let lines: Vec<&[u8]> = config.split_inclusive(|b| *b == b'\n').collect();
+    let find = |lines: &[&[u8]], text: &str| lines.iter().position(|l| l.trim_ascii() == text.as_bytes());
+    let head = CONFIG_HEAD.lines().next().unwrap_or_default();
+    let (above, own) = lines.split_at(find(&lines, head).unwrap_or(0));
+    let below = if find(own, LAYOUT_MARKER).is_some() {
+        // Де закінчується конфіг старої версії, невідомо: вона рядка-межі не писала.
+        find(own, LAYOUT_END).map(|end| own[end + 1..].concat()).unwrap_or_default()
+    } else {
+        let ours = |l: &[u8]| l.is_empty() || l == DRAFT_MARKER.as_bytes() || find(&[l], INCLUDE_LINE).is_some();
+        let ours = |l: &[u8]| ours(l) || CONFIG_HEAD.lines().any(|h| l == h.as_bytes());
+        own.iter().copied().filter(|l| !ours(l.trim_ascii())).collect::<Vec<_>>().concat()
+    };
+    (above.concat(), below)
 }
 
 /// Читає текст; BOM на початку (його лишає Блокнот) відкидає.
@@ -693,6 +735,43 @@ mod tests {
         let dir = TempDir::new();
         fs::write(dir.0.join(CONFIG_FILE), format!("{}{HEADPHONES} bass\n", apo::DEVICE_MARKER)).expect("запис");
         assert_eq!(dir.engine().device_presets(), Vec::new());
+    }
+
+    /// Рядки, дописані в конфіг Opti (так робить, наприклад, HeSuVi), не зникають.
+    #[test]
+    fn lines_added_to_an_opti_config_survive_switching_and_detaching() {
+        let pins: [&[(&str, &str)]; 2] = [&[], &[(HEADPHONES, "bass")]];
+        for (first, then) in [(0, 0), (1, 1), (0, 1), (1, 0)] {
+            let dir = TempDir::new();
+            let path = dir.0.join(CONFIG_FILE);
+            fs::write(&path, "Include: peace.txt\n").expect("запис");
+            apply_layout(&dir, "balanced", pins[first], &[SPEAKERS]);
+            let edited = format!("Copy: L=R\r\n{}Include: mine.txt\r\n", dir.read(CONFIG_FILE));
+            fs::write(&path, edited).expect("запис");
+            for id in ["rock", "warm"] {
+                apply_layout(&dir, id, pins[then], &[SPEAKERS]);
+                let config = dir.read(CONFIG_FILE);
+                assert!(config.starts_with("Copy: L=R\r\n# Managed"), "{config}");
+                assert!(config.ends_with("Include: mine.txt\r\n"), "{config}");
+                assert_eq!(config.matches("Include: mine.txt").count(), 1, "{config}");
+                assert_eq!(dir.engine().current().as_deref(), Some(id));
+                assert_eq!(dir.engine().device_presets().len(), then);
+            }
+            assert_eq!(dir.read(BACKUP_FILE), "Include: peace.txt\n");
+            dir.engine().detach().expect("від'єднання");
+            assert_eq!(dir.read(CONFIG_FILE), "Copy: L=R\r\nInclude: peace.txt\nInclude: mine.txt\r\n");
+        }
+    }
+
+    /// Дописане після секцій діє на всі пристрої, а не лише на останній.
+    #[test]
+    fn a_layout_ends_with_every_device_chosen_again() {
+        let dir = TempDir::new();
+        apply_layout(&dir, "balanced", &[(HEADPHONES, "bass")], &[SPEAKERS]);
+        let config = dir.read(CONFIG_FILE);
+        let last = config.lines().rfind(|l| l.starts_with("Device:") || l.starts_with("Stage:"));
+        assert_eq!(last, Some("Stage: post-mix capture"), "{config}");
+        assert!(config.contains("Device: all\nStage: post-mix capture\n"), "{config}");
     }
 
     #[test]

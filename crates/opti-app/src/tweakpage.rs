@@ -4,7 +4,7 @@ use crate::models::bind;
 use crate::tweakstate::{self, Outcome, TweakState};
 use crate::{MainWindow, TweakRow, Tweaks};
 use opti_core::i18n;
-use opti_core::tweaks::catalog::{profile, Category};
+use opti_core::tweaks::catalog::{profile, Category, Kind};
 use opti_core::tweaks::Env;
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
@@ -21,8 +21,12 @@ struct Page {
     /// Бажаний стан, що відрізняється від поточного: id → увімкнути.
     pending: BTreeMap<&'static str, bool>,
     loading: bool,
+    /// The number of the last reading: an older one that ends later shows what is no longer there.
+    scan: u64,
     loaded_at: Option<Instant>,
     busy: bool,
+    /// The changes are made and the page is being read again; `busy` until then.
+    applied: bool,
     /// What the last apply did; its text is made when shown, in the language of that moment.
     result: Option<Outcome>,
     restore_point: bool,
@@ -53,20 +57,40 @@ pub fn open() {
 }
 
 fn reload() {
-    with(|p| p.loading = true);
-    std::thread::spawn(|| {
+    let no = begin_scan();
+    std::thread::spawn(move || {
         let (env, states) = tweakstate::scan();
         let _ = slint::invoke_from_event_loop(move || {
-            with(|p| {
-                p.env = Some(env);
-                p.states = states;
-                p.loading = false;
-                p.loaded_at = Some(Instant::now());
-                p.prune_pending();
-            });
+            scanned(no, env, states);
             crate::ui::refresh();
         });
     });
+}
+
+/// Reading `no` ended.
+fn scanned(no: u64, env: Env, states: Vec<TweakState>) {
+    with(|p| {
+        if p.scan != no {
+            return;
+        }
+        if p.applied {
+            (p.applied, p.busy) = (false, false);
+        }
+        p.env = Some(env);
+        p.states = states;
+        p.loading = false;
+        p.loaded_at = Some(Instant::now());
+        p.prune_pending();
+    });
+}
+
+/// Starts a reading: its number.
+fn begin_scan() -> u64 {
+    with(|p| {
+        p.loading = true;
+        p.scan += 1;
+        p.scan
+    })
 }
 
 pub fn toggle(id: &str, on: bool) {
@@ -151,17 +175,23 @@ pub fn apply() {
     std::thread::spawn(move || {
         let outcome = tweakstate::apply(changes, restore);
         let _ = slint::invoke_from_event_loop(move || {
-            with(|p| {
-                p.busy = false;
-                for (id, _) in &outcome.done {
-                    p.pending.retain(|k, _| k != id);
-                }
-                p.result = Some(outcome);
-            });
+            applied(outcome);
             crate::home::mark_stale();
             reload();
             crate::ui::refresh();
         });
+    });
+}
+
+/// The changes are made. The page still shows what was before them, so the switches wait for the next
+/// reading: turning a change off twice would write the Windows default over the user's own value.
+fn applied(outcome: Outcome) {
+    with(|p| {
+        p.applied = true;
+        for (id, _) in &outcome.done {
+            p.pending.retain(|k, _| k != id);
+        }
+        p.result = Some(outcome);
     });
 }
 
@@ -204,6 +234,7 @@ fn summary_in(lang: &str, o: &Outcome) -> (String, bool) {
 fn note_key(s: &TweakState) -> Option<&'static str> {
     match (&s.available, s.tweak.note) {
         _ if s.has_partial_values() => Some("tweaks.partial_values"),
+        _ if s.partial && matches!(s.tweak.kind, Kind::PowerPlan) => Some("tweaks.partial_power"),
         _ if s.partial => Some("tweaks.partial_services"),
         (Err(r), _) => Some(r.key()),
         (Ok(()), n) => n.map(|n| n.key()),
@@ -321,6 +352,31 @@ mod tests {
         }
     }
 
+    /// Another "turn off" on the old state would find no journal and write the Windows default over
+    /// the user's own value.
+    #[test]
+    fn nothing_changes_between_an_apply_and_the_reading_after_it() {
+        let id = show_partial("menu_delay");
+        let shown = with(|p| p.states[0].clone());
+        let state = |applied| TweakState { applied, partial: false, ..shown.clone() };
+        let env = Env { admin: false, battery: false, build: 26_300, hardware: None, commands: false };
+        let opened = begin_scan();
+        with(|p| {
+            p.states = vec![state(true)];
+            p.busy = true;
+        });
+        applied(Outcome { done: vec![(id.into(), false)], ..Outcome::default() });
+        let after = begin_scan();
+        // A reading begun before the change ends late.
+        scanned(opened, env, vec![state(true)]);
+        toggle(id, false);
+        assert_eq!(pending(id), None);
+        scanned(after, env, vec![state(false)]);
+        assert_eq!(with(|p| (p.states[0].applied, p.busy, p.loading)), (false, false, false));
+        toggle(id, true);
+        assert_eq!(pending(id), Some(true));
+    }
+
     #[test]
     fn a_partly_disabled_service_group_is_only_turned_off() {
         let id = show_partial("svc_rare");
@@ -332,7 +388,11 @@ mod tests {
 
     #[test]
     fn the_note_says_why_a_tweak_is_partial() {
-        for (id, key) in [("ads", "tweaks.partial_values"), ("svc_rare", "tweaks.partial_services")] {
+        for (id, key) in [
+            ("ads", "tweaks.partial_values"),
+            ("svc_rare", "tweaks.partial_services"),
+            ("power_plan", "tweaks.partial_power"),
+        ] {
             show_partial(id);
             assert_eq!(with(|p| note_key(&p.states[0])), Some(key));
             for lang in i18n::LANGUAGES {

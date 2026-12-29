@@ -126,7 +126,10 @@ pub fn toggle(id: i32, on: bool) {
             if generation == GENERATION.get() {
                 if unchanged {
                     SIGNERS.with_borrow_mut(|s| s.insert(key(&entry.image), (before, publisher.clone())));
-                    decide(entry, on, publisher);
+                    // Turned off, it would never be shown again to turn it back on.
+                    if on || !leaves_the_list(&entry, publisher.as_deref()) {
+                        decide(entry, on, publisher);
+                    }
                 } else {
                     open();
                 }
@@ -406,6 +409,11 @@ fn hidden(entry: &Entry, sign: i32, publisher: &str, show_microsoft: bool) -> bo
     !show_microsoft || matches!(entry.place, Place::Task { at_start: false, .. })
 }
 
+/// Its publisher is known now, and the row goes for good, whatever is shown (see [`hidden`]).
+fn leaves_the_list(entry: &Entry, publisher: Option<&str>) -> bool {
+    publisher.is_some_and(|p| hidden(entry, SIGN_SIGNED, p, true))
+}
+
 fn letter(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
@@ -551,6 +559,21 @@ mod tests {
         assert!(!hidden(&task(false), SIGN_CHECKING, "", true));
         // Other Microsoft entries are not about triggers.
         assert!(!hidden(&entry(r"C:\x.exe", true), SIGN_SIGNED, ms, true));
+    }
+
+    /// Turned off while its signature was being checked, such a task would leave the list at once,
+    /// and there would be no way to turn it back on.
+    #[test]
+    fn a_task_that_leaves_the_list_is_not_turned_off() {
+        let task = |at_start| Entry {
+            category: Category::Tasks,
+            place: Place::Task { path: r"\Microsoft\x".into(), at_start },
+            ..entry(r"C:\x.exe", true)
+        };
+        assert!(leaves_the_list(&task(false), Some("Microsoft Windows")));
+        assert!(!leaves_the_list(&task(true), Some("Microsoft Windows")));
+        assert!(!leaves_the_list(&task(false), Some("Valve Corp.")));
+        assert!(!leaves_the_list(&task(false), None));
     }
 
     #[test]

@@ -581,7 +581,7 @@ fn info(title: String, text: String) -> Line {
 /// Диск: стан зі знахідки, під назвою — тип, шина й обсяг, з детальним — лічильники надійності.
 fn disk_line(disk: &Disk, f: &Finding, details: Option<&Details>) -> Line {
     let mut row = line(f);
-    let reliability = details.and_then(|d| d.reliability.iter().find(|r| r.device_id == disk.device_id));
+    let reliability = details.and_then(|d| d.reliability_of(disk));
     let mut parts = vec![disk_kind(disk.media, disk.bus, (disk.size > 0).then(|| bytes(disk.size)))];
     if let Some(r) = reliability {
         let mut more = Vec::new();
@@ -705,6 +705,7 @@ mod tests {
         s.security.antivirus = Some(vec![model::Product { name: "Defender".into(), state: 0x1010 }]);
         s.disks = Some(vec![Disk {
             device_id: "0".into(),
+            unique_id: String::new(),
             name: "Samsung".into(),
             media: Media::Ssd,
             bus: Bus::Nvme,

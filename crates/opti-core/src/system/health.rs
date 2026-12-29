@@ -97,7 +97,11 @@ pub fn health_of(code: i64) -> DiskHealth {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Disk {
+    /// Номер диска: після заміни диска Windows дає його новому.
     pub device_id: String,
+    /// Незмінний ідентифікатор самого диска; порожній — Windows його не назвала.
+    #[serde(default)]
+    pub unique_id: String,
     pub name: String,
     pub media: Media,
     pub bus: Bus,
@@ -192,6 +196,9 @@ fn day_number((year, month, day): (u16, u8, u8)) -> i64 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reliability {
     pub device_id: String,
+    /// Див. `Disk::unique_id`.
+    #[serde(default)]
+    pub unique_id: String,
     pub wear: Option<u8>,
     pub temperature: Option<u16>,
     pub hours: Option<u32>,
@@ -238,6 +245,14 @@ pub struct Details {
 }
 
 pub const DETAILS_VERSION: u32 = 1;
+
+impl Details {
+    /// Лічильники саме цього диска, а не того, що мав його номер раніше.
+    pub fn reliability_of(&self, disk: &Disk) -> Option<&Reliability> {
+        let same = |a: &str, b: &str| a.is_empty() || b.is_empty() || a == b;
+        self.reliability.iter().find(|r| r.device_id == disk.device_id && same(&r.unique_id, &disk.unique_id))
+    }
+}
 
 /// `None` — текст зіпсовано або версія не збігається.
 pub fn parse_details(text: &str) -> Option<Details> {
@@ -506,10 +521,8 @@ fn disks(disks: Option<&[Disk]>, details: Option<&Details>, out: &mut Vec<Findin
         Some(disks) => disks,
     };
     for disk in disks {
-        let worn = details
-            .and_then(|d| d.reliability.iter().find(|r| r.device_id == disk.device_id))
-            .and_then(|r| r.wear)
-            .is_some_and(|wear| wear >= WORN_FROM);
+        let worn =
+            details.and_then(|d| d.reliability_of(disk)).and_then(|r| r.wear).is_some_and(|wear| wear >= WORN_FROM);
         let (level, text, short) = match disk.health {
             DiskHealth::Unhealthy => (Level::Bad, "health.disk_bad_x", "health.disk_bad_c"),
             _ if worn => (Level::Warn, "health.disk_worn_x", "health.disk_worn_c"),
@@ -599,7 +612,15 @@ mod tests {
     }
 
     fn disk(health: DiskHealth) -> Disk {
-        Disk { device_id: "0".into(), name: "Disk".into(), media: Media::Ssd, bus: Bus::Nvme, size: 1, health }
+        Disk {
+            device_id: "0".into(),
+            unique_id: "A".into(),
+            name: "Disk".into(),
+            media: Media::Ssd,
+            bus: Bus::Nvme,
+            size: 1,
+            health,
+        }
     }
 
     fn details(wear: Option<u8>) -> Details {
@@ -607,6 +628,7 @@ mod tests {
             version: DETAILS_VERSION,
             reliability: vec![Reliability {
                 device_id: "0".into(),
+                unique_id: "A".into(),
                 wear,
                 temperature: None,
                 hours: None,
@@ -858,6 +880,17 @@ mod tests {
         assert_eq!(find(&evaluate(&s, Some(&worn)), "health.disk_t").level, Level::Warn);
         assert_eq!(find(&evaluate(&s, None), "health.disk_t").level, Level::Ok);
         assert_eq!(find(&evaluate(&s, Some(&details(Some(89)))), "health.disk_t").level, Level::Ok);
+    }
+
+    /// Диск замінили, а детальне лишилося від старого: знос новому не приписуємо.
+    #[test]
+    fn a_new_disk_with_the_old_number_is_not_worn() {
+        let (mut s, mut worn) = (healthy(), details(Some(95)));
+        s.disks.as_mut().expect("диски")[0].unique_id = "B".into();
+        assert_eq!(find(&evaluate(&s, Some(&worn)), "health.disk_t").level, Level::Ok);
+        // Ідентифікатора немає — лишається номер.
+        worn.reliability[0].unique_id.clear();
+        assert_eq!(find(&evaluate(&s, Some(&worn)), "health.disk_t").level, Level::Warn);
     }
 
     #[test]

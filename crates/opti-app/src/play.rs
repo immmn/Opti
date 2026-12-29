@@ -11,7 +11,9 @@ use opti_core::play::games::{self, library_title, Lists, Verdict, BACKGROUND};
 use opti_core::play::rules;
 use opti_core::play::scenes;
 use opti_core::play::session::{ABOVE_NORMAL, BELOW_NORMAL, NORMAL};
-use opti_core::play::{AutoSession, Change, GameLog, GameSession, PlayState, Power, Priority, SceneSession, Undo};
+use opti_core::play::{
+    AutoSession, Change, GameLog, GameSession, PlayState, Played, Power, Priority, SceneSession, Undo,
+};
 use opti_core::tweaks::engine::BALANCED;
 use opti_core::tweaks::journal::Journal;
 use opti_core::{i18n, system::format};
@@ -226,6 +228,7 @@ pub fn snapshot() -> PlayState {
 pub fn init() {
     let _one = play_lock();
     restore_leftovers();
+    write_played();
     sync_watcher();
     if auto_wanted() || rt().state.auto.is_some() {
         auto_changed();
@@ -632,32 +635,30 @@ fn start_session(
 
 // ------------------------------------------------------------ гра
 
-/// Змінює пріоритет процесу, якщо зараз звичайний (свій пріоритет програми не чіпаємо).
-fn renice(pid: u32, class: u32) -> Option<Priority> {
+/// Фонова програма, якій можна знизити пріоритет: зараз він звичайний (свій пріоритет програми не
+/// чіпаємо). Разом із тим, до чого повертатись.
+fn to_lower(pid: u32) -> Option<Priority> {
     let (current, created) = procs::priority(pid)?;
-    (current == NORMAL && procs::set_priority(pid, created, class)).then_some(Priority { pid, created, class: current })
+    (current == NORMAL).then_some(Priority { pid, created, class: current })
 }
 
-/// Підвищує пріоритет гри. Нижчий за звичайний вона успадковує від лаунчера, якому пріоритет
-/// знизила попередня гра, — потім повертаємо звичайний.
-fn raise(pid: u32) -> Option<Priority> {
+/// Гра, якій можна підвищити пріоритет. Нижчий за звичайний вона успадковує від лаунчера, якому
+/// пріоритет знизила попередня гра, — потім повертаємо звичайний.
+fn to_raise(pid: u32) -> Option<Priority> {
     let (current, created) = procs::priority(pid)?;
-    (matches!(current, NORMAL | BELOW_NORMAL) && procs::set_priority(pid, created, ABOVE_NORMAL)).then_some(Priority {
-        pid,
-        created,
-        class: NORMAL,
-    })
+    matches!(current, NORMAL | BELOW_NORMAL).then_some(Priority { pid, created, class: NORMAL })
 }
 
 fn start_game(pid: u32, created: u64, path: &str) {
     let settings = state::app().settings().game.clone();
     let title = title_of(path);
-    let raised = if settings.priority { raise(pid) } else { None };
+    // Поки лише план: пріоритети змінюємо, коли шлях назад уже на диску.
+    let raised = if settings.priority { to_raise(pid) } else { None };
     let lowered: Vec<Priority> = if settings.background {
         procs::list()
             .into_iter()
             .filter(|(_, name)| BACKGROUND.contains(&name.as_str()))
-            .filter_map(|(p, _)| renice(p, BELOW_NORMAL))
+            .filter_map(|(p, _)| to_lower(p))
             .collect()
     } else {
         Vec::new()
@@ -672,7 +673,7 @@ fn start_game(pid: u32, created: u64, path: &str) {
         None => (next.next_seq(), settings.sound.as_deref().and_then(plan_sound)),
     };
     let planned = Undo { sound, power: if settings.power { plan_power(Power::High) } else { None } };
-    let session = GameSession {
+    let mut session = GameSession {
         pid,
         created,
         path: path.to_string(),
@@ -683,12 +684,19 @@ fn start_game(pid: u32, created: u64, path: &str) {
         lowered,
         seq,
     };
-    let put = |state: &mut PlayState, undo| state.game = Some(GameSession { undo, ..session.clone() });
-    let Some(undo) = start_session(next, planned, under_rule, put) else {
-        // Пріоритети вже змінено.
-        restore_game(&session);
-        return;
-    };
+    let plan = session.clone();
+    let put = move |state: &mut PlayState, undo| state.game = Some(GameSession { undo, ..plan.clone() });
+    let Some(undo) = start_session(next, planned, under_rule, put) else { return };
+    let set = |p: &Priority, class: u32| procs::set_priority(p.pid, p.created, class);
+    session.raised = session.raised.filter(|p| set(p, ABOVE_NORMAL));
+    session.lowered.retain(|p| set(p, BELOW_NORMAL));
+    {
+        let mut guard = rt();
+        if let Some(game) = guard.state.game.as_mut() {
+            (game.raised, game.lowered) = (session.raised, session.lowered.clone());
+        }
+        save(&guard);
+    }
     state::log(&format!(
         "play: game started: {title} ({path}), raised={}, lowered={}, power={}, sound={}",
         session.raised.is_some(),
@@ -714,6 +722,24 @@ fn restore_game(session: &GameSession) {
     session.raised.iter().for_each(|p| back(p, ABOVE_NORMAL));
     session.lowered.iter().for_each(|p| back(p, BELOW_NORMAL));
     undo(&session.undo);
+}
+
+/// Дописує в журнал зіграні ігри. Не вдалося (файл зайнятий) — вони чекають у `play.json` до
+/// наступної гри чи запуску Opti.
+fn write_played() {
+    let played = rt().state.played.clone();
+    if played.is_empty() {
+        return;
+    }
+    let written = GameLog::update(&games_path(), |log| {
+        played.iter().for_each(|p| log.record(&p.path, &p.title, p.seconds, p.ended));
+        true
+    });
+    match written {
+        Ok(_) => rt().state.played.clear(),
+        Err(e) => state::log(&format!("play: the game log is busy, the time waits: {e}")),
+    }
+    save(&rt());
 }
 
 /// Завершує ігровий режим. `record` — записати гру в журнал.
@@ -784,12 +810,11 @@ fn finish_game(record: bool, recheck: bool) {
     let seconds = now().saturating_sub(session.started);
     // Коротше за півхвилини — найчастіше заглушка запуску або випадковий клік, не гра.
     if record && seconds >= 30 {
-        let _ = GameLog::update(&games_path(), |log| {
-            log.record(&session.path, &session.title, seconds, now());
-            true
-        });
+        let (path, title) = (session.path.clone(), session.title.clone());
+        rt().state.played.push(Played { path, title, seconds, ended: now() });
     }
     save(&rt());
+    write_played();
     state::log(&format!("play: game stopped: {} after {seconds} s", session.title));
     if state::app().settings().game.osd {
         state::app().show_osd(&i18n::t("osd.game_off"), &format!("{} · {}", session.title, format::duration(seconds)));
@@ -956,7 +981,7 @@ impl<T> Debounce<T> {
 }
 
 /// Черга єдиного потоку, що вирішує за вікном (`auto_worker`), і чи він уже запущений.
-/// `None` — вікно не змінилося, активне треба спитати в системи, коли настане час.
+/// Активне вікно питаємо в системи, коли настане час (див. `settled`); `None` — нової події не було.
 static AUTO_QUEUE: Mutex<(Debounce<Option<procs::Foreground>>, bool)> = Mutex::new((Debounce(None), false));
 static AUTO_WAKE: Condvar = Condvar::new();
 
@@ -991,6 +1016,13 @@ fn recheck_rules() {
     }
 }
 
+/// The window to decide by: the one in front now. After Alt+Tab the last event comes from the
+/// switcher's own window (explorer.exe), when the program is already in front. The window from the
+/// event stays only when there is none to ask about: Opti's own window or a minimized game.
+fn settled(event: Option<procs::Foreground>, now: Option<procs::Foreground>) -> Option<procs::Foreground> {
+    now.or(event)
+}
+
 fn auto_worker() {
     let mut queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
@@ -1002,7 +1034,7 @@ fn auto_worker() {
         if let Some(front) = queue.0.take_due(now) {
             // Рішення бере `PLAY_LOCK`: нашу чергу на цей час відпускаємо.
             drop(queue);
-            auto_decide(front.or_else(|| procs::foreground(None)).as_ref());
+            auto_decide(settled(front, procs::foreground(None)).as_ref());
             queue = AUTO_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         } else if let Some(due) = queue.0.due() {
             queue = AUTO_WAKE.wait_timeout(queue, due - now).unwrap_or_else(|e| e.into_inner()).0;
@@ -1059,16 +1091,19 @@ fn auto_decide(front: Option<&procs::Foreground>) {
                 return;
             };
             let wanted = Some(rule.preset.clone());
+            // Сцена чи гра, що почалася пізніше, тепер під правилом: порядок міняється, навіть коли
+            // звук у них однаковий.
+            let over = rt().state.session_over_rule();
             // До чого повертатись: що грало до правил. Якщо користувач сам перемкнув
             // пресет, поки діяло правило, — повертаємось уже до його вибору.
             let base = match &session {
-                Some(s) if current == s.change.after => s.change.before.clone(),
+                Some(s) if current == s.change.after && !over => s.change.before.clone(),
                 _ => current.clone(),
             };
             let same = session
                 .as_ref()
                 .is_some_and(|s| games::normalize(&s.rule) == games::normalize(&rule.path) && s.change.after == wanted);
-            if same && current == wanted {
+            if same && current == wanted && !over {
                 return;
             }
             let mut next = snapshot();
@@ -1117,8 +1152,30 @@ pub fn auto_changed() {
     });
 }
 
-/// Програма, чиє правило зараз діє, і пресет.
+/// Правила є, але чекають: звук тримає гра чи сцена (див. `PlayState::rules_paused`).
+pub fn auto_paused() -> bool {
+    let auto = state::app().settings().auto.clone();
+    let guard = rt();
+    auto.enabled
+        && !auto.rules.is_empty()
+        && guard.state.rules_paused(auto.over_scenes)
+        && !guard.state.rule_over_session()
+}
+
+/// Пресет `id` видалено: сцена, гра чи правило, що мали до нього повернутися, повернуть «без обробки».
+pub fn forget_preset(id: &str) {
+    let _one = play_lock();
+    let mut guard = rt();
+    if guard.state.forget_sound(id, FLAT) {
+        save(&guard);
+    }
+}
+
+/// Програма, чиє правило зараз діє, і пресет. Правило на паузі не діє, хоч його сесія й триває.
 pub fn auto_now() -> Option<(String, String)> {
+    if auto_paused() {
+        return None;
+    }
     rt().state.auto.as_ref().map(|s| (s.rule.clone(), s.change.after.clone().unwrap_or_default()))
 }
 
@@ -1128,6 +1185,7 @@ mod tests {
     use opti_core::play::scenes::SAVER;
     use opti_core::play::Scene;
     use opti_core::tweaks::engine::HIGH;
+    use std::sync::atomic::AtomicU32;
 
     /// Скільки триває кожне перемикання: щоб одночасні дії справді перетиналися.
     const STEP: Duration = Duration::from_millis(100);
@@ -1136,6 +1194,9 @@ mod tests {
     static UNREADABLE: AtomicBool = AtomicBool::new(false);
     /// `play.json`, яким він був, коли звук ще не перемкнувся: його застав би збій Opti.
     static AT_SWITCH: Mutex<Option<String>> = Mutex::new(None);
+    /// Процес «гри» і його пріоритет, коли звук ще не перемкнувся.
+    static PLAYER: AtomicU32 = AtomicU32::new(0);
+    static PRIORITY_AT_SWITCH: Mutex<Option<u32>> = Mutex::new(None);
     /// Тести спільно користуються станом ігор і сцен — виконуються по одному.
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -1152,6 +1213,8 @@ mod tests {
             return None;
         }
         *AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = std::fs::read_to_string(state_path()).ok();
+        *PRIORITY_AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) =
+            rt().state.game.is_none().then(|| procs::priority(PLAYER.load(Ordering::SeqCst))).flatten().map(|p| p.0);
         std::thread::sleep(STEP);
         let now = match action {
             Action::ApplyGeneral(id) => Some(id),
@@ -1204,6 +1267,9 @@ mod tests {
     /// Дві сцени, звук «flat», живлення «Збалансована», жодної сесії.
     fn setup() -> MutexGuard<'static, ()> {
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Стеження з попереднього тесту бачило б справжні вікна цього ПК і втручалося б у цей тест.
+        let left = rt().watcher.take();
+        drop(left);
         // Своя тимчасова тека даних: справжні налаштування й play.json не чіпаємо.
         state::use_test_data_dir();
         state::app().update_settings(|s| {
@@ -1237,6 +1303,40 @@ mod tests {
         assert_eq!(queue.due(), Some(start + Duration::from_millis(99) + AUTO_DELAY));
         assert_eq!(queue.take_due(start + Duration::from_millis(99) + AUTO_DELAY), Some(99));
         assert_eq!(queue.take_due(start + Duration::from_secs(10)), None, "рішення одне");
+    }
+
+    /// After Alt+Tab the last event is the switcher's own window (explorer.exe), not the program
+    /// the user moved to.
+    #[test]
+    fn the_window_in_front_now_beats_the_one_from_the_event() {
+        let explorer = window((1, 10), "explorer.exe");
+        let brave = window((2, 20), "brave.exe");
+        assert_eq!(settled(Some(explorer), Some(brave.clone())), Some(brave.clone()));
+        assert_eq!(settled(None, Some(brave.clone())), Some(brave.clone()));
+        // Opti's own window or a minimized game in front: the last real window stays.
+        assert_eq!(settled(Some(brave.clone()), None), Some(brave));
+    }
+
+    #[test]
+    fn a_rule_paused_by_a_scene_is_not_shown_as_playing() {
+        let _serial = setup();
+        rule_for_x(false);
+        front_x();
+        assert_eq!((auto_now().is_some(), auto_paused()), (true, false));
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("movie"));
+        assert_eq!((auto_now(), auto_paused()), (None, true));
+        toggle_scene("movie");
+        assert_eq!((auto_now().is_some(), auto_paused()), (true, false));
+        // A rule that outranks the scene keeps playing, and is shown.
+        rule_for_x(true);
+        toggle_scene("movie");
+        assert_eq!((auto_now().is_some(), auto_paused()), (true, false));
+        // Without rules there is nothing to pause.
+        state::app().update_settings(|s| s.auto = Default::default());
+        auto_decide(None);
+        assert_eq!((auto_now(), auto_paused()), (None, false));
+        toggle_scene("movie");
     }
 
     #[test]
@@ -1932,6 +2032,107 @@ mod tests {
         assert_eq!((current_sound().as_deref(), power::active().as_deref()), (Some("flat"), Some(HIGH)));
     }
 
+    /// Процес, який «грає» 30 секунд.
+    fn player() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            // Otherwise it takes a lowered priority from whoever runs the tests.
+            .creation_flags(NORMAL)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("ping")
+    }
+
+    /// Збій між зміною пріоритету й записом лишив би його зміненим назавжди.
+    #[test]
+    fn the_way_back_for_priorities_is_saved_before_they_change() {
+        let _serial = setup();
+        game_settings();
+        state::app().update_settings(|s| s.game.priority = true);
+        let mut child = player();
+        let pid = child.id();
+        PLAYER.store(pid, Ordering::SeqCst);
+        start_game(pid, procs::created(pid).expect("час"), r"C:\Games\Player\p.exe");
+        let written = AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).take().expect("записано");
+        let saved: PlayState = serde_json::from_str(&written).expect("стан");
+        let at_switch = PRIORITY_AT_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let running = procs::priority(pid).map(|p| p.0);
+        let raised = rt().state.game.as_ref().and_then(|g| g.raised);
+        let on_disk = PlayState::load(&state_path()).game.and_then(|g| g.raised);
+        finish_game(false, false);
+        let ended = procs::priority(pid).map(|p| p.0);
+        PLAYER.store(0, Ordering::SeqCst);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(saved.game.and_then(|g| g.raised).map(|p| p.pid), Some(pid), "written first");
+        assert_eq!(at_switch, Some(NORMAL), "changed only after that");
+        assert_eq!((running, raised.map(|p| p.pid), on_disk), (Some(ABOVE_NORMAL), Some(pid), raised));
+        assert_eq!(ended, Some(NORMAL));
+    }
+
+    #[test]
+    fn a_session_with_the_same_sound_as_the_rule_gets_it_back() {
+        let _serial = setup();
+        rule_for_x(false);
+        front_x();
+        state::app().update_settings(|s| s.scenes[1].sound = Some("bass".into()));
+        toggle_scene("movie");
+        // The toggle is turned on, then the rule gets another preset.
+        rule_for_x(true);
+        front_x();
+        state::app().update_settings(|s| s.auto.rules[0].preset = "voice".into());
+        front_x();
+        assert_eq!(current_sound().as_deref(), Some("voice"));
+        auto_decide(None);
+        assert_eq!(current_sound().as_deref(), Some("bass"), "the scene is still on");
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
+
+    /// Ідентифікатор видаленого пресета дістається наступному новому.
+    #[test]
+    fn a_new_preset_with_the_id_of_a_deleted_one_is_not_played_on_the_way_back() {
+        let _serial = setup();
+        *SOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some("voice".into());
+        toggle_scene("movie");
+        forget_preset("voice");
+        let on_disk = PlayState::load(&state_path());
+        assert_eq!(on_disk, rt().state);
+        toggle_scene("movie");
+        assert_eq!(current_sound().as_deref(), Some("flat"));
+    }
+
+    #[test]
+    fn a_game_played_while_the_log_is_busy_is_counted_later() {
+        let _serial = setup();
+        game_settings();
+        let path = r"C:\Games\Busy\b.exe";
+        let played = || {
+            let log = GameLog::load(&games_path()).expect("журнал");
+            log.recent().iter().find(|r| r.path == path).map(|r| (r.sessions, r.seconds))
+        };
+        if !games_path().exists() {
+            GameLog::update(&games_path(), |log| log.suggest("other.exe", "Other", 1)).expect("запис");
+        }
+        start_game(1, 1, path);
+        if let Some(game) = rt().state.game.as_mut() {
+            game.started -= 60;
+        }
+        let busy = lock(&games_path());
+        finish_game(true, false);
+        drop(busy);
+        assert_eq!(played(), None);
+        // Opti restarted meanwhile.
+        restart();
+        write_played();
+        let seconds = played().map(|p| p.1).unwrap_or_default();
+        assert_eq!((played().map(|p| p.0), (60..70).contains(&seconds)), (Some(1), true));
+        write_played();
+        assert_eq!(played(), Some((1, seconds)), "once");
+        assert!(rt().state.is_empty() && !state_path().exists());
+    }
+
     #[test]
     fn a_game_started_with_a_lowered_priority_is_raised() {
         use std::os::windows::process::CommandExt;
@@ -1942,7 +2143,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .expect("ping");
-        let raised = raise(child.id());
+        let raised = to_raise(child.id()).filter(|p| procs::set_priority(p.pid, p.created, ABOVE_NORMAL));
         let now = procs::priority(child.id()).map(|(class, _)| class);
         let _ = child.kill();
         let _ = child.wait();

@@ -55,7 +55,7 @@ pub fn scan() -> (Env, Vec<TweakState>) {
             TweakState {
                 tweak: t,
                 applied,
-                partial: engine::is_partial(t, sys.as_ref(), &env, applied),
+                partial: engine::is_partial(t, sys.as_ref(), &env, &journal, applied),
                 available: engine::available(t, sys.as_ref(), &env),
                 recommended: is_recommended(t, &env),
             }

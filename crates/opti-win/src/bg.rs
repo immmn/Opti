@@ -15,6 +15,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect, MonitorFromWindow, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DT_CENTER,
     DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
 };
+use windows_sys::Win32::System::DataExchange::{GlobalAddAtomW, GlobalDeleteAtom, GlobalGetAtomNameW};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, RegisterHotKey, UnregisterHotKey};
@@ -36,6 +37,8 @@ const WM_EXTERNAL: u32 = WM_APP + 20;
 /// `EXTERNAL_SHOW` for a copy of Opti running as administrator, from one that is not: Windows holds
 /// `WM_EXTERNAL` back there, and only this harmless request is let through.
 const WM_SHOW_REQUEST: u32 = WM_APP + 21;
+/// Another copy asks to switch the preset; `wparam` is the atom with its name.
+const WM_PRESET: u32 = WM_APP + 22;
 
 /// Друга копія програми просить першу показати вікно.
 pub const EXTERNAL_SHOW: usize = 1;
@@ -72,6 +75,8 @@ pub enum Event {
     Hotkey(i32),
     /// Повідомлення від іншої копії програми (`EXTERNAL_*`).
     External(usize),
+    /// Another copy asks to switch the preset (`--preset`): take what it asked for with [`take_text`].
+    Preset(u16),
     /// Monitors, their resolution or refresh rate changed (`WM_DISPLAYCHANGE`).
     DisplayChanged,
     /// A system setting changed (`WM_SETTINGCHANGE`), the light/dark mode of apps among others.
@@ -242,6 +247,39 @@ pub fn post_to_running(code: usize) -> bool {
         PostMessageW(hwnd, WM_EXTERNAL, code, 0) != 0
             || (code == EXTERNAL_SHOW && PostMessageW(hwnd, WM_SHOW_REQUEST, 0, 0) != 0)
     }
+}
+
+/// Asks the running copy to switch the preset: it alone writes the settings. `false` — there is no
+/// such copy, or Windows does not let the message through (it runs as administrator).
+pub fn post_preset(name: &str) -> bool {
+    let (class, text) = (wide(SERVICE_CLASS), wide(name));
+    // SAFETY: both strings live until the calls end; the atom goes to the running copy or is freed here.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), null());
+        if hwnd.is_null() {
+            return false;
+        }
+        let atom = GlobalAddAtomW(text.as_ptr());
+        let posted = atom != 0 && PostMessageW(hwnd, WM_PRESET, atom as usize, 0) != 0;
+        if !posted && atom != 0 {
+            GlobalDeleteAtom(atom);
+        }
+        posted
+    }
+}
+
+/// The text another copy left in a global atom; the atom is freed.
+pub fn take_text(atom: u16) -> Option<String> {
+    // An atom holds at most 255 characters.
+    let mut buf = [0u16; 256];
+    // SAFETY: the buffer and its length go together.
+    let len = unsafe { GlobalGetAtomNameW(atom, buf.as_mut_ptr(), buf.len() as i32) };
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: the atom exists: its name was just read.
+    unsafe { GlobalDeleteAtom(atom) };
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// Запускає фонову службу. `icons` — вміст двох `.ico`-файлів: світла й темна плитка;
@@ -642,6 +680,10 @@ unsafe extern "system" fn service_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 (ctx.on_event)(Event::External(wparam));
                 0
             }
+            WM_PRESET => {
+                (ctx.on_event)(Event::Preset(wparam as u16));
+                0
+            }
             WM_SHOW_REQUEST => {
                 (ctx.on_event)(Event::External(EXTERNAL_SHOW));
                 0
@@ -718,6 +760,14 @@ mod tests {
         assert!(!second_click(1_000, 0, 500), "the first click ever");
         assert!(second_click(1_300, 1_000, 500), "the second half of a double click");
         assert!(!second_click(1_600, 1_000, 500), "a new click");
+    }
+
+    #[test]
+    fn the_asked_preset_is_taken_once() {
+        // SAFETY: the string lives until the call ends.
+        let atom = unsafe { GlobalAddAtomW(wide("custom_7").as_ptr()) };
+        assert_eq!(take_text(atom).as_deref(), Some("custom_7"));
+        assert_eq!(take_text(atom), None);
     }
 
     #[test]

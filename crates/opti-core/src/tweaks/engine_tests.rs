@@ -304,6 +304,10 @@ fn failed_rollback_keeps_the_backup_on_disk_and_reports_both_errors() {
     let error = apply(t("mouse_accel"), &mut sys, &env(), &mut j).expect_err("збій");
     assert!(Journal::load(&path).has("mouse_accel"));
     assert!(error.contains("access denied") && error.contains("delete failed"));
+    // Два значення лишилися нашими: зміну видно, і її можна вимкнути.
+    let journal = Journal::load(&path);
+    assert!(state(t("mouse_accel"), &mut sys, &env(), &journal));
+    assert!(is_partial(t("mouse_accel"), &sys, &env(), &journal, true));
     sys.fail_delete = false;
     sys.denied.clear();
     revert(t("mouse_accel"), &mut sys, &env(), &mut Journal::load(&path)).expect("відкат");
@@ -395,7 +399,7 @@ fn an_interrupted_registry_revert_can_be_finished() {
         assert!(revert(tw, &mut sys, &env(), &mut Journal::load_checked(&path).expect("журнал")).is_err());
         let j = Journal::load(&path);
         assert!(state(tw, &mut sys, &env(), &j), "вимкнути можна ще раз");
-        assert!(is_partial(tw, &sys, &env(), true));
+        assert!(is_partial(tw, &sys, &env(), &j, true));
     }
     sys.denied.clear();
     let mut j = Journal::load_checked(&path).expect("журнал");
@@ -510,8 +514,18 @@ fn failed_power_cleanup_can_be_retried() {
         assert_eq!(created_plans(&j).len(), 1);
     }
     sys.failing.clear();
+    // Схему повернуто, лишилася її копія: зміна ще діє частково, і вимкнути її можна знову.
+    assert!(state(tw, &mut sys, &env(), &j) && is_partial(tw, &sys, &env(), &j, true));
+    // Схему, яку користувач вибрав відтоді, повтор не чіпає.
+    let mine = "aaaaaaaa-2222-3333-4444-555555555555";
+    sys.schemes.push(mine.into());
+    sys.active_scheme = mine.into();
     revert(tw, &mut sys, &env(), &mut j).expect("повтор");
-    assert_eq!(sys.schemes, [BALANCED]);
+    assert_eq!(
+        (sys.schemes.as_slice(), sys.active_scheme.as_str()),
+        (&[BALANCED.to_string(), mine.to_string()][..], mine)
+    );
+    assert!(!state(tw, &mut sys, &env(), &j) && created_plans(&j).is_empty());
 }
 
 #[test]
@@ -611,12 +625,12 @@ fn a_tweak_turned_on_by_an_older_opti_is_shown_as_partly_on() {
         let (mut sys, mut j) = turned_on_by_an_older_opti(tw, known);
         assert!(!is_applied(tw, &sys, &env()), "{id}: нових значень ще немає");
         assert!(state(tw, &mut sys, &env(), &j), "{id}: старі значення діють");
-        assert!(is_partial(tw, &sys, &env(), true));
+        assert!(is_partial(tw, &sys, &env(), &j, true));
 
         // Доповнено: журнал охоплює все, і далі стан визначає лише реєстр.
         apply(tw, &mut sys, &env(), &mut j).expect("доповнено");
         assert!(state(tw, &mut sys, &env(), &j));
-        assert!(!is_partial(tw, &sys, &env(), true));
+        assert!(!is_partial(tw, &sys, &env(), &j, true));
         let (Kind::Reg(vals) | Kind::Ucpd(vals)) = tw.kind else { unreachable!() };
         let last = vals.last().expect("є значення");
         sys.delete(last.hive, last.key, last.name).expect("прибрано");
