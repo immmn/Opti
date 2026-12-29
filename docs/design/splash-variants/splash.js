@@ -292,13 +292,15 @@ const screen = (()=>{
 })();
 const shots = {};
 for (const name of ['near','wide','near-night','wide-night']) {
-  shots[name] = new Image();
-  shots[name].src = name+'.webp';
+  // Розпакований знімок лежить у пам'яті, інакше повтор починається ривком.
+  const im = new Image();
+  im.onload = async ()=>{ shots[name] = await createImageBitmap(im); };
+  im.src = name+'.webp';
 }
 function shot(name,units,center,k,at) {
   const im = shots[name+(night?'-night':'')];
-  if (!im.complete || !im.naturalWidth) return;
-  const w = units*k, h = w*im.naturalHeight/im.naturalWidth;
+  if (!im) return;
+  const w = units*k, h = w*im.height/im.width;
   c.drawImage(im,560+(center[0]-at[0])*k-w/2,375.5+(center[1]-at[1])*k-h/2,w,h);
 }
 function zoom(t,ready) {
