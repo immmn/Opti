@@ -3,6 +3,7 @@ import random, sys, math, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import lanes
 from PIL import Image, ImageDraw, ImageFont
 K = 200; PCB, C1, C2, LANE, SILK, GOLD = (232, 237, 243), (216, 225, 235), (210, 220, 231), (170, 187, 207), (122, 140, 162), (214, 178, 104)
+if 'dark' in sys.argv: PCB, C1, C2, LANE, SILK = (26, 30, 37), (42, 48, 58), (48, 55, 66), (98, 111, 130), (165, 176, 192)
 def make(kit, W, H, noise, name, deco):
     random.seed(7); im = Image.new('RGB', (int(W*K), int(H*K)), PCB); d = ImageDraw.Draw(im); bump = Image.new('L', im.size, 110); b = ImageDraw.Draw(bump)
     def line(pts, w, c, via, h=150):
@@ -16,12 +17,17 @@ def make(kit, W, H, noise, name, deco):
     for l in lanes.L[kit]: line(l['p'], .2, PCB, False, 110)
     for l in lanes.L[kit]: line(l['p'], .034, LANE, True)
     f = lambda s: ImageFont.truetype('C:/Windows/Fonts/bahnschrift.ttf', int(s*K))
-    def txt(x, y, s, t): i = Image.new('L', (int(6*K), int(1.2*K)), 0); ImageDraw.Draw(i).text((4, 4), t, font=f(s), fill=255); i = i.crop(i.getbbox()); im.paste(SILK, (int(x*K), int(y*K)), i)
+    def txt(x, y, s, t):
+        if 'dark' in sys.argv: return  # на екрані такі літери — лише цятки
+        i = Image.new('L', (int(6*K), int(1.2*K)), 0); ImageDraw.Draw(i).text((4, 4), t, font=f(s), fill=255); i = i.crop(i.getbbox()); im.paste(SILK, (int(x*K), int(y*K)), i)
     deco(txt, lambda x, y, w, h: d.rectangle((x*K, y*K, (x+w)*K, (y+h)*K), outline=SILK, width=5)); im.save(f'{sys.argv[1]}/{name}.png'); bump.save(f'{sys.argv[1]}/{name}-bump.png')
 def desk(txt, r):
     txt(12.4, .45, .22, 'DIMM_A1  A2  B1  B2'); txt(3.6, 9.75, .24, 'PCIE_1'); txt(4.1, 2.5, .22, 'CPU_FAN'); txt(3.0, 15.75, .24, 'PCIE_2')
-    for q in ((3.6, 2.2, 6.9, 6.6), (15.98, 10.1, 1.75, 5.6), (17.95, 10.1, 1.7, 5.6)): r(*q)
-make('desk', 20.4, 17, 170, 'board', desk)
+    if 'dark' in sys.argv:
+        for q in ((19.05, 5.35, 1.0, 3.75), (17.35, 1.75, 1.1, 4.6)): r(*q)
+    for q in ((3.6, 2.2, 6.9, 6.6),)*('dark' not in sys.argv)+((15.98, 10.1, 1.75, 5.6), (17.95, 10.1, 1.7, 5.6)): r(*q)
+make('desk', 20.4, 17, 170, 'dark' if 'dark' in sys.argv else 'board', desk)
+if 'dark' in sys.argv: sys.exit()
 # Плата ноутбука починається з (1, .9): доріжки задано в координатах корпусу
 o = lanes.L['lap']; lanes.L['lap'] = [dict(l, p=[(x-.8, y-.8) for x, y in l['p']]) for l in o]; make('lap', 20.4, 9, 130, 'lap', lambda txt, r: (txt(14.6, 8.3, .2, 'M2_1'), txt(3.9, 8.55, .2, 'SO-DIMM'), txt(11.4, 8.62, .16, 'BATT')))
 # Екран
