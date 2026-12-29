@@ -1,7 +1,7 @@
 'use strict';
 
 const canvas = document.querySelector('canvas');
-const c = canvas.getContext('2d', {alpha:false, willReadFrequently:true});
+const c = canvas.getContext('2d', {alpha:false});
 const {PI, sin, cos} = Math;
 const tau = 2*PI;
 const mix = (a,b,t) => a+(b-a)*t;
@@ -200,17 +200,34 @@ function eyeFace(open,turn,depth) {
   draw(art.front);
 }
 
+// Рух, поки програма вантажиться. Періоди не кратні один одному, тож картина не повторюється.
+function sway(t,seed) {
+  return .5*sin(t*.00071+seed)+.32*sin(t*.00113+seed*2.7)+.18*sin(t*.00197+seed*4.1);
+}
+// Кліпання з нерівними паузами 3–6 с. Повертає, наскільки повіки розплющені.
+function blink(t) {
+  let at = 3300;
+  for (let n=1; at<=t; n++) {
+    const p = t-at;
+    if (p<130) return 1-smooth(p/130);
+    if (p<400) return smooth((p-150)/250);
+    at += 3000+3000*Math.abs(sin(n*12.9898)*43758.5453%1);
+  }
+  return 1;
+}
+
 // Краї аркушів проходять повз камеру швидше за райдужку.
 function paper(t,open,exit,dx,dy,scale) {
   const [,deep,ink,light,accent] = palette;
-  const pan = 1-smooth(t/1500);
+  const idle = smooth((t-900)/1600);
+  const pan = 1-smooth(t/1500)+.5*idle*sway(t,1);
   const near = smooth(t/1420);
   const fade = 1-smooth(exit*2.4);
-  const s = .68+.23*near+.025*sin(t*.003);
+  const s = .68+.23*near+.02*sin(t*.0017);
   c.save();
   c.globalAlpha *= fade;
-  c.translate(-pan*48,-9*pan);
-  c.scale(2.2-.06*near,1.17+.11*near);
+  c.translate(-pan*48,-9*pan+9*idle*sway(t,5));
+  c.scale(2.2-.06*near,1.17+.11*near+.05*idle*sway(t,2));
   c.transform(1,.045*pan,0,1,0,0);
   // Зріз паперу, пофарбований зісподу.
   const sheet = art.ribbons.find(p=>!p.width);
@@ -225,16 +242,19 @@ function paper(t,open,exit,dx,dy,scale) {
   c.translate(dx,dy);
   c.scale(scale,scale);
   c.scale(s,s);
-  eyeFace(open,.85*near+.00036*t,7);
+  eyeFace(open,.85*near+.00055*t,7);
   c.restore();
 
   c.save();
   c.globalAlpha *= fade;
   c.translate(70*pan,12*pan);
   c.scale(1+.07*near,1+.1*near);
-  // Дві ближні стрічки огинають кутики ока.
-  const ribbon = new Path2D('M-698 122C-458 -232 -367 105 -155 28C-354 159 -470 -138 -698 218Z');
+  // Дві ближні стрічки огинають кутики ока. Хвиля біжить від краю вікна до ока.
   for (let i=0;i<2;i++) {
+    const wave = [0,1,2].map(k=>Math.round(10*idle*[34,30,9][k]*sin(t*.00105-k*1.15+i*2.4))/10);
+    const top = `M-698 122C-458 ${-232+wave[0]} -367 ${105+wave[1]} -155 ${28+wave[2]}`;
+    const ribbon = new Path2D(`${top}C-354 ${159+wave[1]} -470 ${-138+wave[0]} -698 218Z`);
+    const shine = 95*idle*sway(t,3+i);
     c.save();
     c.translate(0,27*(1-near));
     c.save();
@@ -243,12 +263,96 @@ function paper(t,open,exit,dx,dy,scale) {
     c.translate(-pan*13,-10);
     fill(ribbon,deep);
     c.restore();
-    fill(ribbon,linear(-550,0,-185,0,ink,light,'#fff',light,ink));
-    stroke(new Path2D('M-680 117C-438 -173 -365 117 -155 28'),accent,2.4);
+    fill(ribbon,linear(-570+shine,0,-165+shine,0,ink,light,'#fff',light,ink));
+    stroke(new Path2D(top.replace('122','117')),accent,2.4);
     c.restore();
     c.rotate(PI);
   }
   c.restore();
+
+  // Іскри спалахують кожна у своєму ритмі.
+  c.save();
+  for (let i=0;i<9;i++) {
+    const glow = Math.max(0,sin(t*(.0008+.00013*i)+i*2.1))**6*idle*fade;
+    if (glow<.02) continue;
+    const a = i*2.4+.6, d = 9*glow;
+    const u = 430*cos(a)*(.75+.25*sin(i*5)), v = 205*sin(a);
+    fill(new Path2D(`M${u} ${v-d*1.6}L${u+d} ${v}L${u} ${v+d*1.6}L${u-d} ${v}Z`),i%3?light:accent,glow*c.globalAlpha);
+  }
+  c.restore();
+}
+
+// «Від екрана до ПК»: два рендери сцени й живе око на екрані помпи.
+const iso = (x,y,z) => [(x-y)*.70710678,(x+y)*.40824829-z*.81649658];
+const [pumpAt,sceneAt] = [iso(7.625,5.5,2.7),iso(9.8,7.2,2.3)];
+const screen = (()=>{
+  const tilt = Math.hypot(2.3,2.65), up = [-2.65/tilt,0,2.3/tilt], out = [2.3/tilt,0,2.65/tilt];
+  const corner = (a,b) => iso(...[7.625,5.5,2.7].map((m,i)=>m+out[i]*.154+[0,-1,0][i]*a*2.375+up[i]*b*1.388));
+  return [corner(-1,1),corner(1,1),corner(-1,-1)];
+})();
+const shots = {};
+for (const name of ['near','wide','near-night','wide-night']) {
+  shots[name] = new Image();
+  shots[name].src = name+'.webp';
+}
+function shot(name,units,center,k,at) {
+  const im = shots[name+(night?'-night':'')];
+  if (!im.complete || !im.naturalWidth) return;
+  const w = units*k, h = w*im.naturalHeight/im.naturalWidth;
+  c.drawImage(im,560+(center[0]-at[0])*k-w/2,375.5+(center[1]-at[1])*k-h/2,w,h);
+}
+function zoom(t,ready) {
+  const idle = smooth((t-900)/1600);
+  const away = smoother((t-ready-250)/1350);
+  // Камера ледь дихає, поки чекає.
+  const k0 = 1120/(5.4+.32*idle*(1-away)*sway(t,2)), k1 = 1120/36;
+  const k = k0*(k1/k0)**away;
+  const pass = away ? (1-(k1/k0)**away)/(1-k1/k0) : 0;
+  const drift = [.16*idle*(1-away)*sway(t,4),.1*idle*(1-away)*sway(t,7)];
+  const at = [0,1].map(i=>pumpAt[i]+drift[i]+(sceneAt[i]-pumpAt[i])*pass);
+  const far = smoother((1120/k-9.5)/3);
+  rect(0,0,1120,751,night?'#0a1022':'#dde6f3');
+  c.imageSmoothingQuality = 'high';
+  if (far<1) shot('near',13,pumpAt,k,at);
+  if (far) {
+    c.globalAlpha = far;
+    shot('wide',36,sceneAt,k,at);
+    c.globalAlpha = 1;
+  }
+
+  const [p,q,b] = screen.map(v=>[560+(v[0]-at[0])*k,375.5+(v[1]-at[1])*k]);
+  c.save();
+  c.transform((q[0]-p[0])/600,(q[1]-p[1])/600,(b[0]-p[0])/350,(b[1]-p[1])/350,(q[0]+b[0])/2,(q[1]+b[1])/2);
+  const glass = new Path2D('M-300 -175H300V175H-300Z');
+  c.clip(glass);
+  fill(glass,art.bg);
+  c.save();
+  c.translate(12*idle*sway(t,1),7*idle*sway(t,6));
+  c.scale(1.05,1.05);
+  draw(art.ribbons);
+  c.restore();
+  eyeFace(smooth((t-150)/950)*blink(t),.85*smooth(t/1420)+.00055*t,0);
+  // Відблиск зрідка пробігає склом.
+  const run = -520+((t*.16+260)%1500);
+  fill(new Path2D(`M${run} -175h70l-120 350h-70Z M${run+95} -175h22l-120 350h-22Z`),'#fff',.2*idle);
+  c.restore();
+
+  const sign = 1-smooth((t-ready-150)/350);
+  if (sign>0) {
+    c.save();
+    c.globalAlpha = sign;
+    label('Opti',44,690,26,'#fff');
+    bar(44,707,140,'#ffffff',t,ready);
+    c.restore();
+  }
+}
+const smoother = t => { t = Math.min(1,Math.max(0,t)); return t*t*t*(t*(t*6-15)+10); };
+// Смуга сповільнюється, але не доходить до кінця, доки програма не завантажилась.
+function bar(x,y,w,color,t,ready) {
+  const wait = t => .94*(1-Math.exp(-t/1900));
+  const part = t<ready ? wait(t) : mix(wait(ready),1,smooth((t-ready)/250));
+  rect(x,y,w,3,color+'38',1.5);
+  rect(x,y,w*part,3,color,1.5);
 }
 
 function mock(exit) {
@@ -281,9 +385,9 @@ function mock(exit) {
   });
 }
 
-function frame(t) {
-  const open = smooth((t-150)/950);
-  const exit = smooth((t-1500)/500);
+function waves(t,ready) {
+  const open = smooth((t-150)/950)*blink(t);
+  const exit = smooth((t-ready-250)/500);
   const sign = smooth((exit-.84)/.16);
   const [bg,,,,,text] = palette;
   const x = 560, y = 313;
@@ -295,9 +399,7 @@ function frame(t) {
   c.textAlign = 'center';
   const tx = 560, ty = 620;
   label('Opti',tx,ty,55,text,700);
-  const progress = smooth(t/1500);
-  rect(tx-95,ty+38,190,3,text+'30',1.5);
-  rect(tx-95,ty+38,190*progress,3,text,1.5);
+  bar(tx-95,ty+38,190,text,t,ready);
   c.restore();
 
   // Центр знака рухається дугою. Обидві форми збігаються в точці (42,42).
@@ -324,51 +426,41 @@ function frame(t) {
 const eyes = document.querySelector('#eyes');
 const slow = document.querySelector('#slow');
 const theme = document.querySelector('#night');
-const film = document.querySelector('video');
+const done = document.querySelector('#done');
 const [zoomTab,paperTab] = document.querySelectorAll('nav button');
-let request, elapsed, last;
+let request, elapsed, last, ready, zooming;
 
+function frame(t,ready=Infinity) {
+  (zooming?zoom:waves)(t,ready);
+}
 function animate(now) {
-  elapsed = Math.min(2000,elapsed+Math.max(0,now-last)*(slow.checked ? .25 : 1));
+  elapsed += Math.min(100,Math.max(0,now-last))*(slow.checked ? .25 : 1);
   last = now;
-  frame(elapsed);
-  if (elapsed<2000) request = requestAnimationFrame(animate);
+  frame(elapsed,ready);
+  // Після фіналу кадр уже не змінюється.
+  if (elapsed<ready+1700) request = requestAnimationFrame(animate);
 }
 function replay() {
   cancelAnimationFrame(request);
-  if (!film.hidden) {
-    film.playbackRate = slow.checked ? .25 : 1;
-    film.currentTime = 0;
-    film.play();
-    return;
-  }
   elapsed = 0;
+  ready = Infinity;
+  done.disabled = false;
   last = performance.now();
-  frame(0);
   request = requestAnimationFrame(animate);
 }
-// zoom: готовий ролик; інакше малюємо «Паперові хвилі» з обраним оком.
 function show(zoom,index=selection) {
-  cancelAnimationFrame(request);
-  film.pause();
+  zooming = zoom;
   night = theme.checked;
   selection = index;
   document.documentElement.classList.toggle('night',night);
-  film.hidden = !zoom;
-  canvas.hidden = eyes.hidden = zoom;
   zoomTab.setAttribute('aria-pressed',zoom);
   paperTab.setAttribute('aria-pressed',!zoom);
-  if (zoom) {
-    const src = night ? 'zoom-night.mp4' : 'zoom.mp4';
-    if (film.getAttribute('src')!==src) film.src = src;
-  } else {
-    const eye = EYES[index];
-    const dark = night && eye.id==='shutter';
-    palette = dark ? colors.dark : night && colors[eye.id+'-night'] || colors[eye.id];
-    art = artwork(eye,dark);
-    [...eyes.children].forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
-  }
-  replay();
+  const eye = EYES[index];
+  const dark = night && eye.id==='shutter';
+  // На екрані помпи в ока власний фон, тож кольори там звичайні.
+  palette = dark ? colors.dark : night && !zoom && colors[eye.id+'-night'] || colors[eye.id];
+  art = artwork(eye,dark);
+  [...eyes.children].forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
 }
 EYES.forEach((eye,i)=>{
   const button = document.createElement('button');
@@ -377,11 +469,13 @@ EYES.forEach((eye,i)=>{
   const icon = svg();
   eye.draw(icon,{size:32});
   button.append(icon);
-  button.onclick = ()=>show(false,i);
+  button.onclick = ()=>{ show(zooming,i); if (ready<Infinity) replay(); };
   eyes.append(button);
 });
-zoomTab.onclick = ()=>show(true);
-paperTab.onclick = ()=>show(false);
-theme.onchange = slow.onchange = ()=>show(!film.hidden);
+zoomTab.onclick = ()=>{ show(true); replay(); };
+paperTab.onclick = ()=>{ show(false); replay(); };
+theme.onchange = ()=>{ show(zooming); if (ready<Infinity) replay(); };
 document.querySelector('#replay').onclick = replay;
+done.onclick = ()=>{ ready = Math.max(1500,elapsed); done.disabled = true; };
 show(true,EYES.findIndex(eye=>eye.id==='tide'));
+replay();

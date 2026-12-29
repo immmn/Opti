@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Дві заставки Opti</title>
-  <meta name="claude:search" content="Два анімовані екрани завантаження для програми Opti з намальованим оком: від'їзд камери від екрана до цілого комп'ютера та паперові хвилі. Кожен можна подивитися на світлому й темному фоні, повторити й сповільнити; у паперових хвилях змінюється око.">
+  <meta name="claude:search" content="Два анімовані екрани завантаження для програми Opti з намальованим оком: від'їзд камери від екрана до цілого комп'ютера та паперові хвилі. Рух триває, доки не натиснути «Програма завантажилась», потім іде фінал. Можна вибрати око, світлий чи темний фон, повторити й сповільнити.">
   <script defer src="../eye-variants/eyes.js"></script>
   <script defer src="splash.js"></script>
   <style>
@@ -37,10 +37,13 @@
     #eyes button[aria-pressed=true] { outline: 2px solid #0969ba; outline-offset: 1px }
     #eyes { gap: 8px }
     #replay { background: #fff }
+    #done { background: #086abd; color: #fff }
+    #done:hover { background: #0a5ca3 }
+    #done:disabled { opacity: .45; cursor: default }
     label { padding-right: 4px }
     input { margin: 0; width: 16px; height: 16px; accent-color: #086abd }
     :focus-visible { outline: 3px solid #086abd; outline-offset: 3px }
-    canvas, video { display: block; width: 100%; height: auto; aspect-ratio: 1120 / 751; object-fit: cover }
+    canvas { display: block; width: 100%; height: auto; aspect-ratio: 1120 / 751 }
     .night body { background: #0a0f1a; color: #e6ecf6 }
     .night button:hover, .night label:hover { background: #ffffff1c }
     .night button[aria-pressed=true] { background: #e6ecf6; color: #172439 }
@@ -59,6 +62,7 @@
       </nav>
       <section id="eyes" aria-label="Око"></section>
       <section aria-label="Відтворення">
+        <button id="done">Програма завантажилась</button>
         <button id="replay">
           <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
             <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
@@ -70,7 +74,6 @@
       </section>
     </header>
     <canvas width="1120" height="751" aria-label="Заставка Opti"></canvas>
-    <video muted playsinline preload="auto" aria-label="Камера від'їжджає від екрана помпи до цілого ПК" hidden></video>
   </main>
 </body>
 </html>
