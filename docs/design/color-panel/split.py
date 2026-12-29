@@ -1,12 +1,12 @@
 # Розкладає рендери на шари для layers.js: корпус без світла, сила світла, місце в переливі, затінення для фарби.
-# py -3.12 split.py <тека для layers.js і res.pkl> gpu,rad,fans,cpu,ram,board,small,shadows [../../../crates/opti-app/assets/pc/colors.bin]
+# py -3.12 split.py <тека для layers.js і res.pkl> gpu,rad,fans,cpu,ram,board,small,shadows,water,laptop [../../../crates/opti-app/assets/pc/colors.bin]
 # Програмі потрібні лише карти (вона малює типовий вигляд зі своїх шарів): довжина заголовка (u32), заголовок JSON, WebP підряд.
 import os; os.environ['OPENBLAS_NUM_THREADS'] = '2'
 import pickle, time
 import json, math, sys, io, base64, numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
-N = 'D:/opti-3d/out/new/'; OUT = sys.argv[1]; K = 52; SS = 3
+N = 'D:/opti-3d/out/new/'; OUT = sys.argv[1]; LAP = 'D:/opti-3d/laptop/layers/'; K = 52; SS = 3
 P = {}
 for j in ('parts', 'small', 'fans', 'shadow', 'mask', 'water'): P.update({k: v for k, v in json.load(open(N+j+'.json')).items() if not k.startswith('_t')})
 iso = lambda x, y, z=0: ((x-y)*.70710678*K, ((x+y)*.40824829-z*.81649658)*K)
@@ -189,10 +189,24 @@ def shadows():
         a = 1-np.prod([1-q for q in l], 0); im = Image.new('RGBA', (a.shape[1], a.shape[0]), (13, 24, 48, 0)); im.putalpha(Image.fromarray((a*255).astype('uint8')).filter(ImageFilter.GaussianBlur(.8))); im = im.resize((im.width//2, im.height//2), Image.LANCZOS)
         b = im.getchannel('A').point(lambda v: 255 if v > 2 else 0).getbbox(); im = im.crop(b); RES[name] = dict(x=int(x+b[0]*4), y=int(y+b[1]*4), w=im.width, h=im.height, sc=4, k='', base=webp(im, 60), aux=b''); print(name, len(RES[name]['base'])//1024)
     put('sh_board', [al('_sh_board')*.75]); put('sh_parts', [al('_sh_cpu')*.85, al('_sh_ram', (1, 0))*.85, al('_sh_ram', (3, 0))*.85, al('_sh_gpu')*.85, al('_sh_nvme')*.85, al('_sh_nvme', (2, 0))*.85])
+def laptop():
+    # Ноутбук: усі карти точні, їх дають окремі рендери (що означає кожен — у laplayers.py). У макет він не йде
+    global P, N; keep = P, N; N = LAP; P = {}
+    for j in ('ground', 'parts'): P.update(json.load(open(N+j+'.json')))
+    raw = lambda n: rgba(n)[..., :3]/255; light = lambda n: lin(raw(n)).mean(2)
+    for n in ('lap', 'lcool', 'lram', 'lnvme', 'lbat', 'lcool_on', 'lram_on', 'lbat_on'):
+        a = rgba(n)/255; A = a[..., 3]; off = light(f'_{n}_d'); s = np.clip(light(f'_{n}_l')-off, 0, 1); s = np.where(s > .01, s, 0); t = smooth(np.where(s > 0, np.clip((light(f'_{n}_t')-off)/np.maximum(s, 1e-3), 0, 1), .5), s)
+        E = None if n == 'lnvme' or n.endswith('_on') else np.clip(light(f'_{n}_1')-light(f'_{n}_0'), 0, 1)**(1/2.2)*np.clip(raw(f'_{n}_m').mean(2), 0, 1)
+        if n.startswith('lcool'):  # 0–0,46 — половина процесора, 0,54–1 — відеокарти
+            x, y = P[n][:2]; Yy, Xx = np.mgrid[0:s.shape[0], 0:s.shape[1]]; right = ((Xx+.5+x)/K/.70710678+((Yy+.5+y)/K+.57*.81649658)/.40824829)/2 > 10.3; t = np.where(right, .54+t*.46, t*.46)
+        clip = np.asarray(Image.fromarray(((np.abs(rgba(n)-rgba(n[:-3])).sum(2) > 12)*255).astype('uint8')).filter(ImageFilter.MaxFilter(5)), float)/255 if n.endswith('_on') else None
+        if clip is not None: y, x = np.where(clip*s > .2); far = clip.copy(); clip[:] = 0; k = np.s_[y.min()-2:y.max()+3, x.min()-2:x.max()+3]; clip[k] = far[k]  # лише сама смуга, як у bake.py
+        save(n, P[n], lin(a[..., :3]), A, s if s.max() > .1 else None, t, E, clip=clip); r = RES[n]; print(n, 's', s.max().round(2), len(r['aux'])//1024, r['k'], flush=True)
+    P, N = keep
 T0 = time.time(); pk = OUT+'/res.pkl'; old = pickle.load(open(pk, 'rb')) if os.path.exists(pk) else {}
 for f in sys.argv[2].split(','): globals()[f]()
 old.update(RES); pickle.dump(old, open(pk, 'wb')); u = lambda b: 'data:image/webp;base64,'+base64.b64encode(b).decode() if b else ''
-js = '// Шари моделі для макета: рендери з D:/opti-3d/out/new, розкладені на корпус (b) і підсвітку з затіненням (a).\nconst LAYERS = '+json.dumps({n: dict({k: v for k, v in r.items() if k not in ('base', 'aux')}, b=u(r['base']), a=u(r['aux'])) for n, r in old.items()}, separators=(',', ':'))+';\n'
+js = '// Шари моделі для макета: рендери з D:/opti-3d/out/new, розкладені на корпус (b) і підсвітку з затіненням (a).\nconst LAYERS = '+json.dumps({n: dict({k: v for k, v in r.items() if k not in ('base', 'aux')}, b=u(r['base']), a=u(r['aux'])) for n, r in old.items() if n[0] != 'l' or n[:5] == 'latch'}, separators=(',', ':'))+';\n'
 open(OUT+'/layers.js', 'w', encoding='utf-8').write(js); print('js', len(js)//1024, 'КБ', len(old), round(time.time()-T0, 1), 'с')
 if len(sys.argv) > 3:
     head, blob = {}, b''

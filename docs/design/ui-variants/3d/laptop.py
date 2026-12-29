@@ -6,47 +6,26 @@
 #    CAM=x,y,z,ширина — свій ракурс, AS — імʼя файла, CLEAN=1 — темний екран без ока
 import sys, os, math, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import lanes
-W, D, Z = 22, 15, .16            # корпус; верх плати
-BX, BY, BW, BD = .8, .7, 20.4, 10.2   # плата
-RAMX, RAMY = 5.55, (6.3, 8.6)    # гнізда памʼяті
-NVX, NVY = 14.25, (6.75, 8.95)   # гнізда накопичувачів
-CPU, GPU = (8.45, 3.1), (13.4, 3.1)
-SCR, SCR_R = (.45, .45, 21.1, 10.9), .55   # екран: x, y від верху кришки, ширина, висота; радіус кутів (корпус 1.0 − рамка .45)
-SCORE = (3.35, 9.75, 1.78, .76, .26)
-
-# ——— Доріжки сигналів: група, колір (0 — дані, 1 — живлення), точки. Кінці — під контактами деталей ———
-def tracks():
-    o = []; cut, jog = lanes.cut, lanes.jog; add = lambda g, c, p: o.append(dict(g=g, c=c, p=[(round(x, 3), round(y, 3)) for x, y in p]))
-    for i in range(16): add('ram', 0, jog(7.47+.13*i, 3.95, 6.05+.287*i, 6.36, 4.95, 'y'))
-    for i in range(5): x, X = 10.22+.08*i, 11.2+.07*i; add('ram', 0, [*jog(x, 3.7, X, 8.4, 5.5, 'y')[:3], (X, 8.62+.07*i-.08), (X-.08, 8.62+.07*i), (10.9, 8.62+.07*i)])
-    for i in range(6): add('nvme', 0, cut([(11.18-.08*i, 3.7), (11.18-.08*i, 5.02+.08*i), (13.97-.08*i, 5.02+.08*i), (13.97-.08*i, 6.95+.18*i), (14.35, 6.95+.18*i)], .16))
-    for i in range(6): add('nvme', 0, jog(13.35, 9.12+.1*i, 14.35, 9.15+.18*i, 13.5))
-    for i in range(6): add('gpu', 0, cut([(14.1+.09*i, 4.6), (14.1+.09*i, 6.58-.095*i), (20.6, 6.58-.095*i)], .3))
-    for i in range(6): add('power', 1, jog(11.86+.27*i, 6.35, 11.62+.09*i, 10.4, 6.7, 'y'))
-    for i in range(6): add('sys', int(i % 3 == 2), [(13.35, 8.28+.09*i), (20.6, 8.28+.09*i)])
-    for i in range(5): add('sys', 0, cut([(6.95, 3.55+.09*i), (5.62+.07*i, 3.55+.09*i), (5.62+.07*i, 5.94+.07*i), (2.25+.2*i, 5.94+.07*i), (2.25+.2*i, 6.55)], .1))
-    for i in range(4): add('power', 1, jog(1.5, 9.0+.1*i, 4.05, 7.85+.13*i, 2.75+.04*i))
-    for i in range(5): add('sys', 0, jog(4.12+.15*i, 8.3, 3.62+.3*i, 9.9, 8.75, 'y'))
-    return o
-lanes.L['lap2'] = tracks()
-
+from lapplan import *
+ASIDE, LIE = (-.83, .17, -.073), 101.6   # де від отвору лежить гвинт накопичувача (на платі, де стояв сам накопичувач) і його нахил, градуси
 if 'tex' in sys.argv[1:2]:
     from PIL import Image, ImageDraw
     out, eye = sys.argv[2:4]; os.makedirs(out, exist_ok=True); K = 200; random.seed(7)
     PCB, C1, C2, LANE, SILK, GOLD = (26, 30, 37), (42, 48, 58), (48, 55, 66), (98, 111, 130), (150, 162, 180), (214, 178, 104)
     im = Image.new('RGB', (int(BW*K), int(BD*K)), PCB); d = ImageDraw.Draw(im); bump = Image.new('L', im.size, 110); b = ImageDraw.Draw(bump)
+    WHITE = {PCB: 238, C1: 218, C2: 210, LANE: 140, SILK: 120, GOLD: 120}; white = Image.new('RGB', im.size, (238,)*3); w2 = ImageDraw.Draw(white)  # та сама плата, пофарбована в біле: з неї карта кольорів
     def line(pts, w, c, via, h=150):
-        p = [((x-BX)*K, (y-BY)*K) for x, y in pts]; q = max(2, int(w*K)); d.line(p, fill=c, width=q, joint='curve'); b.line(p, fill=h, width=q, joint='curve')
+        p = [((x-BX)*K, (y-BY)*K) for x, y in pts]; q = max(2, int(w*K)); d.line(p, fill=c, width=q, joint='curve'); w2.line(p, fill=(WHITE[c],)*3, width=q, joint='curve'); b.line(p, fill=h, width=q, joint='curve')
         if via:
             for x, y in (p[0], p[-1]):
-                for r, c2, h2 in ((.05*K, GOLD, 170), (.022*K, (96, 104, 116), 40)): d.ellipse((x-r, y-r, x+r, y+r), fill=c2); b.ellipse((x-r, y-r, x+r, y+r), fill=h2)
+                for r, c2, h2 in ((.05*K, GOLD, 170), (.022*K, (96, 104, 116), 40)): d.ellipse((x-r, y-r, x+r, y+r), fill=c2); w2.ellipse((x-r, y-r, x+r, y+r), fill=(WHITE.get(c2, 60),)*3); b.ellipse((x-r, y-r, x+r, y+r), fill=h2)
     for _ in range(190):
         x, y = random.uniform(BX+.4, BX+BW-.4), random.uniform(BY+.3, BY+BD-.4); l = random.uniform(.3, 1.3); s = random.choice([-1, 1]); t = random.uniform(.1, .4)
         line([(x, y), (x+l, y), (x+l+t, y+s*t)] if random.random() < .5 else [(x, y), (x, y+l), (x+s*t, y+l+t)], .03, random.choice([C1, C2]), random.random() < .5)
     for l in lanes.L['lap2']: line(l['p'], .17, PCB, False, 110)
     for l in lanes.L['lap2']: line(l['p'], .034, LANE, True)
     for x, y, w, h in ((RAMX+.2, RAMY[0]+.5, 5, 1.6), (RAMX+.2, RAMY[1]+.5, 5, 1.6), (NVX+.5, NVY[0]+.02, 4.5, 1.31), (NVX+.5, NVY[1]+.02, 4.5, 1.31)): d.rectangle([(x-BX)*K, (y-BY)*K, (x+w-BX)*K, (y+h-BY)*K], outline=SILK, width=4)
-    im.save(f'{out}/lap2.png'); bump.save(f'{out}/lap2-bump.png')
+    im.save(f'{out}/lap2.png'); white.save(f'{out}/lap2-white.png'); bump.save(f'{out}/lap2-bump.png')
     e = Image.open(eye).convert('RGB'); w, h = e.size; k = h-int(w*SCR[3]/SCR[2]); e.crop((0, k//2, w, h-k//2)).resize((2090, int(SCR[3]*100)), Image.LANCZOS).save(f'{out}/screen.png'); sys.exit()
 
 import bpy
@@ -84,7 +63,7 @@ def flat(path, w, h, z, m, off=0, pinch=.45):
     for q in me.polygons: q.use_smooth = len(q.vertices) == 4
     return o
 def bolt(name, x, y, z, r=.17):
-    # Невипадний гвинт із насіченою голівкою; стрижень видно, коли він викручений
+    # Гвинт — один на весь ноутбук із насіченою голівкою; стрижень видно, коли він викручений
     coll(name); b = set(P.COL.objects); cyl(x, y, z-.34, r*.45, .36, M('silver'), .01, 24); [cyl(x, y, z-.32+k*.055, r*.56, .025, M('steel2'), .008, 24) for k in range(5)]; cyl(x, y, z, r, .1, M('steel2'), .02, 48)
     h = Heap(); [h.box(x+r*math.cos(a)-.01, y+r*math.sin(a)-.01, z+.02, .02, .02, .06, M('dark')) for a in [k*math.tau/20 for k in range(20)]]; h.make()
     cyl(x, y, z+.095, r*.74, .012, M('silver'), .004, 40); [box(x-r*.55, y-.02, z+.1, r*1.1, .04, .012, M('dark'), 0, q) for q in (45, -45)]; group(name, b, (x, y, z))
@@ -194,7 +173,7 @@ def board(tex):
     for x, y in COOL[8:]: cyl(x, y, 0, .24, .1, M('mat2'), .02, 40); stand(x, y, .08, .475, .15)
     # Мережева карта: екран, наклейка, два дроти антени вздовж краю до завіси
     x, y = 2.05, 6.42; box(x-.02, y, Z, 1.42, .34, .3, M('slotb'), .03); box(x, y+.2, .32, 1.38, 1.62, .06, M('pcbk'), .01); box(x+.1, y+.42, .38, 1.18, .96, .1, M('silver'), .03); box(x+.2, y+.54, .48, .74, .7, .006, M('sticker'), .002)
-    [h.box(x+.26, y+.6+k*.1, .486, .36-.1*(k % 3 == 1), .04, .002, M('dark')) for k in range(5)]; [h.box(x+.7+(k % 3)*.06, y+.98+(k//3)*.06, .486, .045, .045, .002, M('dark')) for k in range(9) if k not in (4, 5)]
+    [h.box(x+.26, y+.6+k*.1, .486, .36-.1*(k % 3 == 1), .04, .002, M('dark')) for k in range(5)]
     screw(x+.69, y+1.68, .36, .11)
     for k, m in ((0, 'wire'), (1, 'wire2')): a = x+.24+k*.3; cyl(a, y+1.5, .38, .07, .05, M('gold'), .01, 32); cyl(a, y+1.5, .42, .055, .05, M('silver'), .01, 32); tube([(a, y+1.5, .47), (a-.05, y+1.75, .55), (1.82-.1*k, y+1.62, .5), (1.72-.05*k, 7.0, .72), (1.55-.06*k, 6.42, .66), (.78-.08*k, 5.6, .4), (.7-.08*k, 4.0, .4), (.7-.08*k, 1.6, .4), (.75-.08*k, 1.2, .5)], .03, M(m))
     # Батарейка годинника в плівці
@@ -307,7 +286,7 @@ def cooler():
     # Стяжки поверх трубок
     for x in (10.72,): plate([(x-.3, 2.44), (x+.3, 2.44), (x+.3, 3.48), (x-.3, 3.48)], .768, .03, M('blk2'), (), .01); eyemark(x, 2.96, .803, .44, M('line'), 0, .06)
     P.COL = bpy.data.collections['lcool']; group('lcool', set())
-    for k, (x, y) in enumerate(COOL): bolt(f'cb{k}', x, y, .57 if k < 8 else .55, .15)
+    for k, (x, y) in enumerate(COOL): bolt(f'cb{k}', x, y, .57 if k < 8 else .55)
     return fans
 def chips():
     # Кристали на підкладках. У процесора два: обчислення й вбудована графіка
@@ -337,14 +316,14 @@ def ram(i):
     label('RAM', X+3.35, Y+.5, .556, .66, M('glow')); strip(X+.14, Y+1.1, .54, w-.28, .17, .05, .62, 'ram_on'); h.make(); group(f'lram{i}', set())
 def nvme(i):
     coll(f'lnvme{i}'); x, y, L, d = NVX+.2, NVY[i], 5.13, 1.35; m = y+d/2; e = x+L; h = Heap()
-    notch = [(e+.17*math.cos(a), m+.17*math.sin(a)) for a in [R(270-k*180/16) for k in range(17)]]
-    plate([(x, y), (e, y), *notch, (e, y+d), (x, y+d), (x, y+.98), (x+.22, y+.98), (x+.22, y+.9), (x, y+.9)], .365, .055, M('pcbk'), (), .008); arc(e, m, .418, .2, 90, 270, .018, M('gold')); [h.box(x+.01, y+.05+k*.068, .419, .22, .038, .004, M('gold')) for k in range(19) if k not in (12, 13, 14)]
+    notch = [(e+.13*math.cos(a), m+.13*math.sin(a)) for a in [R(270-k*180/16) for k in range(17)]]
+    plate([(x, y), (e, y), *notch, (e, y+d), (x, y+d), (x, y+.98), (x+.22, y+.98), (x+.22, y+.9), (x, y+.9)], .365, .055, M('pcbk'), (), .008); arc(e, m, .418, .17, 90, 270, .018, M('gold')); [h.box(x+.01, y+.05+k*.068, .419, .22, .038, .004, M('gold')) for k in range(19) if k not in (12, 13, 14)]
     # Гранований радіатор
     q = lambda *p: [(x+a, y+b) for a, b in p]
     plate(q((.42, .03), (4.2, .03), (4.55, .33), (4.55, 1.02), (4.2, 1.32), (.42, 1.32)), .42, .18, M('blk'), (), .04)
     plate(q((.5, .1), (2.7, .1), (1.95, 1.25), (.5, 1.25)), .59, .06, M('blk2'), (), .018); plate(q((2.9, .1), (4.12, .1), (4.45, .38), (4.45, .97), (4.12, 1.25), (2.15, 1.25)), .59, .05, M('metal'), (), .018)
     [plate(q((.62, .2+k*.14), (2.5-k*.092, .2+k*.14), (2.46-k*.092, .26+k*.14), (.62, .26+k*.14)), .645, .025, M('mag' if k == 6 else 'silver'), (), .005) for k in range(7)]
-    label('NVMe', x+3.42, m, .643, .36, M('sticker')); h.box(e-.34, y+.12, .42, .1, .14, .06, M('led')); [h.box(e-.36, y+.95+k*.12, .42, .14, .06, .05, M('ceram')) for k in range(3)]; h.make(); group(f'lnvme{i}', set()); bolt(f'lnvme{i}_bolt', e, m, .42, .19)
+    label('NVMe', x+3.42, m, .643, .36, M('sticker')); h.box(e-.34, y+.12, .42, .1, .14, .06, M('led')); [h.box(e-.36, y+.95+k*.12, .42, .14, .06, .05, M('ceram')) for k in range(3)]; h.make(); group(f'lnvme{i}', set()); bolt(f'lnvme{i}_bolt', e, m, .42)
 BAT = (3.05, 11.12, 15.9, 2.86)
 def battery():
     coll('lbat'); x, y, w, d = BAT; h = Heap(); ears = [(x+.62, y+.2), (x+w-.62, y+.2), (x+.62, y+d-.2), (x+w-.62, y+d-.2)]
@@ -354,24 +333,20 @@ def battery():
     left = [(x+1.0, y+.1), (x+4.0, y+.1), (x+4.0, y+d-.1), (x+1.0, y+d-.1), (x+1.0, y+d-.45), (x+.12, y+d-.45), (x+.12, y+.45), (x+1.0, y+.45)]; cells = [left, None, None, [(2*x+w-a, b) for a, b in left[::-1]]]
     for k, o in enumerate(cells): plate(o or rrect(x+4.06+(k-1)*3.92, y+.1, 3.86, d-.2, .08), .15, .43, M('mat2'), (), .07)
     # Друк на плівці: знак, назва, дрібні рядки, позначки
-    t = .583; eyemark(x+1.62, y+.98, t, 1.0, M('print'), 0, .05); label('OPTI', x+2.95, y+1.0, t, .5, M('print')); label('Li-ion', x+5.35, y+.92, t, .56, M('print')); label('15.4 V   90 Wh', x+6.95, y+.93, t, .3, M('ink'))
+    t = .583; eyemark(x+1.62, y+.98, t, 1.0, M('print'), 0, .05); label('OPTI', x+2.95, y+1.0, t, .5, M('print')); label('Li-ion', x+5.35, y+.92, t, .56, M('print')); label('15.4 V', x+6.75, y+.93, t, .3, M('ink'))
     def lines(a, b, s, *rows):
         # Дрібний друк, вирівняний ліворуч
         for k, r in enumerate(rows): o = label(r, a, y+b+k*s*1.35, t, s, M('chipt')); bpy.context.view_layer.update(); o.location.x += o.dimensions.x/2
     lines(x+1.2, 1.62, .14, 'Rechargeable battery pack', 'Rated capacity 5840 mAh', 'Charge limit 17.4 V', 'Unplug the cable first')
     lines(x+4.6, 1.42, .14, 'Do not open, crush or heat above 60 °C', 'Keep away from water and sharp tools', 'Remove four screws before lifting', 'Replace only with the same type', 'Recycle at a battery collection point')
     lines(x+8.55, .55, .14, 'CELL 1   3.85 V   5840 mAh', 'CELL 2   3.85 V   5840 mAh', 'CELL 3   3.85 V   5840 mAh', 'CELL 4   3.85 V   5840 mAh', 'Pack  4S1P   90 Wh   typical 92 Wh', 'Cycle count is shown in the app')
-    random.seed(3); q0, q1 = x+13.0, y+.62; h.box(q0-.12, q1-.12, t-.005, 1.14, 1.14, .006, M('sticker'))
-    for a in range(15):
-        for b in range(15):
-            eye = any(a in range(u, u+4) and b in range(v, v+4) for u, v in ((0, 0), (11, 0), (0, 11))); on = random.random() < .48 if not eye else not ((a % 11) in (1, 2) and (b % 11) in (1, 2) and (a+b) % 2)
-            if on: h.box(q0+a*.06, q1+b*.06, t, .061, .061, .004, M('dark'))
+    label('90 Wh', x+13.6, y+1.2, t, .56, M('print'))
     label('+', x+12.2, y+.75, t, .5, M('ink')); label('–', x+12.2, y+1.25, t, .5, M('ink'))
     strip(x+1.3, y+d-.42, .565, w-2.6, .13, .035, .74, 'bar')
     # Плата захисту вздовж заднього краю й колодка, що сідає зверху на гніздо
     h.box(x+7.0, y+.0, .3, 3.4, .1, .22, M('pcbk')); h.make(); box(11.45, 10.33, .335, 1.44, .42, .17, M('slotb'), .03); box(11.55, 10.42, .5, 1.24, .24, .012, M('pcbw'), .003); box(11.62, 10.7, .37, 1.1, .5, .07, M('dark'), .02); [tube([(11.7+k*.16, 10.7, .47), (11.7+k*.16, 10.95, .52), (11.7+k*.16, 11.2, .5)], .045, M('wirer' if k < 3 else 'wire')) for k in range(6)]
     group('lbat', set())
-    for k, (a, b) in enumerate(ears): bolt(f'bb{k}', a, b, .44, .15)
+    for k, (a, b) in enumerate(ears): bolt(f'bb{k}', a, b, .44)
 def trays():
     coll('board2'); x, y, w, d = BAT  # стійки під батареєю
     for a, b in ((x+.62, y+.2), (x+w-.62, y+.2), (x+.62, y+d-.2), (x+w-.62, y+d-.2)): cyl(a, b, 0, .3, .05, M('mat2'), .015, 48); stand(a, b, .04, .32, .14)
@@ -389,7 +364,10 @@ def take(part, t, a, spin):
     elif part[:3] == 'ram':
         i = part[3]; o = .16*span(t, 0, .3); put(f'clip{i}_0', (-o, 0, 0)); put(f'clip{i}_1', (o, 0, 0)); put(f'lram{i}', (0, .24*span(t, .25, .5), UP['ram']*span(t, .42, 1)))
     elif part[:4] == 'nvme':
-        i = part[4]; put(f'lnvme{i}_bolt', (.5*span(t, .34, .6), 0, .5*a), spin); put(f'lnvme{i}', (.36*span(t, .42, .68), 0, UP['nvme']*span(t, .58, 1)))
+        i = part[4]; b, c = span(t, .36, .56), span(t, .72, .96)
+        # Гвинт відходить убік, пропускає накопичувач і лягає на його місце
+        put(f'lnvme{i}_bolt', (.59*b+(ASIDE[0]-.59)*c, ASIDE[1]*c, .5*a+(ASIDE[2]-.5)*span(t, .8, 1)), *((LIE*span(t, .76, .98), 'X') if c else (spin,)))
+        put(f'lnvme{i}', (.36*span(t, .42, .68), 0, UP['nvme']*span(t, .58, 1)))
     elif part == 'bat': h = UP['bat']*span(t, .38, 1); put('lbat', (0, 0, h)); [put(f'bb{k}', (0, 0, .3*a+h), spin) for k in range(4)]
 G = Q.G; PREVIEW = True
 P.MATS['cool_on'] = P.MATS['bar']
