@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate, ScrollLine } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, LineInput, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate, ScrollLine, NameText } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 // The frequency response as two paths: the line and the fill under it.
@@ -330,6 +330,8 @@ component Hero inherits Card {
             for fav in Sound.editing || Sound.tab == "input" ? [] : Sound.favorites : Chip {
                 text: fav.name;
                 selected: fav.active;
+                // Long names give way first: a short one keeps its place in the narrowest window.
+                min-width: min(self.natural, 68px);
                 clicked => { Sound.focus-tick += 1; Sound.apply(fav.id); }
             }
             // Гучність чернетки мікрофона: −20…+20 дБ, крок 1 дБ.
@@ -375,18 +377,16 @@ component Hero inherits Card {
 
         if !Sound.editing : VerticalLayout {
             spacing: 4px;
-            Text {
+            NameText {
                 text: Sound.view-name;
                 color: Theme.text;
                 font-size: 30px;
                 font-weight: 600;
-                overflow: elide;
             }
-            Text {
+            NameText {
                 text: Sound.view-desc;
                 color: Theme.text-2;
                 font-size: 13px;
-                overflow: elide;
             }
         }
         if Sound.editing : VerticalLayout {
@@ -401,13 +401,10 @@ component Hero inherits Card {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    name-input := TextInput {
+                    name-input := LineInput {
                         text <=> Sound.draft-name;
-                        color: Theme.text;
                         font-size: 24px;
                         font-weight: 600;
-                        single-line: true;
-                        vertical-alignment: center;
                         accepted => { Sound.edit-save(); }
                     }
                 }
@@ -727,21 +724,19 @@ component PresetItem inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text {
+            NameText {
                 text: root.item.name;
                 color: root.lit ? Theme.invert-text : root.enabled ? Theme.text : Theme.text-3;
                 animate color { duration: Theme.ms(60ms); }
                 font-size: 13px;
                 font-weight: 600;
-                overflow: elide;
             }
             // Без опису назва стає посередині рядка.
-            if root.item.desc != "" : Text {
+            if root.item.desc != "" : NameText {
                 text: root.item.desc;
                 color: root.lit ? Theme.invert-text.mix(Theme.invert, 0.8) : root.enabled ? Theme.text-2 : Theme.text-3;
                 animate color { duration: Theme.ms(60ms); }
                 font-size: 11px;
-                overflow: elide;
             }
         }
         if root.starrable : VerticalLayout {
@@ -936,18 +931,20 @@ component QuickCard inherits Card {
 
         HorizontalLayout {
             VerticalLayout {
+                horizontal-stretch: 1;
                 spacing: 2px;
                 CardTitle { text: Tr.t("quick.title"); }
                 // Коли є пара для порівняння, підзаголовок каже, куди веде «A/B».
-                Text {
+                // The buttons on the right keep their width: a long name takes what is left.
+                NameText {
+                    preferred-width: 0px;
+                    min-width: 0px;
                     text: Sound.compare-name != "" ? "A/B ↔ " + Sound.compare-name
                         : Sound.fav-count > 0 ? Tr.t("quick.sub") : Tr.t("quick.empty");
                     color: Theme.text-3;
                     font-size: 12px;
-                    overflow: elide;
                 }
             }
-            Rectangle { }
             VerticalLayout {
                 alignment: start;
                 HorizontalLayout {
@@ -987,7 +984,7 @@ component QuickCard inherits Card {
                 alignment: center;
                 Dot { background: Sound.device-pinned ? Theme.ok : Theme.text-3; }
             }
-            Text {
+            NameText {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 min-width: 0px;
@@ -995,7 +992,6 @@ component QuickCard inherits Card {
                 color: Theme.text-2;
                 font-size: 12px;
                 vertical-alignment: center;
-                overflow: elide;
             }
             // Поки пресет редагують, цілі чернетки не міняємо.
             if Sound.device-can-pin && !Sound.editing : Chip {
@@ -1029,7 +1025,7 @@ component QuickCard inherits Card {
             // Сусідні назви — лише коли є місце: у вузькому вікні вони обрізались до «…».
             // Нульова бажана ширина: обидві сусідні назви ділять вільне місце порівну,
             // хоч би якої довжини вони були.
-            if Theme.window-width >= 1060px : Text {
+            if Theme.window-width >= 1060px : NameText {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 min-width: 0px;
@@ -1038,7 +1034,6 @@ component QuickCard inherits Card {
                 font-size: 12px;
                 horizontal-alignment: right;
                 vertical-alignment: center;
-                overflow: elide;
             }
             if Theme.window-width < 1060px : Rectangle { horizontal-stretch: 1; }
             // Довга назва (наприклад, імпортовані навушники) обрізається, а не витісняє сусідів.
@@ -1051,18 +1046,17 @@ component QuickCard inherits Card {
                 HorizontalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
-                    Text {
+                    NameText {
                         text: Sound.current-name;
                         color: Theme.invert-text;
                         font-size: 14px;
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
-                        overflow: elide;
                     }
                 }
             }
-            if Theme.window-width >= 1060px : Text {
+            if Theme.window-width >= 1060px : NameText {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 min-width: 0px;
@@ -1071,7 +1065,6 @@ component QuickCard inherits Card {
                 font-size: 12px;
                 horizontal-alignment: left;
                 vertical-alignment: center;
-                overflow: elide;
             }
             if Theme.window-width < 1060px : Rectangle { horizontal-stretch: 1; }
             VerticalLayout {
@@ -1243,14 +1236,13 @@ component FavoritesOrder inherits Card {
                                     horizontal-alignment: right;
                                     vertical-alignment: center;
                                 }
-                                Text {
+                                NameText {
                                     horizontal-stretch: 1;
                                     text: p.name;
                                     color: Theme.text;
                                     font-size: 13px;
                                     font-weight: p.active ? 600 : 400;
                                     vertical-alignment: center;
-                                    overflow: elide;
                                 }
                                 if p.active : VerticalLayout {
                                     alignment: center;
@@ -1457,12 +1449,11 @@ component DevicesDialog inherits Card {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 spacing: 1px;
-                                Text {
+                                NameText {
                                     text: device.name;
                                     color: Theme.text;
                                     font-size: 13px;
                                     font-weight: device.changed ? 600 : 400;
-                                    overflow: elide;
                                 }
                                 if device.changed : Text {
                                     text: device.on ? Tr.t("fx.will_on") : Tr.t("fx.will_off");
@@ -1530,13 +1521,12 @@ component DevicesDialog inherits Card {
                         padding-left: 15px;
                         padding-right: 13px;
                         spacing: 10px;
-                        Text {
+                        NameText {
                             horizontal-stretch: 1;
                             text: pin.name + " · " + pin.preset;
                             color: Theme.text-2;
                             font-size: 12px;
                             vertical-alignment: center;
-                            overflow: elide;
                         }
                         if !Sound.fx-busy && !Sound.editing : VerticalLayout {
                             alignment: center;
@@ -1645,7 +1635,7 @@ component MicCard inherits Card {
                     alignment: center;
                     Dot { background: !Sound.mic-apo ? Theme.text-3 : Sound.mic-effects-off ? Theme.warn : Theme.ok; }
                 }
-                Text {
+                NameText {
                     horizontal-stretch: 1;
                     preferred-width: 0px;
                     min-width: 0px;
@@ -1653,7 +1643,6 @@ component MicCard inherits Card {
                     color: Theme.text-2;
                     font-size: 12px;
                     vertical-alignment: center;
-                    overflow: elide;
                 }
             }
             // Windows обходить Equalizer APO: пресет нижче не діє, кнопка веде до виправлення.
@@ -1700,12 +1689,11 @@ component MicCard inherits Card {
                     color: Theme.text-3;
                     font-size: 11px;
                 }
-                Text {
+                NameText {
                     text: Sound.mic-preset-name;
                     color: Theme.text;
                     font-size: 15px;
                     font-weight: 600;
-                    overflow: elide;
                 }
             }
             HorizontalLayout {

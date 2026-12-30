@@ -7,7 +7,7 @@
 
 use crate::models::bind;
 use crate::status::{Arg, Status};
-use crate::{helperfile, state, tweakstate, Health, Issue, Line, MainWindow};
+use crate::{helperfile, state, tweakstate, Health, Issue, Line, MainWindow, Problem};
 use opti_core::i18n;
 use opti_core::system::format::{bytes, count, decimal_in, things_key};
 use opti_core::system::health::{
@@ -87,6 +87,7 @@ thread_local! {
     static SECURITY: Rc<VecModel<Line>> = Rc::new(VecModel::default());
     static DISKS: Rc<VecModel<Line>> = Rc::new(VecModel::default());
     static DEVICES: Rc<VecModel<Line>> = Rc::new(VecModel::default());
+    static PROBLEMS: Rc<VecModel<Problem>> = Rc::new(VecModel::default());
     static GPUS: Rc<VecModel<Line>> = Rc::new(VecModel::default());
     static POINTS: Rc<VecModel<Line>> = Rc::new(VecModel::default());
     static BOOTS: Rc<VecModel<Line>> = Rc::new(VecModel::default());
@@ -378,6 +379,7 @@ struct View {
     security: Vec<Line>,
     disks: Vec<Line>,
     devices: Vec<Line>,
+    problems: Vec<Problem>,
     gpus: Vec<Line>,
     points: Vec<Line>,
     boots: Vec<Line>,
@@ -408,6 +410,7 @@ pub fn fill(ui: &MainWindow) {
     SECURITY.with(|m| bind(m, view.security, || g.get_security(), |v| g.set_security(v)));
     DISKS.with(|m| bind(m, view.disks, || g.get_disks(), |v| g.set_disks(v)));
     DEVICES.with(|m| bind(m, view.devices, || g.get_devices(), |v| g.set_devices(v)));
+    PROBLEMS.with(|m| bind(m, view.problems, || g.get_problems(), |v| g.set_problems(v)));
     GPUS.with(|m| bind(m, view.gpus, || g.get_gpus(), |v| g.set_gpus(v)));
     POINTS.with(|m| bind(m, view.points, || g.get_points(), |v| g.set_points(v)));
     BOOTS.with(|m| bind(m, view.boots, || g.get_boots(), |v| g.set_boots(v)));
@@ -448,15 +451,8 @@ fn view(snapshot: &Snapshot, details: Option<&Details>, admin: bool) -> View {
         _ => disks.into_iter().map(line).collect(),
     };
 
-    v.devices = of(Card::Devices)
-        .map(|f| {
-            let mut row = line(f);
-            if f.level == Level::Bad {
-                row.text = snapshot.problems.iter().flatten().map(problem_text).collect::<Vec<_>>().join("\n").into();
-            }
-            row
-        })
-        .collect();
+    v.devices = of(Card::Devices).map(line).collect();
+    v.problems = snapshot.problems.iter().flatten().map(problem).collect();
     v.gpus = snapshot.gpus.iter().map(gpu_line).collect();
     v.system = of(Card::System).map(line).collect();
 
@@ -479,7 +475,7 @@ fn view(snapshot: &Snapshot, details: Option<&Details>, admin: bool) -> View {
         } else {
             let title =
                 |p: &model::Point| if p.description.is_empty() { "—".to_string() } else { p.description.clone() };
-            points.iter().take(POINTS_SHOWN).map(|p| info(title(p), p.created.clone())).collect()
+            points.iter().take(POINTS_SHOWN).map(|p| Line { name: true, ..info(title(p), p.created.clone()) }).collect()
         };
     }
     if let Some(boots) = details.and_then(|d| d.boots.as_ref()) {
@@ -561,6 +557,7 @@ fn line(f: &Finding) -> Line {
         text: text.into(),
         button: open.map(|o| i18n::t(button_key(o))).unwrap_or_default().into(),
         open: open_name(open).into(),
+        name: matches!(f.title, "health.av_title" | "health.disk_t"),
     }
 }
 
@@ -575,7 +572,14 @@ fn issue(f: &Finding) -> Issue {
 }
 
 fn info(title: String, text: String) -> Line {
-    Line { level: "info".into(), title: title.into(), text: text.into(), button: "".into(), open: "".into() }
+    Line {
+        level: "info".into(),
+        title: title.into(),
+        text: text.into(),
+        button: "".into(),
+        open: "".into(),
+        name: false,
+    }
 }
 
 /// Диск: стан зі знахідки, під назвою — тип, шина й обсяг, з детальним — лічильники надійності.
@@ -623,11 +627,12 @@ fn disk_kind(media: Media, bus: Bus, size: Option<String>) -> String {
     [media, bus, size].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// «Realtek Audio — драйвер не встановлено»; без назви — «Невідомий пристрій — …».
-fn problem_text(p: &model::Problem) -> String {
+/// «Realtek Audio» і « — драйвер не встановлено»; без назви — «Невідомий пристрій».
+fn problem(p: &model::Problem) -> Problem {
     let code = p.code.to_string();
     let name = if p.name.trim().is_empty() { i18n::t("health.unknown_device") } else { p.name.clone() };
-    format!("{name} — {}", i18n::tv(model::problem_key(p.code), &[("code", &code)]))
+    let reason = format!(" — {}", i18n::tv(model::problem_key(p.code), &[("code", &code)]));
+    Problem { name: name.into(), reason: reason.into() }
 }
 
 /// The card and its driver. A broken card is reported once, by the list of problem devices above.
@@ -639,7 +644,7 @@ fn gpu_line(gpu: &model::Gpu) -> Line {
         }
         (false, None) => i18n::tv("health.gpu_v", &[("version", &gpu.version)]),
     };
-    info(i18n::tv("health.gpu_t", &[("name", &gpu.name)]), text)
+    Line { name: true, ..info(i18n::tv("health.gpu_t", &[("name", &gpu.name)]), text) }
 }
 
 /// Секунди з однією цифрою після коми: 14 230 мс → «14.2».
@@ -693,10 +698,10 @@ mod tests {
     #[test]
     fn unnamed_problem_device_has_a_name() {
         for name in ["", "  "] {
-            let text = problem_text(&model::Problem { name: name.into(), code: 28 });
-            assert!(text.starts_with(&i18n::t("health.unknown_device")), "{text}");
+            assert_eq!(problem(&model::Problem { name: name.into(), code: 28 }).name, i18n::t("health.unknown_device"));
         }
-        assert!(problem_text(&model::Problem { name: "Audio".into(), code: 28 }).starts_with("Audio — "));
+        let audio = problem(&model::Problem { name: "Audio".into(), code: 28 });
+        assert!(audio.name == "Audio" && audio.reason.starts_with(" — "), "{audio:?}");
     }
 
     #[test]

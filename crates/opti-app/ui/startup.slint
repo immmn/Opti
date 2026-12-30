@@ -1,7 +1,7 @@
 // Сторінка «Автозапуск»: програми, що стартують разом із Windows, із перемикачами.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, Toggle, Keycap, PillBar, Keyboard, SearchField, CheckBox, PillButton, Scrim, FocusRing, Slide, HoverPlate, Count, ScrollLine } from "widgets.slint";
+import { Card, Toggle, Keycap, PillBar, Keyboard, SearchField, CheckBox, PillButton, Scrim, FocusRing, Slide, HoverPlate, Count, ScrollLine, NameText } from "widgets.slint";
 
 export struct StartupRow {
     id: int,
@@ -123,13 +123,12 @@ component Row inherits Rectangle {
             horizontal-stretch: 1;
             HorizontalLayout {
                 spacing: 8px;
-                Text {
+                NameText {
                     text: root.item.title;
                     color: root.item.enabled ? Theme.text : Theme.text-2;
                     animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
-                    overflow: elide;
                 }
                 if root.item.missing : VerticalLayout {
                     alignment: center;
@@ -137,11 +136,10 @@ component Row inherits Rectangle {
                 }
                 Rectangle { }
             }
-            Text {
+            NameText {
                 text: root.item.path;
                 color: Theme.text-2;
                 font-size: 11px;
-                overflow: elide;
             }
         }
         VerticalLayout {
@@ -295,13 +293,12 @@ component ExtLine inherits Rectangle {
             horizontal-stretch: 1;
             HorizontalLayout {
                 spacing: 8px;
-                Text {
+                NameText {
                     text: root.item.name;
                     color: root.item.enabled ? Theme.text : Theme.text-2;
                     animate color { duration: Theme.ms(150ms); }
                     font-size: 13px;
                     font-weight: 600;
-                    overflow: elide;
                 }
                 if root.item.sign == 3 : VerticalLayout {
                     alignment: center;
@@ -309,23 +306,21 @@ component ExtLine inherits Rectangle {
                 }
                 Rectangle { }
             }
-            Text {
+            NameText {
                 text: root.item.path;
                 color: Theme.text-2;
                 font-size: 11px;
-                overflow: elide;
             }
-            Text {
+            NameText {
                 text: root.item.place;
                 color: Theme.text-2;
                 font-size: 11px;
-                overflow: elide;
             }
         }
         VerticalLayout {
             alignment: center;
             width: 150px;
-            Text {
+            NameText {
                 text: root.item.sign == 1 ? root.item.publisher
                     : root.item.sign == 2 ? Tr.t("autoruns.unsigned")
                     : root.item.sign == 0 ? Tr.t("autoruns.checking") : "";
@@ -333,7 +328,6 @@ component ExtLine inherits Rectangle {
                 animate color { duration: Theme.ms(150ms); }
                 font-size: 11px;
                 horizontal-alignment: right;
-                overflow: elide;
             }
         }
         VerticalLayout {
@@ -443,12 +437,11 @@ component ListCard inherits Card {
             spacing: 8px;
             Tabs { moved(side) => { slide.go(side); } }
             Rectangle { }
-            Text {
+            NameText {
                 text: Startup.status;
                 color: Theme.warn-text;
                 font-size: 12px;
                 vertical-alignment: center;
-                overflow: elide;
             }
         }
         if Startup.extended : Categories { moved(side) => { slide.go(side); } }
@@ -688,12 +681,26 @@ component WarnDialog inherits Card {
     inner := VerticalLayout {
         padding: 24px;
         spacing: 10px;
-        Text {
-            text: Tr.t("autoruns.warn.title") + " «" + Startup.warn-name + "»?";
-            color: Theme.text;
-            font-size: 16px;
-            font-weight: 600;
-            wrap: word-wrap;
+        HorizontalLayout {
+            alignment: start;
+            Text {
+                text: Tr.t("autoruns.warn.title") + " «";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            NameText {
+                text: Startup.warn-name;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Text {
+                text: "»?";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
         }
         Text {
             text: Startup.warn-text;

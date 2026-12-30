@@ -2,7 +2,7 @@
 // точки відновлення, завантаження, система. Тексти й рівні готує Rust (healthpage.rs).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Dot, FocusRing, ScrollLine } from "widgets.slint";
+import { Card, PillButton, Dot, FocusRing, ScrollLine, NameText } from "widgets.slint";
 
 // Пункт зведення.
 export struct Issue {
@@ -26,6 +26,15 @@ export struct Line {
     button: string,
     // що відкриває кнопка: "defender", "firewall", "uac"
     open: string,
+    // the title is a name (a disk, a restore point): one line, cut when it does not fit
+    name: bool,
+}
+
+// A device with a problem.
+export struct Problem {
+    name: string,
+    // " — what is wrong"
+    reason: string,
 }
 
 export global Health {
@@ -45,6 +54,7 @@ export global Health {
     in property <[Line]> security;
     in property <[Line]> disks;
     in property <[Line]> devices;
+    in property <[Problem]> problems;
     in property <[Line]> gpus;
     in property <[Line]> points;
     in property <[Line]> boots;
@@ -160,14 +170,13 @@ component IssueChip inherits Rectangle {
             alignment: center;
             Dot { background: Health.level-color(root.issue.level); }
         }
-        Text {
+        NameText {
             horizontal-stretch: 1;
             text: root.issue.title;
             color: Theme.text;
             font-size: 12px;
             font-weight: 500;
             vertical-alignment: center;
-            overflow: elide;
         }
         VerticalLayout {
             alignment: center;
@@ -251,7 +260,14 @@ component LineRow inherits Rectangle {
         min-height: root.has-button ? 30px : 0px;
         alignment: start;
         spacing: 2px;
-        Text {
+        if root.line.name : NameText {
+            text: root.line.title;
+            color: root.info ? Theme.text-2 : Theme.text;
+            animate color { duration: Theme.ms(150ms); }
+            font-size: 13px;
+            font-weight: root.info ? 400 : 600;
+        }
+        if !root.line.name : Text {
             text: root.line.title;
             color: root.info ? Theme.text-2 : Theme.text;
             animate color { duration: Theme.ms(150ms); }
@@ -291,6 +307,8 @@ component LinesCard inherits Card {
     in property <[Line]> lines;
     // Друга група рядків тієї ж картки (відеокарти під пристроями).
     in property <[Line]> more-lines;
+    // Devices named under the lines of the card.
+    in property <[Problem]> problems;
     in property <string> note;
     // Кнопка в заголовку; порожньо — немає.
     in property <string> action;
@@ -335,7 +353,26 @@ component LinesCard inherits Card {
         // Без рядків — без пустої клітинки: інакше примітка стала б на зайвий проміжок нижче.
         if Health.state == "ready" && root.lines.length + root.more-lines.length > 0 : VerticalLayout {
             spacing: 12px;
-            for row in root.lines : LineRow { line: row; }
+            VerticalLayout {
+                spacing: root.problems.length > 0 ? 2px : 12px;
+                for row in root.lines : LineRow { line: row; }
+                if root.problems.length > 0 : VerticalLayout {
+                    padding-left: 18px;
+                    for problem in root.problems : HorizontalLayout {
+                        alignment: start;
+                        NameText {
+                            text: problem.name;
+                            color: Theme.text-2;
+                            font-size: 12px;
+                        }
+                        Text {
+                            text: problem.reason;
+                            color: Theme.text-2;
+                            font-size: 12px;
+                        }
+                    }
+                }
+            }
             for row in root.more-lines : LineRow { line: row; }
         }
         if Health.state == "ready" && root.note != "" : Text {
@@ -425,6 +462,7 @@ export component HealthPage inherits Rectangle {
                         width: grid.column;
                         title: Tr.t("health.card_devices");
                         lines: Health.devices;
+                        problems: Health.problems;
                         more-lines: Health.gpus;
                     }
                     system := LinesCard {

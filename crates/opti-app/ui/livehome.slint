@@ -3,7 +3,7 @@
 
 import { Appearance } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle, ScrollLine } from "widgets.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle, ScrollLine, NameText, Frost } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
 import { ColorPanel, LiveColors, PartColors } from "livecolors.slint";
@@ -89,9 +89,6 @@ export global LiveHome {
     callback close();
     // Applies the waiting changes of the chosen device; those of "Tweaks" keep waiting.
     callback apply();
-    // Frosted glass for a card: its place in the window, the corner radius, the window, a physical pixel.
-    // The last are the eye and the dark mode: the glass lets the backdrop through.
-    pure callback plate(length, length, length, length, length, length, length, length, string, bool) -> image;
 }
 
 export component Glass inherits Rectangle {
@@ -104,7 +101,7 @@ export component Glass inherits Rectangle {
         y: -36px;
         width: parent.width + 72px;
         height: parent.height + 72px;
-        source: LiveHome.plate(root.left, root.top, root.width, root.height, root.radius,
+        source: Frost.plate(root.left, root.top, root.width, root.height, root.radius,
             Theme.window-width, Theme.window-height, 1phx, Appearance.eye, Theme.dark);
     }
     @children
@@ -116,10 +113,9 @@ component Heading inherits Text {
     font-weight: 600;
 }
 
-component Dim inherits Text {
+component Dim inherits NameText {
     color: Theme.text-2;
     font-size: 13px;
-    overflow: elide;
 }
 
 // A device in the row below the model.
@@ -321,12 +317,15 @@ component DeviceDetails inherits VerticalLayout {
             }
         }
     }
-    Text {
-        text: LiveHome.title;
-        color: Theme.text;
-        font-size: 17px;
-        font-weight: 600;
-        overflow: elide;
+    HorizontalLayout {
+        // Without chips the title is the first row, beside the close button.
+        padding-right: LiveHome.chips.length > 0 ? 0px : 30px;
+        NameText {
+            text: LiveHome.title;
+            color: Theme.text;
+            font-size: 17px;
+            font-weight: 600;
+        }
     }
     Text {
         text: LiveHome.value;

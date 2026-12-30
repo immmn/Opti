@@ -204,6 +204,171 @@ export component PillButton inherits Rectangle {
     }
 }
 
+// Frosted glass (`glass.rs`): the place of a plate in the window, its corner radius, the window, a physical
+// pixel, the eye and the dark mode. The picture is 36 px larger than the plate on every side: its shadow.
+export global Frost {
+    pure callback plate(length, length, length, length, length, length, length, length, string, bool) -> image;
+}
+
+// A tip: a glass plate that floats up and fades away. It stays in the tree, `open` shows it; the owner
+// gives the place. What it says lasts until it has faded, even if the owner has nothing to say by then.
+// The size follows the text; `detail` may have several lines.
+export component Tip inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> detail;
+    in property <length> max-w: 280px;
+    // From the edge of the plate to the text.
+    out property <length> pad: 14px;
+
+    property <string> said;
+    function listen() {
+        if (root.open) {
+            root.said = root.title;
+        }
+    }
+    init => { root.listen(); }
+    changed open => { root.listen(); }
+    changed title => { root.listen(); }
+
+    property <float> shown: root.open ? 1 : 0;
+    animate shown { duration: root.open ? Theme.ms(200ms) : Theme.ms(140ms); easing: ease-out; }
+    visible: root.shown > 0;
+    width: min(lay.preferred-width, root.max-w);
+    height: lay.preferred-height;
+
+    face := Rectangle {
+        y: (1 - root.shown) * 8px;
+        width: root.width;
+        height: root.height;
+        opacity: root.shown;
+        Image {
+            x: -36px;
+            y: -36px;
+            width: parent.width + 72px;
+            height: parent.height + 72px;
+            source: Frost.plate(root.absolute-position.x, root.absolute-position.y, root.width, root.height, 14px,
+                Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+        }
+        lay := VerticalLayout {
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            Text {
+                text: root.said;
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.detail != "" : Text {
+                text: root.detail;
+                color: Theme.text-2;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// The whole name under the cursor: `NameText` says what and where, the window (`main.slint`) draws one
+// tip for all. `beat` ticks while the cursor stays on the name: when it stops, the tip goes away.
+export global Names {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <int> beat;
+}
+
+// A name Opti did not give (a preset, a program, a file, a device): one line, cut with three dots.
+// The whole of it shows under it when the cursor is on it, only while it is cut.
+export component NameText inherits Text {
+    overflow: elide;
+    // Measured apart: a place may give the text itself another preferred width.
+    whole := Text {
+        visible: false;
+        accessible-role: none;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        // Without it the row could not get narrower than the whole text.
+        overflow: elide;
+    }
+    out property <length> whole-width: whole.preferred-width;
+    // `Tooltip` only notices the cursor: unlike a `TouchArea`, it leaves the clicks to the row under it.
+    // It lives while the cursor is on the name and draws nothing (see `std-widgets-impl.slint`).
+    if root.whole-width > root.width + 0.5px : Tooltip {
+        Rectangle {
+            init => {
+                Names.text = root.text;
+                Names.x = root.absolute-position.x;
+                Names.y = root.absolute-position.y;
+                Names.height = root.height;
+                Names.beat += 1;
+            }
+            // Half a minute at most: a window hidden under the cursor must not keep ticking in the tray.
+            property <int> left: 600;
+            Timer {
+                interval: 50ms;
+                running: parent.left > 0;
+                triggered => {
+                    parent.left -= 1;
+                    Names.beat += 1;
+                }
+            }
+        }
+    }
+}
+
+// One line of input without a frame. Text longer than the field moves inside it along with the cursor:
+// a bare `TextInput` asks for the width of its whole text and pushes the page apart.
+export component LineInput inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> label;
+    in property <length> font-size: 13px;
+    in property <int> font-weight: 400;
+    out property <bool> has-focus: input.has-focus;
+    callback edited();
+    callback accepted();
+    callback key-pressed(event: KeyEvent) -> EventResult;
+    property <length> shift;
+
+    forward-focus: input;
+    public function select-all() {
+        input.select-all();
+    }
+    min-width: 0px;
+    preferred-width: 0px;
+    min-height: input.preferred-height;
+    clip: true;
+    input := TextInput {
+        // Room for the cursor after the last letter.
+        property <length> tail: 2px;
+        x: min(0px, max(root.width - self.width, root.shift));
+        width: max(root.width, self.preferred-width + self.tail);
+        height: root.height;
+        accessible-label: root.label;
+        color: Theme.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        single-line: true;
+        vertical-alignment: center;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+        key-pressed(event) => { root.key-pressed(event) }
+        cursor-position-changed(at) => {
+            if (at.x + root.shift < 0px) {
+                root.shift = -at.x;
+            } else if (at.x + root.shift > root.width - self.tail) {
+                root.shift = root.width - self.tail - at.x;
+            }
+        }
+    }
+}
+
 export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
@@ -218,6 +383,9 @@ export component Chip inherits Rectangle {
     height: 28px;
     // Назва пресета буває будь-якої довжини: чип не ширшає далі цього, текст обрізається.
     max-width: 200px;
+    // The width of the whole text, for a row that must not squeeze a short chip beside long ones.
+    out property <length> natural: label.whole-width + 2 * root.pad;
+    property <length> pad: root.compact ? 8px : 10px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     background: root.selected ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
@@ -231,9 +399,9 @@ export component Chip inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: root.compact ? 8px : 10px;
-        padding-right: root.compact ? 8px : 10px;
-        Text {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        label := NameText {
             text: root.text;
             color: root.selected ? Theme.invert-text : Theme.text-2;
             animate color { duration: Theme.ms(150ms); }
@@ -241,7 +409,6 @@ export component Chip inherits Rectangle {
             font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: center;
-            overflow: elide;
         }
     }
     kb := FocusRing {
@@ -295,13 +462,9 @@ export component SearchField inherits Rectangle {
                 animate colorize { duration: Theme.ms(150ms); }
             }
         }
-        input := TextInput {
-            accessible-label: root.placeholder;
+        input := LineInput {
+            label: root.placeholder;
             text <=> root.text;
-            color: Theme.text;
-            font-size: 13px;
-            single-line: true;
-            vertical-alignment: center;
             edited => { root.edited(); }
             accepted => { Keyboard.release-tick += 1; }
             key-pressed(event) => {
@@ -760,7 +923,8 @@ export component Keycap inherits Rectangle {
     in property <bool> dimmed;
 
     height: 24px;
-    min-width: 26px;
+    // Beside a long name the plate gives up a part of its padding at most, not its text.
+    min-width: max(26px, label.preferred-width + 8px);
     horizontal-stretch: 0;
     border-radius: 6px;
     background: Theme.hover;
@@ -768,7 +932,7 @@ export component Keycap inherits Rectangle {
     HorizontalLayout {
         padding-left: 7px;
         padding-right: 7px;
-        Text {
+        label := Text {
             text: root.text;
             color: root.dimmed ? Theme.text-3 : Theme.text-2;
             animate color { duration: Theme.ms(150ms); }
@@ -855,47 +1019,6 @@ export component Dot inherits Rectangle {
     height: 8px;
     border-radius: 4px;
     animate background { duration: Theme.ms(150ms); }
-}
-
-// Підказка біля курсора: майже чорний прямокутник із закругленими кутами в обох темах, білий текст.
-// У темній темі — обведення 1 px (інакше зливається з карткою). Розмір за вмістом; положення задає
-// той, хто її показує. Рядок `detail` може мати кілька рядків (розділювач — перенос).
-export component Tip inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <length> max-w: 280px;
-
-    property <float> shown: 0;
-    animate shown { duration: Theme.ms(110ms); easing: ease-out; }
-    init => { root.shown = 1; }
-    opacity: root.shown;
-    width: min(lay.preferred-width, root.max-w);
-    height: lay.preferred-height;
-    border-radius: 8px;
-    background: #0b0b0c;
-    border-width: Theme.dark ? 1px : 0px;
-    border-color: Theme.track;
-
-    lay := VerticalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 2px;
-        Text {
-            text: root.title;
-            color: #ffffff;
-            font-size: 12px;
-            font-weight: 600;
-            overflow: elide;
-        }
-        if root.detail != "" : Text {
-            text: root.detail;
-            color: #a1a1a6;
-            font-size: 11px;
-            overflow: elide;
-        }
-    }
 }
 
 // Затримка підказки: 500 мс лише на першу появу після входу курсора в область. Поки курсор у

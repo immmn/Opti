@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, FocusRing, Keyboard, Motion, Blob, Chase, Rise, Tip, TipDelay } from "widgets.slint";
+import { ApoSetup, Card, FocusRing, Keyboard, Motion, Blob, Chase, Rise, Tip, TipDelay, Names, Frost } from "widgets.slint";
 import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, ScorePart, AdviceRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -9,7 +9,7 @@ import { Startup, StartupPage, StartupRow, ExtRow } from "startup.slint";
 import { Tweaks, TweakRow } from "tweaks.slint";
 import { Bench, TweakPart, TweaksPage } from "tweakspage.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
-import { Health, HealthPage, Issue, Line } from "health.slint";
+import { Health, HealthPage, Issue, Line, Problem } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, Keys, KeyRow } from "appearance.slint";
 import { Glass, LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
@@ -19,7 +19,7 @@ import { Splash } from "splash.slint";
 
 export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, ScorePart, AdviceRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
-export { Bench, TweakPart, Health, Issue, Line }
+export { Bench, TweakPart, Health, Issue, Line, Problem, Frost }
 export { LiveColors, ColorPart, ColorDot, ColorKnob }
 export { LiveHome, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow }
 export { Apps, UpdateRow, BuiltinRow, Appearance, Keys, KeyRow }
@@ -813,12 +813,37 @@ export component MainWindow inherits Window {
     nav-delay := TipDelay {
         inside: root.nav-tip;
     }
-    if nav-delay.open && root.nav-tip : Tip {
+    Tip {
+        open: nav-delay.open && root.nav-tip;
         title: Shell.nav-hover != "menu" ? Tr.t("nav." + Shell.nav-hover)
             : Shell.nav-wide ? Tr.t("nav.menu.collapse") : Tr.t("nav.menu.expand");
         detail: Shell.nav-hover-key;
         x: Theme.window-pad + root.rail-w + 8px;
         y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
+    }
+
+    // The whole of a cut name: right under it, letter under letter; over it at the bottom of the window.
+    names := Tip {
+        property <int> beat: Names.beat;
+        property <bool> below: Names.y + Names.height + 6px + self.height <= root.height;
+        changed beat => {
+            self.open = true;
+            // The first alone does not put off a timer that runs, the second alone does not start one.
+            hush.start();
+            hush.restart();
+        }
+        title: Names.text;
+        max-w: 360px;
+        x: max(Theme.window-pad, min(Names.x - self.pad, root.width - self.width - Theme.window-pad));
+        y: self.below ? Names.y + Names.height + 6px : Names.y - self.height - 6px;
+    }
+    hush := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.stop();
+            names.open = false;
+        }
     }
 
     if Shell.nav-hidden : MenuButton {
