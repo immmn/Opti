@@ -103,6 +103,11 @@ export global Theme {
     out property <color> raised: p.raised;
     // Кнопка із заливкою під курсором: світліша за `raised` (у світлій темі темніша), як у YouTube.
     out property <color> hover: p.hover;
+    // The same on light glass, where `raised` is nearly the colour of the card: a tint of the text colour.
+    out property <color> glass-face: p.text.with-alpha(0.08);
+    out property <color> glass-hover: p.text.with-alpha(0.16);
+    // A list or a block sunk into the glass.
+    out property <color> glass-well: p.text.with-alpha(0.04);
     // Вимкнений перемикач і порожній прапорець: сіра доріжка й світла кулька, без обведення.
     out property <color> track: p.track;
     out property <color> knob: p.knob;

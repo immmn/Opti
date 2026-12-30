@@ -2,7 +2,7 @@
 // звук за програмами й вікно поверх усіх. Подробиці — у вікнах поверх сторінки.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate, ScrollLine, NameText } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, PillButton, Toggle, Chip, IconButton, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate, ScrollLine, NameText } from "widgets.slint";
 import { Keys } from "appearance.slint";
 import { Glass } from "livehome.slint";
 import { Dial, SceneIcon, Stage } from "dial.slint";
@@ -146,7 +146,7 @@ component GameLine inherits Rectangle {
     in property <bool> candidate;
     // Позначена «не гра»: єдина дія — повернути.
     in property <bool> excluded;
-    height: 52px;
+    height: 56px;
     border-radius: 12px;
     // The list draws the plate under the cursor (`HoverPlate`).
     out property <bool> hovered: touch.has-hover;
@@ -161,7 +161,7 @@ component GameLine inherits Rectangle {
                 width: 32px;
                 height: 32px;
                 border-radius: 16px;
-                background: touch.has-hover ? Theme.hover : Theme.raised;
+                background: Theme.glass-face;
                 animate background { duration: Theme.ms(150ms); }
                 Text {
                     text: root.item.letter;
@@ -178,13 +178,13 @@ component GameLine inherits Rectangle {
             NameText {
                 text: root.item.title;
                 color: Theme.text;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 600;
             }
             NameText {
                 text: root.item.detail;
                 color: Theme.text-2;
-                font-size: 11px;
+                font-size: 13px;
             }
         }
         if root.candidate : VerticalLayout {
@@ -192,12 +192,12 @@ component GameLine inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 Chip {
-                    compact: true;
+                    on-glass: true;
                     text: Tr.t("play.is_game");
                     clicked => { Play.confirm-game(root.item.path); }
                 }
                 Chip {
-                    compact: true;
+                    on-glass: true;
                     text: Tr.t("play.not_game");
                     clicked => { Play.reject-game(root.item.path); }
                 }
@@ -206,7 +206,8 @@ component GameLine inherits Rectangle {
         if root.excluded : VerticalLayout {
             alignment: center;
             PillButton {
-                height: 28px;
+                height: 32px;
+                on-glass: true;
                 text: Tr.t("play.restore");
                 clicked => { Play.confirm-game(root.item.path); }
             }
@@ -228,12 +229,12 @@ component GameLine inherits Rectangle {
 // Підпис розділу списку — на одній лінії з кружечками рядків.
 component SectionLabel inherits HorizontalLayout {
     in property <string> text;
-    height: 26px;
+    height: 30px;
     padding-left: 10px;
     Text {
         text: root.text;
         color: Theme.text-3;
-        font-size: 11px;
+        font-size: 13px;
         font-weight: 600;
         vertical-alignment: bottom;
     }
@@ -248,7 +249,7 @@ component ExcludedToggle inherits Rectangle {
     accessible-action-default => { Play.excluded-open = !Play.excluded-open; }
     height: 36px;
     border-radius: 10px;
-    background: touch.has-hover ? Theme.raised : transparent;
+    background: touch.has-hover ? Theme.glass-face : transparent;
     animate background { duration: Theme.ms(150ms); }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -268,7 +269,7 @@ component ExcludedToggle inherits Rectangle {
         label := Text {
             text: Tr.t("play.excluded") + ": " + Play.excluded.length;
             color: Theme.text-2;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -284,91 +285,109 @@ component ExcludedToggle inherits Rectangle {
     }
 }
 
-component GamesDialog inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
-    width: 520px;
-    // As tall as the list, up to the window.
-    height: min(items.preferred-height + 76px, 520px);
+// A window over the page: a glass card like those of the page, its name, the cross and the content.
+component Sheet inherits Glass {
+    in property <string> title;
+    // A button beside the cross; empty — none.
+    in property <string> action;
+    in property <bool> closable: true;
+    callback act();
+    callback close();
+    // As tall as the content.
+    out property <length> natural: lay.preferred-height;
+    radius: 28px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    // A click inside does not close it.
     TouchArea { }
-    VerticalLayout {
-        padding: 14px;
-        spacing: 4px;
+    lay := VerticalLayout {
+        padding: 24px;
+        padding-top: 20px;
+        spacing: 14px;
         HorizontalLayout {
-            padding-left: 4px;
             height: 36px;
             spacing: 8px;
             Text {
                 horizontal-stretch: 1;
-                text: Tr.t("play.games");
+                text: root.title;
                 color: Theme.text;
-                font-size: 15px;
+                font-size: 20px;
                 font-weight: 600;
                 vertical-alignment: center;
+                overflow: elide;
             }
-            PillButton {
-                height: 32px;
+            if root.action != "" : PillButton {
+                on-glass: true;
                 horizontal-stretch: 0;
-                text: Tr.t("play.add_game");
-                clicked => { Play.add-game(); }
+                text: root.action;
+                clicked => { root.act(); }
             }
-            VerticalLayout {
-                alignment: center;
-                IconButton {
-                    diameter: 30px;
-                    glyph: 14px;
-                    icon: @image-url("icons/x.svg");
-                    label: Tr.t("a11y.close");
-                    clicked => { Play.games-open = false; }
+            if root.closable : IconButton {
+                diameter: 36px;
+                glyph: 16px;
+                icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
+                clicked => { root.close(); }
+            }
+        }
+        @children
+    }
+}
+
+component GamesDialog inherits Sheet {
+    title: Tr.t("play.games");
+    action: Tr.t("play.add_game");
+    act => { Play.add-game(); }
+    close => { Play.games-open = false; }
+    width: 560px;
+    // As tall as the list, up to the window.
+    height: min(items.preferred-height + 94px, 520px);
+    Rectangle {
+        vertical-stretch: 1;
+        list := Flickable {
+            content-width: self.width;
+            content-height: max(self.height, items.preferred-height);
+            plate := HoverPlate {
+                face: Theme.glass-face;
+                rows: Play.candidates.length + Play.games.length + Play.excluded.length;
+                border-radius: 12px;
+            }
+            items := VerticalLayout {
+                alignment: start;
+                if Play.candidates.length > 0 : SectionLabel { text: Tr.t("play.candidates"); }
+                for g in Play.candidates : GameLine {
+                    item: g;
+                    candidate: true;
+                    changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                }
+                if Play.candidates.length > 0 && Play.games.length > 0 : SectionLabel { text: Tr.t("play.recent"); }
+                for g in Play.games : GameLine {
+                    item: g;
+                    changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                }
+                if Play.games.length == 0 && Play.candidates.length == 0 : Text {
+                    height: 90px;
+                    text: Play.enabled ? Tr.t("play.empty_on") : Tr.t("play.empty_off");
+                    color: Theme.text-2;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if Play.excluded.length > 0 : ExcludedToggle { }
+                for g in (Play.excluded-open ? Play.excluded : []) : GameLine {
+                    item: g;
+                    excluded: true;
+                    changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                 }
             }
         }
-        Rectangle {
-            vertical-stretch: 1;
-            list := Flickable {
-                content-width: self.width;
-                content-height: max(self.height, items.preferred-height);
-                plate := HoverPlate {
-                    rows: Play.candidates.length + Play.games.length + Play.excluded.length;
-                    border-radius: 12px;
-                }
-                items := VerticalLayout {
-                    alignment: start;
-                    if Play.candidates.length > 0 : SectionLabel { text: Tr.t("play.candidates"); }
-                    for g in Play.candidates : GameLine {
-                        item: g;
-                        candidate: true;
-                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
-                    }
-                    if Play.candidates.length > 0 && Play.games.length > 0 : SectionLabel { text: Tr.t("play.recent"); }
-                    for g in Play.games : GameLine {
-                        item: g;
-                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
-                    }
-                    if Play.games.length == 0 && Play.candidates.length == 0 : Text {
-                        height: 90px;
-                        text: Play.enabled ? Tr.t("play.empty_on") : Tr.t("play.empty_off");
-                        color: Theme.text-3;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    if Play.excluded.length > 0 : ExcludedToggle { }
-                    for g in (Play.excluded-open ? Play.excluded : []) : GameLine {
-                        item: g;
-                        excluded: true;
-                        changed hovered => { plate.follow(self.hovered, self.y, self.height); }
-                    }
-                }
-            }
-            if list.content-height > list.height : ScrollLine {
-                x: parent.width - 9.5px;
-                y: 0px;
-                height: parent.height;
-                content: list.content-height;
-                content-y <=> list.content-y;
-            }
+        if list.content-height > list.height : ScrollLine {
+            x: parent.width - 9.5px;
+            y: 0px;
+            height: parent.height;
+            content: list.content-height;
+            content-y <=> list.content-y;
         }
     }
 }
@@ -389,14 +408,14 @@ component OptionRow inherits HorizontalLayout {
             text: root.title;
             color: root.enabled ? Theme.text : Theme.text-3;
             animate color { duration: Theme.ms(150ms); }
-            font-size: 13px;
+            font-size: 14px;
             font-weight: 600;
             overflow: elide;
         }
         if root.desc != "" : Text {
             text: root.desc;
-            color: Theme.text-3;
-            font-size: 12px;
+            color: Theme.text-2;
+            font-size: 13px;
             wrap: word-wrap;
         }
     }
@@ -411,24 +430,64 @@ component OptionRow inherits HorizontalLayout {
     }
 }
 
-component GameModeDialog inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
-    width: 440px;
-    height: lay.preferred-height;
-    TouchArea { }
-    lay := VerticalLayout {
-        padding: 18px;
-        spacing: 14px;
+component GameModeDialog inherits Sheet {
+    title: Tr.t("play.mode");
+    close => { Play.mode-open = false; }
+    width: 500px;
+    height: root.natural;
+    // What is there now: a game, waiting or off; and the switch itself.
+    Rectangle {
+        border-radius: 16px;
+        background: Theme.glass-well;
         HorizontalLayout {
-            spacing: 10px;
-            Text {
+            padding: 14px;
+            spacing: 12px;
+            VerticalLayout {
                 horizontal-stretch: 1;
-                text: Tr.t("play.mode");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
+                alignment: center;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Play.now-title != "" ? Theme.ok : Play.enabled ? Theme.text-2 : transparent;
+                            border-width: Play.enabled || Play.now-title != "" ? 0px : 1.5px;
+                            border-color: Theme.text-2;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Play.now-title != "" ? Tr.t("play.now") : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
+                        color: Play.now-title != "" ? Theme.text-2 : Theme.text;
+                        font-size: Play.now-title != "" ? 13px : 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                if Play.now-title != "" : NameText {
+                    text: Play.now-title;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                if Play.now-title == "" || Play.now-detail != "" : Text {
+                    text: Play.now-title != "" ? Play.now-detail : Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
+                    color: Theme.text-2;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+            if Play.now-title != "" : VerticalLayout {
+                alignment: center;
+                PillButton {
+                    on-glass: true;
+                    text: Tr.t("play.end");
+                    clicked => { Play.end-game(); }
+                }
             }
             VerticalLayout {
                 alignment: center;
@@ -438,434 +497,331 @@ component GameModeDialog inherits Card {
                     toggled(on) => { Play.set-enabled(on); }
                 }
             }
-            IconButton {
-                diameter: 30px;
-                glyph: 14px;
-                icon: @image-url("icons/x.svg");
-                label: Tr.t("a11y.close");
-                clicked => { Play.mode-open = false; }
-            }
         }
-        // Що зараз: гра, очікування або вимкнено.
-        Rectangle {
-            border-radius: 14px;
-            background: Theme.raised;
-            VerticalLayout {
-                padding: 14px;
-                spacing: Play.now-title != "" ? 6px : 4px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Dot { background: Play.now-title != "" ? Theme.ok : Play.enabled ? Theme.text-3 : Theme.disabled-fill; }
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: Play.now-title != "" ? Tr.t("play.now") : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
-                        color: Theme.text-2;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                    // Вища за рядок, але картку не розсуває: заходить на її поля.
-                    if Play.now-title != "" : Rectangle {
-                        width: end.preferred-width;
-                        height: 15px;
-                        end := PillButton {
-                            y: (parent.height - self.height) / 2;
-                            width: parent.width;
-                            height: 26px;
-                            // Картка залита тим самим `raised`, що й кнопка: видно її лише за обведенням.
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            text: Tr.t("play.end");
-                            clicked => { Play.end-game(); }
-                        }
-                    }
-                }
-                if Play.now-title != "" : NameText {
-                    text: Play.now-title;
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
-                }
-                if Play.now-title == "" : Text {
-                    text: Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
-                    color: Theme.text-2;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                if Play.now-detail != "" : Text {
-                    text: Play.now-detail;
-                    color: Theme.text-2;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-            }
-        }
-        OptionRow {
-            title: Tr.t("play.opt.priority");
-            desc: Tr.t("play.opt.priority_desc");
-            checked: Play.priority;
-            toggled(on) => { Play.set-option("priority", on); }
-        }
-        OptionRow {
-            title: Tr.t("play.opt.background");
-            desc: Tr.t("play.opt.background_desc");
-            checked: Play.background;
-            toggled(on) => { Play.set-option("background", on); }
-        }
-        OptionRow {
-            title: Tr.t("play.opt.power");
-            desc: Play.power-available ? Tr.t("play.opt.power_desc") : Tr.t("play.opt.power_missing");
-            checked: Play.power && Play.power-available;
-            enabled: Play.power-available;
-            toggled(on) => { Play.set-option("power", on); }
-        }
-        if Play.sound-available : HorizontalLayout {
-            spacing: 12px;
-            Text {
-                horizontal-stretch: 1;
-                text: Tr.t("play.opt.sound");
-                color: Theme.text;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Chip {
-                text: Play.game-sound;
-                clicked => { Play.open-picker("game"); }
-            }
-        }
-        OptionRow {
-            title: Tr.t("play.opt.osd");
-            checked: Play.osd;
-            toggled(on) => { Play.set-option("osd", on); }
-        }
+    }
+    OptionRow {
+        title: Tr.t("play.opt.priority");
+        desc: Tr.t("play.opt.priority_desc");
+        checked: Play.priority;
+        toggled(on) => { Play.set-option("priority", on); }
+    }
+    OptionRow {
+        title: Tr.t("play.opt.background");
+        desc: Tr.t("play.opt.background_desc");
+        checked: Play.background;
+        toggled(on) => { Play.set-option("background", on); }
+    }
+    OptionRow {
+        title: Tr.t("play.opt.power");
+        desc: Play.power-available ? Tr.t("play.opt.power_desc") : Tr.t("play.opt.power_missing");
+        checked: Play.power && Play.power-available;
+        enabled: Play.power-available;
+        toggled(on) => { Play.set-option("power", on); }
+    }
+    if Play.sound-available : HorizontalLayout {
+        spacing: 12px;
         Text {
-            text: Tr.t("play.note");
-            color: Theme.text-3;
-            font-size: 11px;
-            wrap: word-wrap;
+            horizontal-stretch: 1;
+            text: Tr.t("play.opt.sound");
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
         }
+        Chip {
+            on-glass: true;
+            text: Play.game-sound;
+            clicked => { Play.open-picker("game"); }
+        }
+    }
+    OptionRow {
+        title: Tr.t("play.opt.osd");
+        checked: Play.osd;
+        toggled(on) => { Play.set-option("osd", on); }
+    }
+    Text {
+        text: Tr.t("play.note");
+        color: Theme.text-2;
+        font-size: 12px;
+        wrap: word-wrap;
     }
 }
 
 // Затемнення під вікном поверх сторінки; клік повз вікно закриває його.
-component Picker inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
-    width: 360px;
-    height: min(480px, 70px + Play.choices.length * 38px);
-    TouchArea { }   // клік усередині не закриває
-    VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-        HorizontalLayout {
-            Text {
-                horizontal-stretch: 1;
-                text: Play.picker-title;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            IconButton {
-                diameter: 30px;
-                glyph: 14px;
-                icon: @image-url("icons/x.svg");
-                label: Tr.t("a11y.close");
-                clicked => { Play.close-picker(); }
+component Picker inherits Sheet {
+    title: Play.picker-title;
+    close => { Play.close-picker(); }
+    width: 400px;
+    height: min(500px, 94px + Play.choices.length * 42px);
+    Rectangle {
+      vertical-stretch: 1;
+      picks := Flickable {
+        content-width: self.width;
+        content-height: max(self.height, choices.preferred-height);
+        // Вибраний пресет одразу видно — третім рядком зверху. Прокручуємо, щойно список
+        // отримав розмір (у момент створення його ще немає), і лише раз.
+        property <bool> scrolled;
+        function scroll-to-selected() {
+            if (!self.scrolled && self.height > 0 && choices.preferred-height > self.height) {
+                self.scrolled = true;
+                self.content-y = -max(0px, min(choices.preferred-height - self.height, (Play.choice-index - 2) * 42px));
             }
         }
-        Rectangle {
-          vertical-stretch: 1;
-          picks := Flickable {
-            content-width: self.width;
-            content-height: max(self.height, choices.preferred-height);
-            // Вибраний пресет одразу видно — третім рядком зверху. Прокручуємо, щойно список
-            // отримав розмір (у момент створення його ще немає), і лише раз.
-            property <bool> scrolled;
-            function scroll-to-selected() {
-                if (!self.scrolled && self.height > 0 && choices.preferred-height > self.height) {
-                    self.scrolled = true;
-                    self.content-y = -max(0px, min(choices.preferred-height - self.height, (Play.choice-index - 2) * 38px));
+        init => { self.scroll-to-selected(); }
+        changed height => { self.scroll-to-selected(); }
+        changed content-height => { self.scroll-to-selected(); }
+        choices := VerticalLayout {
+            alignment: start;
+            for c in Play.choices : Rectangle {
+                accessible-role: button;
+                accessible-label: c.name;
+                accessible-item-selectable: true;
+                accessible-item-selected: c.selected;
+                accessible-action-default => { Play.pick(c.id); }
+                height: 42px;
+                border-radius: 14px;
+                background: c.selected ? Theme.glass-face : ct.has-hover ? Theme.glass-well : transparent;
+                animate background { duration: Theme.ms(150ms); }
+                ct := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        kb.take();
+                        Play.pick(c.id);
+                    }
                 }
-            }
-            init => { self.scroll-to-selected(); }
-            changed height => { self.scroll-to-selected(); }
-            changed content-height => { self.scroll-to-selected(); }
-            choices := VerticalLayout {
-                alignment: start;
-                for c in Play.choices : Rectangle {
-                    accessible-role: button;
-                    accessible-label: c.name;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: c.selected;
-                    accessible-action-default => { Play.pick(c.id); }
-                    height: 38px;
-                    border-radius: 10px;
-                    background: c.selected ? Theme.raised : ct.has-hover ? Theme.raised.with-alpha(0.6) : transparent;
-                    animate background { duration: Theme.ms(150ms); }
-                    ct := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            kb.take();
-                            Play.pick(c.id);
-                        }
+                kb := FocusRing {
+                    radius: 14px;
+                    activate => { Play.pick(c.id); }
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    NameText {
+                        horizontal-stretch: 1;
+                        text: c.name;
+                        color: c.id == "" ? Theme.text-2 : Theme.text;
+                        animate color { duration: Theme.ms(150ms); }
+                        font-size: 14px;
+                        font-weight: c.selected ? 600 : 400;
+                        vertical-alignment: center;
                     }
-                    kb := FocusRing {
-                        radius: 10px;
-                        activate => { Play.pick(c.id); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        NameText {
-                            horizontal-stretch: 1;
-                            text: c.name;
-                            color: c.id == "" ? Theme.text-2 : Theme.text;
-                            animate color { duration: Theme.ms(150ms); }
-                            font-size: 13px;
-                            font-weight: c.selected ? 600 : 400;
-                            vertical-alignment: center;
-                        }
-                        if c.selected : VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("icons/check.svg");
-                                width: 14px;
-                                height: 14px;
-                                colorize: Theme.text;
-                            }
+                    if c.selected : VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("icons/check.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: Theme.text;
                         }
                     }
                 }
             }
-          }
-          if picks.content-height > picks.height : ScrollLine {
-              x: parent.width - 9.5px;
-              y: 0px;
-              height: parent.height;
-              content: picks.content-height;
-              content-y <=> picks.content-y;
-          }
         }
+      }
+      if picks.content-height > picks.height : ScrollLine {
+          x: parent.width - 9.5px;
+          y: 0px;
+          height: parent.height;
+          content: picks.content-height;
+          content-y <=> picks.content-y;
+      }
     }
 }
 
-component SceneEditor inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
-    width: 520px;
-    height: 500px;
-    TouchArea { }
-    VerticalLayout {
-        padding: 20px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 10px;
-            Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 17px;
-                background: Theme.raised;
-                SceneIcon {
-                    id: Play.edit-id;
-                    width: 16px;
-                    height: 16px;
-                    colorize: Theme.text;
-                }
-            }
-            // Another scene: what was changed in this one is saved together with it.
-            VerticalLayout {
-                alignment: center;
-                PillBar {
-                    pad: 12px;
-                    font-size: 13px;
-                    items: Play.scenes;
-                    selected: Play.edit-id;
-                    picked(id) => { Play.edit-scene(id); }
-                }
-            }
-            Rectangle { }
+// The name of a setting; its control stands to the right.
+component SettingName inherits Text {
+    width: 96px;
+    color: Theme.text;
+    font-size: 14px;
+    font-weight: 600;
+    vertical-alignment: center;
+}
+
+component SceneEditor inherits Sheet {
+    title: Tr.t("dial.scenes");
+    // "Cancel" below does it.
+    closable: false;
+    width: 660px;
+    height: 540px;
+    // Another scene: what was changed in this one is saved together with it.
+    HorizontalLayout {
+        PillBar {
+            on-glass: true;
+            pill-height: 34px;
+            pad: 16px;
+            font-size: 14px;
+            items: Play.scenes;
+            selected: Play.edit-id;
+            picked(id) => { Play.edit-scene(id); }
         }
-        if Play.sound-available : Text {
-            text: Tr.t("play.edit.sound");
+        Rectangle { }
+    }
+    if Play.sound-available : HorizontalLayout {
+        height: 32px;
+        SettingName { text: Tr.t("dial.sound"); }
+        Chip {
+            on-glass: true;
+            text: Play.edit-sound;
+            clicked => { Play.open-picker("scene"); }
+        }
+        Rectangle { }
+    }
+    HorizontalLayout {
+        height: 32px;
+        SettingName { text: Tr.t("dial.power"); }
+        PillBar {
+            on-glass: true;
+            pill-height: 32px;
+            pad: 12px;
+            font-size: 13px;
+            items: [
+                { id: "keep", label: Tr.t("power.keep") },
+                { id: "saver", label: Tr.t("power.saver") },
+                { id: "balanced", label: Tr.t("power.balanced") },
+                { id: "high", label: Tr.t("power.high") },
+            ];
+            selected: Play.edit-power;
+            picked(key) => { Play.edit-power-set(key); }
+        }
+        Rectangle { }
+    }
+    // The scene's combination, shown only: it is changed in the hotkeys window on the settings page
+    // (the user's decision of 29.11.2026). The combination (or "None") and where to change it on the
+    // right. The width of the window is fixed: the note is cut.
+    HorizontalLayout {
+        height: 32px;
+        spacing: 4px;
+        SettingName {
+            // The spacing of the keys adds the rest.
+            width: 92px;
+            text: Tr.t("dial.hotkey");
+        }
+        if Play.edit-hotkey-keys.length == 0 : Text {
+            text: Tr.t("play.edit.hotkey_none");
             color: Theme.text-2;
-            font-size: 12px;
-            font-weight: 600;
+            font-size: 13px;
+            vertical-alignment: center;
         }
-        if Play.sound-available : HorizontalLayout {
-            Chip {
-                text: Play.edit-sound;
-                clicked => { Play.open-picker("scene"); }
-            }
-            Rectangle { }
+        for key in Play.edit-hotkey-keys : VerticalLayout {
+            alignment: center;
+            Keycap { text: key; }
         }
         Text {
-            text: Tr.t("play.edit.power");
-            color: Theme.text-2;
-            font-size: 12px;
-            font-weight: 600;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
+            color: Play.edit-hotkey-status != "" ? Theme.bad-text : Theme.text-2;
+            animate color { duration: Theme.ms(150ms); }
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
         }
-        HorizontalLayout {
-            PillBar {
-                pad: 10px;
-                font-size: 12px;
-                items: [
-                    { id: "keep", label: Tr.t("power.keep") },
-                    { id: "saver", label: Tr.t("power.saver") },
-                    { id: "balanced", label: Tr.t("power.balanced") },
-                    { id: "high", label: Tr.t("power.high") },
-                ];
-                selected: Play.edit-power;
-                picked(key) => { Play.edit-power-set(key); }
-            }
-            Rectangle { }
-        }
-        // The scene's combination, shown only: it is changed in the hotkeys window on the settings page
-        // (the user's decision of 29.11.2026). A section like "Sound" and "Power": the label, the
-        // combination (or "None") right after it, and where to change it on the right. The dialog
-        // width is fixed: the note is cut.
-        HorizontalLayout {
-            height: 26px;
-            spacing: 8px;
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
             Text {
-                text: Tr.t("play.edit.hotkey");
-                color: Theme.text-2;
-                font-size: 12px;
+                text: Tr.t("dial.with_apps");
+                color: Theme.text;
+                font-size: 14px;
                 font-weight: 600;
-                vertical-alignment: center;
             }
-            HorizontalLayout {
-                spacing: 4px;
-                if Play.edit-hotkey-keys.length == 0 : Text {
-                    text: Tr.t("play.edit.hotkey_none");
+            Text {
+                text: Tr.t("play.edit.apps_hint");
+                color: Theme.text-2;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                on-glass: true;
+                text: Tr.t("play.edit.add_app");
+                clicked => { Play.edit-add-app(); }
+            }
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        border-radius: 16px;
+        background: Theme.glass-well;
+        scroll := Flickable {
+            content-width: self.width;
+            content-height: max(self.height, apps.preferred-height);
+            apps := VerticalLayout {
+                alignment: start;
+                padding: 4px;
+                for a in Play.edit-apps : HorizontalLayout {
+                    height: 46px;
+                    padding-left: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        NameText {
+                            text: a.name;
+                            color: Theme.text;
+                            font-size: 14px;
+                        }
+                        NameText {
+                            text: a.path;
+                            color: Theme.text-3;
+                            font-size: 12px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            diameter: 28px;
+                            glyph: 14px;
+                            icon: @image-url("icons/x.svg");
+                            label: Tr.t("a11y.remove");
+                            tint: Theme.text-3;
+                            clicked => { Play.edit-remove-app(a.path); }
+                        }
+                    }
+                }
+                if Play.edit-apps.length == 0 : Text {
+                    height: 60px;
+                    text: Tr.t("play.edit.no_apps");
                     color: Theme.text-2;
-                    font-size: 12px;
+                    font-size: 14px;
+                    horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                for key in Play.edit-hotkey-keys : VerticalLayout {
-                    alignment: center;
-                    Keycap { text: key; }
-                }
-            }
-            Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
-                color: Play.edit-hotkey-status != "" ? Theme.bad-text : Theme.text-3;
-                animate color { duration: Theme.ms(150ms); }
-                font-size: 11px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                overflow: elide;
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 2px;
-                Text {
-                    text: Tr.t("play.edit.apps");
-                    color: Theme.text-2;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-                Text {
-                    text: Tr.t("play.edit.apps_hint");
-                    color: Theme.text-3;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                PillButton {
-                    height: 30px;
-                    text: Tr.t("play.edit.add_app");
-                    clicked => { Play.edit-add-app(); }
-                }
-            }
+        if scroll.content-height > scroll.height : ScrollLine {
+            x: parent.width - 11px;
+            height: parent.height;
+            content: scroll.content-height;
+            content-y <=> scroll.content-y;
         }
-        Rectangle {
-            vertical-stretch: 1;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.border;
-            scroll := Flickable {
-                content-width: self.width;
-                content-height: max(self.height, apps.preferred-height);
-                apps := VerticalLayout {
-                    alignment: start;
-                    padding: 4px;
-                    for a in Play.edit-apps : HorizontalLayout {
-                        height: 40px;
-                        padding-left: 10px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            NameText {
-                                text: a.name;
-                                color: Theme.text;
-                                font-size: 12px;
-                            }
-                            NameText {
-                                text: a.path;
-                                color: Theme.text-3;
-                                font-size: 10px;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                diameter: 28px;
-                                glyph: 14px;
-                                icon: @image-url("icons/x.svg");
-                                label: Tr.t("a11y.remove");
-                                tint: Theme.text-3;
-                                clicked => { Play.edit-remove-app(a.path); }
-                            }
-                        }
-                    }
-                    if Play.edit-apps.length == 0 : Text {
-                        height: 60px;
-                        text: Tr.t("play.edit.no_apps");
-                        color: Theme.text-3;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            if scroll.content-height > scroll.height : ScrollLine {
-                x: parent.width - 11px;
-                height: parent.height;
-                content: scroll.content-height;
-                content-y <=> scroll.content-y;
-            }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        PillButton {
+            horizontal-stretch: 0;
+            on-glass: true;
+            text: Tr.t("play.edit.reset");
+            clicked => { Play.edit-reset(); }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            PillButton {
-                horizontal-stretch: 0;
-                text: Tr.t("play.edit.reset");
-                clicked => { Play.edit-reset(); }
-            }
-            Rectangle { }
-            PillButton {
-                horizontal-stretch: 0;
-                text: Tr.t("play.edit.cancel");
-                clicked => { Play.edit-cancel(); }
-            }
-            PillButton {
-                horizontal-stretch: 0;
-                primary: true;
-                text: Tr.t("play.edit.save");
-                clicked => { Play.edit-save(); }
-            }
+        Rectangle { }
+        PillButton {
+            horizontal-stretch: 0;
+            on-glass: true;
+            text: Tr.t("play.edit.cancel");
+            clicked => { Play.edit-cancel(); }
+        }
+        PillButton {
+            horizontal-stretch: 0;
+            primary: true;
+            text: Tr.t("play.edit.save");
+            clicked => { Play.edit-save(); }
         }
     }
 }
@@ -879,7 +835,7 @@ component Letter inherits Rectangle {
     width: 32px;
     height: 32px;
     border-radius: 16px;
-    background: root.strong ? Theme.invert : root.hovered ? Theme.hover : Theme.raised;
+    background: root.strong ? Theme.invert : root.hovered ? Theme.glass-hover : Theme.glass-face;
     animate background { duration: Theme.ms(150ms); }
     Text {
         text: root.text;
@@ -892,7 +848,7 @@ component Letter inherits Rectangle {
 
 // Висота рядка правила — від неї рахується, куди лягає перетягнутий рядок.
 global RuleMetrics {
-    out property <length> row: 54px;
+    out property <length> row: 58px;
 }
 
 component RuleLine inherits Rectangle {
@@ -902,7 +858,7 @@ component RuleLine inherits Rectangle {
     in property <bool> lifted;
     height: RuleMetrics.row;
     border-radius: 12px;
-    background: root.lifted ? Theme.hover : root.hover ? Theme.raised : transparent;
+    background: root.lifted ? Theme.glass-hover : root.hover ? Theme.glass-face : transparent;
     animate background { duration: Theme.ms(120ms); }
     HorizontalLayout {
         padding-left: 4px;
@@ -929,13 +885,13 @@ component RuleLine inherits Rectangle {
             NameText {
                 text: root.item.name;
                 color: Theme.text;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 600;
             }
             NameText {
                 text: root.item.path;
                 color: Theme.text-2;
-                font-size: 10px;
+                font-size: 12px;
             }
         }
         VerticalLayout {
@@ -943,6 +899,7 @@ component RuleLine inherits Rectangle {
             Chip {
                 text: root.item.preset;
                 selected: true;
+                on-glass: true;
                 clicked => { Play.open-picker("rule:" + root.item.path); }
             }
         }
@@ -950,8 +907,8 @@ component RuleLine inherits Rectangle {
             alignment: center;
             // Однакова ширина для обох режимів — щоб рядки не «гуляли».
             Chip {
-                width: 96px;
-                compact: true;
+                width: 116px;
+                on-glass: true;
                 text: root.item.running ? Tr.t("auto.when.running") : Tr.t("auto.when.front");
                 clicked => { Play.rule-toggle-when(root.item.path); }
             }
@@ -970,209 +927,167 @@ component RuleLine inherits Rectangle {
     }
 }
 
-component RulesEditor inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
+component RulesEditor inherits Sheet {
+    title: Tr.t("auto.title");
+    close => { Play.close-rules(); }
     // Перетягування: який рядок підняли (-1 — жоден) і на скільки зсунули (спільне для рядків).
     property <int> drag-index: -1;
     property <length> drag-dy;
 
-    width: 620px;
+    width: 660px;
     height: 540px;
-    TouchArea { }
-    VerticalLayout {
-        padding: 20px;
-        spacing: 10px;
-        HorizontalLayout {
-            Text {
-                horizontal-stretch: 1;
-                text: Tr.t("auto.title");
-                color: Theme.text;
-                font-size: 17px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            IconButton {
-                diameter: 30px;
-                glyph: 14px;
-                icon: @image-url("icons/x.svg");
-                label: Tr.t("a11y.close");
-                clicked => { Play.close-rules(); }
-            }
-        }
-        Text {
-            text: Tr.t("auto.editor_hint");
-            color: Theme.text-3;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        SearchField {
-            text <=> Play.rules-query;
-            focus-tick: Keyboard.search-tick;
-            edited => { Play.rules-filter-changed(); }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.border;
-            rules := Flickable {
-                // Перетягування мишею належить рядкам; список гортається коліщатком.
-                interactive: false;
-                content-width: self.width;
-                content-height: max(self.height, rule-list.preferred-height);
-                rule-list := VerticalLayout {
-                    alignment: start;
-                    padding: 4px;
-                    for r[i] in Play.rules-shown : slot := DragSlot {
-                        index: i;
-                        count: Play.rules-shown.length;
-                        row-height: RuleMetrics.row;
-                        drag-index <=> root.drag-index;
-                        drag-dy <=> root.drag-dy;
-                        dropped(to) => { Play.rule-move(r.path, to); }
-                        RuleLine {
-                            item: r;
-                            hover: slot.hovered;
-                            lifted: slot.lifted;
-                        }
-                    }
-                    if Play.rules.length == 0 || Play.rules-not-found != "" : Text {
-                        height: 120px;
-                        text: Play.rules.length == 0 ? Tr.t("auto.empty") : Play.rules-not-found;
-                        color: Theme.text-3;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+    Text {
+        text: Tr.t("auto.editor_hint");
+        color: Theme.text-2;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    SearchField {
+        on-glass: true;
+        text <=> Play.rules-query;
+        focus-tick: Keyboard.search-tick;
+        edited => { Play.rules-filter-changed(); }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        border-radius: 16px;
+        background: Theme.glass-well;
+        rules := Flickable {
+            // Перетягування мишею належить рядкам; список гортається коліщатком.
+            interactive: false;
+            content-width: self.width;
+            content-height: max(self.height, rule-list.preferred-height);
+            rule-list := VerticalLayout {
+                alignment: start;
+                padding: 4px;
+                for r[i] in Play.rules-shown : slot := DragSlot {
+                    index: i;
+                    count: Play.rules-shown.length;
+                    row-height: RuleMetrics.row;
+                    drag-index <=> root.drag-index;
+                    drag-dy <=> root.drag-dy;
+                    dropped(to) => { Play.rule-move(r.path, to); }
+                    RuleLine {
+                        item: r;
+                        hover: slot.hovered;
+                        lifted: slot.lifted;
                     }
                 }
-            }
-            if rules.content-height > rules.height : ScrollLine {
-                x: parent.width - 10.5px;
-                y: 0px;
-                height: parent.height;
-                content: rules.content-height;
-                content-y <=> rules.content-y;
+                if Play.rules.length == 0 || Play.rules-not-found != "" : Text {
+                    height: 120px;
+                    text: Play.rules.length == 0 ? Tr.t("auto.empty") : Play.rules-not-found;
+                    color: Theme.text-2;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
-        OptionRow {
-            title: Tr.t("auto.over_scenes");
-            checked: Play.auto-over-scenes;
-            toggled(on) => { Play.set-auto-over-scenes(on); }
+        if rules.content-height > rules.height : ScrollLine {
+            x: parent.width - 10.5px;
+            y: 0px;
+            height: parent.height;
+            content: rules.content-height;
+            content-y <=> rules.content-y;
         }
-        HorizontalLayout {
-            spacing: 8px;
-            PillButton {
-                horizontal-stretch: 0;
-                primary: true;
-                text: Tr.t("auto.add_running");
-                clicked => { Play.open-running(); }
-            }
-            PillButton {
-                horizontal-stretch: 0;
-                text: Tr.t("auto.add_file");
-                clicked => { Play.add-rule-file(); }
-            }
-            Rectangle { }
-            PillButton {
-                horizontal-stretch: 0;
-                text: Tr.t("auto.done");
-                clicked => { Play.close-rules(); }
-            }
+    }
+    OptionRow {
+        title: Tr.t("auto.over_scenes");
+        checked: Play.auto-over-scenes;
+        toggled(on) => { Play.set-auto-over-scenes(on); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        PillButton {
+            horizontal-stretch: 0;
+            primary: true;
+            text: Tr.t("auto.add_running");
+            clicked => { Play.open-running(); }
+        }
+        PillButton {
+            horizontal-stretch: 0;
+            on-glass: true;
+            text: Tr.t("auto.add_file");
+            clicked => { Play.add-rule-file(); }
+        }
+        Rectangle { }
+        PillButton {
+            horizontal-stretch: 0;
+            on-glass: true;
+            text: Tr.t("auto.done");
+            clicked => { Play.close-rules(); }
         }
     }
 }
 
-component RunningChooser inherits Card {
-    // A popup over the page: opaque even in the glass themes.
-    solid: true;
-    width: 420px;
-    height: 480px;
-    TouchArea { }
-    VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-        HorizontalLayout {
-            Text {
-                horizontal-stretch: 1;
-                text: Tr.t("auto.running_title");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            IconButton {
-                diameter: 30px;
-                glyph: 14px;
-                icon: @image-url("icons/x.svg");
-                label: Tr.t("a11y.close");
-                clicked => { Play.close-running(); }
-            }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            scroll := Flickable {
-                content-width: self.width;
-                content-height: max(self.height, apps.preferred-height);
-                apps := VerticalLayout {
-                    alignment: start;
-                    for a in Play.running-apps : Rectangle {
-                        accessible-role: button;
-                        accessible-label: a.name;
-                        accessible-description: a.path;
-                        accessible-action-default => { Play.add-rule(a.path); }
-                        height: 48px;
-                        border-radius: 10px;
-                        background: at.has-hover ? Theme.raised : transparent;
-                        animate background { duration: Theme.ms(150ms); }
-                        at := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                kb.take();
-                                Play.add-rule(a.path);
-                            }
-                        }
-                        kb := FocusRing {
-                            radius: 10px;
-                            activate => { Play.add-rule(a.path); }
-                        }
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
-                                NameText {
-                                    text: a.name;
-                                    color: Theme.text;
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                }
-                                NameText {
-                                    text: a.path;
-                                    color: Theme.text-2;
-                                    font-size: 10px;
-                                }
-                            }
+component RunningChooser inherits Sheet {
+    title: Tr.t("auto.running_title");
+    close => { Play.close-running(); }
+    width: 480px;
+    height: min(apps.preferred-height + 94px, 500px);
+    Rectangle {
+        vertical-stretch: 1;
+        scroll := Flickable {
+            content-width: self.width;
+            content-height: max(self.height, apps.preferred-height);
+            apps := VerticalLayout {
+                alignment: start;
+                for a in Play.running-apps : Rectangle {
+                    accessible-role: button;
+                    accessible-label: a.name;
+                    accessible-description: a.path;
+                    accessible-action-default => { Play.add-rule(a.path); }
+                    height: 54px;
+                    border-radius: 14px;
+                    background: at.has-hover ? Theme.glass-face : transparent;
+                    animate background { duration: Theme.ms(150ms); }
+                    at := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            kb.take();
+                            Play.add-rule(a.path);
                         }
                     }
-                    if Play.running-apps.length == 0 : Text {
-                        height: 100px;
-                        text: Tr.t("auto.running_empty");
-                        color: Theme.text-3;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    kb := FocusRing {
+                        radius: 14px;
+                        activate => { Play.add-rule(a.path); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            NameText {
+                                text: a.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                            NameText {
+                                text: a.path;
+                                color: Theme.text-2;
+                                font-size: 12px;
+                            }
+                        }
                     }
                 }
+                if Play.running-apps.length == 0 : Text {
+                    height: 100px;
+                    text: Tr.t("auto.running_empty");
+                    color: Theme.text-2;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
-            if scroll.content-height > scroll.height : ScrollLine {
-                x: parent.width - 9.5px;
-                height: parent.height;
-                content: scroll.content-height;
-                content-y <=> scroll.content-y;
-            }
+        }
+        if scroll.content-height > scroll.height : ScrollLine {
+            x: parent.width - 9.5px;
+            height: parent.height;
+            content: scroll.content-height;
+            content-y <=> scroll.content-y;
         }
     }
 }
@@ -1408,8 +1323,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.games-open = false; }
         GamesDialog {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
     if Play.mode-open : Scrim {
@@ -1418,8 +1335,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.mode-open = false; }
         GameModeDialog {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
     if Play.rules-open : Scrim {
@@ -1428,8 +1347,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.close-rules(); }
         RulesEditor {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
     if Play.running-open : Scrim {
@@ -1438,8 +1359,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.close-running(); }
         RunningChooser {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
     if Play.edit-id != "" : Scrim {
@@ -1448,8 +1371,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.edit-cancel(); }
         SceneEditor {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
     if Play.picker != "" : Scrim {
@@ -1458,8 +1383,10 @@ export component PlayPage inherits Rectangle {
         pad: Theme.window-pad;
         dismiss => { Play.close-picker(); }
         Picker {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.snap((parent.width - self.width) / 2);
+            y: root.snap((parent.height - self.height) / 2);
+            left: root.left + self.x;
+            top: root.top + self.y;
         }
     }
 }

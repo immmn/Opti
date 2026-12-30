@@ -170,7 +170,7 @@ export component PillButton inherits Rectangle {
             ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
                 : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
             : root.on-glass
-                ? Theme.text.with-alpha(touch.pressed ? 0.12 : touch.has-hover && root.enabled ? 0.16 : 0.08)
+                ? (touch.has-hover && root.enabled && !touch.pressed ? Theme.glass-hover : Theme.glass-face)
             : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
         animate background { duration: Theme.ms(150ms); }
     }
@@ -377,6 +377,8 @@ export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     in property <bool> compact;
+    // On glass: its face, and the size of the buttons there.
+    in property <bool> on-glass;
     callback clicked();
 
     accessible-role: button;
@@ -384,15 +386,17 @@ export component Chip inherits Rectangle {
     accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
-    height: 28px;
+    height: root.on-glass ? 32px : 28px;
     // Назва пресета буває будь-якої довжини: чип не ширшає далі цього, текст обрізається.
     max-width: 200px;
     // The width of the whole text, for a row that must not squeeze a short chip beside long ones.
     out property <length> natural: label.whole-width + 2 * root.pad;
-    property <length> pad: root.compact ? 8px : 10px;
+    property <length> pad: root.on-glass ? 14px : root.compact ? 8px : 10px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
-    background: root.selected ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
+    background: root.selected ? Theme.invert
+        : root.on-glass ? (touch.has-hover ? Theme.glass-hover : Theme.glass-face)
+        : touch.has-hover ? Theme.hover : Theme.raised;
     animate background { duration: Theme.ms(150ms); }
 
     touch := TouchArea {
@@ -407,9 +411,9 @@ export component Chip inherits Rectangle {
         padding-right: root.pad;
         label := NameText {
             text: root.text;
-            color: root.selected ? Theme.invert-text : Theme.text-2;
+            color: root.selected ? Theme.invert-text : root.on-glass ? Theme.text : Theme.text-2;
             animate color { duration: Theme.ms(150ms); }
-            font-size: root.compact ? 11px : 12px;
+            font-size: root.on-glass ? 13px : root.compact ? 11px : 12px;
             font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: center;
@@ -442,11 +446,12 @@ export component SearchField inherits Rectangle {
     // Ctrl+F: bind it to `Keyboard.search-tick` on the field that should answer (the one shown);
     // every change focuses the field and selects its text.
     in property <int> focus-tick;
+    in property <bool> on-glass;
     callback edited();
 
     height: 36px;
     border-radius: 18px;
-    background: Theme.raised;
+    background: root.on-glass ? Theme.glass-face : Theme.raised;
     changed focus-tick => {
         input.focus();
         input.select-all();
@@ -644,6 +649,7 @@ export component ScrollLine inherits Rectangle {
 export component HoverPlate inherits Rectangle {
     // Other rows in the list: the plate waits for the cursor to move.
     in property <int> rows;
+    in property <color> face: Theme.raised;
     property <bool> on;
     property <bool> near;
     property <length> to-y;
@@ -653,7 +659,7 @@ export component HoverPlate inherits Rectangle {
     height: root.to-height;
     animate y, height { duration: root.near ? Theme.ms(130ms) : 0ms; easing: ease-out; }
     border-radius: 14px;
-    background: root.on ? Theme.raised : transparent;
+    background: root.on ? root.face : transparent;
     animate background { duration: Theme.ms(120ms); }
     changed rows => { root.on = false; }
     public function follow(over: bool, y: length, height: length) {
@@ -714,6 +720,7 @@ export component PillBar inherits Rectangle {
     // None of these is chosen (the choice is a button outside the row).
     in property <bool> none;
     in property <bool> enabled: true;
+    in property <bool> on-glass;
     in property <bool> tabs;
     in property <length> tab-width: 104px;
     in property <length> pill-height: root.tabs ? 32px : 28px;
@@ -775,7 +782,8 @@ export component PillBar inherits Rectangle {
             max-width: root.tabs ? root.tab-width : 200px;
             horizontal-stretch: 0;
             border-radius: root.r;
-            background: root.hot == i && root.enabled ? Theme.hover : Theme.raised;
+            background: root.hot == i && root.enabled ? (root.on-glass ? Theme.glass-hover : Theme.hover)
+                : root.on-glass ? Theme.glass-face : Theme.raised;
             animate background { duration: Theme.ms(150ms); }
             probe := PillLabel {
                 visible: false;
