@@ -1,72 +1,56 @@
-// Око знака з фігур Path: поле 64 × 64 розтягується на весь `size`.
+// Око знака з фігур Path: поле 46 × 46 розтягується на весь `size`. Креслення — docs/design/logo-variants, варіант 1.
 // Без `opacity` і обрізання: частини «поза оком» малюються кольором плитки (`paper`).
+
+component Part inherits Path {
+    width: 100%;
+    height: 100%;
+    viewbox-x: -3;
+    viewbox-y: -3;
+    viewbox-width: 46;
+    viewbox-height: 46;
+}
 
 export component Eye inherits Rectangle {
     in property <length> size;
-    // Підйом повіки: 0 — заплющене, 1 — напівприкрите, як у знаку.
+    // Підйом повіки: 0 — заплющене, 1 — відкрите, як у знаку.
     in property <float> open: 1;
     in property <color> ink;
     in property <color> paper;
-    // Y контрольних точок верхнього контуру й краю повіки
-    property <float> lid: 21 + (1 - open) * 28;
-    property <float> edge: 33 + (1 - open) * 16;
-    // Спрощення дрібних розмірів (як у .ico 16 і 24; міряються у фізичних пікселях): t1 — 16..24 px, t2 — 24..32 px.
-    // Менша кругла зіниця посередині без відблиску, трохи товстіший контур.
-    property <float> t1: Math.min(Math.max((size / 1phx - 16) / 8, 0), 1);
-    property <float> t2: Math.min(Math.max((size / 1phx - 24) / 8, 0), 1);
-    property <float> pupil-y: 34 + 3 * t2;
-    property <float> pupil-r: 5.5 + 0.5 * t1 + 5 * t2;
-    property <float> glint-r: 3.1 * t2;
-    property <float> stroke: 7 - t1 - 0.5 * t2;
+    // Повіки сходяться в лінію, трохи вигнуту донизу.
+    property <float> shut: 1 - open;
+    property <float> top: 7.5 + 16 * shut;
+    property <float> bottom: 32.5 - 9 * shut;
+    property <string> lids: "M 2 20 C 8 " + (10.5 + 12 * shut) + " 13.5 " + top + " 20 " + top + " S 32 " + (10.5 + 12 * shut)
+        + " 38 20 C 32 " + (29.5 - 7 * shut) + " 26.5 " + bottom + " 20 " + bottom + " S 8 " + (29.5 - 7 * shut) + " 2 20 Z";
 
     width: size;
     height: size;
 
-    // Зіниця
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
+    Part {
         fill: root.ink;
-        commands: "M " + (32 - root.pupil-r) + " " + root.pupil-y + " A " + root.pupil-r + " " + root.pupil-r + " 0 1 0 " + (32 + root.pupil-r) + " " + root.pupil-y + " A " + root.pupil-r + " " + root.pupil-r + " 0 1 0 " + (32 - root.pupil-r) + " " + root.pupil-y + " Z";
+        commands: root.lids;
     }
-    // Відблиск
-    if root.glint-r > 0.05 : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
+    // Райдужка
+    Part {
         fill: root.paper;
-        commands: "M " + (36.2 - root.glint-r) + " 34.2 A " + root.glint-r + " " + root.glint-r + " 0 1 0 " + (36.2 + root.glint-r) + " 34.2 A " + root.glint-r + " " + root.glint-r + " 0 1 0 " + (36.2 - root.glint-r) + " 34.2 Z";
+        commands: "M 12 22.6 A 8 8 0 1 0 28 22.6 A 8 8 0 1 0 12 22.6 Z";
     }
-    // Поза оком, верхня частина: опускається разом із повікою
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
+    // Зіниця
+    Part {
+        fill: root.ink;
+        commands: "M 15.8 24 A 4.2 4.2 0 1 0 24.2 24 A 4.2 4.2 0 1 0 15.8 24 Z";
+    }
+    // Поза оком: повіки накривають райдужку
+    if root.shut > 0 : Part {
         fill: root.paper;
-        commands: "M -9 -9 L 73 -9 L 73 " + root.edge + " L 58 33 C 48 " + root.lid + " 16 " + root.lid + " 6 33 L -9 " + root.edge + " Z";
+        fill-rule: evenodd;
+        commands: "M -3 -3 L 43 -3 L 43 43 L -3 43 Z " + root.lids;
     }
-    // Поза оком, нижня частина
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
-        fill: root.paper;
-        commands: "M -9 73 L 73 73 L 73 33 L 58 33 C 48 49 16 49 6 33 L -9 33 Z";
-    }
-    // Контур
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 64;
-        viewbox-height: 64;
+    // Заплющене око — сама лінія повік
+    if root.shut > 0 : Part {
         stroke: root.ink;
         stroke-line-join: round;
-        stroke-width: root.size * root.stroke / 64;
-        commands: "M 6 33 C 16 " + root.lid + " 48 " + root.lid + " 58 33 C 48 49 16 49 6 33 Z";
+        stroke-width: root.size * 2.4 / 46 * root.shut;
+        commands: root.lids;
     }
 }

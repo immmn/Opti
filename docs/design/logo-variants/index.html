@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Логотип Opti, п’ять варіантів</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e7e9f6;color:#222144;font:15px/1.45 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;padding:28px 32px 36px}
+h1{font-size:24px;margin:0 0 4px}p{margin:0;color:#505177}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(218px,1fr));gap:16px;margin-top:22px}
+section{background:#fff;border-radius:24px;padding:18px;box-shadow:0 4px 18px #3c3a6f1c}
+h2{font-size:16px;margin:14px 0 2px}section p{font-size:13px;min-height:57px}
+svg{display:block;flex:none}.big{border-radius:22%;width:100%;height:auto}
+.row{display:flex;align-items:center;gap:14px;border-radius:14px;padding:10px 14px;margin-top:10px;height:56px}
+.l{background:#eef0fd;color:#222144}.d{background:#1b1750;color:#fff}.c{display:grid;place-items:center;width:44px;height:40px;border-radius:20px;background:#ffffff14;box-shadow:inset 0 0 0 1px #ffffff38}.l .c{background:#22214414;box-shadow:inset 0 0 0 1px #22214429}
+</style></head><body>
+<h1>Око дивиться вниз</h1><p>Угорі значок програми, нижче той самий знак у меню та в треї: 24, 20 і 16 пікселів, удень і вночі.</p><main id="m"></main>
+<script src="logos.js"></script>
+<script>
+const g=(d,s)=>`<svg width="${s}" height="${s}" viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="${d}"/></svg>`;
+document.querySelector('#m').innerHTML=LOGOS.map((v,i)=>`<section><svg class="big" viewBox="0 0 64 64" role="img" aria-label="${v.n}"><defs><linearGradient id="g${i}" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5259d6"/><stop offset="1" stop-color="#1b1750"/></linearGradient></defs><rect width="64" height="64" fill="url(#g${i})"/><path transform="translate(9 9) scale(1.15)" fill="#fff" fill-rule="evenodd" d="${v.d}"/></svg><h2>${i+1}. ${v.n}</h2><p>${v.t}</p>${['l','d'].map(c=>`<div class="row ${c}"><span class="c">${g(v.d,24)}</span>${g(v.d,24)}${g(v.d,20)}${g(v.d,16)}</div>`).join('')}</section>`).join('');
+</script></body></html>

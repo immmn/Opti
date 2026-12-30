@@ -1,4 +1,4 @@
-# Opti
+# <img src="docs/design/logo/eye.svg" width="40" alt="" align="top"> Opti
 
 Програма для Windows 10 і 11, яка налаштовує систему, чистить диск і стежить за станом ПК. Один малий exe без залежностей.
 

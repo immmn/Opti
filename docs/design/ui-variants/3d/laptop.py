@@ -179,7 +179,7 @@ def board(tex):
     # Батарейка годинника в плівці
     cyl(2.45, 9.97, Z, .48, .2, M('gloss'), .05); cyl(2.45, 9.97, Z+.19, .36, .012, M('blk2'), .003, 64); tube([(2.9, 10.0, .28), (3.05, 10.2, .32), (3.1, 10.55, .26)], .025, M('wirer')); tube([(2.9, 10.1, .28), (3.0, 10.3, .32), (3.0, 10.58, .26)], .025, M('wire')); h.box(2.92, 10.5, Z, .3, .2, .16, M('pcbw'))
     # Мостовий чип під плоскою пластиною зі знаком
-    plate([(12.25, 8.08), (13.2, 8.08), (13.42, 8.3), (13.42, 9.72), (12.47, 9.72), (12.25, 9.5)], Z, .26, M('blk'), (), .04); plate([(12.34, 8.17), (13.16, 8.17), (13.33, 8.34), (13.33, 9.63), (12.51, 9.63), (12.34, 9.46)], Z+.25, .04, M('metal'), (), .012); eyemark(12.83, 8.8, Z+.295, .78, M('line'), 0, .045); box(12.6, 9.36, Z+.285, .5, .05, .01, M('cyan'), .003)
+    plate([(12.25, 8.08), (13.2, 8.08), (13.42, 8.3), (13.42, 9.72), (12.47, 9.72), (12.25, 9.5)], Z, .26, M('blk'), (), .04); plate([(12.34, 8.17), (13.16, 8.17), (13.33, 8.34), (13.33, 9.63), (12.51, 9.63), (12.34, 9.46)], Z+.25, .04, M('metal'), (), .012); eyemark(12.83, 8.8, Z+.295, .78, M('line'), 0); box(12.6, 9.36, Z+.285, .5, .05, .01, M('cyan'), .003)
     # Гніздо батареї, шлейфові розʼєми клавіатури й панелі, динаміки
     box(11.42, 10.34, Z, 1.5, .4, .16, M('slotb'), .02); [h.box(11.52+k*.17, 10.42, Z+.16, .08, .24, .012, M('gold')) for k in range(8)]
     for x, w in ((14.35, 1.9), (16.75, 1.3)):
@@ -248,7 +248,7 @@ def impeller(x, y, z, r, name):
         for i in range(8): bm.faces.new((g[i][0], g[i+1][0], g[i+1][1], g[i][1]))
     me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free(); o = bpy.data.objects.new(name, me); P.COL.objects.link(o); me.materials.append(M('bladeb')); o.location = (x, -y, z); s = o.modifiers.new('s', 'SOLIDIFY'); s.thickness = .035; s.offset = 0
     for p in me.polygons: p.use_smooth = True
-    b = set(P.COL.objects); cyl(x, y, z-.01, r*.585, h+.02, M('blk'), .09); cyl(x, y, z+h+.005, r*.44, .02, M('gloss'), .006, 96); arc(x, y, z+h+.025, r*.44, 0, 359.9, .016, M('silver'), 64); eyemark(x, y, z+h+.03, .66, M('sticker'), 0, .06)
+    b = set(P.COL.objects); cyl(x, y, z-.01, r*.585, h+.02, M('blk'), .09); cyl(x, y, z+h+.005, r*.44, .02, M('gloss'), .006, 96); arc(x, y, z+h+.025, r*.44, 0, 359.9, .016, M('silver'), 64); eyemark(x, y, z+h+.03, .66, M('sticker'), 0)
     cyl(x, y, z-.015, r*.97, .03, M('bladeb'), .01, 96)
     for q in set(P.COL.objects)-b: q.parent = o; q.matrix_parent_inverse = Matrix.Translation(-Vector(o.location))
     return o
@@ -284,7 +284,7 @@ def cooler():
     p = bent([(1.3, .75), (6.1, .75), (7.25, 2.72), (14.85, 2.72), (16.0, .75), (20.7, .75)], .75); flat(p, .43, .2, .67, M('pipe')); flat(p, .43, .2, .67, M('pipe'), .48)
     flat(bent([(7.1, 3.88), (10.2, 3.88), (10.75, 4.28), (15.2, 4.28)], .5), .43, .2, .67, M('pipe'))
     # Стяжки поверх трубок
-    for x in (10.72,): plate([(x-.3, 2.44), (x+.3, 2.44), (x+.3, 3.48), (x-.3, 3.48)], .768, .03, M('blk2'), (), .01); eyemark(x, 2.96, .803, .44, M('line'), 0, .06)
+    for x in (10.72,): plate([(x-.3, 2.44), (x+.3, 2.44), (x+.3, 3.48), (x-.3, 3.48)], .768, .03, M('blk2'), (), .01); eyemark(x, 2.96, .803, .44, M('line'), 0)
     P.COL = bpy.data.collections['lcool']; group('lcool', set())
     for k, (x, y) in enumerate(COOL): bolt(f'cb{k}', x, y, .57 if k < 8 else .55)
     return fans
@@ -333,7 +333,7 @@ def battery():
     left = [(x+1.0, y+.1), (x+4.0, y+.1), (x+4.0, y+d-.1), (x+1.0, y+d-.1), (x+1.0, y+d-.45), (x+.12, y+d-.45), (x+.12, y+.45), (x+1.0, y+.45)]; cells = [left, None, None, [(2*x+w-a, b) for a, b in left[::-1]]]
     for k, o in enumerate(cells): plate(o or rrect(x+4.06+(k-1)*3.92, y+.1, 3.86, d-.2, .08), .15, .43, M('mat2'), (), .07)
     # Друк на плівці: знак, назва, дрібні рядки, позначки
-    t = .583; eyemark(x+1.62, y+.98, t, 1.0, M('print'), 0, .05); label('OPTI', x+2.95, y+1.0, t, .5, M('print')); label('Li-ion', x+5.35, y+.92, t, .56, M('print')); label('15.4 V', x+6.75, y+.93, t, .3, M('ink'))
+    t = .583; eyemark(x+1.62, y+.98, t, 1.0, M('print'), 0); label('OPTI', x+2.95, y+1.0, t, .5, M('print')); label('Li-ion', x+5.35, y+.92, t, .56, M('print')); label('15.4 V', x+6.75, y+.93, t, .3, M('ink'))
     def lines(a, b, s, *rows):
         # Дрібний друк, вирівняний ліворуч
         for k, r in enumerate(rows): o = label(r, a, y+b+k*s*1.35, t, s, M('chipt')); bpy.context.view_layer.update(); o.location.x += o.dimensions.x/2

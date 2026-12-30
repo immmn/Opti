@@ -181,6 +181,10 @@ py -3.12 bake.py D:/opti-3d/out/new D:/opti-3d/laptop/layers D:/opti-3d/webp D:/
 py -3.12 split.py D:/opti-3d/laptop/colors laptop ../../../crates/opti-app/assets/pc/colors.bin
 ```
 
+Знак Opti накреслено в полі 40×40 (`docs/design/logo-variants/logos.js`, перший). Те саме креслення повторюють `eyemark` у
+`real.py` (знак на деталях), `own` у `screen.rs` (екрани), `ui/eye.slint` і `Rail` (вікно) та `tools/icongen` (значки). Після
+зміни знака треба знову зробити шари `board rad gpu gpu_on`, `fans`, `tank_*`, ноутбук (`ground`, `lcool lbat`, `fans`) і `near.py`.
+
 ## Перевірка
 
 - `cargo test -p opti-app livepc`

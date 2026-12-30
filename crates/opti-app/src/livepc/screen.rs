@@ -4,7 +4,10 @@
 use super::layers::{iso, Sprite};
 use super::view::{cross, inside, size, union, Area, View};
 use crate::eyes;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect, Shader, SpreadMode, Stroke,
+    Transform,
+};
 
 /// The screen of the pump: its top left, top right and bottom left corners, scene points.
 pub const CORNERS: [[f32; 3]; 3] = [[6.68, 7.875, 3.727], [6.68, 3.125, 3.727], [8.773, 7.875, 1.91]];
@@ -34,25 +37,59 @@ pub fn draw(id: &str, time: f32, [w, h]: [u32; 2], whole: f32) -> Pixmap {
     eyes::frame_again(id, false, w, h, state(time)).unwrap_or_else(|| own(w, h, whole / 84.0, state(time)))
 }
 
-/// The eye of Opti itself: a line around a pupil that looks about.
+/// The eye of Opti itself, the sign of the program (`docs/design/logo-variants`, 1): its iris looks about.
 fn own(w: u32, h: u32, k: f32, state: eyes::State) -> Pixmap {
+    let dark = Color::from_rgba8(9, 20, 38, 255);
+    let dark_paint = Paint { shader: Shader::SolidColor(dark), ..Default::default() };
+    // From the upper lid to the lower one, in the field of the sign.
+    let stops = [Color::from_rgba8(206, 240, 255, 255), Color::from_rgba8(112, 176, 255, 255)];
+    let light = LinearGradient::new(
+        Point::from_xy(14.0, 7.5),
+        Point::from_xy(26.0, 32.5),
+        vec![GradientStop::new(0.0, stops[0]), GradientStop::new(1.0, stops[1])],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    let light_paint = Paint { shader: light.unwrap_or(Shader::SolidColor(stops[0])), ..Default::default() };
     let mut pm = Pixmap::new(w, h).expect("not empty");
-    pm.fill(tiny_skia::Color::from_rgba8(9, 20, 38, 255));
-    let open = eyes::opening(0, state).clamp(0.0, 1.0);
-    let ts = Transform::from_translate(w as f32 / 2.0, h as f32 / 2.0).pre_scale(k, k);
-    let mut path = PathBuilder::new();
-    path.move_to(-26.0, 0.0);
-    path.cubic_to(-16.0, -14.0 * open, 16.0, -14.0 * open, 26.0, 0.0);
-    path.cubic_to(16.0, 16.0 * open, -16.0, 16.0 * open, -26.0, 0.0);
-    path.close();
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(170, 226, 255, 255);
-    let Some(path) = path.finish() else { return pm };
-    let stroke = Stroke { width: 3.4, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
-    pm.stroke_path(&path, &paint, &stroke, ts, None);
-    let look = (state.time * 0.7).sin() * 2.2 + (state.time * 0.31).sin() * 1.6;
-    if let Some(pupil) = PathBuilder::from_circle(look, 1.0, 5.4).filter(|_| open > 0.4) {
-        pm.fill_path(&pupil, &paint, FillRule::Winding, ts, None);
+    pm.fill(dark);
+    let shut = 1.0 - eyes::opening(0, state).clamp(0.0, 1.0);
+    // The sign is drawn in a field of 40 by 40 and is 36 wide; here it is 41.
+    let k = k * 41.0 / 36.0;
+    let ts = Transform::from_translate(w as f32 / 2.0, h as f32 / 2.0).pre_scale(k, k).pre_translate(-20.0, -20.0);
+    // The lids meet in a line that bends down a little.
+    let [side, top, low_side, bottom] =
+        [(10.5, 22.5), (7.5, 23.5), (29.5, 22.5), (32.5, 23.5)].map(|(open, closed)| open + (closed - open) * shut);
+    let lids = |path: &mut PathBuilder| {
+        path.move_to(2.0, 20.0);
+        path.cubic_to(8.0, side, 13.5, top, 20.0, top);
+        path.cubic_to(26.5, top, 32.0, side, 38.0, 20.0);
+        path.cubic_to(32.0, low_side, 26.5, bottom, 20.0, bottom);
+        path.cubic_to(13.5, bottom, 8.0, low_side, 2.0, 20.0);
+        path.close();
+    };
+    let mut white = PathBuilder::new();
+    lids(&mut white);
+    let white = white.finish();
+    let look = (state.time * 0.7).sin() * 1.7 + (state.time * 0.31).sin() * 1.2;
+    let mut fill = |path: Option<&tiny_skia::Path>, paint, rule| {
+        if let Some(path) = path {
+            pm.fill_path(path, paint, rule, ts, None);
+        }
+    };
+    fill(white.as_ref(), &light_paint, FillRule::Winding);
+    fill(PathBuilder::from_circle(20.0 + look, 22.6, 8.0).as_ref(), &dark_paint, FillRule::Winding);
+    fill(PathBuilder::from_circle(20.0 + look * 1.2, 24.0, 4.2).as_ref(), &light_paint, FillRule::Winding);
+    if shut > 0.0 {
+        // What the lids cover, and the line of the closed eye.
+        let mut over = PathBuilder::new();
+        over.push_rect(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0).expect("a square"));
+        lids(&mut over);
+        fill(over.finish().as_ref(), &dark_paint, FillRule::EvenOdd);
+        let line = Stroke { width: 2.4 * shut, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+        if let Some(white) = white {
+            pm.stroke_path(&white, &light_paint, &line, ts, None);
+        }
     }
     pm
 }

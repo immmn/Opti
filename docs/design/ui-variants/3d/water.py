@@ -42,7 +42,7 @@ def tank(kind='water'):
     # Кришка й дно з чорного корпусу, тонкі сріблясті кільця тримають скло
     cyl(x, y, .1, RAD+.14, .72, M('cool'), .09, 96); cyl(x, y, .8, RAD+.07, .09, M('frame'), .03, 96)
     cyl(x, y, TOP-.03, RAD+.07, .09, M('frame'), .03, 96); cyl(x, y, TOP+.04, RAD+.14, .6, M('cool'), .09, 96)
-    cyl(x, y, TOP+.62, .56, .1, M('cool2'), .04, 64); Q.eyemark(x, y, TOP+.73, .85, M('silver'), 0, .06)
+    cyl(x, y, TOP+.62, .56, .1, M('cool2'), .04, 64); Q.eyemark(x, y, TOP+.73, .85, M('silver'), 0)
     # Знизу вода приходить із радіатора через штуцер, угорі колбу тримає хомут
     x0 = Q.AIO['x']+Q.AIO['l']+.9; w = x-RAD-x0
     cyl(x0+w/2-.05, y, .47, .25, w+.1, M('silver'), .04, axis='x'); cyl(x0+.08, y, .47, .33, .12, M('frame'), .03, axis='x')

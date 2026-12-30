@@ -1,4 +1,4 @@
-//! Генератор знака «напівприкрите око»: два `.ico` (світла й темна плитка), `eye.svg`, `preview.png`.
+//! Генератор знака «погляд униз» (`docs/design/logo-variants`, варіант 1): два `.ico` (світла й темна плитка), `eye.svg`, `preview.png`.
 //!
 //! Запуск (з кореня репозиторію; шлях із кирилицею ламає лінкер, тому окрема тека збірки):
 //!   set CARGO_TARGET_DIR=%LOCALAPPDATA%\opti-icongen
@@ -7,34 +7,31 @@ use resvg::{tiny_skia, usvg};
 use std::{fs, path::Path};
 
 const SIZES: [u32; 10] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 256];
-/// (плитка, око): світла для темної панелі/теми, темна — для світлої й для exe.
-const LIGHT: (&str, &str) = ("#f4f4f5", "#111112");
-const DARK: (&str, &str) = ("#111112", "#ffffff");
+/// (плитка від кута до кута, око): світла — для світлої теми, темна — для темної й для exe.
+type Tile = ([&'static str; 2], &'static str);
+const LIGHT: Tile = (["#f6f7ff", "#cdd4fb"], "#222144");
+const DARK: Tile = (["#5259d6", "#1b1750"], "#ffffff");
 
-/// SVG плитки з оком; креслення в полі 64 × 64, дрібні розміри мають власні спрощення.
-fn svg(size: u32, tile: &str, ink: &str) -> String {
-    // Дрібні розміри — власні спрощення; проміжні (20, 28) — лінійно між опорними, як у `eye.slint`:
-    // t1 — 16..24 px, t2 — 24..32 px. Менша кругла зіниця посередині без відблиску, трохи товстіший контур.
-    let t1 = ((f64::from(size) - 16.0) / 8.0).clamp(0.0, 1.0);
-    let t2 = ((f64::from(size) - 24.0) / 8.0).clamp(0.0, 1.0);
-    let (cy, pupil, glint, stroke) = (34.0 + 3.0 * t2, 5.5 + 0.5 * t1 + 5.0 * t2, 3.1 * t2, 7.0 - t1 - 0.5 * t2);
-    let outline = "M6 33 C16 21 48 21 58 33 C48 49 16 49 6 33 Z";
-    let glint = if glint > 0.05 { format!(r#"<circle cx="36.2" cy="34.2" r="{glint}" fill="{tile}"/>"#) } else { String::new() };
-    // Зіниця кліпується контуром, щойно виходить за нього (від 24 px).
-    let clip = if t2 > 0.0 { r#" clip-path="url(#e)""# } else { "" };
+/// SVG плитки з оком; око накреслено в полі 40 × 40 і має ширину 36.
+fn svg(size: u32, ([from, to], ink): Tile) -> String {
+    // У дрібних розмірах око займає більше плитки, а зіниця менша, щоб темне кільце довкола неї не злилося.
+    let t = ((f64::from(size) - 16.0) / 32.0).clamp(0.0, 1.0);
+    let (scale, pupil) = ((0.82 - 0.17 * t) * 64.0 / 36.0, 3.7 + 0.5 * t);
+    let circle = |y: f64, r: f64| format!("M{} {y}A{r} {r} 0 1 0 {} {y}A{r} {r} 0 1 0 {} {y}Z", 20.0 - r, 20.0 + r, 20.0 - r);
+    let (iris, pupil) = (circle(22.6, 8.0), circle(24.0, pupil));
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><clipPath id="e"><path d="{outline}"/></clipPath></defs><rect width="64" height="64" rx="14.08" fill="{tile}"/><g transform="translate(32 32) scale(0.72) translate(-32 -32)"><g{clip}><circle cx="32" cy="{cy}" r="{pupil}" fill="{ink}"/>{glint}</g><path d="{outline}" fill="none" stroke="{ink}" stroke-width="{stroke}" stroke-linejoin="round"/></g></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{from}"/><stop offset="1" stop-color="{to}"/></linearGradient></defs><rect width="64" height="64" rx="14.08" fill="url(#g)"/><path transform="translate(32 32) scale({scale}) translate(-20 -20)" fill="{ink}" fill-rule="evenodd" d="M2 20C8 10.5 13.5 7.5 20 7.5S32 10.5 38 20C32 29.5 26.5 32.5 20 32.5S8 29.5 2 20Z{iris}{pupil}"/></svg>"#
     )
 }
 
-fn render(size: u32, (tile, ink): (&str, &str)) -> tiny_skia::Pixmap {
-    let tree = usvg::Tree::from_str(&svg(size, tile, ink), &usvg::Options::default()).expect("SVG");
+fn render(size: u32, tile: Tile) -> tiny_skia::Pixmap {
+    let tree = usvg::Tree::from_str(&svg(size, tile), &usvg::Options::default()).expect("SVG");
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
     pixmap
 }
 
-fn ico(tile: (&str, &str)) -> Vec<u8> {
+fn ico(tile: Tile) -> Vec<u8> {
     let images: Vec<Vec<u8>> = SIZES
         .iter()
         .map(|&s| {
@@ -133,6 +130,6 @@ fn main() {
     fs::create_dir_all(logo).expect("logo");
     fs::write(assets.join("eye-tile-light.ico"), ico(LIGHT)).expect("ico");
     fs::write(assets.join("eye-tile-dark.ico"), ico(DARK)).expect("ico");
-    fs::write(logo.join("eye.svg"), svg(256, LIGHT.0, LIGHT.1)).expect("svg");
+    fs::write(logo.join("eye.svg"), svg(256, DARK)).expect("svg");
     preview().save_png(logo.join("preview.png")).expect("png");
 }

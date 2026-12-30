@@ -24,14 +24,16 @@ def arc(cx, cy, z, r, a0, a1, w, m, n=10):
     c = bpy.data.curves.new('a', 'CURVE'); c.dimensions = '3D'; c.bevel_depth = w; c.bevel_resolution = 4; s = c.splines.new('POLY'); s.points.add(n)
     for i, q in enumerate(s.points): a = R(a0+(a1-a0)*i/n); q.co = (cx+r*math.cos(a), -(cy+r*math.sin(a)), z, 1)
     c.use_fill_caps = True; o = bpy.data.objects.new('a', c); P.COL.objects.link(o); c.materials.append(m); return o
-def eyemark(cx, cy, z, s, m, rot=0, w=.07):
-    # Знак Opti: контур ока й зіниця.
-    bz = lambda a, b, c, d: [((1-t)**3*a[0]+3*(1-t)**2*t*b[0]+3*(1-t)*t*t*c[0]+t**3*d[0], (1-t)**3*a[1]+3*(1-t)**2*t*b[1]+3*(1-t)*t*t*c[1]+t**3*d[1]) for t in [i/20 for i in range(21)]]
-    pts = bz((-26, 0), (-16, -14), (16, -14), (26, 0))+bz((26, 0), (16, 16), (-16, 16), (-26, 0))[1:-1]; c, k = math.cos(R(rot)), math.sin(R(rot))
-    turn = lambda x, y: (cx+(x*c-y*k)*s/52, cy+(x*k+y*c)*s/52)
-    q = bpy.data.curves.new('e', 'CURVE'); q.dimensions = '3D'; q.bevel_depth = s*w/2; q.bevel_resolution = 2; l = q.splines.new('POLY'); l.points.add(len(pts)-1); l.use_cyclic_u = True
-    for b, (x, y) in zip(l.points, pts): x, y = turn(x, y); b.co = (x, -y, z, 1)
-    o = bpy.data.objects.new('e', q); P.COL.objects.link(o); q.materials.append(m); x, y = turn(0, 2); return [o, cyl(x, y, z-.02, s*.13, .05, m, .01, 32)]
+def eyemark(cx, cy, z, s, m, rot=0):
+    # Знак Opti (docs/design/logo-variants, варіант 1): око, у ньому отвір-райдужка, у ній зіниця. s — ширина.
+    bz = lambda a, b, c, d: [((1-t)**3*a[0]+3*(1-t)**2*t*b[0]+3*(1-t)*t*t*c[0]+t**3*d[0], (1-t)**3*a[1]+3*(1-t)**2*t*b[1]+3*(1-t)*t*t*c[1]+t**3*d[1]) for t in [i/16 for i in range(16)]]
+    lids = bz((2, 20), (8, 10.5), (13.5, 7.5), (20, 7.5))+bz((20, 7.5), (26.5, 7.5), (32, 10.5), (38, 20))+bz((38, 20), (32, 29.5), (26.5, 32.5), (20, 32.5))+bz((20, 32.5), (13.5, 32.5), (8, 29.5), (2, 20))
+    ring = lambda y, r: [(20+r*math.cos(i*math.tau/48), y+r*math.sin(i*math.tau/48)) for i in range(48)]; c, k = math.cos(R(rot)), math.sin(R(rot))
+    q = bpy.data.curves.new('e', 'CURVE'); q.dimensions = '2D'; q.fill_mode = 'BOTH'; q.extrude = .02
+    for pts in (lids, ring(22.6, 8), ring(24, 4.2)):
+        l = q.splines.new('POLY'); l.points.add(len(pts)-1); l.use_cyclic_u = True
+        for b, (x, y) in zip(l.points, pts): x, y = (x-20)*s/36, (y-20)*s/36; b.co = (x*c-y*k, -(x*k+y*c), 0, 1)
+    o = bpy.data.objects.new('e', q); o.location = (cx, -cy, z); P.COL.objects.link(o); q.materials.append(m); return [o]
 def moved(before, T):
     for o in set(P.COL.objects)-before:
         if not o.parent: o.matrix_basis = T @ o.matrix_basis
@@ -157,7 +159,7 @@ def board(tex):
     plate([(-.2, 1.3), (2.7, 1.3), (3.45, 2.3), (3.45, 7.2), (2.9, 9.4), (-.2, 9.4)], 0, 1.75, M('blk'), (), .1)
     plate([(.05, 1.6), (2.45, 1.6), (3.05, 2.45), (3.05, 7.05), (2.6, 9.1), (.05, 9.1)], 1.7, .38, M('blk2'), (), .1)
     plate([(.3, 4.3), (2.75, 3.4), (2.75, 6.6), (2.35, 8.7), (.3, 8.7)], 2.06, .05, M('gloss'), (), .02)
-    eyemark(1.5, 6.15, 2.12, 2.6, grad('emblem', (1.5, -6.15, 2.1), (.3, 1, 0), 2.6, e=1.2), -90, .055)
+    eyemark(1.5, 6.15, 2.12, 2.6, grad('emblem', (1.5, -6.15, 2.1), (.3, 1, 0), 2.6, e=1.2), -90)
     for i in range(3): plate([(.3, 2.75+i*.42), (2.6, 1.95+i*.42), (2.6, 2.15+i*.42), (.3, 2.95+i*.42)], 2.05, .05, M('edge'), (), .01)
     box(-.32, 1.6, .1, .12, 7.4, 1.6, M('silver'), .02)
     # Радіатор живлення зверху: скошені ламелі
@@ -185,7 +187,7 @@ def board(tex):
     box(2.6, 13.1, 0, 2.4, .42, .5, M('slotb'), .05); cyl(8.6, 13.28, 0, .72, .14, M('dark'), .03); cyl(8.6, 13.28, .1, .62, .14, M('nickel'), .04)
     # Чипсет: гранована плита з дугами й сяйним рядком
     plate([(12.0, 11.3), (14.6, 11.3), (15.2, 11.9), (15.2, 15.2), (12.6, 15.2), (12.0, 14.6)], 0, .5, M('blk'), (), .08); plate([(12.2, 11.5), (14.5, 11.5), (15.0, 12.0), (15.0, 15.0), (12.7, 15.0), (12.2, 14.5)], .47, .12, M('metal'), (), .04)
-    eyemark(13.6, 13.1, .61, 1.9, M('line'), -90, .035); box(12.35, 14.2, .58, 1.5, .1, .02, M('cyan'), .005, 0)
+    eyemark(13.6, 13.1, .61, 1.9, M('line'), -90); box(12.35, 14.2, .58, 1.5, .1, .02, M('cyan'), .005, 0)
     # SATA, гнізда накопичувачів
     for i in range(3): box(19.1, 5.4+i*1.25, 0, 1.1, 1.0, .6, M('slotb'), .05); box(20.1, 5.6+i*1.25, .15, .14, .6, .12, M('dark'), 0)
     for x, y in ((9.38, 3.4), (9.38, 7.6), (4.42, 3.4), (4.42, 7.6)): cyl(x, y, 0, .22, .3, M('gold'), .03); cyl(x, y, .295, .12, .012, M('dark'), 0)  # під планками помпи
@@ -248,7 +250,7 @@ def gpu(name='gpu', at=(0, 0)):
     fans = []
     for i, (x, y) in enumerate(cs):
         f = fan(x, y, Z+1.5, r-.02, 9, 'bladeb', .62, ring=False, hub=.31, name=f'fan_{name}{i}', cap='gloss'); before = set(P.COL.objects)
-        eyemark(x, y, Z+1.5+.34, .92, M('sticker'), -90, .06); arc(x, y, Z+1.5+.335, .47, 0, 359.9, .022, M('silver'), 48)
+        eyemark(x, y, Z+1.5+.34, .92, M('sticker'), -90); arc(x, y, Z+1.5+.335, .47, 0, 359.9, .022, M('silver'), 48)
         for o in set(P.COL.objects)-before: o.parent = f; o.matrix_parent_inverse = Matrix.Translation(-Vector(f.location))
         fans.append(f)
     return fans
@@ -316,7 +318,7 @@ def stand(S, at, name):
     cyl(0, 0, .02, r, .05, dim, 0, 96)
     f = fan(0, 0, D*.5, r-.08, 9, 'blade', D*.62, hub=.27, name=name); f.rotation_mode = 'ZYX'; f.data.materials.clear(); f.data.materials.append(g)
     for q in f.children: q.data.materials.clear(); q.data.materials.append(M('cool'))
-    b2 = set(P.COL.objects); eyemark(0, 0, D*.5+D*.62*.55, .8, M('silver'), 0, .06)
+    b2 = set(P.COL.objects); eyemark(0, 0, D*.5+D*.62*.55, .8, M('silver'), 0)
     for o in set(P.COL.objects)-b2: o.parent = f; o.matrix_parent_inverse = Matrix.Translation(-Vector(f.location))
     moved(before, Matrix.Translation((X, -Y, Z)) @ Matrix.Rotation(R(90), 4, 'X')); return f
 def radiator():
