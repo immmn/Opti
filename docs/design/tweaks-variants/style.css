@@ -185,8 +185,9 @@ b,.num{font-variant-numeric:tabular-nums}
 /* Повзунок прокрутки. Смуга для миші завширшки 22, малюнок у ній вужчий */
 .sb{position:absolute;right:1px;width:22px;z-index:3;touch-action:none;cursor:grab}.sb.drag{cursor:grabbing}
 .sb .th{position:absolute;left:50%;top:0;transform:translate(-50%,var(--y,0))}
-.b0 .th{width:4px;border-radius:5px;background:var(--off-l);opacity:.75;transition:width .16s ease-out,background-color .16s,opacity .16s}
-.b0:hover .th{width:10px;opacity:1}.b0.drag .th{width:10px;opacity:1;background:var(--on)}
+/* Товщає лише під натиском: туди швидше, назад повільніше */
+.b0 .th{width:4px;border-radius:5px;background:var(--off-l);opacity:.7;transition:width .34s cubic-bezier(.22,1,.36,1),opacity .2s}
+.b0:hover .th{opacity:1}.b0.drag .th{width:9px;opacity:1;transition-duration:.22s,.1s}
 .b1::before{content:'';position:absolute;inset:0 4px;border-radius:7px;background:var(--groove);box-shadow:inset 0 1px 3px #0003}
 .b1 .th{width:14px;border-radius:7px;background:var(--raised);box-shadow:0 0 0 1.5px var(--off-l),0 2px 6px #0003;transition:background-color .16s}
 .b1 .th::after{content:'';position:absolute;left:4px;right:4px;top:50%;height:9px;margin-top:-5px;background:linear-gradient(var(--off-l) 0 0) 0 0/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 50%/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 100%/100% 1.5px;background-repeat:no-repeat}

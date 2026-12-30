@@ -23,7 +23,7 @@ const SUBS = [
 ];
 // Повзунок прокрутки: його можна тягнути, а натискання на доріжку прокручує до того місця
 const BARS = [
-  ['А. Лінія', 'Повзунок А: тонка лінія, як зараз. Під курсором товщає, щоб її легко було схопити.'],
+  ['А. Лінія', 'Повзунок А: тонка лінія, як зараз. Натиснули — плавно товщає, і її можна тягнути; відпустили — плавно тоншає.'],
   ['Б. Капсула', 'Повзунок Б: помітна капсула в жолобі, завжди однакова.'],
   ['В. Крапля', 'Повзунок В: крапля води. Тягнеться за рухом і знову збирається.'],
   ['Г. Мітки', 'Повзунок Г: риска на кожну оптимізацію. Яскраві діють, довгі білі позначені; рамка показує, що зараз видно.'],
@@ -195,5 +195,5 @@ $('#eyes').innerHTML = EYES.map(e => `<button data-eye="${e.id}" aria-label="${e
 $('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if (d.v) { st.v = +d.v; st.open = false; } if (d.sub) st.sub = +d.sub; st.note = ''; if (d.bar) { st.bar = +d.bar; st.note = BARS[st.bar][1]; if ($$('#win .sb').every(b => b.hidden)) st.part = 'win'; } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
 const fit = () => { const f = $('#fit'), k = Math.min((f.clientWidth - 24) / 1120, (f.clientHeight - 24) / 752, 1.25); $('#win').style.transform = `scale(${k})`; };
 // #4-tide-night-gpu чи #2b-tide-board відкриває макет одразу на потрібному варіанті, оці, режимі й деталі
-for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abc]$/.test(w)) { st.v = 1; st.sub = ' abc'.indexOf(w[1]); } if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'still') document.documentElement.classList.add('still'); }
+for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abc]$/.test(w)) { st.v = 1; st.sub = ' abc'.indexOf(w[1]); } if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'press') setTimeout(() => $$('.sb').forEach(b => b.classList.add('drag')), 300); if (w === 'still') document.documentElement.classList.add('still'); }
 new ResizeObserver(fit).observe($('#fit')); paint();
