@@ -81,6 +81,8 @@ thread_local! {
     /// Logical pixels the title strip added to the window's height (`caption::taken_height`), set
     /// once the strip is there; 0 before, when the window is as high as winit was asked.
     static TAKEN: Cell<f32> = const { Cell::new(0.0) };
+    /// The window shown has to come to the front once its native window is made.
+    static TO_FRONT: Cell<bool> = const { Cell::new(false) };
     /// A new window was placed maximized: it is maximized right after it is shown.
     static MAXIMIZE_ON_SHOW: Cell<bool> = const { Cell::new(false) };
 }
@@ -489,9 +491,19 @@ pub fn show() {
     }
     HIDDEN.set(false);
     set_minimized(false);
-    // A window already shown but behind others comes to the front (a tray click, Opti started again).
+    // Over the others, whoever asked for it: the start of Opti, a tray click, Opti started again. A new
+    // window has no native one yet: Slint makes it on the next turn of the event loop (`watch_redraws`).
+    TO_FRONT.set(hwnd(&ui).is_none());
     if let Some(hwnd) = hwnd(&ui) {
-        winframe::to_front(hwnd);
+        to_front(hwnd);
+    }
+}
+
+fn to_front(hwnd: isize) {
+    // A snapshot leaves the user where they are.
+    if !SCREENSHOT.get() {
+        let active = winframe::to_front(hwnd);
+        state::log(&format!("window: in front active={active}"));
     }
 }
 
@@ -555,7 +567,12 @@ fn watch_redraws(ui: &MainWindow) {
         });
         if let Some(native) = native.filter(|&h| h != 0 && h != DRESSED.get()) {
             DRESSED.set(native);
-            slint::Timer::single_shot(Duration::ZERO, apply_icon);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                apply_icon();
+                if TO_FRONT.take() {
+                    to_front(native);
+                }
+            });
         }
         if let WindowEvent::Focused(focused) = event {
             if !focused && crate::keycapture::active() {

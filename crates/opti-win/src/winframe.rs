@@ -3,7 +3,7 @@
 //! place is still on a monitor.
 
 use std::mem::{size_of, zeroed};
-use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -12,7 +12,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
+};
 
 /// `COLORREF` (0x00BBGGRR) of an RGB colour.
 fn colorref([r, g, b]: [u8; 3]) -> u32 {
@@ -36,13 +39,21 @@ pub fn color(hwnd: isize, caption: [u8; 3], text: [u8; 3], dark: bool) {
     set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
 }
 
-/// Makes `hwnd` the active window in front. Windows allows it only to a program the user has just
-/// used (a click on its tray icon, or another copy started and passing the right on); otherwise
-/// the call does nothing.
-pub fn to_front(hwnd: isize) {
-    // SAFETY: a stale or foreign handle only makes the call fail.
+/// Makes `hwnd` the active window in front; returns whether it is. Call it only when the user asked for the
+/// window. Windows gives the front only to a program the user has just used, and takes that right back
+/// at the next key or click, which a window takes long enough to open for. An empty mouse event of
+/// our own gives it again (PowerToys does the same); it moves and presses nothing.
+pub fn to_front(hwnd: isize) -> bool {
+    let window = hwnd as HWND;
+    // SAFETY: a stale or foreign handle only makes the calls fail; the event is a whole structure.
     unsafe {
-        SetForegroundWindow(hwnd as _);
+        SetForegroundWindow(window);
+        if GetForegroundWindow() != window {
+            let nothing = INPUT { r#type: INPUT_MOUSE, ..zeroed() };
+            SendInput(1, &nothing, size_of::<INPUT>() as i32);
+            SetForegroundWindow(window);
+        }
+        GetForegroundWindow() == window
     }
 }
 

@@ -15,6 +15,9 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+/// Opti: blending four pixels at a time (`TargetPixel::blend_slice` and `blend_row` of the winit backend).
+#[allow(unsafe_code)]
+pub mod blend;
 mod draw_functions;
 mod fixed;
 mod fonts;

@@ -86,6 +86,11 @@ pub(super) fn draw_texture_line(
         let straight = delta == Fixed::from_integer(1)
             && alpha == 0xff
             && matches!(format, TexturePixelFormat::Rgb);
+        // Opti: напівпрозора картинка один до одного — теж рядком.
+        let straight_over = delta == Fixed::from_integer(1)
+            && alpha == 0xff
+            && colorize.alpha() == 0
+            && matches!(format, TexturePixelFormat::RgbaPremultiplied);
         while begin < len {
             if straight {
                 let from = (row_offset + pos.truncate() as usize) * 3;
@@ -93,6 +98,10 @@ pub(super) fn draw_texture_line(
                 for (pix, p) in line_buffer[begin..end].iter_mut().zip(source) {
                     *pix = TargetPixel::from_rgb(p[0], p[1], p[2]);
                 }
+            } else if straight_over {
+                let from = (row_offset + pos.truncate() as usize) * 4;
+                let source = &data[from..from + (end - begin) * 4];
+                TargetPixel::blend_row(&mut line_buffer[begin..end], source);
             } else {
                 fetch_blend_pixel(
                     &mut line_buffer[begin..end],
@@ -859,6 +868,12 @@ pub trait TargetPixel: Sized + Copy {
             for x in slice {
                 Self::blend(x, color);
             }
+        }
+    }
+    /// Opti: blend as many premultiplied RGBA pixels, one over each.
+    fn blend_row(slice: &mut [Self], over: &[u8]) {
+        for (x, p) in slice.iter_mut().zip(over.chunks_exact(4)) {
+            x.blend(PremultipliedRgbaColor { red: p[0], green: p[1], blue: p[2], alpha: p[3] });
         }
     }
     /// Create a pixel from the red, gree, blue component in the range 0..=255

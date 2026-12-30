@@ -9,7 +9,7 @@ use i_slint_core::graphics::Rgb8Pixel;
 use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::DrawOutcome;
 pub use i_slint_renderer_software::SoftwareRenderer;
-use i_slint_renderer_software::{PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
+use i_slint_renderer_software::{blend, PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,10 +55,22 @@ impl From<PremultipliedRgbaColor> for SoftBufferPixel {
 }
 
 impl TargetPixel for SoftBufferPixel {
+    // Opti: the same colours four pixels at a time.
+    #[inline]
     fn blend(&mut self, color: PremultipliedRgbaColor) {
-        let mut x = PremultipliedRgbaColor::from(*self);
-        x.blend(color);
-        *self = x.into();
+        self.0 = blend::argb(self.0, SoftBufferPixel::from(color).0);
+    }
+
+    fn blend_slice(slice: &mut [Self], color: PremultipliedRgbaColor) {
+        if color.alpha == u8::MAX {
+            slice.fill(color.into())
+        } else {
+            blend::argb_slice(bytemuck::cast_slice_mut(slice), color);
+        }
+    }
+
+    fn blend_row(slice: &mut [Self], over: &[u8]) {
+        blend::argb_row(bytemuck::cast_slice_mut(slice), over);
     }
 
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
