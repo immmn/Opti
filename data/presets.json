@@ -107,12 +107,12 @@
     { "kind": "high_shelf", "fc": 6000, "gain": -3, "q": 0.7 } ] },
 
   { "id": "mic_clean", "category": "mic", "filters": [
-    { "kind": "high_pass", "fc": 80, "q": 0.71 },
-    { "kind": "peak", "fc": 250, "gain": -2, "q": 1 },
-    { "kind": "peak", "fc": 3000, "gain": 3, "q": 1 } ] },
+    { "kind": "high_pass", "fc": 70, "q": 0.7 },
+    { "kind": "peak", "fc": 260, "gain": -2.4, "q": 1 },
+    { "kind": "peak", "fc": 1900, "gain": 1.5, "q": 0.85 } ] },
 
   { "id": "mic_rumble", "category": "mic", "filters": [
-    { "kind": "high_pass", "fc": 100, "q": 0.71 } ] },
+    { "kind": "high_pass", "fc": 100, "q": 0.7 } ] },
 
   { "id": "mic_hum", "category": "mic", "filters": [
     { "kind": "high_pass", "fc": 40, "q": 0.71 },
@@ -121,10 +121,10 @@
     { "kind": "peak", "fc": 150, "gain": -9, "q": 10 } ] },
 
   { "id": "mic_calls", "category": "mic", "filters": [
-    { "kind": "high_pass", "fc": 100, "q": 0.71 },
-    { "kind": "peak", "fc": 200, "gain": -3, "q": 1 },
-    { "kind": "peak", "fc": 2500, "gain": 3, "q": 1 },
-    { "kind": "high_shelf", "fc": 8000, "gain": -2, "q": 0.71 } ] },
+    { "kind": "high_pass", "fc": 105, "q": 0.7 },
+    { "kind": "peak", "fc": 300, "gain": -1.5, "q": 1 },
+    { "kind": "peak", "fc": 2800, "gain": 2.8, "q": 0.9 },
+    { "kind": "high_shelf", "fc": 6100, "gain": -2.8, "q": 0.7 } ] },
 
   { "id": "mic_radio", "category": "mic", "filters": [
     { "kind": "high_pass", "fc": 300, "q": 0.71 },
@@ -132,11 +132,11 @@
     { "kind": "peak", "fc": 1500, "gain": 4, "q": 1 } ] },
 
   { "id": "mic_quiet", "category": "mic", "gain": 9, "filters": [
-    { "kind": "high_pass", "fc": 80, "q": 0.71 } ] },
+    { "kind": "high_pass", "fc": 80, "q": 0.7 } ] },
 
   { "id": "mic_headset", "category": "mic", "filters": [
-    { "kind": "high_pass", "fc": 120, "q": 0.71 },
-    { "kind": "peak", "fc": 400, "gain": -3, "q": 1 },
-    { "kind": "peak", "fc": 3500, "gain": 4, "q": 1.2 },
-    { "kind": "high_shelf", "fc": 7000, "gain": 2, "q": 0.71 } ] }
+    { "kind": "high_pass", "fc": 85, "q": 0.7 },
+    { "kind": "peak", "fc": 450, "gain": -2.5, "q": 0.95 },
+    { "kind": "peak", "fc": 3200, "gain": 2.8, "q": 1 },
+    { "kind": "high_shelf", "fc": 8500, "gain": 1.8, "q": 0.7 } ] }
 ]
