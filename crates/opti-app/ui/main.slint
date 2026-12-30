@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, Card, FocusRing, Keyboard, Motion, Blob, Chase, Rise, Tip, TipDelay, Names, Frost } from "widgets.slint";
+import { ApoSetup, FocusRing, Keyboard, Motion, Blob, Rise, Run, Tip, Names, Frost } from "widgets.slint";
 import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, ScorePart, AdviceRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -15,7 +15,6 @@ import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, Keys, KeyRow } from "appearance.slint";
 import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
 import { LiveColors, ColorPart, ColorDot, ColorKnob } from "livecolors.slint";
-import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
 
 export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, ScorePart, AdviceRow, InfoRow }
@@ -33,43 +32,24 @@ export global Shell {
     in-out property <string> page: "home";
     // The open page lies below the last one in the rail (1) or above it (-1): it comes from there.
     in property <int> page-side: 1;
-    // Where the button of the open section lies in the rail; the button itself says so.
-    in-out property <length> nav-at;
-    in-out property <length> nav-tall;
     // Чи є рушій: без нього розділу «Звук» немає.
     in property <bool> sound-available: true;
     callback open-page(string);
-    // Кнопка розділу під курсором (`""` — жодної), її клавіші й середина за висотою у вікні — для підказки.
-    // Ключі й висоту ставить сама кнопка, щойно `nav-hover` вказує на неї.
-    in-out property <string> nav-hover;
-    in-out property <string> nav-hover-key;
-    in-out property <length> nav-hover-y;
+    // Кнопка розділу під курсором для знімків (`""` — жодної): її назва видна, ніби на ній курсор.
+    in property <string> nav-hover;
     callback toggle-theme();
-    // The menu: the rail widens into a list with section names. How it shows is `nav-mode` (saved by
-    // Opti as `nav_mode`): "hover" — icons that widen into the menu while the cursor rests on them;
-    // "hidden" — no rail, a button in the title strip opens the menu over the page; "open" — the
-    // menu stays open. Only a window at least 1180 px wide keeps the menu beside the page, pushing
-    // the page aside; in a narrower one it opens over the page. `nav-open` (not saved) is the menu
-    // opened by the cursor, the eye tile or the strip button; over the page it closes on a section,
-    // a click outside or Esc.
+    // The menu (`nav-mode`, saved by Opti as `nav_mode`): "hover" — a strip of capsules, the name of a
+    // section stands beside its capsule under the cursor; "open" — the capsules are wide, with the names
+    // inside, and the page steps aside (only in a window at least 1180 px wide, else the strip);
+    // "hidden" — no strip, a button in the title strip brings it over the page. `nav-open` (not saved):
+    // the eye or that button shows all the names over the page, until a section, a click outside or Esc.
     in property <string> nav-mode: "hover";
     in-out property <bool> nav-open;
     out property <bool> nav-docked: Theme.window-width >= 1180px;
     out property <bool> nav-hidden: nav-mode == "hidden";
-    // The menu lies beside the page rather than over it.
-    out property <bool> nav-beside: nav-docked && !nav-hidden;
-    out property <bool> nav-wide: (nav-mode == "open" && nav-docked) || nav-open;
-    // A click on the eye tile opens or closes the menu: not the menu that is always open beside the
-    // page, and not "on hover", where the cursor already opened it.
-    out property <bool> nav-clickable: nav-mode == "hidden" || (nav-mode == "open" && !nav-docked);
-    // Soft shadow under the menu over the page (nine-slice image drawn by Opti, 24 px outside it),
-    // darker for the dark themes.
-    in property <image> nav-shadow;
-    in property <image> nav-shadow-dark;
+    out property <bool> nav-wide: nav-mode == "open" && nav-docked;
     public function toggle-menu() {
-        if (!(nav-mode == "open" && nav-docked)) {
-            nav-open = !nav-open;
-        }
+        nav-open = !nav-open && !nav-wide;
     }
     // The window buttons of the title strip (`CaptionButtons`); `maximized` picks maximize or restore.
     in property <bool> maximized;
@@ -88,91 +68,148 @@ export global Shell {
     out property <bool> covered: root.splash && root.splash-veil >= 1;
 }
 
-// A row of the rail: an icon in a 40 px square and, while the rail is wider than the strip, the
-// name and the keys. The icon keeps its place as the rail widens; the text is cut at the row's
-// edge, so the rail uncovers it rather than squeezing it. Positions are fixed, never from the text.
-component RailRow inherits Rectangle {
+struct NavItem {
+    page: string,
+    icon: image,
+    key: string,
+}
+
+// What a capsule of the menu holds. Drawn twice: on the glass and, in the colours of the drop, inside the drop.
+component NavFace inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     // "Ctrl+1" … "Ctrl+8", as in the window's `key-pressed`.
     in property <string> key;
-    in property <bool> active;
-    // The rail is wider than the strip (expanded, or on its way there or back).
+    in property <color> tint;
+    in property <color> key-tint;
+    // The name fits beside the icon; it is cut at the edge while the capsule widens.
     in property <bool> wide;
-    // The rail's pill is under the row (the expanded menu).
-    in property <bool> covered;
-    in property <color> tint: Theme.rail-text-3;
-    // A thin line in the gap above the row: the first row of a group.
-    in property <bool> group-start;
-    out property <bool> hovered: touch.has-hover;
+    Image {
+        x: 13px;
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.tint;
+    }
+    if root.wide : Rectangle {
+        clip: true;
+        width: parent.width;
+        height: parent.height;
+        Text {
+            x: 42px;
+            width: 100px;
+            height: parent.height;
+            text: root.label;
+            color: root.tint;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.key != "" : Text {
+            x: 138px;
+            width: 40px;
+            height: parent.height;
+            text: root.key;
+            color: root.key-tint;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A capsule of the menu with its name beside it. Over the page (`plated`) the capsule is frosted glass.
+component NavCapsule inherits Rectangle {
+    in property <string> label;
+    in property <string> key;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> wide;
+    in property <bool> plated;
+    // The names of all the sections are shown.
+    in property <bool> named;
+    in property <bool> pointed;
+    // Its corner in the window: the frosted glass shows what is under it.
+    in property <length> left;
+    in property <length> top;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    out property <bool> pressed: touch.pressed;
     callback clicked();
 
     accessible-role: button;
     accessible-label: root.label;
     accessible-item-selectable: true;
     accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
-    border-radius: 12px;
-    // Collapsed: a light plate under the active icon; expanded: the accent "pill" of the rail.
-    background: root.active ? (root.wide ? transparent : Theme.rail-active)
-        : touch.has-hover ? Theme.rail-active.with-alpha(0.5) : transparent;
-    animate background { duration: Theme.ms(120ms); }
-    // Зона наведення закриває й проміжки між кнопками (по 4 px згори й знизу при кроці 48 px):
-    // з кнопки на кнопку курсор не виходить «нікуди», і підказка перемикається одразу, без нової затримки.
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    height: 40px;
+
+    if root.plated : Image {
+        x: -36px;
+        y: -36px;
+        width: parent.width + 72px;
+        height: parent.height + 72px;
+        source: Frost.plate(root.left, root.top, root.width, root.height, 20px,
+            Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+    }
+    if !root.plated : Rectangle {
+        border-radius: 20px;
+        background: Theme.bg-text.with-alpha(Theme.dark ? 0.035 : 0.08);
+        border-width: 1px;
+        border-color: Theme.bg-text.with-alpha(Theme.dark ? 0.22 : 0.16);
+    }
+    @children
+    // The gaps between the capsules belong to them: from one to another the cursor leaves the menu for
+    // no moment. A shown name opens its section too.
     touch := TouchArea {
         y: -4px;
+        width: root.named && !root.wide ? name.x + name.width : parent.width;
         height: parent.height + 8px;
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             kb.take();
             root.clicked();
         }
     }
-    if root.group-start : Rectangle {
-        // Under the icon strip it keeps a little further from the button edges.
-        x: root.wide ? 6px : 8px;
-        y: -4px;
-        width: parent.width - 2 * self.x;
-        height: 1px;
-        background: Theme.rail-text.with-alpha(0.08);
-        animate background { duration: Theme.ms(150ms); }
-    }
-    Image {
-        x: (Theme.rail-tile-size - self.width) / 2;
-        source: root.icon;
-        width: 18px;
-        height: 18px;
-        colorize: root.wide && root.covered ? Theme.rail-pill-text : root.active && !root.wide ? Theme.rail-text : root.tint;
-        // Fast: the pill passes under a row in a few frames, and the text must stay readable on it.
-        animate colorize { duration: Theme.ms(60ms); }
-    }
-    if root.wide : Rectangle {
-        clip: true;
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        Text {
-            x: 38px;
-            width: 98px;
+    name := Rectangle {
+        property <bool> open: !root.wide && root.enabled && (root.named || root.hovered || root.pointed);
+        property <float> shown: self.open ? 1 : 0;
+        animate shown { duration: self.open ? Theme.ms(180ms) : Theme.ms(130ms); easing: ease-out; }
+        visible: self.shown > 0;
+        x: root.width + 14px;
+        y: 3px;
+        width: lay.preferred-width;
+        height: 34px;
+        Rectangle {
+            x: (self.width - parent.width) / 2 - (1 - name.shown) * 8px;
+            width: parent.width;
             height: parent.height;
-            text: root.label;
-            color: root.covered ? Theme.rail-pill-text : Theme.rail-text-2;
-            animate color { duration: Theme.ms(60ms); }
-            font-weight: root.active ? 600 : 400;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.key != "" : Text {
-            x: 136px;
-            width: 40px;
-            height: parent.height;
-            text: root.key;
-            color: root.covered ? Theme.rail-pill-text.mix(Theme.rail-pill, 0.7) : Theme.rail-text-3;
-            animate color { duration: Theme.ms(60ms); }
-            font-size: 11px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
+            opacity: name.shown;
+            Image {
+                x: -36px;
+                y: -36px;
+                width: parent.width + 72px;
+                height: parent.height + 72px;
+                source: Frost.plate(root.left + name.x, root.top + name.y, name.width, name.height, 17px,
+                    Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+            }
+            lay := HorizontalLayout {
+                padding-left: 13px;
+                padding-right: 13px;
+                spacing: 8px;
+                Text {
+                    text: root.label;
+                    color: Theme.text;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if root.key != "" : Text {
+                    text: root.key;
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                }
+            }
         }
     }
     kb := FocusRing {
@@ -180,243 +217,235 @@ component RailRow inherits Rectangle {
         y: -3px;
         width: parent.width + 6px;
         height: parent.height + 6px;
-        radius: root.border-radius + 3px;
-        color: Theme.rail-text;
+        enabled: root.enabled;
+        radius: 23px;
+        color: Theme.bg-text;
         activate => { root.clicked(); }
     }
 }
 
-// Кнопка розділу: активна — світла плашка, решта — лише іконка. Під курсором — підказка з назвою
-// розділу й клавішами (малює вікно, щоб підказка лягала поверх сторінки).
-component NavButton inherits RailRow {
-    in property <string> page;
-    // Button plus the gap below it; the rail makes it smaller when the window is too low for all buttons.
-    in property <length> step: 48px;
-    // The rail's pill, from its top to its bottom.
-    in property <{a: length, b: length}> pill;
-    covered: root.y + root.height / 2 > root.pill.a && root.y + root.height / 2 < root.pill.b;
-    function report() {
-        if (root.active) {
-            Shell.nav-at = root.y;
-            Shell.nav-tall = root.height;
+// The drop on the open section: a critically damped spring from capsule to capsule. It keeps its speed when
+// another section is chosen on its way, and stretches with it by `most` at the most, however far it goes.
+component Drop inherits Rectangle {
+    in property <string> id;
+    in property <length> goal;
+    // The middle of the drop, and how much longer than a capsule it is now.
+    out property <length> middle: root.to + (root.a + root.b * root.t) * root.fade;
+    out property <length> stretch: root.most * (1 - Math.pow(2.71828, -abs(root.speed / 600px)));
+    property <length> most: 12px;
+    property <float> w: 17.9;
+    property <float> t: run.t * 0.6;
+    property <float> fade: run.t >= 1 ? 0 : Math.pow(2.71828, -root.w * root.t);
+    // Pixels a second.
+    property <length> speed: (root.b - (root.a + root.b * root.t) * root.w) * root.fade;
+    property <length> to;
+    property <length> a;
+    property <length> b;
+    property <string> seen;
+    run := Run { length: 600ms; }
+    // Another section: from where the drop is. The same one in another place (the window's height): at once.
+    function place() {
+        if (root.id != root.seen && root.seen != "") {
+            let from = root.middle;
+            let speed = root.speed;
+            root.a = from - root.goal;
+            root.b = speed + root.a * root.w;
+            root.to = root.goal;
+            run.go();
+        } else if (root.goal != root.to) {
+            root.a = 0px;
+            root.b = 0px;
+            root.to = root.goal;
         }
+        root.seen = root.id;
     }
-    init => { root.report(); }
-    changed active => { root.report(); }
-    changed y => { root.report(); }
-    changed height => { root.report(); }
-    property <bool> tip-here: Shell.nav-hover == root.page;
-
-    height: root.step - 8px;
-    label: Tr.t("nav." + root.page);
-    active: Shell.page == root.page;
-    clicked => { Shell.open-page(root.page); }
-    changed tip-here => {
-        if (self.tip-here) {
-            Shell.nav-hover-key = root.key;
-            Shell.nav-hover-y = root.absolute-position.y + root.height / 2;
-        }
-    }
-    changed hovered => {
-        if (self.hovered) {
-            Shell.nav-hover = root.page;
-        } else if (Shell.nav-hover == root.page) {
-            // Сусідня кнопка могла вже взяти наведення собі — тоді не скидаємо.
-            Shell.nav-hover = "";
-        }
-    }
+    init => { root.place(); }
+    changed id => { root.place(); }
+    changed goal => { root.place(); }
 }
 
-component Rail inherits Card {
-    // Wider than the strip: expanded, or on its way there or back.
+// The menu: glass capsules on the backdrop. The light under the cursor runs from one to another, the drop
+// goes to the open section.
+component Rail inherits Rectangle {
+    // Wider than the strip: with the names inside, or on its way there or back.
     in property <bool> wide;
-    // Over the page: opaque, so the page does not show through a translucent rail.
-    in property <bool> over;
-    // The cursor is on the rail, its buttons included ("on hover" opens the menu by it).
-    out property <bool> hovered: hover.has-hover;
-    background: root.over ? Theme.rail-solid : Theme.rail;
-    animate background { duration: Theme.ms(150ms); }
-    // Room for the section buttons: the rail without its padding, the eye tile, the line under it,
-    // the appearance and theme buttons and the four gaps around them. Each button gets up to 48 px.
-    property <int> buttons: Shell.sound-available ? 7 : 6;
-    property <length> step: clamp((root.height - 2 * Theme.rail-pad - Theme.rail-tile-size - 1px - 80px - 32px) / root.buttons, 40px, 48px);
-    // A parent of the buttons, so it stays hovered while the cursor is on one of them.
-    hover := TouchArea {
-        width: root.width;
-        height: root.height;
-        // The mark of the open section: a thin line at the left edge, the pill in the expanded menu.
-        // The leading edge goes first, the other one catches up.
-        property <length> at: Shell.nav-at;
-        property <length> tall: Shell.nav-tall;
-        changed at => { mark.place(Shell.page, self.at, self.at + self.tall); }
-        changed tall => { mark.place(Shell.page, self.at, self.at + self.tall); }
-        init => { mark.place(Shell.page, self.at, self.at + self.tall); }
-        mark := Chase { }
+    // Over the page.
+    in property <bool> plated;
+    in property <bool> named;
+    // Its corner in the window when it stands in its place.
+    in property <length> left;
+    in property <length> top;
+
+    property <[NavItem]> items: [
+        { page: "home", icon: @image-url("icons/home.svg"), key: "Ctrl+1" },
+        { page: "sound", icon: @image-url("icons/sliders.svg"), key: "Ctrl+2" },
+        { page: "play", icon: @image-url("icons/gamepad.svg"), key: "Ctrl+3" },
+        { page: "clean", icon: @image-url("icons/trash.svg"), key: "Ctrl+4" },
+        { page: "tweaks", icon: @image-url("icons/cpu.svg"), key: "Ctrl+5" },
+        { page: "startup", icon: @image-url("icons/power.svg"), key: "Ctrl+6" },
+        { page: "health", icon: @image-url("icons/heart.svg"), key: "Ctrl+7" },
+        { page: "apps", icon: @image-url("icons/package.svg"), key: "Ctrl+8" },
+        // "Settings": a section of its own, but at the bottom.
+        { page: "appearance", icon: @image-url("icons/settings.svg"), key: "" },
+    ];
+    // "Sound" has no place without the engine.
+    property <int> missing: Shell.sound-available ? 0 : 1;
+    property <length> step: clamp((root.height - 174px) / (8 - root.missing), 44px, 48px);
+    // The top of a capsule: three groups under the eye, the settings and the theme at the bottom.
+    pure function at(i: int) -> length {
+        return i == 8 ? root.height - 96px
+            : round((62px + (i > 1 ? i - root.missing : i) * root.step + (i > 5 ? 16px : i > 2 ? 8px : 0px)) / 1phx) * 1phx;
+    }
+    property <int> current: Shell.page == "home" ? 0 : Shell.page == "sound" ? 1 : Shell.page == "play" ? 2
+        : Shell.page == "clean" ? 3 : Shell.page == "tweaks" ? 4 : Shell.page == "startup" ? 5
+        : Shell.page == "health" ? 6 : Shell.page == "apps" ? 7 : 8;
+    property <length> capsule: root.width - 16px;
+    property <color> ink: root.plated ? Theme.text : Theme.bg-text;
+
+    // The light: under the capsule `lit`; the first one gets it in place.
+    property <length> lit;
+    property <bool> on;
+    property <bool> near;
+    property <bool> pressed;
+    function point(y: length, inside: bool) {
+        if (inside) {
+            root.near = light.background.alpha > 0;
+            root.lit = y;
+            root.on = true;
+        } else if (root.lit == y) {
+            // The next capsule may have taken it already.
+            root.on = false;
+        }
+    }
+
+    eye := NavCapsule {
+        x: 8px;
+        y: 8px;
+        width: root.capsule;
+        left: root.left + self.x;
+        top: root.top + self.y;
+        wide: root.wide;
+        plated: root.plated;
+        enabled: !root.wide;
+        pointed: Shell.nav-hover == "menu";
+        label: root.plated ? Tr.t("nav.menu.collapse") : Shell.nav-open ? Tr.t("nav.names.hide") : Tr.t("nav.names.show");
+        clicked => { Shell.toggle-menu(); }
+        changed hovered => { root.point(self.y, self.hovered); }
+        changed pressed => { root.pressed = self.pressed; }
+        if Appearance.eye != "opti" : Image {
+            x: 10px;
+            width: 24px;
+            height: 24px;
+            source: Appearance.sign(Appearance.eye, round(24px / 1phx), Theme.dark ? #000000 : #ffffff);
+        }
+        if Appearance.eye == "opti" : Path {
+            x: 10px;
+            width: 24px;
+            height: 24px;
+            viewbox-width: 40;
+            viewbox-height: 40;
+            fill: root.ink;
+            fill-rule: evenodd;
+            commands: "M 2 20 C 8 10.5 13.5 7.5 20 7.5 S 32 10.5 38 20 C 32 29.5 26.5 32.5 20 32.5 S 8 29.5 2 20 Z M 11.4 20 A 8.6 8.6 0 1 0 28.6 20 A 8.6 8.6 0 1 0 11.4 20 Z M 15.6 20 A 4.4 4.4 0 1 0 24.4 20 A 4.4 4.4 0 1 0 15.6 20 Z";
+        }
+        if root.wide : Text {
+            x: 46px;
+            height: parent.height;
+            text: "Opti";
+            color: root.ink;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    for item[i] in root.items : Rectangle {
+        x: 8px;
+        y: root.at(i);
+        width: root.capsule;
+        height: 40px;
+        if i != 1 || Shell.sound-available : NavCapsule {
+            width: parent.width;
+            left: root.left + 8px;
+            top: root.top + root.at(i);
+            wide: root.wide;
+            plated: root.plated;
+            named: root.named;
+            pointed: Shell.nav-hover == item.page;
+            label: Tr.t("nav." + item.page);
+            key: item.key;
+            active: i == root.current;
+            clicked => { Shell.open-page(item.page); }
+            changed hovered => { root.point(root.at(i), self.hovered); }
+            changed pressed => { root.pressed = self.pressed; }
+            NavFace {
+                width: parent.width;
+                height: parent.height;
+                icon: item.icon;
+                label: Tr.t("nav." + item.page);
+                key: item.key;
+                tint: root.ink;
+                key-tint: root.ink.with-alpha(0.75);
+                wide: root.wide;
+            }
+        }
+    }
+    NavCapsule {
+        x: 8px;
+        y: root.height - 48px;
+        width: root.capsule;
+        left: root.left + self.x;
+        top: root.top + self.y;
+        wide: root.wide;
+        plated: root.plated;
+        named: root.named;
+        label: Theme.dark ? Tr.t("nav.theme.light") : Tr.t("nav.theme.dark");
+        clicked => { Shell.toggle-theme(); }
+        changed hovered => { root.point(self.y, self.hovered); }
+        changed pressed => { root.pressed = self.pressed; }
+        NavFace {
+            width: parent.width;
+            height: parent.height;
+            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+            label: Theme.dark ? Tr.t("nav.theme.light") : Tr.t("nav.theme.dark");
+            tint: root.ink;
+            wide: root.wide;
+        }
+    }
+    light := Rectangle {
+        x: 11px;
+        y: root.lit + 3px;
+        width: root.capsule - 6px;
+        height: 34px;
+        border-radius: 17px;
+        background: root.ink.with-alpha(!root.on ? 0 : root.pressed ? 0.2 : 0.12);
+        animate y { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
+        animate background { duration: Theme.ms(140ms); }
+    }
+    drop := Drop {
+        id: Shell.page;
+        goal: root.at(root.current) + 20px;
+        property <length> slim: self.stretch / 8;
+        x: 8px + self.slim;
+        y: self.middle - self.height / 2;
+        width: root.capsule - 2 * self.slim;
+        height: 40px + self.stretch;
+        border-radius: 20px;
+        background: Theme.accent;
+        // Its own icons: the colour changes exactly at its edge.
         Rectangle {
-            x: Theme.rail-pad;
-            y: mark.a;
-            width: parent.width - 2 * Theme.rail-pad;
-            height: mark.b - mark.a;
-            border-radius: 12px;
-            background: root.wide ? Theme.rail-pill : transparent;
-            animate background { duration: Theme.ms(120ms); }
-        }
-        if !root.wide : Rectangle {
-            property <length> inset: (Shell.nav-tall - 18px) / 2;
-            x: 0px;
-            y: mark.a + self.inset;
-            width: 3px;
-            height: mark.b - mark.a - 2 * self.inset;
-            border-radius: 1.5px;
-            background: Theme.rail-text;
-        }
-        VerticalLayout {
-            padding: Theme.rail-pad;
-            spacing: 8px;
-
-            // The eye tile opens and closes the menu.
-            eye-row := Rectangle {
-                height: Theme.rail-tile-size;
-                // Плитка знака під тему: трохи світліша за картку (у світлій — темніша), око — кольором тексту.
-                // Under the cursor it moves a step towards the text colour.
-                property <color> tile: eye-touch.has-hover ? Theme.rail-tile.mix(Theme.rail-text, 0.9) : Theme.rail-tile;
-                animate tile { duration: Theme.ms(120ms); }
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: Theme.rail-tile-size;
-                    height: parent.height;
-                    border-radius: 12px;
-                    background: eye-row.tile;
-                    if Appearance.eye != "opti" : Image {
-                        width: Theme.rail-eye-size;
-                        height: self.width;
-                        source: Appearance.sign(Appearance.eye, round(Theme.rail-eye-size / 1phx), Theme.rail-tile);
-                    }
-                    if Appearance.eye == "opti" : Eye {
-                        size: Theme.rail-eye-size;
-                        ink: Theme.rail-text;
-                        paper: eye-row.tile;
-                    }
-                }
-                if root.wide : Rectangle {
-                    clip: true;
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    Text {
-                        x: Theme.rail-tile-size + 12px;
-                        width: 100px;
-                        height: parent.height;
-                        text: "Opti";
-                        color: Theme.rail-text;
-                        font-size: 15px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-                eye-touch := TouchArea {
-                    mouse-cursor: Shell.nav-clickable ? pointer : default;
-                    clicked => { Shell.toggle-menu(); }
-                    changed has-hover => {
-                        if (self.has-hover) {
-                            Shell.nav-hover = "menu";
-                            Shell.nav-hover-key = "";
-                            Shell.nav-hover-y = self.absolute-position.y + self.height / 2;
-                        } else if (Shell.nav-hover == "menu") {
-                            Shell.nav-hover = "";
-                        }
-                    }
-                }
-            }
-            Rectangle {
-                height: 1px;
-                background: Theme.border;
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/home.svg");
-                page: "home";
-                key: "Ctrl+1";
-            }
-            if Shell.sound-available : NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/sliders.svg");
-                page: "sound";
-                key: "Ctrl+2";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/gamepad.svg");
-                page: "play";
-                key: "Ctrl+3";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                group-start: true;
-                icon: @image-url("icons/trash.svg");
-                page: "clean";
-                key: "Ctrl+4";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/cpu.svg");
-                page: "tweaks";
-                key: "Ctrl+5";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/power.svg");
-                page: "startup";
-                key: "Ctrl+6";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                group-start: true;
-                icon: @image-url("icons/heart.svg");
-                page: "health";
-                key: "Ctrl+7";
-            }
-            NavButton {
-                step: root.step;
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/package.svg");
-                page: "apps";
-                key: "Ctrl+8";
-            }
-
-            Rectangle { vertical-stretch: 1; }
-
-            // "Settings" ("appearance"): a section of its own, but at the bottom and always 40 px high.
-            NavButton {
-                wide: root.wide;
-                pill: { a: mark.a, b: mark.b };
-                icon: @image-url("icons/settings.svg");
-                page: "appearance";
-            }
-            RailRow {
+            clip: true;
+            for item[i] in root.items : NavFace {
+                visible: i != 1 || Shell.sound-available;
+                x: -drop.slim;
+                y: root.at(i) - drop.y;
+                width: root.capsule;
                 height: 40px;
+                icon: item.icon;
+                label: Tr.t("nav." + item.page);
+                key: item.key;
+                tint: Theme.invert-text;
+                key-tint: Theme.invert-text;
                 wide: root.wide;
-                tint: Theme.rail-text-2;
-                icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-                label: Theme.dark ? Tr.t("nav.theme.light") : Tr.t("nav.theme.dark");
-                clicked => { Shell.toggle-theme(); }
             }
         }
     }
@@ -597,57 +626,32 @@ export component MainWindow inherits Window {
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
 
-    // Width of the rail: the 60 px strip or the 208 px menu (the hidden menu is always the menu).
+    // Width of the rail: the 60 px strip or, always open, the 208 px menu.
     property <length> menu-w: 208px;
-    property <length> rail-w: Shell.nav-wide || Shell.nav-hidden ? root.menu-w : 60px;
+    property <length> rail-w: Shell.nav-wide ? root.menu-w : 60px;
     animate rail-w {
         duration: Theme.ms(200ms);
         easing: ease-out;
     }
-    // Width the layout keeps for the rail. Docked, the page changes its width once per motion: the
-    // menu grows over the page, then the page steps aside; on the way back the page takes its width
-    // back first and the menu narrows over it (narrowing first left a strip of the backdrop between
-    // the rail and the page for the whole motion). Re-laying out the page on every frame reflows its
-    // text and rebuilds the curves and graphs from Rust on each one: on "Sound" such frames took
-    // 14–18 ms, past the 11.8 ms tick.
+    // Width the layout keeps for the rail. The page changes its width once per motion: the menu widens
+    // first, then the page steps aside; on the way back the page takes its width first. Re-laying out the
+    // page on every frame reflows its text and rebuilds the curves and graphs from Rust on each one.
     property <length> slot-w: Shell.nav-hidden ? 0px
-        : Shell.nav-beside && Shell.nav-wide && root.rail-w >= root.menu-w ? root.menu-w
+        : Shell.nav-wide && root.rail-w >= root.menu-w ? root.menu-w
         : 60px;
-    // The hidden menu slides in from past the left edge, its shadow too.
-    property <length> hide-dx: Shell.nav-hidden && !Shell.nav-open ? root.menu-w + Theme.window-pad + 30px : 0px;
+    // The hidden menu comes in from past the left edge.
+    property <length> hide-dx: Shell.nav-hidden && !Shell.nav-open ? 60px + Theme.window-pad + 40px : 0px;
     animate hide-dx {
-        duration: Theme.ms(200ms);
+        duration: Theme.ms(220ms);
         easing: ease-out;
     }
-    // The rail covers part of the page.
-    property <bool> over: Shell.nav-hidden || root.rail-w > root.slot-w;
-    // The menu over the page is open.
-    property <bool> floating: !Shell.nav-beside && Shell.nav-open;
+    // The names (and the hidden menu with them) are over the page.
+    property <bool> floating: Shell.nav-open;
     property <bool> docked: Shell.nav-docked;
-    // A menu opened in a narrow window does not stay open when the window gets wide and narrow
-    // again, nor in another mode.
+    // They do not stay in a window of another width nor in another mode.
     changed docked => { Shell.nav-open = false; }
     property <string> nav-mode: Shell.nav-mode;
     changed nav-mode => { Shell.nav-open = false; }
-    // "On hover": the cursor resting on the rail opens the menu, leaving it closes it. A section
-    // picked in the menu over the page closes it at once, and it opens again only when the cursor
-    // comes back onto the rail.
-    property <bool> rail-hovered: rail.hovered;
-    property <bool> hover-armed;
-    changed rail-hovered => { root.hover-armed = root.rail-hovered; }
-    Timer {
-        interval: 200ms;
-        running: Shell.nav-mode == "hover" && root.hover-armed && !Shell.nav-open && !Shell.splash;
-        triggered => {
-            root.hover-armed = false;
-            Shell.nav-open = true;
-        }
-    }
-    Timer {
-        interval: 300ms;
-        running: Shell.nav-mode == "hover" && Shell.nav-open && !root.rail-hovered;
-        triggered => { Shell.nav-open = false; }
-    }
 
     // Видалений TextInput (редактор, пошук) забирає фокус із собою — повертаємо його на keys, щоб Ctrl+1…9 і цифри працювали.
     property <bool> sound-editing: Sound.editing;
@@ -807,44 +811,28 @@ export component MainWindow inherits Window {
             }
         }
 
+        // The page dims under the names, else its own text shows between them.
+        Rectangle {
+            property <color> tint: Theme.dark ? #000000 : Theme.bg;
+            background: self.tint.with-alpha(!root.floating ? 0 : Theme.dark ? 0.5 : 0.6);
+            animate background { duration: Theme.ms(180ms); }
+        }
         // The menu over the page: a click outside closes it (Esc too, above).
         if root.floating : TouchArea {
             clicked => { Shell.nav-open = false; }
         }
-        if root.over && !Shell.nav-beside : Image {
-            x: rail.x - 24px;
-            y: rail.y - 24px + 4px;
-            width: rail.width + 48px;
-            height: rail.height + 48px;
-            source: Theme.dark ? Shell.nav-shadow-dark : Shell.nav-shadow;
-        }
         rail := Rail {
-            visible: !Shell.covered;
+            visible: !Shell.covered && (!Shell.nav-hidden || root.hide-dx < 60px + Theme.window-pad + 40px);
             x: Theme.window-pad - (1 - Shell.splash-intro) * (root.rail-w + 20px) - root.hide-dx;
             y: Theme.title-h;
             width: root.rail-w;
             height: root.height - Theme.title-h - Theme.window-pad;
             wide: root.rail-w > 60px;
-            over: root.over;
+            plated: Shell.nav-hidden;
+            named: Shell.nav-open;
+            left: Theme.window-pad;
+            top: Theme.title-h;
         }
-    }
-
-    // Підказка бічної панелі: праворуч від панелі, по центру кнопки, у межах вікна. Кнопка «Звук»
-    // може зникнути під курсором (рушій прибрали) — тоді й підказки до неї немає.
-    // The expanded menu shows the names, so only the eye tile keeps its tip there.
-    // The eye tile has a tip only where a click on it opens or closes the menu.
-    property <bool> nav-tip: Shell.nav-hover != "" && (Shell.nav-hover != "sound" || Shell.sound-available)
-        && (Shell.nav-hover == "menu" ? Shell.nav-clickable : root.rail-w <= 60px);
-    nav-delay := TipDelay {
-        inside: root.nav-tip;
-    }
-    Tip {
-        open: nav-delay.open && root.nav-tip;
-        title: Shell.nav-hover != "menu" ? Tr.t("nav." + Shell.nav-hover)
-            : Shell.nav-wide ? Tr.t("nav.menu.collapse") : Tr.t("nav.menu.expand");
-        detail: Shell.nav-hover-key;
-        x: Theme.window-pad + root.rail-w + 8px;
-        y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
     }
 
     // The whole of a cut name: right under it, letter under letter; over it at the bottom of the window.

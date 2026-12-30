@@ -28,11 +28,7 @@ export struct Palette {
     ok: color,
     bad: color,
     warn: color,
-    rail: color,
     rail-text: color,
-    rail-text-2: color,
-    rail-active: color,
-    rail-text-3: color,
     rail-tile: color,
     radius: length,
 }
@@ -68,11 +64,7 @@ export global Theme {
         ok: #34c77b,
         bad: #f0524f,
         warn: #f5a524,
-        rail: #141415,
         rail-text: #ffffff,
-        rail-text-2: #a1a1a6,
-        rail-active: #1f1f21,
-        rail-text-3: #8c8c92,
         rail-tile: #2a2a2d,
         radius: 18px,
     };
@@ -85,15 +77,11 @@ export global Theme {
     public pure function ms(length: duration) -> duration {
         return motion ? length : 0ms;
     }
-    // Поле вікна й поле бічної панелі (їх беруть main.slint і Rail).
+    // Поле вікна й поле бічної панелі (їх бере main.slint).
     out property <length> window-pad: 12px;
     // Opti's own title strip at the top of the window, in place of the system caption: the rail and
     // the page start below it. Rust's hit test uses the same height (`ui::TITLE_HEIGHT`).
     out property <length> title-h: 40px;
-    out property <length> rail-pad: 10px;
-    // The eye tile of the rail.
-    out property <length> rail-tile-size: 40px;
-    out property <length> rail-eye-size: 18px;
 
     // Switches and marks: the colour of the set or of the PC's own lights (`livepc/colors.rs`).
     in property <color> accent: #5a49d6;
@@ -160,19 +148,9 @@ export global Theme {
     out property <color> bad-text: p.bad.mix(p.text, status-mix);
     out property <color> warn-text: p.warn.mix(p.text, status-mix);
 
-    // The side rail.
-    out property <color> rail: p.rail;
+    // The eye on its tile (a choice of the eye).
     out property <color> rail-text: p.rail-text;
-    out property <color> rail-text-2: p.rail-text-2;
-    out property <color> rail-active: p.rail-active;
-    // Inactive rail icons and the eye tile at the top of the rail.
-    out property <color> rail-text-3: p.rail-text-3;
     out property <color> rail-tile: p.rail-tile;
-    // The rail over the page (the menu of a narrow window): opaque, like `card-solid`.
-    out property <color> rail-solid: p.rail.alpha == 255 ? p.rail
-        : p.bg.mix(p.rail.with-alpha(1), 1 - p.rail.alpha / 255);
-    out property <color> rail-pill: p.invert;
-    out property <color> rail-pill-text: p.invert-text;
 
     // Corner radius of cards; buttons, chips and tabs are pills.
     out property <length> radius: p.radius;

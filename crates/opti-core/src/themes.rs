@@ -46,13 +46,8 @@ pub struct Palette {
     pub ok: String,
     pub bad: String,
     pub warn: String,
-    pub rail: String,
+    /// The eye on its tile (a choice of the eye).
     pub rail_text: String,
-    pub rail_text_2: String,
-    pub rail_active: String,
-    /// Inactive rail icons.
-    pub rail_text_3: String,
-    /// Background of the eye tile at the top of the rail.
     pub rail_tile: String,
     pub radius: f32,
 }
@@ -172,11 +167,7 @@ mod tests {
                 &p.ok,
                 &p.bad,
                 &p.warn,
-                &p.rail,
                 &p.rail_text,
-                &p.rail_text_2,
-                &p.rail_active,
-                &p.rail_text_3,
                 &p.rail_tile,
             ];
             for hex in colours {
@@ -197,8 +188,6 @@ mod tests {
                 &p.invert,
                 &p.invert_text,
                 &p.rail_text,
-                &p.rail_text_2,
-                &p.rail_text_3,
                 &p.rail_tile,
             ] {
                 assert!((c(hex).a - 1.0).abs() < f32::EPSILON, "{id} dark={dark}: {hex}");
@@ -231,13 +220,11 @@ mod tests {
                 check(format!("{tok} on card over {name}"), fg, card);
             }
             check(format!("invert-text on invert over {name}"), &p.invert_text, over(c(&p.invert), *layer));
-            let rail = over(c(&p.rail), *layer);
-            check(format!("rail-text on rail over {name}"), &p.rail_text, rail);
-            check(format!("rail-text-2 on rail over {name}"), &p.rail_text_2, rail);
-            // Inactive rail icons are held to the body-text bar as well, though they are icons.
-            check(format!("rail-text-3 on rail over {name}"), &p.rail_text_3, rail);
-            check(format!("rail-text on rail-tile over {name}"), &p.rail_text, over(c(&p.rail_tile), rail));
-            check(format!("rail-text on rail-active over {name}"), &p.rail_text, over(c(&p.rail_active), rail));
+            // A capsule of the menu: `main.slint`, `NavCapsule`.
+            let glass = if c(&p.bg_text).r > 0.5 { 0.035 } else { 0.08 };
+            let capsule = over(Rgba { a: glass, ..c(&p.bg_text) }, *layer);
+            check(format!("bg-text on a capsule over {name}"), &p.bg_text, capsule);
+            check(format!("rail-text on rail-tile over {name}"), &p.rail_text, over(c(&p.rail_tile), *layer));
         }
         // Text on the raised and hover fills sits on top of the card.
         let card = over(c(&p.card), bg);

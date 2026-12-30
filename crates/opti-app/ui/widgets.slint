@@ -1062,29 +1062,6 @@ export component Dot inherits Rectangle {
     animate background { duration: Theme.ms(150ms); }
 }
 
-// Затримка підказки: 500 мс лише на першу появу після входу курсора в область. Поки курсор у
-// області, `open` лишається істинним (підказка ходить за курсором без затримки); вихід гасить її одразу.
-// Таймер тікає лише поки курсор у області й підказки ще немає.
-export component TipDelay inherits Rectangle {
-    in property <bool> inside;
-    out property <bool> open: false;
-
-    width: 0px;
-    height: 0px;
-    changed inside => {
-        if !root.inside {
-            root.open = false;
-        }
-    }
-    Timer {
-        running: root.inside && !root.open;
-        interval: 500ms;
-        triggered => {
-            root.open = true;
-        }
-    }
-}
-
 // The Equalizer APO install button: "Install" where Opti installs it, "Download" elsewhere.
 export component ApoButton inherits PillButton {
     text: ApoSetup.can-install ? Tr.t("engine.setup") : Tr.t("engine.install");

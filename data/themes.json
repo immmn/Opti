@@ -29,11 +29,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#222144",
-      "rail-text-2": "#505177",
-      "rail-active": "#eeeff9",
-      "rail-text-3": "#5a5b81",
       "rail-tile": "#e5e6f3",
       "radius": 26
     },
@@ -66,11 +62,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#23204ec4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#e0e1f9",
-      "rail-active": "#342f6f",
-      "rail-text-3": "#bec0e5",
       "rail-tile": "#3f3a7f",
       "radius": 26
     }
@@ -105,11 +97,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#3f171c",
-      "rail-text-2": "#74474b",
-      "rail-active": "#f8eded",
-      "rail-text-3": "#7e5155",
       "rail-tile": "#f3e3e4",
       "radius": 26
     },
@@ -142,11 +130,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#47121bc4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#f9dbdd",
-      "rail-active": "#661b29",
-      "rail-text-3": "#e4b6b9",
       "rail-tile": "#762432",
       "radius": 26
     }
@@ -181,11 +165,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#0f2740",
-      "rail-text-2": "#3d5872",
-      "rail-active": "#eaf1f7",
-      "rail-text-3": "#48627c",
       "rail-tile": "#dfe9f1",
       "radius": 26
     },
@@ -218,11 +198,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#14264ac4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#d9e4f7",
-      "rail-active": "#22376a",
-      "rail-text-3": "#b4c4e2",
       "rail-tile": "#2b427a",
       "radius": 26
     }
@@ -257,11 +233,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#3f1906",
-      "rail-text-2": "#734937",
-      "rail-active": "#f8ede9",
-      "rail-text-3": "#7d5441",
       "rail-tile": "#f3e4de",
       "radius": 26
     },
@@ -294,11 +266,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#461700c4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#f8ddd1",
-      "rail-active": "#622501",
-      "rail-text-3": "#e3b9a6",
       "rail-tile": "#742c00",
       "radius": 26
     }
@@ -333,11 +301,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#2a1d43",
-      "rail-text-2": "#594d76",
-      "rail-active": "#f1eef8",
-      "rail-text-3": "#635780",
       "rail-tile": "#e8e5f3",
       "radius": 26
     },
@@ -370,11 +334,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#2d1b4dc4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#e5dff9",
-      "rail-active": "#42286e",
-      "rail-text-3": "#c7bce5",
       "rail-tile": "#4e327e",
       "radius": 26
     }
@@ -409,11 +369,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#002e21",
-      "rail-text-2": "#31604f",
-      "rail-active": "#e9f3ee",
-      "rail-text-3": "#3d6a59",
       "rail-tile": "#ddebe5",
       "radius": 26
     },
@@ -446,11 +402,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#003022c4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#d0eadf",
-      "rail-active": "#004633",
-      "rail-text-3": "#a5cebd",
       "rail-tile": "#03523d",
       "radius": 26
     }
@@ -485,11 +437,7 @@
       "ok": "#137a48",
       "bad": "#c22f2c",
       "warn": "#b4480f",
-      "rail": "#ffffffb8",
       "rail-text": "#242629",
-      "rail-text-2": "#545559",
-      "rail-active": "#eff0f1",
-      "rail-text-3": "#5e5f63",
       "rail-tile": "#e7e7e9",
       "radius": 26
     },
@@ -522,11 +470,7 @@
       "ok": "#4cd37f",
       "bad": "#ff6f69",
       "warn": "#f5a524",
-      "rail": "#26272cc4",
       "rail-text": "#ffffff",
-      "rail-text-2": "#e2e3e6",
-      "rail-active": "#383a40",
-      "rail-text-3": "#c2c3c7",
       "rail-tile": "#43454c",
       "radius": 26
     }

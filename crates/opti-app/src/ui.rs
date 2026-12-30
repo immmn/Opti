@@ -224,11 +224,8 @@ pub fn open_page(page: &str) {
         let shell = ui.global::<Shell>();
         shell.set_page_side(if nav::below(page, &left) { 1 } else { -1 });
         shell.set_page(page.into());
-        // The menu over the page closes on a section, as a dropdown does; the one beside the page
-        // opened by the cursor stays while the cursor is on it.
-        if !(shell.get_nav_beside() && shell.get_nav_mode() == NavMode::Hover.id()) {
-            shell.set_nav_open(false);
-        }
+        // The names over the page close on a section, as a dropdown does.
+        shell.set_nav_open(false);
         fill(&ui);
     }
 }
@@ -1233,8 +1230,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
             let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested);
         }
     });
-    shell.set_nav_shadow(backdrop::menu_shadow(false));
-    shell.set_nav_shadow_dark(backdrop::menu_shadow(true));
     appearancepage::connect(&ui);
     keyspage::connect(&ui);
 
@@ -1375,11 +1370,7 @@ fn slint_palette(p: &themes::Palette) -> Palette {
         ok: slint_color(&p.ok),
         bad: slint_color(&p.bad),
         warn: slint_color(&p.warn),
-        rail: slint_color(&p.rail),
         rail_text: slint_color(&p.rail_text),
-        rail_text_2: slint_color(&p.rail_text_2),
-        rail_active: slint_color(&p.rail_active),
-        rail_text_3: slint_color(&p.rail_text_3),
         rail_tile: slint_color(&p.rail_tile),
         radius: p.radius,
     }
