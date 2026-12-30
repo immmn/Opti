@@ -1408,8 +1408,7 @@ fn fill(ui: &MainWindow) {
     ui.global::<crate::Appearance>().set_eye(settings.eye.as_str().into());
     ui.global::<Theme>().set_motion(motion_on());
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.eye, dark)));
-    ui.global::<crate::LiveHome>().set_accent(backdrop::accent(dark));
-    ui.global::<crate::LiveColors>().set_accent(backdrop::accent(dark));
+    crate::livepc::show_accent(ui);
     let shell = ui.global::<Shell>();
     let nav = match settings.nav() {
         NavMode::Hover if SCREENSHOT_NAV.get() => NavMode::Open,

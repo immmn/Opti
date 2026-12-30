@@ -271,7 +271,7 @@ fn make() {
     let fit = fitted(&items, laptop, size, (MOST_UNIT * scale).min(super::layers::K));
     let names = layer_names(&items, laptop);
     let thumbs = with(|p| [0, 1, 2, 3].map(|n| device_of(&p.parts, n).map(|d| page::thumb(&devices[d], laptop))));
-    let glow = crate::backdrop::accent(true);
+    let glow = super::colors::accent(true);
     let glow = [glow.red(), glow.green(), glow.blue()];
     let eye = ui::window().map(|w| w.global::<crate::Appearance>().get_eye()).unwrap_or_default();
     let load = move || {
@@ -566,8 +566,8 @@ fn frame() {
     let (motion, eye) = (window.global::<crate::Theme>().get_motion(), window.global::<crate::Appearance>().get_eye());
     let of = |c: slint::Color| [c.red(), c.green(), c.blue()];
     let deep = of(ui::slint_color(&opti_core::themes::palette(&eye, true).bg_2));
-    let glow = holo::Colors { glow: of(crate::backdrop::accent(true)), deep };
-    let rim = of(crate::backdrop::accent(!ui::light_theme()));
+    let glow = holo::Colors { glow: of(super::colors::accent(true)), deep };
+    let rim = of(window.global::<crate::Theme>().get_accent());
     with(|p| p.frame(&window.global(), rim, glow, &eye, motion));
 }
 

@@ -107,11 +107,20 @@ export component IconButton inherits Rectangle {
     width: root.diameter;
     height: root.diameter;
     border-radius: root.diameter / 2;
-    background: !root.enabled ? (root.outlined ? Theme.raised : transparent)
-        : touch.pressed ? Theme.border
-        : touch.has-hover ? (root.outlined ? Theme.hover : Theme.raised)
-        : root.outlined ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(150ms); }
+    background: root.outlined ? Theme.glass-face : transparent;
+    border-width: root.outlined ? 1px : 0px;
+    border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
+    Rectangle {
+        property <length> inset: root.outlined ? 3px : 0px;
+        x: self.inset;
+        y: self.inset;
+        width: parent.width - 2 * self.inset;
+        height: parent.height - 2 * self.inset;
+        border-radius: self.width / 2;
+        background: !root.enabled || !touch.has-hover ? Theme.glass-light.with-alpha(0)
+            : touch.pressed ? Theme.glass-press : Theme.glass-light;
+        animate background { duration: Theme.ms(140ms); }
+    }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -146,8 +155,6 @@ export component PillButton inherits Rectangle {
     in property <bool> primary;
     // Вимкнена кнопка приглушена кольором і не реагує на клік.
     in property <bool> enabled: true;
-    // On glass or on the backdrop itself: the usual face is nearly the colour of light glass there.
-    in property <bool> on-glass;
     callback clicked();
 
     accessible-role: button;
@@ -169,10 +176,21 @@ export component PillButton inherits Rectangle {
         background: root.primary && root.enabled
             ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
                 : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
-            : root.on-glass
-                ? (touch.has-hover && root.enabled && !touch.pressed ? Theme.glass-hover : Theme.glass-face)
-            : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
+            : Theme.glass-face;
         animate background { duration: Theme.ms(150ms); }
+        border-width: root.primary && root.enabled ? 0px : 1px;
+        border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
+        // The light of the window buttons.
+        if !root.primary : Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: self.height / 2;
+            background: !root.enabled || !touch.has-hover ? Theme.glass-light.with-alpha(0)
+                : touch.pressed ? Theme.glass-press : Theme.glass-light;
+            animate background { duration: Theme.ms(140ms); }
+        }
     }
 
     touch := TouchArea {
@@ -377,7 +395,7 @@ export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
     in property <bool> compact;
-    // On glass: its face, and the size of the buttons there.
+    // On glass: the size of the buttons there.
     in property <bool> on-glass;
     callback clicked();
 
@@ -394,10 +412,19 @@ export component Chip inherits Rectangle {
     property <length> pad: root.on-glass ? 14px : root.compact ? 8px : 10px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
-    background: root.selected ? Theme.invert
-        : root.on-glass ? (touch.has-hover ? Theme.glass-hover : Theme.glass-face)
-        : touch.has-hover ? Theme.hover : Theme.raised;
+    background: root.selected ? Theme.invert : Theme.glass-face;
     animate background { duration: Theme.ms(150ms); }
+    border-width: root.selected ? 0px : 1px;
+    border-color: Theme.glass-rim;
+    if !root.selected : Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: self.height / 2;
+        background: !touch.has-hover ? Theme.glass-light.with-alpha(0) : touch.pressed ? Theme.glass-press : Theme.glass-light;
+        animate background { duration: Theme.ms(140ms); }
+    }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -880,7 +907,7 @@ export component Toggle inherits Rectangle {
     in property <bool> enabled: true;
     // The setting it switches, for screen readers (the text beside it is a separate element).
     in property <string> label;
-    in property <color> fill: Theme.invert;
+    in property <color> fill: Theme.accent;
     callback toggled(bool);
 
     accessible-role: switch;
@@ -893,8 +920,10 @@ export component Toggle inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
-        : root.checked ? root.fill : root.half ? root.fill.mix(Theme.track, 0.55) : Theme.track;
+        : root.checked ? root.fill : root.half ? root.fill.mix(Theme.track, 0.55) : Theme.glass-face;
     animate background { duration: Theme.ms(150ms); }
+    border-width: root.checked || root.half ? 0px : 1px;
+    border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
 
     // The knob stretches to the new side like a drop: the edge that leads is twice as fast.
     property <length> knob-a: root.checked ? 21px : root.half ? 12px : 3px;
@@ -908,7 +937,7 @@ export component Toggle inherits Rectangle {
         height: 16px;
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
-            : root.checked || root.half ? Theme.invert-text : Theme.knob;
+            : root.checked || root.half ? Theme.invert-text : Theme.text-3;
         animate background { duration: Theme.ms(150ms); }
     }
     TouchArea {

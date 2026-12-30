@@ -95,6 +95,8 @@ export global Theme {
     out property <length> rail-tile-size: 40px;
     out property <length> rail-eye-size: 18px;
 
+    // Switches and marks: the colour of the set or of the PC's own lights (`livepc/colors.rs`).
+    in property <color> accent: #5a49d6;
     out property <color> bg: p.bg;
     // The backdrop's gradient and spots of light (`bg-2`, `spot*` in `data/themes.json`) as one
     // image at the window's physical size, drawn by Rust (`backdrop.rs`); empty for a flat backdrop.
@@ -103,8 +105,12 @@ export global Theme {
     out property <color> raised: p.raised;
     // Кнопка із заливкою під курсором: світліша за `raised` (у світлій темі темніша), як у YouTube.
     out property <color> hover: p.hover;
-    // The same on light glass, where `raised` is nearly the colour of the card: a tint of the text colour.
+    // Buttons are glass capsules, like those of the window: a tint of the text colour, a thin rim and, under the
+    // cursor, a soft light inside.
     out property <color> glass-face: p.text.with-alpha(0.08);
+    out property <color> glass-rim: p.text.with-alpha(root.dark ? 0.22 : 0.16);
+    out property <color> glass-light: p.text.with-alpha(0.12);
+    out property <color> glass-press: p.text.with-alpha(0.2);
     out property <color> glass-hover: p.text.with-alpha(0.16);
     // A list or a block sunk into the glass.
     out property <color> glass-well: p.text.with-alpha(0.04);

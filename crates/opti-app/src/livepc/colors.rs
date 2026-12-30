@@ -82,7 +82,21 @@ pub fn connect(window: &MainWindow) {
     });
     colors.on_reset_part(|| {
         let look = of_eye(&crate::state::app().settings().eye);
-        with(|p| p.colors.part).inspect(|i| change_part(|paint| *paint = look.0[*i]));
+        let (part, body) = with(|p| (p.colors.part, p.colors.body));
+        part.inspect(|i| change_part(|paint| reset_tab(paint, &look.0[*i], body)));
+    });
+    colors.on_reset_one(|part| {
+        let look = of_eye(&crate::state::app().settings().eye);
+        if let Some(i) = usize::try_from(part).ok().filter(|i| *i < PARTS.len()) {
+            change(|p| {
+                p.look.0[i] = look.0[i];
+                if p.colors.part == Some(i) {
+                    let [a, b] = p.look.0[i].light;
+                    (p.colors.two, p.colors.slot) = (a != b, 0);
+                }
+            });
+            place_knobs();
+        }
     });
     colors.on_tab(|body| edit(with(|p| p.colors.part), body));
     colors.on_switch(|on| change_part(|paint| paint.on = on));
@@ -248,10 +262,18 @@ fn change(apply: impl FnOnce(&mut Page)) {
         p.colors.stale |= changed;
         p.colors.unsaved |= changed;
     });
+    if let Some(window) = crate::ui::window() {
+        show_accent(&window);
+    }
     if with(|p| p.colors.unsaved) {
         SAVE.with(|t| t.start(TimerMode::SingleShot, SAVE_AFTER, save));
     }
     refresh();
+}
+
+/// Only what the open tab changes: the body, or the light with its switch.
+fn reset_tab(paint: &mut Paint, usual: &Paint, body: bool) {
+    *paint = if body { Paint { body: usual.body, ..*paint } } else { Paint { body: paint.body, ..*usual } };
 }
 
 fn change_part(apply: impl FnOnce(&mut Paint)) {
@@ -367,10 +389,12 @@ pub fn show(window: &MainWindow) {
         let (look, c) = (p.look, &mut p.colors);
         live.set_changed(p.own);
         live.set_lit(look.0.iter().any(|part| part.on));
+        let usual = of_eye(&eye);
         let rows = (0..PARTS.len()).map(|i| ColorPart {
             name: part_name(i),
             light: c.sample(Panel::light_sample(&look.0[i]), SAMPLE, scale),
             body: c.sample(Panel::body_sample(i, look.0[i].body), SAMPLE, scale),
+            changed: look.0[i] != usual.0[i],
         });
         let rows = rows.collect();
         bind(&c.parts, rows, || live.get_parts(), |v| live.set_parts(v));
@@ -379,7 +403,9 @@ pub fn show(window: &MainWindow) {
         let Some(i) = c.part else { return };
         let paint = look.0[i];
         live.set_title(part_name(i));
-        live.set_part_changed(paint != of_eye(&eye).0[i]);
+        let mut back = paint;
+        reset_tab(&mut back, &usual.0[i], c.body);
+        live.set_part_changed(paint != back);
         live.set_body(c.body);
         live.set_on(paint.on);
         live.set_two(c.two);
@@ -429,6 +455,48 @@ pub fn saved() -> (PcLook, bool) {
 /// The saved look, unless it is only that of an eye: nobody picks all of it by hand.
 fn chosen(look: Option<PcLook>) -> Option<PcLook> {
     look.filter(|look| EYES.iter().all(|eye| of_eye(eye) != *look))
+}
+
+/// The colour of the switches and marks: that of the set, or of the light the user has chosen for a part (the
+/// largest one first).
+pub fn accent(dark: bool) -> slint::Color {
+    let usual = of_eye(&crate::state::app().settings().eye);
+    own_light(&super::page::look(), &usual).map_or_else(
+        || crate::backdrop::accent(dark),
+        |[a, b]| {
+            let [r, g, b] = readable(blend(a, b, 0.5), dark).map(|v| encoded(v).round() as u8);
+            slint::Color::from_rgb_u8(r, g, b)
+        },
+    )
+}
+
+fn own_light(look: &PcLook, usual: &PcLook) -> Option<[Rgb; 2]> {
+    look.0.iter().zip(&usual.0).find(|(own, usual)| own.on && own.light != usual.light).map(|(own, _)| own.light)
+}
+
+fn luminance([r, g, b]: Lin) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Dark enough to be seen on the light cards, light enough on the dark ones; the hue stays.
+fn readable(color: Lin, dark: bool) -> Lin {
+    let y = luminance(color);
+    if dark && y < 0.35 {
+        let t = (0.35 - y) / (1.0 - y);
+        color.map(|v| v + (1.0 - v) * t)
+    } else if !dark && y > 0.17 {
+        color.map(|v| v * 0.17 / y)
+    } else {
+        color
+    }
+}
+
+/// Gives the window the colour of this moment.
+pub fn show_accent(window: &crate::MainWindow) {
+    let accent = accent(!crate::ui::light_theme());
+    window.global::<crate::Theme>().set_accent(accent);
+    window.global::<crate::LiveHome>().set_accent(accent);
+    window.global::<LiveColors>().set_accent(accent);
 }
 
 fn draw_sample(what: Sample, px: u32, scale: f32) -> Image {
@@ -512,6 +580,36 @@ mod tests {
         let mut own = of_eye("flower");
         own.0[RAM].on = false;
         assert_eq!(chosen(Some(own)), Some(own));
+    }
+
+    #[test]
+    fn the_accent_follows_a_light_of_the_users_own_and_stays_readable() {
+        let usual = of_eye("flower");
+        assert_eq!(own_light(&usual, &usual), None);
+        let mut own = usual;
+        own.0[RAM].light = [WHITE; 2];
+        own.0[RAM].on = false;
+        assert_eq!(own_light(&own, &usual), None, "a light that is off gives no colour");
+        own.0[RAM].on = true;
+        assert_eq!(own_light(&own, &usual), Some([WHITE; 2]));
+        own.0[0].light = [BLACK; 2];
+        assert_eq!(own_light(&own, &usual), Some([BLACK; 2]), "the cooling comes first");
+        for (_, color) in LIGHTS {
+            let c = blend(color, color, 0.5);
+            assert!(1.05 / (luminance(readable(c, false)) + 0.05) >= 4.5);
+            assert!(luminance(readable(c, true)) >= 0.349);
+        }
+    }
+
+    #[test]
+    fn a_tab_resets_only_its_own_colours() {
+        let usual = of_eye("tide").0[0];
+        let own = Paint { on: false, light: [WHITE; 2], body: Some(WHITE) };
+        let (mut light, mut body) = (own, own);
+        reset_tab(&mut light, &usual, false);
+        reset_tab(&mut body, &usual, true);
+        assert_eq!(light, Paint { body: own.body, ..usual });
+        assert_eq!(body, Paint { body: usual.body, ..own });
     }
 
     #[test]

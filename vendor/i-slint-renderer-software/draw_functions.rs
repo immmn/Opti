@@ -416,10 +416,11 @@ pub(super) fn draw_rounded_rectangle_line(
         (x1, x2, x3, x4)
     };
 
-    let (x1, x2, x3, x4, x5, x6, x7, x8) = if let Some(r) = rr.radius.as_uniform() {
+    // Opti: `right` is counted from the right end, outer curve first.
+    let (x1, x2, x3, x4, right) = if let Some(r) = rr.radius.as_uniform() {
         let (x1, x2, x3, x4) =
             if y.get() < r { calculate_xxxx(r, y.get()) } else { (ZERO, ZERO, border, border) };
-        (x1, x2, x3, x4, rev(x4), rev(x3), rev(x2), rev(x1))
+        (x1, x2, x3, x4, [x1, x2, x3, x4])
     } else {
         let (x1, x2, x3, x4) = if y1 < PhysicalLength::new(rr.radius.top_left) {
             calculate_xxxx(rr.radius.top_left, y.get())
@@ -437,8 +438,51 @@ pub(super) fn draw_rounded_rectangle_line(
         } else {
             (border, border, ZERO, ZERO)
         };
-        (x1, x2, x3, x4, rev(x5), rev(x6), rev(x7), rev(x8))
+        (x1, x2, x3, x4, [x8, x7, x6, x5])
     };
+    let [x8, x7, _, x5] = right.map(rev);
+    // Opti: below the top border the two curves often share pixels (always in a border 1 px wide). Each pixel
+    // gets its colour once: blended twice, a translucent border breaks into dots.
+    if border > ZERO && y >= rr.width {
+        let total = width as u32 + (rr.right_clip.get() + extra_right_clip) as u32;
+        let clip = (rr.left_clip.get() + extra_left_clip) as u32;
+        let left = [x1, x2, x3, x4];
+        // How much of the pixel `x`, counted from its side, lies behind a curve that crosses it from `a` to `b`.
+        let behind = |a: Shifted, b: Shifted, x: u32| {
+            if x < a.floor() {
+                0
+            } else if x >= b.ceil() {
+                255
+            } else {
+                (((ONE + Shifted(x << 4) - a).0 << 8) / (ONE + b - a).0).min(255)
+            }
+        };
+        let mut edge = |x: u32| {
+            let from_right = (total + clip - 1).saturating_sub(x);
+            let outer = behind(left[0], left[1], x).min(behind(right[0], right[1], from_right));
+            let inner = behind(left[2], left[3], x).min(behind(right[2], right[3], from_right)).min(outer);
+            let mix = |b: u8, i: u8| ((b as u32 * (outer - inner) + i as u32 * inner) / 255) as u8;
+            let (b, i) = (rr.border_color, rr.inner_color);
+            line_buffer[(x - clip) as usize].blend(PremultipliedRgbaColor {
+                alpha: mix(b.alpha, i.alpha),
+                red: mix(b.red, i.red),
+                green: mix(b.green, i.green),
+                blue: mix(b.blue, i.blue),
+            });
+        };
+        // `x` here is counted from the left end of the whole rectangle, clipped or not.
+        let visible = clip..clip + width as u32;
+        let left_end = left[3].ceil().clamp(visible.start, visible.end);
+        let right_start = (total + clip).saturating_sub(right[3].ceil()).clamp(left_end, visible.end);
+        (left[0].floor().clamp(visible.start, left_end)..left_end).for_each(&mut edge);
+        let right_end = (total + clip).saturating_sub(right[0].floor()).clamp(right_start, visible.end);
+        (right_start..right_end).for_each(&mut edge);
+        if rr.inner_color.alpha > 0 && left_end < right_start {
+            let inside = (left_end - clip) as usize..(right_start - clip) as usize;
+            TargetPixel::blend_slice(&mut line_buffer[inside], rr.inner_color);
+        }
+        return;
+    }
     anti_alias(
         x1.saturating_sub(Shifted::new(rr.left_clip.get() + extra_left_clip)),
         x2.saturating_sub(Shifted::new(rr.left_clip.get() + extra_left_clip)),
@@ -466,65 +510,18 @@ pub(super) fn draw_rounded_rectangle_line(
         if l < r {
             TargetPixel::blend_slice(&mut line_buffer[l..r], rr.border_color)
         }
-    } else {
-        if border > ZERO {
-            // 3. draw the border (between x2 and x3)
-            if ONE + x2 <= x3 {
-                TargetPixel::blend_slice(
-                    &mut line_buffer[x2
-                        .ceil()
-                        .saturating_sub((rr.left_clip.get() + extra_left_clip) as u32)
-                        .min(width as u32) as usize
-                        ..x3.floor()
-                            .saturating_sub((rr.left_clip.get() + extra_left_clip) as u32)
-                            .min(width as u32) as usize],
-                    rr.border_color,
-                )
-            }
-            // 4. anti-aliasing for the contents (x3 .. x4)
-            anti_alias(
-                x3.saturating_sub(Shifted::new(rr.left_clip.get() + extra_left_clip)),
-                x4.saturating_sub(Shifted::new(rr.left_clip.get() + extra_left_clip)),
-                &mut |x, cov| {
-                    if x >= width {
-                        return;
-                    }
-                    let col = interpolate_color(cov, rr.border_color, rr.inner_color);
-                    line_buffer[x].blend(col);
-                },
-            );
-        }
-        if rr.inner_color.alpha > 0 {
-            // 5. inside (x4 .. x5)
-            let begin = x4
-                .ceil()
-                .saturating_sub((rr.left_clip.get() + extra_left_clip) as u32)
-                .min(width as u32);
-            let end = x5.floor().min(width as u32);
-            if begin < end {
-                TargetPixel::blend_slice(
-                    &mut line_buffer[begin as usize..end as usize],
-                    rr.inner_color,
-                )
-            }
-        }
-        if border > ZERO {
-            // 6. border anti-aliasing: x5..x6
-            anti_alias(x5, x6, &mut |x, cov| {
-                if x >= width {
-                    return;
-                }
-                let col = interpolate_color(cov, rr.inner_color, rr.border_color);
-                line_buffer[x].blend(col)
-            });
-            // 7. border x6 .. x7
-            if ONE + x6 <= x7 {
-                TargetPixel::blend_slice(
-                    &mut line_buffer[x6.ceil().min(width as u32) as usize
-                        ..x7.floor().min(width as u32) as usize],
-                    rr.border_color,
-                )
-            }
+    } else if rr.inner_color.alpha > 0 {
+        // 5. inside (x4 .. x5)
+        let begin = x4
+            .ceil()
+            .saturating_sub((rr.left_clip.get() + extra_left_clip) as u32)
+            .min(width as u32);
+        let end = x5.floor().min(width as u32);
+        if begin < end {
+            TargetPixel::blend_slice(
+                &mut line_buffer[begin as usize..end as usize],
+                rr.inner_color,
+            )
         }
     }
     anti_alias(x7, x8, &mut |x, cov| {
@@ -1099,4 +1096,48 @@ fn rgb565_be_blend() {
     let mut be = Rgb565BigEndianPixel::from_rgb(255, 255, 255);
     be.blend(color);
     assert_eq!(le.0.swap_bytes(), be.0);
+}
+
+/// Opti: a translucent border over a translucent fill has no pixel stronger than the border itself, and a
+/// clipped part looks the same as the whole.
+#[test]
+fn a_translucent_border_is_blended_once() {
+    use alloc::{vec, vec::Vec};
+    let color = |a: u8| PremultipliedRgbaColor { alpha: a, red: a, green: a, blue: a };
+    let clear = PremultipliedRgbaColor::default();
+    for (w, h, r) in [(36i16, 28i16, 14i16), (40, 22, 11), (120, 36, 18), (8, 8, 4), (9, 9, 4), (30, 20, 6), (20, 12, 0)] {
+        for border in [1i16, 2, 3] {
+            let rr = |left: i16, right: i16| super::RoundedRectangle {
+                radius: super::PhysicalBorderRadius::new_uniform(r),
+                width: PhysicalLength::new(border),
+                border_color: color(56),
+                inner_color: color(20),
+                left_clip: PhysicalLength::new(left),
+                right_clip: PhysicalLength::new(right),
+                top_clip: PhysicalLength::new(0),
+                bottom_clip: PhysicalLength::new(0),
+            };
+            for y in 0..h {
+                let line = PhysicalLength::new(y);
+                let span = |w: i16| PhysicalRect::new(euclid::point2(0, 0), euclid::size2(w, h));
+                let mut whole = vec![clear; w as usize];
+                draw_rounded_rectangle_line(&span(w), line, &rr(0, 0), &mut whole, 0, 0);
+                assert!(whole.iter().all(|p| p.alpha <= 56), "{w}x{h} r{r} b{border} y{y}: {whole:?}");
+                // In a circle the middle pixel still belongs to the curve.
+                if w > 2 * r {
+                    assert_eq!(whole[w as usize / 2].alpha, if y < border || y >= h - border { 56 } else { 20 });
+                }
+                let mirrored: Vec<_> = whole.iter().rev().copied().collect();
+                assert!(whole.iter().zip(&mirrored).all(|(a, b)| a.alpha.abs_diff(b.alpha) <= 1), "{whole:?}");
+                if y >= border && y < h - border {
+                    for (left, right) in [(3, 0), (0, 3), (5, 2)] {
+                        let mut part = vec![clear; (w - left - right) as usize];
+                        draw_rounded_rectangle_line(&span(w - left - right), line, &rr(left, right), &mut part, 0, 0);
+                        let same = &whole[left as usize..(w - right) as usize];
+                        assert!(part.iter().zip(same).all(|(a, b)| a.alpha == b.alpha), "{w}x{h} y{y}");
+                    }
+                }
+            }
+        }
+    }
 }

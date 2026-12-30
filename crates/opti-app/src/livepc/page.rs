@@ -536,13 +536,13 @@ fn frame() {
     let live = window.global::<LiveHome>();
     let motion = window.global::<crate::Theme>().get_motion();
     let eye = window.global::<crate::Appearance>().get_eye();
+    let rim = window.global::<crate::Theme>().get_accent();
     with(|p| {
         let now = Instant::now();
         let dt = p.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
         let index = |id: &String| p.parts.iter().position(|part| part.device.id == *id);
         let (chosen, hot) = (p.chosen(), p.hot.as_ref().and_then(index));
         let open = p.choice != Choice::Nothing;
-        let rim = crate::backdrop::accent(!ui::light_theme());
         p.light_pump(&eye);
         let Some(rig) = p.rig.as_mut().filter(|_| !p.stale) else { return };
         // While the area changes its size the old picture stretches.

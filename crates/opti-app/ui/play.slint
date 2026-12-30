@@ -207,7 +207,6 @@ component GameLine inherits Rectangle {
             alignment: center;
             PillButton {
                 height: 32px;
-                on-glass: true;
                 text: Tr.t("play.restore");
                 clicked => { Play.confirm-game(root.item.path); }
             }
@@ -317,7 +316,6 @@ component Sheet inherits Glass {
                 overflow: elide;
             }
             if root.action != "" : PillButton {
-                on-glass: true;
                 horizontal-stretch: 0;
                 text: root.action;
                 clicked => { root.act(); }
@@ -484,7 +482,6 @@ component GameModeDialog inherits Sheet {
             if Play.now-title != "" : VerticalLayout {
                 alignment: center;
                 PillButton {
-                    on-glass: true;
                     text: Tr.t("play.end");
                     clicked => { Play.end-game(); }
                 }
@@ -739,7 +736,6 @@ component SceneEditor inherits Sheet {
         VerticalLayout {
             alignment: center;
             PillButton {
-                on-glass: true;
                 text: Tr.t("play.edit.add_app");
                 clicked => { Play.edit-add-app(); }
             }
@@ -806,14 +802,12 @@ component SceneEditor inherits Sheet {
         spacing: 8px;
         PillButton {
             horizontal-stretch: 0;
-            on-glass: true;
             text: Tr.t("play.edit.reset");
             clicked => { Play.edit-reset(); }
         }
         Rectangle { }
         PillButton {
             horizontal-stretch: 0;
-            on-glass: true;
             text: Tr.t("play.edit.cancel");
             clicked => { Play.edit-cancel(); }
         }
@@ -1007,14 +1001,12 @@ component RulesEditor inherits Sheet {
         }
         PillButton {
             horizontal-stretch: 0;
-            on-glass: true;
             text: Tr.t("auto.add_file");
             clicked => { Play.add-rule-file(); }
         }
         Rectangle { }
         PillButton {
             horizontal-stretch: 0;
-            on-glass: true;
             text: Tr.t("auto.done");
             clicked => { Play.close-rules(); }
         }
@@ -1185,7 +1177,6 @@ export component PlayPage inherits Rectangle {
         font-size: 14px;
     }
     scenes := PillButton {
-        on-glass: true;
         x: root.width - self.width - 8px;
         y: 6px;
         width: self.preferred-width;
@@ -1215,7 +1206,6 @@ export component PlayPage inherits Rectangle {
         line: Play.now-title != "" ? Tr.t("play.now") + ": " + Play.now-title
             : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
         PillButton {
-            on-glass: true;
             text: Tr.t("dial.mode");
             clicked => { Play.mode-open = true; }
         }
@@ -1238,12 +1228,10 @@ export component PlayPage inherits Rectangle {
         line: Play.candidates.length > 0 ? Tr.t("dial.candidates") + ": " + Play.candidates.length
             : Play.last-game != "" ? Tr.t("dial.last") + ": " + Play.last-game : Tr.t("dial.no_games");
         PillButton {
-            on-glass: true;
             text: Tr.t("dial.list");
             clicked => { Play.games-open = true; }
         }
         PillButton {
-            on-glass: true;
             text: Tr.t("dial.add");
             clicked => { Play.add-game(); }
         }
@@ -1262,7 +1250,6 @@ export component PlayPage inherits Rectangle {
         line: !Play.sound-available ? (ApoSetup.status != "" ? ApoSetup.status : Tr.t("dial.no_engine"))
             : Play.auto-now != "" ? Play.auto-now : Play.rules-names != "" ? Play.rules-names : Tr.t("dial.no_rules");
         if Play.sound-available : PillButton {
-            on-glass: true;
             text: Play.rules.length == 0 ? Tr.t("auto.add") : Tr.t("auto.setup");
             clicked => { Play.open-rules(); }
         }

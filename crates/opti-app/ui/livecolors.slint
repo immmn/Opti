@@ -9,6 +9,8 @@ export struct ColorPart {
     name: string,
     light: image,
     body: image,
+    // Other colours than those of the set.
+    changed: bool,
 }
 
 export struct ColorDot {
@@ -57,7 +59,10 @@ export global LiveColors {
     callback hover(int);
     // Opens the window of a part: its light or its body; what is open already closes.
     callback edit(int, bool);
+    // Of the open part — what its open tab changes.
     callback reset-part();
+    // The whole part.
+    callback reset-one(int);
     callback tab(bool);
     callback switch(bool);
     callback split(bool);
@@ -204,8 +209,10 @@ export component ColorPanel inherits Rectangle {
         selected: id == Appearance.eye;
         clicked => { Appearance.pick-eye(id); }
     }
-    for part[i] in LiveColors.parts : Rectangle {
+    for part[i] in LiveColors.parts : cell := Rectangle {
         property <length> step: (root.width - 2 * root.pad - 116px) / LiveColors.parts.length;
+        // A narrow window: the button beside the samples needs the room between them.
+        property <length> box: self.step < 200px ? 30px : 34px;
         x: root.pad + i * self.step;
         y: 182px;
         width: self.step - 6px;
@@ -223,12 +230,12 @@ export component ColorPanel inherits Rectangle {
                 font-weight: 600;
                 vertical-alignment: center;
             }
-            Rectangle { width: 6px; }
+            Rectangle { width: cell.box < 34px ? 2px : 6px; }
             VerticalLayout {
                 alignment: center;
                 Sample {
-                    width: 34px;
-                    height: 34px;
+                    width: cell.box;
+                    height: cell.box;
                     size: 24px;
                     picture: part.light;
                     on: LiveColors.part == i && !LiveColors.body;
@@ -239,14 +246,25 @@ export component ColorPanel inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Sample {
-                    width: 34px;
-                    height: 34px;
+                    width: cell.box;
+                    height: cell.box;
                     size: 24px;
                     radius: 11px;
                     picture: part.body;
                     on: LiveColors.part == i && LiveColors.body;
                     label: part.name + ": " + Tr.t("colors.body");
                     clicked => { LiveColors.edit(i, true); }
+                }
+            }
+            if part.changed : VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 26px;
+                    glyph: 13px;
+                    icon: @image-url("icons/refresh.svg");
+                    tint: Theme.text-2;
+                    label: part.name + ": " + Tr.t("colors.reset_one");
+                    clicked => { LiveColors.reset-one(i); }
                 }
             }
         }
@@ -364,10 +382,6 @@ export component PartColors inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
-        if LiveColors.part-changed : Link {
-            text: Tr.t("colors.reset_part");
-            clicked => { LiveColors.reset-part(); }
-        }
     }
     HorizontalLayout {
         spacing: 6px;
@@ -472,6 +486,14 @@ export component PartColors inherits VerticalLayout {
             x: -8px;
             text: Tr.t("colors.everywhere");
             clicked => { LiveColors.everywhere(); }
+        }
+    }
+    if LiveColors.part-changed : Rectangle {
+        height: 32px;
+        Link {
+            x: -8px;
+            text: LiveColors.body ? Tr.t("colors.reset_body") : Tr.t("colors.reset_light");
+            clicked => { LiveColors.reset-part(); }
         }
     }
 }

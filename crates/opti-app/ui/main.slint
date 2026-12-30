@@ -497,7 +497,7 @@ component CaptionButton inherits Rectangle {
     }
 }
 
-// The light under the pointer, as round as the tiles of the rail. It runs from button to button; the first one gets it in place.
+// The light under the pointer, inside the capsule of the button. It runs from button to button; the first one gets it in place.
 component CaptionLight inherits Rectangle {
     // The button under the pointer, -1 — none; the last of three is "close".
     in property <int> over: -1;
@@ -510,20 +510,31 @@ component CaptionLight inherits Rectangle {
             root.last = root.over;
         }
     }
-    x: 7px + root.last * 40px;
-    y: 2px;
-    width: 32px;
-    height: 28px;
-    border-radius: 10px;
+    x: 8px + root.last * 40px;
+    y: 5px;
+    width: 30px;
+    height: 22px;
+    border-radius: 11px;
     property <color> tint: root.last == 2 ? #c42b1c : Theme.bg-text.with-alpha(root.pressed ? 0.2 : 0.12);
     background: root.over < 0 ? root.tint.with-alpha(0) : root.pressed && root.last == 2 ? #a32317 : root.tint;
     animate x { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
     animate background { duration: Theme.ms(140ms); }
 }
 
-// Minimize, maximize or restore, close: bare glyphs on the backdrop, 126 px, 12 px from the right edge
+// Minimize, maximize or restore, close: glyphs on the backdrop, each in a capsule of its own, 126 px, 12 px from the right edge
 // (Rust's hit test gives these 138 px to the buttons, `ui::TITLE_BUTTONS`).
 component CaptionButtons inherits Rectangle {
+    // A glass capsule for each glyph; the light runs from one to the next.
+    for n in 3 : Rectangle {
+        x: 5px + n * 40px;
+        y: 2px;
+        width: 36px;
+        height: 28px;
+        border-radius: 14px;
+        background: Theme.bg-text.with-alpha(0.08);
+        border-width: 1px;
+        border-color: Theme.bg-text.with-alpha(Theme.dark ? 0.22 : 0.16);
+    }
     CaptionLight {
         over: least.hovered ? 0 : most.hovered ? 1 : close.hovered ? 2 : -1;
         pressed: least.pressed || most.pressed || close.pressed;
@@ -548,6 +559,16 @@ component CaptionButtons inherits Rectangle {
 
 // The hidden menu's button at the left end of the strip (`ui::MENU_BUTTON`).
 component MenuButton inherits Rectangle {
+    Rectangle {
+        x: 5px;
+        y: 2px;
+        width: 36px;
+        height: 28px;
+        border-radius: 14px;
+        background: Theme.bg-text.with-alpha(0.08);
+        border-width: 1px;
+        border-color: Theme.bg-text.with-alpha(Theme.dark ? 0.22 : 0.16);
+    }
     CaptionLight {
         over: menu.hovered ? 0 : -1;
         pressed: menu.pressed;

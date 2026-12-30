@@ -19,6 +19,7 @@ pub mod splash;
 mod view;
 mod water;
 
+pub use colors::show_accent;
 pub use page::{connect, drawn, fill, follow, forget, rest};
 pub use sensors::{Measured, Part, Sensors};
 
