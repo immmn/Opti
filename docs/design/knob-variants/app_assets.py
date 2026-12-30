@@ -8,4 +8,5 @@ def shaded(i, px, pad, drop, blur, alpha):   # pad, drop і blur — у пікс
 k = Image.open(f'{src}/knob.png').convert('RGBA'); px = k.width/266; shaded(k, px, 50, 20, 11, .42).save(f'{out}/knob.webp', quality=88, alpha_quality=92, method=6)
 b, f = (Image.open(f'{src}/cell{n}.png').convert('RGBA') for n in 'bf'); px = b.width/(10.4*14.4)
 shaded(b, px, 44, 16, 10, .38).save(f'{out}/cellb.webp', quality=88, alpha_quality=92, method=6); f.save(f'{out}/cellf.webp', quality=88, alpha_quality=92, method=6)
-Image.open(f'{src}/collar.png').save(f'{out}/collar.webp', quality=90, alpha_quality=94, method=6)
+for n in ('collar', 'port'):   # немає рендера — лишається той, що є
+    if os.path.exists(f'{src}/{n}.png'): Image.open(f'{src}/{n}.png').save(f'{out}/{n}.webp', quality=90, alpha_quality=94, method=6)

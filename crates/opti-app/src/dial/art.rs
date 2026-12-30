@@ -45,6 +45,10 @@ const GLASS: Point = [4.65, 11.2];
 const INSIDE: [f32; 4] = [2.0, 5.5, 7.3, 16.9];
 /// Tubes leave the capsule so far below its middle.
 const MOUTHS: [f32; 3] = [-2.7, 0.0, 2.7];
+/// The side of a port's picture; from its middle to the end of the flange; from there back to the end of the tube.
+const PORT: f32 = 27.0;
+const PORT_END: f32 = 9.5;
+const PORT_IN: f32 = 17.0;
 /// Room for the shadow around the parts, as in `app_assets.py`.
 const PADS: [f32; 2] = [50.0, 44.0];
 
@@ -128,7 +132,8 @@ fn polar([x, y]: Point, a: f32, r: f32) -> Point {
 
 pub const GRID: f32 = 24.0;
 
-/// An outline of an icon in a grid of 24: where the liquid may stand and where the tube comes in.
+/// An outline of an icon in a grid of 24: where the liquid may stand and where the tube's port ends, a little
+/// behind the glass.
 struct Shape {
     outline: &'static [Point],
     /// The edges of the cube.
@@ -139,20 +144,21 @@ struct Shape {
 }
 
 const SHAPES: [Shape; 3] = [
-    Shape { outline: &NOTE, edges: &[], bottom: 22.0, top: 2.6, inlet: [3.9, 18.8] },
+    Shape { outline: &NOTE, edges: &[], bottom: 22.0, top: 2.6, inlet: [4.6, 18.9] },
     Shape {
-        outline: &[[13.2, 2.0], [4.6, 13.4], [10.6, 13.4], [9.6, 22.0], [19.4, 9.6], [13.3, 9.6]],
+        outline: &[[13.6, 1.8], [4.4, 13.2], [10.4, 13.2], [9.3, 22.3], [20.0, 9.4], [13.6, 9.4]],
         edges: &[],
-        bottom: 22.0,
-        top: 2.0,
-        inlet: [5.4, 12.8],
+        bottom: 22.3,
+        top: 1.8,
+        // Under the wing, where the edge is straight.
+        inlet: [10.6, 16.7],
     },
     Shape {
         outline: &[[12.0, 2.0], [20.6, 6.8], [20.6, 17.2], [12.0, 22.0], [3.4, 17.2], [3.4, 6.8]],
         edges: &[&[[3.6, 6.9], [12.0, 11.7], [20.4, 6.9]], &[[12.0, 11.7], [12.0, 21.7]]],
         bottom: 22.0,
         top: 2.0,
-        inlet: [3.6, 12.0],
+        inlet: [3.9, 12.0],
     },
 ];
 
@@ -500,6 +506,19 @@ impl Vessel {
         Vessel { piece, n, at, step, mask, empty: paints.empty(), over }
     }
 
+    /// The part of a sprite that stands behind the glass is not seen.
+    fn cover(&self, mut s: Sprite) -> Sprite {
+        let [left, top, w, h] = self.piece.area;
+        for (i, p) in s.px.iter_mut().enumerate() {
+            let (x, y) = (s.x + i as i32 % s.w - left, s.y + i as i32 / s.w - top);
+            if (0..w).contains(&x) && (0..h).contains(&y) {
+                let seen = 255 - u32::from(self.mask[(y * w + x) as usize]);
+                *p = p.map(|v| (u32::from(v) * seen / 255) as u8);
+            }
+        }
+        s
+    }
+
     pub fn draw(&mut self, c: &Channel) {
         let w = self.piece.area[2] as usize;
         let Shape { bottom, top, .. } = SHAPES[self.n];
@@ -692,18 +711,19 @@ impl Needle {
 }
 
 /// The rendered parts, unpacked.
-pub struct Raws([Raw; 4]);
+pub struct Raws([Raw; 5]);
 
 impl Raws {
     pub fn load() -> Option<Raws> {
-        let files: [&[u8]; 4] = [
+        let files: [&[u8]; 5] = [
             include_bytes!("../../assets/dial/knob.webp"),
             include_bytes!("../../assets/dial/cellb.webp"),
             include_bytes!("../../assets/dial/cellf.webp"),
             include_bytes!("../../assets/dial/collar.webp"),
+            include_bytes!("../../assets/dial/port.webp"),
         ];
-        let [a, b, c, d] = files.map(unwebp);
-        Some(Raws([a?, b?, c?, d?]))
+        let [a, b, c, d, e] = files.map(unwebp);
+        Some(Raws([a?, b?, c?, d?, e?]))
     }
 }
 
@@ -749,7 +769,8 @@ impl Art {
         let dots: Vec<Point> = (0..marks).map(|n| polar(knob, angle(n as f32, marks), RING * u)).collect();
         let tube = |points: [Point; 4]| Tube::new(bezier(points), 18.0 * u, u, paints, &[]);
         let out = |n: usize| {
-            let ([x0, y0], [x1, y1]) = (on(5.0, MOUTHS[n]), inlets[n]);
+            let ([x0, y0], [end, y1]) = (on(5.0, MOUTHS[n]), inlets[n]);
+            let x1 = end - PORT_IN * u;
             let k = (x1 - x0) * 0.55;
             tube([[x0, y0], [x0 + k, y0], [x1 - k, y1], [x1, y1]])
         };
@@ -761,7 +782,7 @@ impl Art {
             [cell[0], cell[1] + 153.0 * u],
         ]);
 
-        let Raws([knob_raw, back, front, collar]) = raws;
+        let Raws([knob_raw, back, front, collar, port]) = raws;
         let around = |raw: &Raw, m: Point, w: f32| {
             let h = w * raw.1 as f32 / raw.0 as f32;
             part(raw, [m[0] - w / 2.0, m[1] - h / 2.0], [w, h])
@@ -772,14 +793,17 @@ impl Art {
         let back = part(back, corner.map(|v| v - pad), size.map(|v| v + 2.0 * pad));
         let front = part(front, corner, size);
         let glass = Glass::new(corner, CELL * u, &back, &front);
-        let mut still = vec![turned(&around(collar, polar(knob, 3.0 * FRAC_PI_4, 138.0 * u), 40.0 * u), FRAC_PI_4)];
-        still.extend(inlets.map(|[x, y]| around(collar, [x - 7.0 * u, y], 24.0 * u)));
-        still.push(around(knob_raw, knob, 2.0 * (133.0 + PADS[0]) * u));
-        still.extend([back, front]);
         let vessels = [0, 1, 2].map(|n| {
             let top = place.card_step * n as f32 + (place.card_h - place.vessel) / 2.0;
             Vessel::new(n, far([place.vessel_x, top]), place.vessel * scale, paints)
         });
+        let mut still = vec![turned(&around(collar, polar(knob, 3.0 * FRAC_PI_4, 138.0 * u), 40.0 * u), FRAC_PI_4)];
+        still.extend([0, 1, 2].map(|n| {
+            let [x, y] = inlets[n];
+            vessels[n].cover(around(port, [x - PORT_END * u, y], PORT * u))
+        }));
+        still.push(around(knob_raw, knob, 2.0 * (133.0 + PADS[0]) * u));
+        still.extend([back, front]);
         Art {
             place,
             still,
