@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>«Ігри й сцени»: ручка й п’ять схожих</title>
-<meta name="claude:search" content="Живий макет сторінки «Ігри й сцени» програми Opti: ручка, важіль, вентиль, приймач, капсули й барабан перемикають сцени, а рідина наповнює трубки та іконки. Interactive UI prototype, knob, lever, valve, liquid.">
+<title>«Ігри й сцени»: ручка з капсулою</title>
+<meta name="claude:search" content="Живий макет сторінки «Ігри й сцени» програми Opti: ручка перемикає сцени, скляна капсула поруч набирає колір сцени й віддає рідину трубками в іконки. Interactive UI prototype, knob, capsule, liquid.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,12 +13,12 @@
   <div class="seg" id="vars" role="group" aria-label="Варіант"></div>
   <div class="seg" id="play" role="group" aria-label="Чи йде гра"><button data-now="">Гри немає</button><button data-now="1">Іде гра</button></div>
   <div class="seg" id="mode" role="group" aria-label="День чи ніч"><button data-dark="">День</button><button data-dark="1">Ніч</button></div>
+  <div class="seg" id="names" role="group" aria-label="Довжина назв"><button data-long="">Звичайні назви</button><button data-long="1">Довгі назви</button></div>
   <p id="about"></p>
 </header>
 <main id="fit"><div class="win" id="win"></div></main>
 <script src="eye.js"></script>
 <script src="icons.js"></script>
-<script src="img/frames.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

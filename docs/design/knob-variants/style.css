@@ -33,6 +33,9 @@ h3{font-size:15px;font-weight:650;line-height:1.3}
 .mu{color:var(--mu)}.hd .mu{color:var(--bgm)}
 .sm{font-size:13px;line-height:1.42;text-wrap:pretty}
 
+/* Довга назва: один рядок, далі три крапки */
+.cut{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
 /* Дрібні складники */
 ::selection{background:var(--on);color:#fff}
 .sw{position:relative;flex:none;width:44px;height:26px;border-radius:13px;background:var(--off);transition:background-color .2s}
@@ -58,41 +61,29 @@ h3{font-size:15px;font-weight:650;line-height:1.3}
 /* Наслідки сцени */
 .out .tx{position:absolute;left:var(--tx);right:20px;top:0;bottom:0;display:grid;align-items:center}
 .out .tx>div{grid-area:1/1;display:flex;flex-direction:column;align-items:flex-start}
-.out b{font-size:21px;font-weight:650;letter-spacing:-.01em;line-height:1.25}.out small{font-size:13px;line-height:1.4;color:var(--mu);margin-top:2px;text-wrap:pretty}.out .b{margin-top:11px}
-.out.col .tx{align-items:start;top:var(--ty)}.out.col b{font-size:20px}
+.out b{font-size:21px;font-weight:650;letter-spacing:-.01em;line-height:1.25}.out small{font-size:13px;line-height:1.4;color:var(--mu);margin-top:2px}.out .b{margin-top:11px}
 .menu{z-index:9;width:220px;padding:8px;border-radius:20px;background:var(--solid);color:var(--ink);box-shadow:0 0 0 1px var(--off),0 18px 40px #04122a40;animation:menu .2s cubic-bezier(.16,1,.3,1)}
 @keyframes menu{from{opacity:0;transform:translateY(-6px)}}
-.menu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:38px;padding:0 12px;border-radius:13px;font-weight:600}.menu button:hover{background:var(--raised)}
+.menu button{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;height:38px;padding:0 12px;border-radius:13px;font-weight:600}.menu button:hover{background:var(--raised)}
 
 /* Прилади */
 .dev{touch-action:none;cursor:grab;user-select:none}.dev.held{cursor:grabbing}
-.dev img,.dev canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.dev img{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
 .pos{transform:translate(-50%,-50%);display:grid;justify-items:center;gap:3px;min-width:44px;padding:7px 11px;border-radius:17px;font-weight:600;color:var(--bgt);transition:background-color .25s,color .25s}
 .pos:hover{background:var(--raised);color:var(--ink)}.pos.hot{background:var(--inv);color:var(--inv-t)}
-.pos.row{display:flex;align-items:center;gap:9px;height:40px;padding:0 15px 0 12px;transform:translateY(-50%);border-radius:20px}.v2 .pos.row{height:36px}.pos.mid{transform:translate(-50%,-50%)}
 .knob{border-radius:50%;filter:drop-shadow(0 20px 22px #0b233852)}
 .needle{position:absolute;inset:0;pointer-events:none}
 .needle::after{content:'';position:absolute;left:50%;top:21%;width:9px;height:46px;margin-left:-4.5px;border-radius:5px;background:color-mix(in oklab,#f7fbff,var(--lamp) calc(var(--lit)*100%));box-shadow:inset 0 1px 2px #0006,0 0 0 1.5px #0b233866}
-.lever,.wheel,.drum{filter:drop-shadow(0 16px 20px #0b23384d)}.lever{border-radius:44px}
-.shd{position:absolute;left:14%;width:72%;top:calc(50% - 26px);height:56px;border-radius:28px;background:#050c16;opacity:.5;filter:blur(12px)}
-.tank{width:148px;height:116px;border-radius:14px}.tank img,.cap img,.tank svg:not(.ic),.cap svg:not(.ic){position:absolute;inset:0;width:100%;height:100%}
+/* Капсула на кріпленні */
+.cell{filter:drop-shadow(0 16px 20px #0b23384d);pointer-events:none}.cell img,.cell svg,.cap img,.cap svg:not(.ic){position:absolute;inset:0;width:100%;height:100%}
+.cs{fill:#fff;opacity:.42}.cell .shine{stroke-width:.24;opacity:.5}
 .gls{fill:var(--g1)}.shine{fill:none;stroke:#fff;stroke-width:3.5;stroke-linecap:round;opacity:.42}
-.tank span{position:absolute;top:122px;display:flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:16px;font-weight:600;color:var(--bgt);white-space:nowrap;transition:background-color .25s,color .25s}.tank .lf{right:86px}.tank .rt{left:86px}
-.tank:hover span{background:var(--raised);color:var(--ink)}.tank[aria-pressed=true] span{background:var(--inv);color:var(--inv-t)}
-.valve{border-radius:50%;filter:drop-shadow(0 18px 18px #0b233859)}
-.radio{left:92px;right:12px;top:104px;height:272px}
-.ticks{stroke:var(--mu);stroke-width:2;stroke-linecap:round;fill:none}.v4 .pos{color:var(--ink)}.v4 .pos.hot{color:var(--inv-t)}.scale{border-radius:20px}
-.hand{position:absolute;left:-7px;top:10px;width:14px;height:60px;border-radius:7px;background:linear-gradient(90deg,#8c98a6,#f4f8fc 38%,#aab5c2 62%,#6d7987);box-shadow:0 5px 10px #0b233859,inset 0 0 0 1px #0b233838}
-.hand::after{content:'';position:absolute;left:5.5px;top:9px;bottom:9px;width:3px;border-radius:2px;background:#0b2338}
 .rack i{position:absolute;top:26px;width:64px;height:208px;border-radius:26px;background:var(--off);opacity:.5;box-shadow:inset 0 5px 10px #0b233859}
 .dock{width:176px;height:336px;filter:drop-shadow(0 16px 20px #0b23384d);transition:filter .2s}.dock.near{filter:drop-shadow(0 16px 20px #0b23384d) brightness(1.35)}
 .eject{transform:translateX(-50%)}.eject:disabled{visibility:hidden}
 .cap{left:0;top:0;border-radius:24px;touch-action:none;cursor:grab;will-change:transform}.cap.held{cursor:grabbing;filter:drop-shadow(0 22px 18px #0b233873)}
 .medal{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px;border-radius:50%;display:grid;place-items:center;background:#f8fbfe;color:#0f2740;box-shadow:0 2px 6px #0b233859}
 .capn{top:442px;transform:translateX(-50%);font-weight:600;color:var(--ink)}
-.band{position:absolute;left:18.5%;width:63%;top:9%;bottom:9%;overflow:hidden;color:#0f2740}
-.band button{position:absolute;left:0;right:0;top:50%;height:64px;margin-top:-32px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:25px;font-weight:650;letter-spacing:-.01em;border-radius:14px;cursor:pointer}
-.lens{position:absolute;left:17%;width:66%;top:calc(50% - 38px);height:76px;border-radius:18px;pointer-events:none;background:linear-gradient(#ffffff8c,#fff0 30%),color-mix(in oklab,transparent,var(--lamp) calc(var(--lit)*34%));box-shadow:inset 0 0 0 2px color-mix(in oklab,#5b6b7c,var(--lamp) calc(var(--lit)*100%)),0 8px 16px #0b233833}
 
 .still *,.still *::before,.still *::after{animation:none!important;transition:none!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
