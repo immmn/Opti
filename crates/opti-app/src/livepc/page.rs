@@ -203,7 +203,7 @@ pub fn connect(window: &MainWindow) {
         }
     });
     // `pixel` — the length of a physical pixel; the window size makes the glass follow the backdrop.
-    live.on_plate(|x, y, w, h, radius, window_w, window_h, pixel, _eye, dark| {
+    window.global::<crate::Frost>().on_plate(|x, y, w, h, radius, window_w, window_h, pixel, _eye, dark| {
         let scale = 1.0 / pixel;
         let window = [window_w, window_h].map(|v| (v * scale).round() as u32);
         crate::glass::plate((window[0], window[1]), [x, y, w, h].map(|v| v * scale), radius, scale, dark)

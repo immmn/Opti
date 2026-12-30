@@ -1,0 +1,6 @@
+// Slint draws its own grey plate under the content of every `Tooltip` and takes it from a file of this
+// name; `build.rs` puts this folder first. Opti's tips have a look of their own (`Tip`), so: nothing here.
+export component ToolTipImpl inherits Rectangle {
+    in property <styled-text> text;
+    @children
+}

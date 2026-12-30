@@ -175,18 +175,16 @@ component GameLine inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text {
+            NameText {
                 text: root.item.title;
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 600;
-                overflow: elide;
             }
-            Text {
+            NameText {
                 text: root.item.detail;
                 color: Theme.text-2;
                 font-size: 11px;
-                overflow: elide;
             }
         }
         if root.candidate : VerticalLayout {
@@ -626,7 +624,7 @@ component Picker inherits Card {
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
-                        Text {
+                        NameText {
                             horizontal-stretch: 1;
                             text: c.name;
                             color: c.id == "" ? Theme.text-2 : Theme.text;
@@ -634,7 +632,6 @@ component Picker inherits Card {
                             font-size: 13px;
                             font-weight: c.selected ? 600 : 400;
                             vertical-alignment: center;
-                            overflow: elide;
                         }
                         if c.selected : VerticalLayout {
                             alignment: center;
@@ -814,17 +811,15 @@ component SceneEditor inherits Card {
                         VerticalLayout {
                             alignment: center;
                             horizontal-stretch: 1;
-                            Text {
+                            NameText {
                                 text: a.name;
                                 color: Theme.text;
                                 font-size: 12px;
-                                overflow: elide;
                             }
-                            Text {
+                            NameText {
                                 text: a.path;
                                 color: Theme.text-3;
                                 font-size: 10px;
-                                overflow: elide;
                             }
                         }
                         VerticalLayout {
@@ -935,18 +930,16 @@ component RuleLine inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             min-width: 0px;
-            Text {
+            NameText {
                 text: root.item.name;
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 600;
-                overflow: elide;
             }
-            Text {
+            NameText {
                 text: root.item.path;
                 color: Theme.text-2;
                 font-size: 10px;
-                overflow: elide;
             }
         }
         VerticalLayout {
@@ -1154,18 +1147,16 @@ component RunningChooser inherits Card {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 2px;
-                                Text {
+                                NameText {
                                     text: a.name;
                                     color: Theme.text;
                                     font-size: 13px;
                                     font-weight: 600;
-                                    overflow: elide;
                                 }
-                                Text {
+                                NameText {
                                     text: a.path;
                                     color: Theme.text-2;
                                     font-size: 10px;
-                                    overflow: elide;
                                 }
                             }
                         }

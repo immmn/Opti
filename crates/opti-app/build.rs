@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
+    let config = slint_build::CompilerConfiguration::new()
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles)
+        // `ui/std-widgets-impl.slint` stands in for Slint's own file.
+        .with_include_paths(vec!["ui".into()]);
     slint_build::compile_with_config("ui/main.slint", config).expect("розмітка Slint має компілюватися");
     embed_exe_icon();
 }

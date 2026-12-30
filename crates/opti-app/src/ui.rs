@@ -1732,7 +1732,8 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     // OPTI_SCREENSHOT_DIAL=<id>[;…] — "Games and scenes": these scenes one after another, 2.5 s each, shown
     // only: with it set neither the knob nor a click switches anything on this PC. Empty — no scene.
-    for (n, id) in (0u64..).zip(std::env::var("OPTI_SCREENSHOT_DIAL").unwrap_or_default().split(';').map(String::from)) {
+    for (n, id) in (0u64..).zip(std::env::var("OPTI_SCREENSHOT_DIAL").unwrap_or_default().split(';').map(String::from))
+    {
         slint::Timer::single_shot(Duration::from_millis(300 + n * 2500), move || {
             if !id.is_empty() {
                 crate::playpage::choose(Some(id));

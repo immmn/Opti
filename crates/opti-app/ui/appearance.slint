@@ -3,7 +3,7 @@
 
 import { Eye } from "eye.slint";
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle, ScrollLine } from "widgets.slint";
+import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle, ScrollLine, NameText } from "widgets.slint";
 
 export global Appearance {
     in property <[string]> eyes;
@@ -256,7 +256,7 @@ component KeyLine inherits HorizontalLayout {
             padding-left: 10px;
             padding-right: 6px;
             spacing: 4px;
-            Text {
+            NameText {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 text: root.line.label;
@@ -264,7 +264,6 @@ component KeyLine inherits HorizontalLayout {
                 animate color { duration: Theme.ms(150ms); }
                 font-size: 13px;
                 vertical-alignment: center;
-                overflow: elide;
             }
             if Keys.capturing == root.line.id : Text {
                 text: Tr.t("keys.press");
