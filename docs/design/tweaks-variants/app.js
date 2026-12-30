@@ -21,7 +21,7 @@ const SUBS = [
   ['2. Як був', VARIANTS[1][1]],
   ['2а. Зі світлом', 'Деталь на ПК світить тим яскравіше, що більше в ній увімкнено. Позначте щось і натисніть «Застосувати».'],
   ['2б. Плата окремо', 'Плата: решта ПК стає прозорою, на платі світяться доріжки. Windows: показано на екрані помпи.'],
-  ['2г. Вибране', 'Деталь світить тим яскравіше, що більше в ній увімкнено; якщо нічого, вона темна.'],
+  ['2г. Вибране', 'Увімкніть щось у деталі й натисніть «Застосувати» — вона засвітиться. Пунктир у вікні над ПК: позначено, але ще не застосовано.'],
   ['2в. Плата знизу', 'Плата: усі деталі піднімаються над нею. Windows: вікно висить над ПК, його перемикачі повторюють список.'],
 ];
 // Повзунок прокрутки: його можна тягнути, а натискання на доріжку прокручує до того місця
@@ -36,13 +36,15 @@ const BLOCK = { copilot: 'Тут Copilot — окрема програма: її
 const byId = Object.fromEntries(TW.map(t => [t.id, t]));
 let SOME;
 var st = {
-  v: 1, sub: 3, glow: true, bar: 0, note: '', part: 'gpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
-  on: new Set(SOME = 'power_plan menu_delay game_mode startup_delay ads ad_id show_ext web_search no_ducking windowed_opt dark_mode'.split(' ')), pend: new Set(['game_dvr', 'diagtrack']),
+  v: 1, sub: 3, glow: 'on', bar: 0, note: '', part: 'gpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
+  on: new Set(SOME = 'power_plan menu_delay game_mode ads ad_id show_ext web_search windowed_opt dark_mode'.split(' ')), pend: new Set(['game_dvr']),
 };
 const want = id => st.on.has(id) !== st.pend.has(id);
 const of = p => TW.filter(t => t.part === p).sort((a, b) => !!BLOCK[a.id] - !!BLOCK[b.id] || b.rec - a.rec), recs = l => l.filter(t => t.rec && !BLOCK[t.id]);
 // Лічильники й світло показують те, що вже діє; позначене діє лише після «Застосувати»
 const share = p => { const r = recs(of(p)); return r.filter(t => st.on.has(t.id)).length / r.length; };
+// Світло деталі: перша застосована оптимізація вже помітна, усі рекомендовані — на повну
+const level = p => of(p).some(t => st.on.has(t.id)) ? .6 + .4 * share(p) : 0;
 const count = p => { const r = recs(of(p)), n = r.filter(t => st.on.has(t.id)).length; return n === r.length ? 'Усе ввімкнено' : `${n} з ${r.length}`; };
 const total = () => { const r = recs(TW); return [r.filter(t => st.on.has(t.id)).length, r.length]; };
 const many = (n, a, b, c) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? a : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? b : c}`;
@@ -85,7 +87,7 @@ const desk = back => `${back ? '<rect width="640" height="374" fill="var(--deep)
 const PUMP = 'matrix(.17629 -.10178 .13293 .20995 370.615 301.381)', HOLO = 'matrix(.453 -.2615 0 .52 312 158)';
 function scene(p) {
   const sub = st.v === 1 ? st.sub : 0;
-  if ((sub === 2 || sub === 3) && p === 'board') return lay('o') + '<canvas class="tr"></canvas>' + `<div class="lay ghost"><img src="${url(`a-9-${st.eye}`)}" alt=""></div>`;
+  if ((sub === 2 || sub === 3) && p === 'board') return lay('o') + '<canvas class="tr" data-light="board"></canvas>' + `<div class="lay ghost"><img src="${url(`a-9-${st.eye}`)}" alt=""></div>`;
   if (sub === 4 && p === 'board') return lay('x');
   if (sub === 2 && p === 'win') return lay('h', 'dim') + `<div class="lay cut" style="--m:url(${url('mask-pump')})"><img src="${url(`a-h-${st.eye}`)}" alt=""></div><svg class="art" viewBox="0 0 1000 760"><g transform="${PUMP}">${desk(1)}</g></svg>`;
   if (sub >= 3 && p === 'win') return lay('9', 'dim') + `<svg class="art holo" viewBox="0 0 1000 760"><path class="beam" d="M371 301L483 236L602 324L602 -9L312 158L312 352L420 380Z"/><g transform="${HOLO}">${desk(0)}</g></svg>`;
@@ -176,9 +178,9 @@ function apply(kind) {
 // Лише стан: перемикачі, лічильники, світло
 function sync() {
   $$('[data-tw]').forEach(r => { const id = r.dataset.tw; r.setAttribute('aria-checked', want(id)); r.classList.toggle('pend', st.pend.has(id)); $('.st', r).textContent = want(id) ? 'увімкнеться' : 'вимкнеться'; });
-  $$('[data-pic]').forEach(x => x.style.setProperty('--lit', st.glow ? share(x.dataset.pic) : 1));
-  $$('[data-glow]').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.glow === st.glow));
-  const lit = p => st.v === 1 && st.sub && st.glow ? share(p) : 1;
+  $$('[data-pic]').forEach(x => x.style.setProperty('--lit', st.glow === 'all' ? 1 : st.v === 1 && st.sub ? level(x.dataset.pic) : share(x.dataset.pic)));
+  $$('[data-glow]').forEach(b => b.setAttribute('aria-pressed', b.dataset.glow === st.glow));
+  const lit = p => !(st.v === 1 && st.sub) || st.glow === 'all' ? 1 : st.glow === 'one' && p !== st.part ? 0 : level(p);
   $$('[data-light]').forEach(x => { x.style.opacity = lit(x.dataset.light); });
   $$('[data-shade]').forEach(x => { x.style.opacity = .62 * (1 - lit(x.dataset.shade)); });
   $$('[data-lamp]').forEach(x => { x.classList.toggle('on', st.on.has(x.dataset.lamp)); x.classList.toggle('mark', st.pend.has(x.dataset.lamp)); });
@@ -214,9 +216,9 @@ $('#win').addEventListener('pointerover', e => { const p = e.target.dataset?.hot
 $('#win').addEventListener('click', e => { const p = e.target.dataset?.hot; if (p) { show(p); sync(); } });
 $('#eyes').innerHTML = EYES.map(e => `<button data-eye="${e.id}" aria-label="${e.n}" title="${e.n}" style="--c:#${e.dark.accent}"></button>`).join('');
 // Щоб побачити світло: порожній ПК, частково й повністю налаштований
-function fill(k) { st.on = new Set(k === 'none' ? [] : k === 'some' ? SOME : recs(TW).map(t => t.id)); st.pend = new Set(k === 'some' ? ['game_dvr', 'diagtrack'] : []); st.done = 0; st.profile = ''; }
-$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if ('glow' in d) { st.glow = !!d.glow; return sync(); } if (d.set) { fill(d.set); lists(); return sync(); } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
+function fill(k) { st.on = new Set(k === 'none' ? [] : k === 'some' ? SOME : recs(TW).map(t => t.id)); st.pend = new Set(k === 'some' ? ['game_dvr'] : []); st.done = 0; st.profile = ''; }
+$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if ('glow' in d) { st.glow = d.glow; return sync(); } if (d.set) { fill(d.set); lists(); return sync(); } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
 const fit = () => { const f = $('#fit'), k = Math.min((f.clientWidth - 24) / 1120, (f.clientHeight - 24) / 752, 1.25); $('#win').style.transform = `scale(${k})`; };
 // #4-tide-night-gpu чи #2b-tide-board відкриває макет одразу на потрібному варіанті, оці, режимі й деталі
-for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abgc]$/.test(w)) { st.v = 1; st.sub = ' abgc'.indexOf(w[1]); } if (/^(none|all)$/.test(w)) fill(w); if (w === 'dull') st.glow = false; if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'press') setTimeout(() => $$('.sb').forEach(b => b.classList.add('drag')), 300); if (w === 'still') document.documentElement.classList.add('still'); }
+for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abgc]$/.test(w)) { st.v = 1; st.sub = ' abgc'.indexOf(w[1]); } if (/^(none|all)$/.test(w)) fill(w); if (/^(one|every)$/.test(w)) st.glow = w === 'one' ? w : 'all'; if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'press') setTimeout(() => $$('.sb').forEach(b => b.classList.add('drag')), 300); if (w === 'still') document.documentElement.classList.add('still'); }
 new ResizeObserver(fit).observe($('#fit')); paint();
