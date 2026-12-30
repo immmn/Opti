@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Кнопки вікна й «Проти стеження», варіанти</title>
+<meta name="claude:search" content="Живий макет для програми Opti: п’ять варіантів кнопок вікна (згорнути, розгорнути, закрити) і чотири варіанти списку того, що вимикає перемикач проти стеження. Є день і ніч.">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#c9cdd3;font:400 14px/1.35 "Segoe UI",system-ui,sans-serif;color:#16181d;min-height:100vh}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer}
+.mock{background:#1f2227;color:#fff;padding:12px 20px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.seg{display:flex;flex-wrap:wrap;border:1px solid #6b7280;border-radius:6px;overflow:hidden}
+.seg button{padding:9px 14px;min-height:40px}.seg button[aria-pressed=true]{background:#f4f5f7;color:#16181d;font-weight:600}
+.mock p{flex-basis:100%;margin:0;color:#e2e5ea;max-width:92ch;min-height:2.7em}
+#fit{position:relative;margin:20px auto;overflow:hidden}
+.win{position:absolute;left:0;top:0;width:1120px;height:743px;border-radius:10px;overflow:hidden;box-shadow:0 14px 40px #0005;transform-origin:0 0;user-select:none;color:var(--t);
+--t:#0f2740;--t2:#3d5872;--r:#eaf1f7;--h:#dfe9f1;--a:#0f7ad1;--inv:#0f2740;--invt:#fff;--pane:linear-gradient(150deg,#f3fbff,#f4fafe 45%,#d3f1ff);--glass:linear-gradient(150deg,#ffffffd9,#ffffff96 50%,#ffffffbd);--edge:#ffffffb0;--line:#0f274018;--off:#b4c3d3;--knob:#fff;--sh:0 8px 26px #14385a2e;--warn:#8a4b00}
+.win.night{--t:#fff;--t2:#f9dbdd;--r:#661b29;--h:#762432;--a:#ff8d93;--inv:#fff;--invt:#3f171c;--pane:linear-gradient(150deg,#7b2b3b,#4a1e29 40%,#281a1d);--glass:linear-gradient(150deg,#ffffff38,#ffffff17 45%,#ffffff24);--edge:#ffffff3d;--line:#ffffff24;--off:#8b4450;--knob:#3f171c;--sh:0 8px 26px #0006;--warn:#ffcf7a}
+.bg{position:absolute;inset:0;width:100%}
+:focus-visible{outline:2.5px solid var(--t,#fff);outline-offset:2px}
+svg{display:block;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+/* ——— Кнопки вікна ——— */
+.cap{position:absolute;right:0;top:0;height:40px;color:var(--t)}
+.cap button{position:relative;display:grid;place-items:center}
+.cap svg{position:relative}
+/* 1 капсула */
+.c1{right:12px;top:4px;height:32px;display:flex;padding:3px;border-radius:16px;background:var(--glass);box-shadow:inset 0 0 0 1px var(--edge),var(--sh)}
+.c1 button{width:40px;height:26px;border-radius:13px}
+.c1 i{position:absolute;top:3px;left:3px;width:40px;height:26px;border-radius:13px;background:var(--h);opacity:0;transition:translate .28s cubic-bezier(.22,1,.36,1),opacity .18s,background-color .2s}
+/* 2 кружки */
+.c2{right:12px;top:4px;height:32px;display:flex;gap:8px}
+.c2 button{width:32px;height:32px;border-radius:50%;background:var(--glass);box-shadow:inset 0 0 0 1px var(--edge),0 3px 10px #0002;transition:background-color .18s,scale .22s cubic-bezier(.22,1,.36,1)}
+.c2 button:hover{scale:1.08;background:var(--h)}.c2 button:active{scale:.96}
+/* 3 крапки, що розкриваються */
+.c3{right:16px;top:2px;height:36px;display:flex;align-items:center}
+.c3 button{width:34px;height:36px}
+.c3 button::before{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:var(--t);opacity:.55;transition:width .26s cubic-bezier(.22,1,.36,1),height .26s cubic-bezier(.22,1,.36,1),background-color .18s,opacity .18s}
+.c3 svg{opacity:0;scale:.5;transition:opacity .16s,scale .26s cubic-bezier(.22,1,.36,1)}
+.c3:hover button::before,.c3:focus-within button::before{width:28px;height:28px;background:var(--r);opacity:1}
+.c3:hover svg,.c3:focus-within svg{opacity:1;scale:1}.c3 button:hover::before{background:var(--h)!important}
+/* 4 кут */
+.c4{height:36px;display:flex;padding:0 6px 0 12px;border-radius:0 0 0 22px;background:var(--glass);box-shadow:inset 1px -1px 0 var(--edge),var(--sh)}
+.c4 button{width:42px;height:36px}.c4 button::before{content:"";position:absolute;bottom:3px;width:0;height:3px;border-radius:2px;background:var(--a);transition:width .24s cubic-bezier(.22,1,.36,1)}
+.c4 button:hover::before{width:18px}
+/* 5 повіка */
+.c5{width:190px;height:44px}
+.c5 .lid{position:absolute;right:62px;top:6px;width:58px;height:14px;color:var(--t);opacity:.75;transition:opacity .2s,translate .3s cubic-bezier(.22,1,.36,1)}
+.c5 .in{position:absolute;right:12px;top:4px;height:32px;display:flex;border-radius:4px 4px 16px 16px;border-radius:16px;background:var(--glass);box-shadow:inset 0 0 0 1px var(--edge),var(--sh);clip-path:inset(0 42% 100% 42% round 16px);transition:clip-path .34s cubic-bezier(.22,1,.36,1)}
+.c5 .in button{width:42px;height:32px}.c5 .in button:hover{background:var(--h)}.c5 .in button{border-radius:16px}
+.c5:hover .in,.c5:focus-within .in{clip-path:inset(-20px -20px -30px -20px round 16px)}.c5:hover .lid,.c5:focus-within .lid{opacity:0;translate:0 8px}
+/* закрити — червоне в усіх */
+.c1 i.x,.c2 .x:hover,.c5 .in .x:hover,.c3 .x:hover::before{background:#c42b1c!important}.c4 .x:hover::before{background:#e0402f}
+.c1 .x:hover,.c2 .x:hover,.c5 .x:hover,.c3 .x:hover{color:#fff}
+
+/* ——— Проти стеження ——— */
+.pane{position:absolute;border-radius:28px;background:var(--pane);box-shadow:var(--sh),inset 0 0 0 1px var(--edge);display:flex;flex-direction:column;overflow:hidden}
+#side{left:661px;top:40px;width:447px;height:608px;padding:18px 12px 12px}
+h2{font-size:22px;line-height:1.25;font-weight:600;margin:0 14px}.sub{margin:2px 14px 10px;color:var(--t2)}
+.scr{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--t2) transparent;flex:1;min-height:0}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 16px;align-items:center;padding:11px 14px;border-radius:14px}
+.row b{font-weight:600;font-size:15px}.row p{margin:3px 0 0;color:var(--t2);font-size:13px}
+.row .lose{color:var(--warn)}
+.sw{width:40px;height:22px;border-radius:11px;background:var(--off);position:relative;transition:background-color .2s;flex:none}
+.sw::before{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:var(--knob);transition:translate .24s cubic-bezier(.22,1,.36,1)}
+.sw[aria-checked=true]{background:var(--a)}.sw[aria-checked=true]::before{translate:18px}.sw[aria-checked=mixed]{background:color-mix(in srgb,var(--a) 55%,var(--off))}.sw[aria-checked=mixed]::before{translate:9px}
+.sw::after{content:"";position:absolute;inset:-11px -4px}
+.pill{height:36px;padding:0 15px;border-radius:18px;background:var(--r);font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:7px;transition:background-color .15s}.pill:hover{background:var(--h)}.pill.go{background:var(--inv);color:var(--invt)}
+.main{border-radius:18px;background:color-mix(in srgb,var(--a) 11%,transparent);margin-bottom:6px}
+.main .pill{margin-top:9px}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;padding:8px 14px}.item p{margin:1px 0 0;color:var(--t2);font-size:12.5px}.item .lose{color:var(--warn)}
+.item span{font-weight:600;font-size:14px}
+.more{width:100%;display:flex;align-items:center;gap:8px;padding:11px 14px;font-weight:600;text-align:left;border-radius:14px;margin-top:4px}.more:hover{background:var(--line)}.more small{font-weight:400;color:var(--t2);font-size:13px;margin-left:auto}
+.more svg,.pill .ch{transition:rotate .26s cubic-bezier(.22,1,.36,1)}[aria-expanded=true] .ch,.more[aria-expanded=true] svg{rotate:180deg}
+.fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .32s cubic-bezier(.22,1,.36,1);visibility:hidden;transition-property:grid-template-rows,visibility}.fold>div{overflow:hidden;min-height:0}.fold.on{grid-template-rows:1fr;visibility:visible}
+.hint{margin:2px 14px 6px;color:var(--t2);font-size:13px}
+.top{display:flex;align-items:center;gap:10px;margin:0 6px 6px 14px}.top h2{margin:0;flex:1}.x0{width:36px;height:36px;border-radius:50%;display:grid;place-items:center}.x0:hover{background:var(--h)}
+/* а шухляда */
+#drawer{left:233px;top:40px;width:416px;height:608px;padding:18px 12px 12px;translate:60px;opacity:0;visibility:hidden;transition:translate .36s cubic-bezier(.22,1,.36,1),opacity .22s,visibility .3s}
+#drawer.on{translate:0;opacity:1;visibility:visible}
+/* в вікно */
+#veil{position:absolute;inset:0;background:#0a14208c;opacity:0;visibility:hidden;transition:opacity .22s,visibility .22s}#veil.on{opacity:1;visibility:visible}
+#dlg{left:170px;top:76px;width:780px;height:592px;padding:22px 16px 16px;scale:.97;transition:scale .3s cubic-bezier(.22,1,.36,1)}#veil.on #dlg{scale:1}
+#dlg .cols{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.foot{display:flex;justify-content:flex-end;gap:10px;padding:12px 8px 0}
+/* г сторінка в панелі */
+.sheets{position:relative;flex:1;min-height:0}.sheet{position:absolute;inset:0;display:flex;flex-direction:column;transition:translate .36s cubic-bezier(.22,1,.36,1),opacity .24s,visibility .3s}
+.sheet.l{translate:-46px;opacity:0;visibility:hidden}.sheet.rr{translate:60px;opacity:0;visibility:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important}}
+</style>
+</head>
+<body>
+<header class="mock">
+  <div class="seg" id="what" role="group" aria-label="Що показати"><button data-w="b">Кнопки вікна</button><button data-w="p">Проти стеження</button></div>
+  <div class="seg" id="vars" role="group" aria-label="Варіант"></div>
+  <div class="seg" id="mode" role="group" aria-label="День чи ніч"><button data-n="">День</button><button data-n="1">Ніч</button></div>
+  <p id="about"></p>
+</header>
+<main id="fit"><div class="win" id="win"></div></main>
+<script>
+const $=(q,r=document)=>r.querySelector(q),$$=(q,r=document)=>[...r.querySelectorAll(q)];
+const V={b:[
+ ['1. Капсула','Скляна капсула, як меню й картки. Підсвітка перетікає з кнопки на кнопку, на «Закрити» червоніє. Раджу цей: він у стилі решти й кнопки видно одразу.'],
+ ['2. Кружки','Три окремі скляні кружки. Кружок під курсором ледь більшає.'],
+ ['3. Крапки','У спокої три крапки. Наведіть курсор — вони виростають у кнопки зі значками.'],
+ ['4. Кут','Скляний куточок, що росте з краю вікна. Курсор можна кинути в самий кут, і він влучить у «Закрити». Під кнопкою біжить риска.'],
+ ['5. Повіка','У спокої лише лінія повіки. Наведіть курсор угору — повіка відкриває кнопки. Найчистіший вигляд, але новачок може шукати, де закрити.']],
+ p:[
+ ['А. Збоку','Кнопка «Що саме» висуває поруч окрему панель. Перелік Windows лишається перед очима, модель ПК на цей час закрита.'],
+ ['Б. Під рядком','Список розгортається просто під перемикачем. Нічого не перекриває, але перелік стає довгим.'],
+ ['В. Вікно','Окреме вікно посередині: усе видно без прокрутки. Поки воно відкрите, сторінкою користуватися не можна.'],
+ ['Г. Усередині панелі','Панель перегортається на список, стрілка вертає назад, як у налаштуваннях Windows. Модель ПК лишається на видноті. Раджу цей.']]};
+const BASIC=[['Збір даних про роботу Windows','Служба телеметрії. Обов’язковий мінімум Windows лишає собі'],['Рекламний ідентифікатор','За ним програми показують «вашу» рекламу'],['Поради за зібраними даними','Підказки й реклама на основі того, як ви користуєтеся ПК'],['Історія дій','Які файли, сайти й програми ви відкривали'],['Знімки екрана Recall','На ПК, де ця функція є'],['Навчання на тому, що ви друкуєте','Windows запам’ятовує ваші слова'],['Перелік мов для сайтів','Сайти бачать, які мови у вас стоять'],['Облік запусків програм','Перелік «Найуживаніші» в «Пуску» спорожніє'],['Запити відгуків','Віконця «Оцініть Windows»']];
+const EXTRA=[['Геолокація','Перестануть працювати «Знайти пристрій», автоматичний часовий пояс і погода за місцем'],['Розпізнавання мовлення в мережі','Перестане працювати голосове введення (Win + H)'],['Звіти про збої','Microsoft не дізнається про збій, а Windows не запропонує рішення'],['Спільний буфер обміну','Скопійоване не з’явиться на інших ваших пристроях'],['Дані облікового запису для програм','Деякі програми Store попросять увійти окремо']];
+const st={w:'b',v:{b:0,p:3},n:false,on:new Set([0,1,2,3,4,5,6,7,8]),ex:new Set(),open:false,more:false};
+for(const h of location.hash.slice(1).split('-')){if(/^b[1-5]$/.test(h)){st.w='b';st.v.b=h[1]-1}if(/^p[1-4]$/.test(h)){st.w='p';st.v.p=h[1]-1}if(h==='night')st.n=true;if(h==='open')st.open=true;if(h==='more')st.more=true}
+const I={min:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h9"/></svg>',max:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>',x:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>',ch:'<svg class="ch" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>',go:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>',back:'<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg>'};
+const three=`<button aria-label="Згорнути">${I.min}</button><button aria-label="Розгорнути">${I.max}</button><button class="x" aria-label="Закрити">${I.x}</button>`;
+const cap=n=>n===0?`<div class="cap c1"><i></i>${three}</div>`:n===4?`<div class="cap c5"><svg class="lid" viewBox="0 0 58 14" aria-hidden="true"><path d="M3 11C16 1 42 1 55 11" stroke-width="2.4"/></svg><div class="in">${three}</div></div>`:`<div class="cap c${n+1}">${three}</div>`;
+const sw=(k,i,name)=>`<button class="sw" role="switch" data-${k}="${i}" aria-label="${name}"></button>`;
+const item=(k,l)=>l.map(([n,d],i)=>`<div class="item"><div><span>${n}</span><p${k==='e'?' class="lose"':''}>${d}</p></div>${sw(k,i,n)}</div>`).join('');
+const more=()=>`<button class="more" data-more aria-expanded="${st.more}">${I.ch}Розширені<small data-exc></small></button><div class="fold${st.more?' on':''}" data-fold="more"><div><p class="hint">Головний перемикач їх не чіпає: вони щось помітно змінюють.</p>${item('e',EXTRA)}</div></div>`;
+const list=()=>`<div data-basic>${item('b',BASIC)}</div>${more()}`;
+const others=[['Без рекламних програм і порад','Windows перестає сама встановлювати «рекомендовані» програми та ігри.',1],['Пошук у «Пуску» без Bing','Пошук шукає лише на комп’ютері: швидше, без інтернет-підказок.',1],['Показувати розширення файлів','Видно справжній тип файлу — так легше помітити підозрілий «фото.jpg.exe».',1],['Класичне контекстне меню','Правий клік одразу показує повне меню.',0]].map(([n,d,o])=>`<div class="row"><div><b>${n}</b><p>${d}</p></div><button class="sw" role="switch" aria-checked="${!!o}" aria-label="${n}" data-plain></button></div>`).join('');
+const main=()=>`<div class="main"><div class="row"><div><b>Вимкнути стеження</b><p>Windows і програми менше збирають дані про вас. Вимкнете — усе повернеться, як було.</p><button class="pill" data-open aria-expanded="${st.open}"><span data-n1></span>${st.v.p===1?I.ch:I.go}</button></div>${sw('all',0,'Вимкнути стеження')}</div>${st.v.p===1?`<div class="fold${st.open?' on':''}" data-fold="open"><div>${list()}</div></div>`:''}</div>`;
+function privacy(){const v=st.v.p,o=st.open?' on':'';
+ const page=`<h2>Windows</h2><p class="sub">Реклама, оновлення, вигляд</p><div class="scr">${main()}${others}</div>`;
+ const side=v===3?`<div class="sheets"><div class="sheet${st.open?' l':''}" id="s1">${page}</div><div class="sheet${st.open?'':' rr'}" id="s2"><div class="top" style="margin-left:4px"><button class="x0" data-close aria-label="Назад до Windows">${I.back}</button><h2>Стеження</h2></div><p class="sub" data-n2></p><div class="scr">${list()}</div></div></div>`:page;
+ return `<div class="pane" id="side">${side}</div>`+(v===0?`<div class="pane${o}" id="drawer"><div class="top"><h2>Стеження</h2><button class="x0" data-close aria-label="Закрити список">${I.x}</button></div><p class="sub" data-n2></p><div class="scr">${list()}</div></div>`:'')+(v===2?`<div id="veil" class="${o}"><div class="pane" id="dlg" role="dialog" aria-label="Стеження"><div class="top"><h2>Стеження</h2><button class="x0" data-close aria-label="Закрити вікно">${I.x}</button></div><p class="sub" data-n2></p><div class="scr"><div class="cols">${item('b',BASIC)}</div>${more().replace('<div><p class="hint">','<div><p class="hint">')}</div><div class="foot"><button class="pill go" data-close>Готово</button></div></div></div>`:'');}
+function sync(){const n=st.on.size,t=BASIC.length;$$('[data-b]').forEach(b=>b.setAttribute('aria-checked',st.on.has(+b.dataset.b)));$$('[data-e]').forEach(b=>b.setAttribute('aria-checked',st.ex.has(+b.dataset.e)));
+ $$('[data-all]').forEach(b=>b.setAttribute('aria-checked',n===t?'true':n?'mixed':'false'));$$('[data-n1]').forEach(x=>x.textContent=`Що саме: ${n} з ${t}`);$$('[data-n2]').forEach(x=>x.textContent=`Вимкнено ${n} з ${t}. Вимкніть перемикач там, де хочете лишити все як є.`);$$('[data-exc]').forEach(x=>x.textContent=st.ex.size?`вимкнено ${st.ex.size}`:'за бажанням');
+ $$('[data-more]').forEach(b=>b.setAttribute('aria-expanded',st.more));$$('[data-fold=more]').forEach(f=>f.classList.toggle('on',st.more));
+ $$('[data-open]').forEach(b=>b.setAttribute('aria-expanded',st.open));$$('[data-fold=open]').forEach(f=>f.classList.toggle('on',st.open));for(const q of['#drawer','#veil'])$(q)?.classList.toggle('on',st.open);$('#s1')?.classList.toggle('l',st.open);$('#s2')?.classList.toggle('rr',!st.open);}
+function paint(){const v=st.v[st.w];$('#vars').innerHTML=V[st.w].map(([n],i)=>`<button data-v="${i}" aria-pressed="${i===v}">${n}</button>`).join('');$('#about').textContent=V[st.w][v][1];
+ $$('#what button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.w===st.w));$$('#mode button').forEach(b=>b.setAttribute('aria-pressed',!!b.dataset.n===st.n));
+ $('#win').className='win'+(st.n?' night':'');$('#win').innerHTML=`<img class="bg" src="${window.IMG?.[(st.w==='b'?'home':'tweaks')+(st.n?'-night':'-day')]||`img/${st.w==='b'?'home':'tweaks'}-${st.n?'night':'day'}.webp`}" alt="">${st.w==='p'?privacy():''}${cap(st.v.b)}`;sync();
+ const c=$('.c1');if(c){const i=$('i',c),b=$$('button',c);b.forEach((x,k)=>x.onpointerenter=x.onfocus=()=>{i.style.translate=`${k*40}px`;i.style.opacity=1;i.classList.toggle('x',k===2)});c.onpointerleave=()=>i.style.opacity=0}}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.w){st.w=d.w;st.open=false;return paint()}if(d.v){st.v[st.w]=+d.v;st.open=st.more=false;return paint()}if('n'in d){st.n=!!d.n;return paint()}
+ if(d.b){st.on.has(+d.b)?st.on.delete(+d.b):st.on.add(+d.b)}else if(d.e){st.ex.has(+d.e)?st.ex.delete(+d.e):st.ex.add(+d.e)}else if('all'in d){st.on=st.on.size===BASIC.length?new Set():new Set(BASIC.keys())}else if('plain'in d)b.setAttribute('aria-checked',b.getAttribute('aria-checked')!=='true');
+ else if('more'in d)st.more=!st.more;else if('open'in d)st.open=!st.open||st.v.p===3;else if('close'in d)st.open=false;sync()});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&st.open){st.open=false;sync()}});
+function fit(){const k=Math.min(1.25,(innerWidth-32)/1120);$('#win').style.transform=`scale(${k})`;$('#fit').style.width=1120*k+'px';$('#fit').style.height=743*k+12+'px'}addEventListener('resize',fit);fit();paint();
+</script>
+</body>
+</html>
