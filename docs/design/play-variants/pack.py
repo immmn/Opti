@@ -16,12 +16,12 @@ def hull(p):
             h.append(c)
         r += h[:-1]
     return r
-for k in ('monitor', 'pc', 'speakers', 'pad', 'note', 'lamp'):
+for k in ('monitor', 'pc', 'speakers', 'pad', 'note'):
     a = Image.open(f'{src}/room/mask-{k}.png').convert('RGBA').getchannel('A').point(lambda v: 255 if v > 110 else 0).filter(ImageFilter.MedianFilter(5)); W, H = a.size
     big = a.resize((W//2, H//2)); out = ImageChops.subtract(big.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1)), big)
     o = Image.new('RGBA', big.size, 'white'); o.putalpha(out); o.save(f'{img}/o-{k}.webp', quality=80, alpha_quality=90, method=6)
     if k == 'monitor': m = Image.new('RGBA', a.size, 'white'); m.putalpha(a); m.save(f'{img}/m-tv.webp', quality=80, alpha_quality=95, method=6)
-    halves = [(0, 0, W, H)] if k != 'speakers' else [(0, 0, W//2-60, H), (W//2-60, 0, W, H)]; hot[k] = []
+    halves = [(0, 0, W, H)] if k != 'speakers' else [(0, 0, W//2, H), (W//2, 0, W, H)]; hot[k] = []
     for b in halves:
         c = a.crop(b).resize(((b[2]-b[0])//10, H//10)); px = c.load(); pts = [(x*10+b[0], y*10) for y in range(c.height) for x in range(c.width) if px[x, y] > 127]
         if pts: hot[k].append([[round(x/W*1000), round(y/W*1000)] for x, y in hull(pts)])

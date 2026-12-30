@@ -89,7 +89,7 @@ def oak():
         x = n.new('ShaderNodeMix'); x.data_type = 'RGBA'; x.blend_type = 'MULTIPLY'; x.inputs[0].default_value = f; l.new(a, x.inputs[6]); l.new(b, x.inputs[7]); return x.outputs[2]
     c = mix(mix(ramp(big, (.28, 'b08558'), (.5, 'c49a6c'), (.72, 'd3ad80')), ramp(fine, (.3, 'b59a80'), (.62, 'ffffff')), .5), ramp(pore, (.36, '8a6a50'), (.46, 'ffffff')), .28); l.new(c, p.inputs['Base Color'])
     b = n.new('ShaderNodeBump'); b.inputs['Strength'].default_value = .18; b.inputs['Distance'].default_value = .03; l.new(pore, b.inputs['Height']); l.new(b.outputs[0], p.inputs['Normal']); p.inputs['Roughness'].default_value = .46; p.inputs['Coat Weight'].default_value = .12; p.inputs['Coat Roughness'].default_value = .35; return m
-T = -1.5; X0, X1, Y0, Y1, TOP = -48, 41, -11, 27, 39   # стільниця й стіни
+T = -1.5; SOLO = os.environ.get('PC'); X0, X1, Y0, Y1, TOP = -48, 85 if SOLO else 41, -11, 27, 75 if SOLO else 39   # стільниця й стіни
 # ——— стіни, вікно, стіл ———
 coll('room'); wood = oak()
 box(X0+.05, Y0+.05, T-1.7, X1-X0-.05, Y1-Y0-.05, 1.7, wood, .35, 0)
@@ -170,10 +170,11 @@ box(20.05, 5.62, .12, .5, .6, .4, M('stick'), .05)
 for a, b in ((24.55, -8.6), (24.55, -1.2)): box(a, b, F, 5.1, .3, .75, M('metal'), .06)
 # порти: монітор, USB, звук, мережа — джгутом униз до столу
 io = [(2.3, .16, 'wire'), (3.4, .12, 'wire'), (4.3, .12, 'sleevew'), (5.7, .1, 'wire'), (7.0, .13, 'sleeveb')]
+coll('leads')   # не входять у контур ПК
 for k, (y, r_, m) in enumerate(io):
     box(-1.5, y-.3, .35, 1.25, .62, .5, M('stick'), .08); tube([(-1.3, y, .6), (-2.7, y+.1, .75), (-4.0-k*.1, y+1.8, .5), (-4.1+k*.3, 12, -.4), (-4.2+k*.34, 18, -.5), (-4.4+k*.36, 24.5, -.2), (-5.2+k*.2, 26.1, -1.2+k*.12), (-9, 26.3, -2.35+k*.18), (-30, 26.3, -2.4+k*.18)], r_, M(m), 20)
 for y in (11.6, 17.4, 22): box(-4.5, y, -.75, 1.9, .5, .62, M('rubber'), .12)
-# шланги: від помпи в проміжку між платою й радіатором до його штуцерів
+coll('hoses')   # шланги: від помпи в проміжку між платою й радіатором до його штуцерів
 for k, (x, z) in enumerate(Q.TUBES):
     P.tube([(x, 2.85, z), (x+.05, 1.9, z+.35), (x+1.2, .1+k*.5, 3.0+k*.2), (x+4.2, -1.45+k*.72, 3.15), (14.2, -1.75+k*.75, 3.0), (18.2, -1.85+k*.75, 3.0), (20.9, -2.4-k*.5, 3.2+k*.1), (20.5, -4.0-k*.8, 2.7), (19.7, -4.1-k*.85, 1.3), (19.7, -4.1-k*.85, .6)], .3, M('hose'), 20)
 [box(x, -2.35, 2.45, .3, 1.75, 1.15, M('metal'), .12) for x in (12.6,)]
@@ -303,7 +304,7 @@ def sheet(x, z, w, h, m, lift): loft([[(x+w*i/18, Y0+bend(x+w*i/18, z+h*j/12)+li
 sheet(nx-6.4, nz-4.4, 12.8, 8.8, 'paper', 0); sheet(nx-6.4, nz+2.7, 12.8, 1.7, 'blueb', .02); [cyl(nx+3.4+k*1.05, Y0+.15, nz+3.55, .27, .04, M('paper'), .01, 32, axis='y') for k in range(3)]
 [sheet(nx-5.2, nz+.9-k*1.6, l, .5, 'wall2', .02) for k, l in enumerate((9, 10.4, 6.6))]
 lathe(curve([(0, 1.5), (.62, 1.45), (.7, 1.25), (.42, 1.0), (.4, .6), (.85, .35), (.9, .2), (0, .16)], 4), (nx, Y0+.25, nz+4.1), M('redpin'), axis='y')
-OBJ = dict(monitor=['monitor'], pc=[c.name for c in PC], speakers=['speakers'], pad=['gamepad'], note=['note'])
+OBJ = dict(monitor=['monitor'], pc=[c.name for c in PC if c.name not in ('leads', 'socket')], speakers=['speakers'], pad=['gamepad'], note=['note'])
 # ——— світло ———
 nodes = lambda k: bpy.data.materials[k].node_tree.nodes['Principled BSDF'].inputs
 wd = bpy.data.worlds.new('w'); s.world = wd; wd.use_nodes = True; bg = wd.node_tree.nodes['Background'].inputs
@@ -324,13 +325,14 @@ L = dict(
  idle=(('eaf3fc', .6), ('fff6ea', 40000), 12000, ('ffe2b8', 0), ('d8ecff', 2.4, 'fff0d6', 46000), .95, ('ffffff', 0), 1),
  game=(('3c52a8', .7), ('a4b6ff', 13000), 11000, ('ffb070', 0), ('3a4f9a', .7, '5c84ff', 3000), 1.5, ('1f6dff', 5), 2.4),
  work=(('f2f7fd', .8), ('ffffff', 54000), 16000, ('fff4e2', 6000), ('f6fbff', 4.0, 'fff4e0', 90000), 1.05, ('ffffff', 0), .8),
- movie=(('24384e', .4), ('9ab4d4', 3600), 2200, ('ffb070', 0), ('1a2c48', .3, '4a6a9a', 400), 2.6, ('ff9a50', 2.2), .4),
- night=(('343c78', .45), ('8e9ce0', 3600), 2600, ('ffa95c', 13000), ('2c3e80', .6, '8fa4ff', 3600), 1.5, ('ff8a3c', 0), .15))
+ movie=(('2c4460', .6), ('a4bcd8', 6500), 6500, ('ffb070', 0), ('1a2c48', .3, '4a6a9a', 400), 2.6, ('ff9a50', 2.2), .4),
+ night=(('3c4688', .65), ('98a6e8', 6500), 6000, ('ffa95c', 13000), ('2c3e80', .6, '8fa4ff', 3600), 1.5, ('ff8a3c', 0), .15))
 v = Vector((1, -1, 1)).normalized(); cam = bpy.data.cameras.new('c'); cam.type = 'ORTHO'; cam.clip_end = 900; co = bpy.data.objects.new('c', cam); s.collection.objects.link(co); s.camera = co; co.rotation_euler = v.to_track_quat('Z', 'Y').to_euler(); r2, r3, r6 = .70710678, .81649658, .40824829
 # кадр: уся кімната із запасом 1,5
 sx0, sx1 = (X0-1.6-Y1)*r2, (X1-Y0+1.6)*r2; sy0, sy1 = (X0+Y0-3.2)*r6-TOP*r3, (X1+Y1)*r6-(T-2.9)*r3; FW, FH = sx1-sx0+3, sy1-sy0+3; mx_, my_ = (sx0+sx1)/2, (sy0+sy1)/2
 CC = Vector((mx_*r2, mx_*r2, -my_/r3)) if 0 else Vector((mx_/r2/2, mx_/r2/2, -my_/r3)); HH = int(W*FH/FW); zoom = os.environ.get('ZOOM')   # ZOOM=x,y,z,ширина — крупний план
 if zoom: zx, zy, zz, zw = map(float, zoom.split(',')); CC = Vector((zx, -zy, zz)); FW = zw; HH = int(W*.8)
+if SOLO: CC = Vector((14.6, 6, 18.4)); FW = 65; HH = int(W*.596); C['speakers'].hide_render = True   # PC=1 — стіна з ПК для другого варіанта
 cam.ortho_scale = FW if W >= HH else FW*HH/W; co.location = CC+v*300; s.render.resolution_x, s.render.resolution_y = W, HH; k = W/FW
 def scr(x, y, z): dx, dy, dz = x-CC.x, y+CC.y, z-CC.z; return [round(((dx-dy)*r2*k+W/2)/W, 5), round((((dx+dy)*r6-dz*r3)*k+HH/2)/HH, 5)]
 json.dump(dict(tv=[scr(MX-MW/2, MY+.1, MZ+MH), scr(MX+MW/2, MY+.1, MZ+MH), scr(MX-MW/2, MY+.1, MZ)], ratio=HH/W), open(f'{out}/geo.json', 'w'))

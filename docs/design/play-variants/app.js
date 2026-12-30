@@ -4,10 +4,10 @@ const ic = (n, s = 20) => `<svg class="ic" width="${s}" height="${s}" viewBox="0
 const SOUNDS = ['Не змінювати', 'Збалансований', 'Кроки', 'Кіно', 'Нічний режим', 'Музика', 'Дзвінки'];
 const POWER = { keep: 'Не змінювати', saver: 'Економія', balanced: 'Збалансована', high: 'Висока' };
 const SC = {
-  game: { n: 'Гра', i: 'gamepad', s: 'Кроки', p: 'high', k: ['Ctrl', 'Alt', '1'], a: [], c: '#3f9bff', halo: '#1f7dff' },
-  work: { n: 'Робота', i: 'briefcase', s: 'Збалансований', p: 'balanced', k: ['Ctrl', 'Alt', '2'], a: ['Blender'], c: '#ffffff', halo: '#ffffff' },
-  movie: { n: 'Фільм', i: 'film', s: 'Кіно', p: 'balanced', k: [], a: ['VLC'], c: '#ffab5e', halo: '#ff9a50' },
-  night: { n: 'Ніч', i: 'moon', s: 'Нічний режим', p: 'saver', k: [], a: [], c: '#ffc27d', halo: '#17265c' },
+  game: { n: 'Гра', i: 'gamepad', s: 'Кроки', p: 'high', k: ['Ctrl', 'Alt', '1'], a: [], c: '#3f9bff' },
+  work: { n: 'Робота', i: 'briefcase', s: 'Збалансований', p: 'balanced', k: ['Ctrl', 'Alt', '2'], a: ['Blender'], c: '#ffffff' },
+  movie: { n: 'Фільм', i: 'film', s: 'Кіно', p: 'balanced', k: [], a: ['VLC'], c: '#ffab5e' },
+  night: { n: 'Ніч', i: 'moon', s: 'Нічний режим', p: 'saver', k: [], a: [], c: '#ffc27d' },
 };
 const IDLE = { n: 'Без сцени', s: 'Музика', p: 'balanced', a: [], c: '#dfeaf5' };
 const GAMES = [
@@ -23,7 +23,7 @@ const OPTS = [
 const st = { v: 0, dark: false, scene: '', now: false, mode: true, pin: true, auto: true, over: false, sel: 'pc', game: 0, tab: '', opt: { priority: true, background: true, power: true, osd: true }, rules: [['Valorant', 'Кроки', false], ['Discord', 'Дзвінки', false], ['Spotify', 'Музика', true]] };
 const VARS = [
   ['1. Стіл', 'Кожна сцена змінює світло в кімнаті й картинку на моніторі. Натисніть предмет: справа відкриються його налаштування.'],
-  ['2. ПК у світлі сцени', 'Той самий ПК, що на Головній, але його підсвітка міняється разом зі сценою. Ігровий режим, ігри й програми завжди на виду.'],
+  ['2. ПК у світлі сцени', 'Той самий ПК, що на Головній, висить на стіні, а світло довкола міняється разом зі сценою. Ігровий режим, ігри й програми завжди на виду.'],
   ['3. Екран', 'Сцена показана на широкому моніторі. Виберіть іншу внизу, щоб роздивитися; увімкне її кнопка на екрані.'],
   ['4. Ручка', 'Поверніть ручку мишею, колесом чи стрілками. Праворуч видно, що саме змінить сцена.'],
   ['5. Полиця ігор', 'Спершу ігри: виберіть коробку, і праворуч буде її звук та що Opti робить під час гри. Сцени одним рядком угорі.'],
@@ -44,7 +44,7 @@ const rule = ([n, s, run], i) => `<div class="gm">${cover({ n, h: 40 + i * 110 }
 const facts = s => `<div class="facts">${ic('music', 17)}<span>${s.s}</span>${ic('zap', 17)}<span>${POWER[s.p]}</span></div>`;
 const scBtn = (id, small) => { const s = SC[id], on = st.scene === id; return `<button class="sc${small ? '' : ' gl'}" data-scene="${id}" aria-pressed="${on}">${ic(s.i, 22)}<span><b>${s.n}</b><small>${on ? 'Увімкнено' : st.v ? `${s.s} · ${POWER[s.p]}` : s.s}</small></span></button>`; };
 const hd = sub => `<div class="hd"><h1>Ігри й сцени</h1><p class="mu">${sub}</p></div>`;
-const line = () => st.scene ? `Увімкнено «${cur().n}». Натисніть її ще раз, і все повернеться` : 'Сцена міняє звук і живлення одним натиском';
+const line = () => st.scene ? `Увімкнено «${cur().n}». Вимкне ще один натиск` : 'Сцена міняє звук і живлення одним натиском';
 const editor = id => { const s = SC[id]; return `<div class="fl"><span>Звук</span><div class="pick">${SOUNDS.slice(0, 6).map(x => `<button data-snd="${x}" aria-pressed="${s.s === x}">${x}</button>`).join('')}</div></div>
 <div class="fl"><span>Живлення</span><div class="pick">${Object.entries(POWER).map(([k, n]) => `<button data-pow="${k}" aria-pressed="${s.p === k}">${n}</button>`).join('')}</div></div>
 <div class="fl"><span>Клавіша</span>${keys(s.k)}</div>
@@ -58,7 +58,7 @@ const PANEL = {
   monitor: () => { const id = st.scene || st.edit || 'game', s = SC[id]; return [`Сцена «${s.n}»`, st.scene ? 'Увімкнена зараз' : 'Вимкнена', `<div class="fl" style="margin-top:0"><span>Що налаштувати</span><div class="pick">${Object.entries(SC).map(([k, x]) => `<button data-edit="${k}" aria-pressed="${k === id}">${x.n}</button>`).join('')}</div></div>` + editor(id)]; },
 };
 const TAGS = { monitor: ['Сцена', 'sliders'], speakers: ['Звук за програмами', 'music'], pc: ['Ігровий режим', 'zap'], pad: ['Ігри', 'gamepad'], note: ['Поверх усіх', 'package'] };
-const AT = { monitor: [430, 138], speakers: [782, 436], pc: [838, 742], pad: [462, 772], note: [880, 322] };   // тисячні ширини картинки
+const AT = { monitor: [452, 562], speakers: [590, 668], pc: [820, 284], pad: [578, 806], note: [516, 130] };   // тисячні ширини картинки
 const side = k => { const [t, d, b] = PANEL[k](); return `<header><h2>${t}</h2><p class="mu">${d}</p></header><div class="scr"><div>${b}</div></div>`; };
 
 // ——— живий екран ———
@@ -79,11 +79,11 @@ const fade = p => `<div class="fade">${['', ...Object.keys(SC)].map(k => `<img d
 const ANG = { '': -122, game: -76, work: -30, movie: 16, night: 62 };
 const PAGES = [
   () => {
-    const [a, b, c] = GEO.tv, W = 676, H = W * GEO.ratio, X = p => p[0] * W, Y = p => p[1] * H;
+    const [a, b, c] = GEO.tv, W = 620, H = W * GEO.ratio, X = p => p[0] * W, Y = p => p[1] * H;
     const m = [(X(b) - X(a)) / 960, (Y(b) - Y(a)) / 960, (X(c) - X(a)) / 540, (Y(c) - Y(a)) / 540, X(a), Y(a)];
     return `${hd(line())}<div class="room"><div class="shade"></div>${fade('r')}<div class="tvm"><div style="position:absolute;inset:0;transform-origin:0 0"><div class="tv" data-tv style="transform:matrix(${m})">${tv().replace(/^<div[^>]*>|<\/div>$/g, '')}</div></div></div>${Object.keys(TAGS).map(k => `<div class="o" data-o="${k}" style="mask:url(img/o-${k}.webp) 0 0/100% 100%"></div>`).join('')}<svg class="hots" viewBox="0 0 1000 ${Math.round(1000 * GEO.ratio)}" aria-hidden="true">${Object.entries(GEO.hot).filter(([k]) => TAGS[k]).map(([k, l]) => l.map(p => `<polygon data-sel="${k}" points="${p.join(' ')}"/>`).join('')).join('')}</svg>${Object.entries(TAGS).map(([k, [n, i]]) => `<button class="tag" data-sel="${k}" style="left:${AT[k][0] / 10}%;top:${AT[k][1] / 10 / GEO.ratio}%">${ic(i, 15)}${n}</button>`).join('')}</div><div class="scs">${Object.keys(SC).map(k => scBtn(k)).join('')}</div><div class="gl side" data-side>${side(st.sel)}</div>`;
   },
-  () => `${hd(line())}<div class="pcv"><div class="halo" style="--halo:${st.scene ? SC[st.scene].halo + '66' : '#fff0'}"></div>${fade('p')}</div><div class="gl lst">${Object.keys(SC).map(k => scBtn(k, 1)).join('')}<div class="more">${st.scene ? `${facts(cur())}${cur().k.length ? keys(cur().k) : ''}` : '<p class="mu sm">Виберіть сцену: ПК і вентилятори світитимуть по-іншому, а звук і живлення перемкнуться.</p>'}</div></div>
+  () => `${hd(line())}<div class="pcv">${fade('p')}</div><div class="gl lst">${Object.keys(SC).map(k => scBtn(k, 1)).join('')}<div class="more">${st.scene ? `${facts(cur())}${cur().k.length ? keys(cur().k) : ''}` : '<p class="mu sm">Виберіть сцену: ПК і вентилятори світитимуть по-іншому, а звук і живлення перемкнуться.</p>'}</div></div>
   <div class="cells"><div class="gl">${topTog('mode', st.mode, 'Ігровий режим')}<div style="padding:0 10px 6px">${status()}</div><div class="scr">${opts(1)}</div></div><div class="gl"><div class="top"><h3>Ігри</h3><button class="b s">Додати</button></div><div class="scr">${GAMES.map(gameRow).join('')}</div></div><div class="gl">${topTog('auto', st.auto, 'Звук за програмами')}<div class="scr">${st.rules.map(rule).join('')}${tog('pin', st.pin, 'Вікно поверх усіх: Ctrl Alt T')}</div></div></div>`,
   () => { const k = shown(), s = SC[k] || IDLE, on = k === st.scene && k; return `<div class="big">${tv()}<div class="ov"><div class="swap"><h2>${k ? s.n : 'Без сцени'}</h2>${facts(s)}<div class="two">${k ? `<button class="b p" data-scene="${k}">${on ? 'Вимкнути' : 'Увімкнути'}</button><button class="b">Налаштувати</button>${s.k.length ? keys(s.k).replace(/<i>/g, '<i style="background:#ffffff2b">') : ''}` : '<span>Виберіть сцену внизу</span>'}</div></div></div></div>
   <div class="film">${Object.entries(SC).map(([id, x]) => `<button data-look="${id}" aria-pressed="${k === id}"><img src="img/${id === 'game' ? 'th-game' : 'tv-' + id}.webp" alt=""><span>${ic(x.i, 17)}${x.n}${st.scene === id ? '<i class="dot on" style="margin-left:auto"></i>' : ''}</span></button>`).join('')}</div>
@@ -122,10 +122,9 @@ function paint(keep) {
 const mark = h => $$('#win [data-o]').forEach(x => { x.classList.toggle('sel', x.dataset.o === st.sel); x.classList.toggle('hov', x.dataset.o === h); }) || $$('#win .tag').forEach(x => x.setAttribute('aria-current', x.dataset.sel === st.sel));
 // Те саме вікно з новим станом: картинки не перемальовуються, а переходять одна в одну
 function change() {
-  const was = {}; $$('#win [data-tv],#win .fade').forEach((x, i) => { was[i] = x; }); const halo = $('.halo'), wires = $$('.wl'), k = $('.k');
+  const was = {}; $$('#win [data-tv],#win .fade').forEach((x, i) => { was[i] = x; }); const wires = $$('.wl'), k = $('.k');
   paint(true);
   $$('#win [data-tv],#win .fade').forEach((x, i) => { if (was[i]) { x.replaceWith(was[i]); getComputedStyle(was[i].querySelector('.on') || was[i]).opacity; const s = was[i].matches('.fade') ? st.scene : shown(); requestAnimationFrame(() => $$(':scope>[data-s]', was[i]).forEach(q => q.classList.toggle('on', q.dataset.s === s))); } });
-  if (halo) { const h = $('.halo'), to = h.style.getPropertyValue('--halo'); h.replaceWith(halo); getComputedStyle(halo).opacity; requestAnimationFrame(() => halo.style.setProperty('--halo', to)); }
   $$('.wl').forEach((x, i) => { const on = x.classList.contains('on'); x.classList.toggle('on', wires[i]?.classList.contains('on') || false); x.getBoundingClientRect(); requestAnimationFrame(() => x.classList.toggle('on', on)); });
   if (k) { const n = $('.k'), to = n.style.getPropertyValue('--a'); n.style.setProperty('--a', k.style.getPropertyValue('--a')); n.getBoundingClientRect(); requestAnimationFrame(() => n.style.setProperty('--a', to)); }
 }

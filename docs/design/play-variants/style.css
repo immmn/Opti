@@ -73,10 +73,10 @@ button.op:hover{background:var(--raised)}
 .tv>div:not(.on) *{animation-play-state:paused}
 
 /* 1. Стіл */
-.room{left:78px;top:92px;width:676px;height:595px}
+.room{left:104px;top:82px;width:620px;height:597px}
 .room>*,.fade>*{position:absolute;inset:0;width:100%;height:100%}
 .fade{isolation:isolate}.fade img{opacity:0;transition:opacity 0s .9s}.fade img.on{opacity:1;z-index:1;transition:opacity .9s ease-in-out}
-.room .shade{inset:auto;left:7%;top:62%;width:84%;height:34%;background:radial-gradient(closest-side,#0b2338 0,transparent);opacity:.3;transform:rotate(-6deg)}
+.room .shade{inset:auto;left:6%;top:64%;width:84%;height:32%;background:radial-gradient(closest-side,#0b2338 0,transparent);opacity:.3;transform:rotate(-6deg)}
 .room .tvm{mask:url(img/m-tv.webp) 0 0/100% 100%;overflow:hidden}
 .room .tvm .tv{inset:auto;left:0;top:0;width:960px;height:540px;transform-origin:0 0}
 .room .o{background:var(--edge);opacity:0;transition:opacity .2s;pointer-events:none}.room .o.hov{opacity:.65}.room .o.sel{opacity:1}
@@ -96,9 +96,8 @@ button.op:hover{background:var(--raised)}
 .v2 .lst{left:92px;top:104px;width:326px;height:344px;padding:10px;display:flex;flex-direction:column;gap:4px}
 .v2 .lst .sc{flex:none;width:100%;height:58px;border-radius:18px}.v2 .lst .sc:hover{box-shadow:none;background:var(--raised)}.v2 .lst .sc[aria-pressed=true]{background:var(--inv)}
 .v2 .lst .more{flex:1;padding:8px 12px;display:grid;align-content:center;gap:7px}
-.v2 .pcv{left:426px;top:20px;width:600px;height:456px}
-.v2 .pcv .halo{inset:6% 4%;border-radius:50%;background:radial-gradient(closest-side,var(--halo,#fff0),transparent);transition:opacity .9s,background .9s;filter:blur(20px)}
-.pcv>*{position:absolute;inset:0;width:100%;height:100%}
+.v2 .pcv{left:430px;right:12px;top:44px;height:404px;border-radius:26px;overflow:hidden;box-shadow:var(--sh);background:#0b1626}
+.pcv>*{position:absolute;inset:0;width:100%;height:100%}.pcv img{object-fit:cover}
 .cells{left:92px;right:12px;bottom:12px;height:276px;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:1.12fr 1fr 1fr;gap:12px}
 .cells .gl{padding:16px 10px 10px;display:flex;flex-direction:column}
 .cells .top{display:flex;align-items:center;gap:12px;padding:0 10px 8px;width:100%;min-height:36px}.cells .top h3{flex:1}
