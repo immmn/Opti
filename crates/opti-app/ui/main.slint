@@ -12,7 +12,7 @@ import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, Keys, KeyRow } from "appearance.slint";
-import { Glass, LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
+import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
 import { LiveColors, ColorPart, ColorDot, ColorKnob } from "livecolors.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
@@ -420,7 +420,7 @@ component Rail inherits Card {
     }
 }
 
-// One button of the title strip: a 10 px glyph on a 40 × 26 px place of the capsule. The whole height of the
+// One button of the title strip: a 10 px glyph on a 40 × 26 px place. The whole height of the
 // strip takes its clicks, and the last one those up to the window's edge too (`beside`): a pointer thrown into
 // the corner of a maximized window closes it. kind: 0 minimize, 1 maximize, 2 restore, 3 close, 4 the menu.
 component CaptionButton inherits Rectangle {
@@ -433,7 +433,7 @@ component CaptionButton inherits Rectangle {
     accessible-label: root.kind == 0 ? Tr.t("a11y.minimize") : root.kind == 1 ? Tr.t("a11y.maximize")
         : root.kind == 2 ? Tr.t("a11y.restore") : root.kind == 3 ? Tr.t("a11y.close") : Tr.t("nav.menu.expand");
     accessible-action-default => { root.clicked(); }
-    property <color> glyph: root.kind == 3 && touch.has-hover ? #ffffff : Theme.text;
+    property <color> glyph: root.kind == 3 && touch.has-hover ? #ffffff : Theme.bg-text;
     animate glyph { duration: Theme.ms(140ms); }
     width: 40px;
     height: 26px;
@@ -495,7 +495,7 @@ component CaptionButton inherits Rectangle {
     }
 }
 
-// The light under the pointer inside a capsule. It runs from button to button; the first one gets it in place.
+// The light under the pointer, as round as the tiles of the rail. It runs from button to button; the first one gets it in place.
 component CaptionLight inherits Rectangle {
     // The button under the pointer, -1 — none; the last of three is "close".
     in property <int> over: -1;
@@ -508,21 +508,20 @@ component CaptionLight inherits Rectangle {
             root.last = root.over;
         }
     }
-    x: 3px + root.last * 40px;
-    y: 3px;
-    width: 40px;
-    height: 26px;
-    border-radius: 13px;
-    property <color> tint: root.last == 2 ? #c42b1c : Theme.text.with-alpha(root.pressed ? 0.18 : 0.1);
+    x: 7px + root.last * 40px;
+    y: 2px;
+    width: 32px;
+    height: 28px;
+    border-radius: 10px;
+    property <color> tint: root.last == 2 ? #c42b1c : Theme.bg-text.with-alpha(root.pressed ? 0.2 : 0.12);
     background: root.over < 0 ? root.tint.with-alpha(0) : root.pressed && root.last == 2 ? #a32317 : root.tint;
     animate x { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
     animate background { duration: Theme.ms(140ms); }
 }
 
-// Minimize, maximize or restore, close: a glass capsule 126 px wide, 12 px from the right edge (Rust's hit
-// test gives these 138 px to the buttons, `ui::TITLE_BUTTONS`).
-component CaptionButtons inherits Glass {
-    radius: 16px;
+// Minimize, maximize or restore, close: bare glyphs on the backdrop, 126 px, 12 px from the right edge
+// (Rust's hit test gives these 138 px to the buttons, `ui::TITLE_BUTTONS`).
+component CaptionButtons inherits Rectangle {
     CaptionLight {
         over: least.hovered ? 0 : most.hovered ? 1 : close.hovered ? 2 : -1;
         pressed: least.pressed || most.pressed || close.pressed;
@@ -545,9 +544,8 @@ component CaptionButtons inherits Glass {
     }
 }
 
-// The hidden menu's button, a capsule of its own at the left end of the strip (`ui::MENU_BUTTON`).
-component MenuButton inherits Glass {
-    radius: 16px;
+// The hidden menu's button at the left end of the strip (`ui::MENU_BUTTON`).
+component MenuButton inherits Rectangle {
     CaptionLight {
         over: menu.hovered ? 0 : -1;
         pressed: menu.pressed;
@@ -826,8 +824,6 @@ export component MainWindow inherits Window {
         y: 4px;
         width: 46px;
         height: 32px;
-        left: self.x;
-        top: self.y;
     }
 
     CaptionButtons {
@@ -835,8 +831,6 @@ export component MainWindow inherits Window {
         y: 4px;
         width: 126px;
         height: 32px;
-        left: self.x;
-        top: self.y;
     }
 
     if Shell.splash : Splash {
