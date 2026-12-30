@@ -22,8 +22,8 @@ use std::thread::{JoinHandle, ScopedJoinHandle};
 pub const CPU_UP: f32 = 3.4;
 /// Taking a part out, seconds.
 const TAKE: f32 = 0.95;
-/// The strip of light on the chipset, a box in the scene.
-pub const STRIP: [f32; 6] = [12.05, 14.12, 0.59, 14.75, 14.36, 0.61];
+/// Another part takes the stage, seconds.
+const DARKEN: f32 = 0.45;
 /// This far on its way out a part has left its contacts, and this fast its light goes out, per second.
 const UNPLUGGED: f32 = 0.34;
 const OUT: f32 = 4.0;
@@ -101,6 +101,9 @@ pub struct Item {
     light: f32,
     /// 1 — it works, 0 — it is unplugged: dark and still.
     power: f32,
+    /// 1 — another part has the stage; it has come to a stop.
+    dark: f32,
+    asleep: bool,
 }
 
 impl Item {
@@ -122,6 +125,8 @@ impl Item {
             spin: 0.0,
             light: 0.0,
             power: 1.0,
+            dark: 0.0,
+            asleep: false,
         }
     }
 
@@ -483,8 +488,6 @@ enum What {
     Eye([[f32; 2]; 3]),
     /// The screen of a notebook.
     Lid,
-    /// The light on the chipset.
-    Strip,
     Lamp([f32; 2]),
     /// The bubbles of a hose, and the reservoir with its surface.
     Hose(usize),
@@ -562,10 +565,12 @@ pub struct Rig {
     pub layers: Arc<Layers>,
     /// Those that shine, with their light out (`dye::dark`); empty until a part is chosen for the first time.
     pub off: Arc<Layers>,
-    /// The light follows what is set here, not whether a part is in its place.
-    levels: Option<Levels>,
-    /// The light on the chipset is a level strip on the page of optimizations.
-    strip: Option<Strip>,
+    /// Only the part that is taken out works; the others stand still, dark and grey.
+    solo: bool,
+    /// How dark each pixel is for that, 0–255 (the first channel).
+    mask: Vec<[u8; 3]>,
+    /// The eye on the pump waits open.
+    parked: bool,
     /// Only the board, without the parts; how bright its traces are drawn.
     bare: Option<f32>,
     signals: Signals,
@@ -615,19 +620,6 @@ pub struct Rig {
     motion: bool,
 }
 
-/// The strip of light on the chipset, lit: `now` of its length, on its way to `goal`.
-struct Strip {
-    lit: Arc<Sprite>,
-    now: f32,
-    goal: f32,
-}
-
-/// How much of the light of each part (`zone`) is on, and where that goes.
-struct Levels {
-    now: [f32; 5],
-    goal: [f32; 5],
-}
-
 /// The parts keep their places and their fans go on turning.
 fn go_on(items: &mut [Item], old: &[Item]) {
     for (new, old) in items.iter_mut().zip(old) {
@@ -653,41 +645,16 @@ fn shift(i: &Item) -> [f32; 3] {
 struct Set<'a> {
     layers: &'a Layers,
     off: &'a Layers,
-    levels: Option<&'a [f32; 5]>,
 }
 
 impl Set<'_> {
     /// How much of the light of a layer is on. The board without the cooling loses the light of its fans.
     fn power(&self, layer: &str, item: Option<usize>, items: &[Item]) -> f32 {
-        match self.levels {
-            // A screw belongs to what it holds.
-            Some(levels) => zone(layer).or(item.and_then(|n| zone(items[n].layer))).map_or(1.0, |z| levels[z]),
-            None if layer == "board" => items.iter().find(|i| i.layer == "cpu").map_or(1.0, |i| i.power),
-            None => item.map_or(1.0, |n| items[n].power),
+        if layer == "board" {
+            items.iter().find(|i| i.layer == "cpu").map_or(1.0, |i| i.power)
+        } else {
+            item.map_or(1.0, |n| items[n].power)
         }
-    }
-}
-
-/// The processor with its cooling, the graphics card, the memory, the disks, the board.
-pub const ZONES: usize = 5;
-
-/// The part a layer belongs to; shadows and screws belong to none.
-pub fn zone(layer: &str) -> Option<usize> {
-    let starts = |names: &[&str]| names.iter().any(|n| layer.starts_with(n));
-    if starts(&["sh_", "bolt", "shaft", "lbolt", "lshaft", "lscrew"]) {
-        None
-    } else if starts(&["cpu", "lcpu", "lcool", "rad", "rail", "tube", "tank", "fan_rad", "fan_lap"]) {
-        Some(0)
-    } else if starts(&["gpu", "lgpu", "fan_gpu", "riser"]) {
-        Some(1)
-    } else if layer.ends_with("_over") {
-        Some(4)
-    } else if starts(&["ram", "lram", "latch", "lclip"]) {
-        Some(2)
-    } else if starts(&["nvme", "lnvme", "ssd", "hdd", "cab"]) {
-        Some(3)
-    } else {
-        Some(4)
     }
 }
 
@@ -904,8 +871,9 @@ impl Rig {
             items,
             layers,
             off: Arc::new(Layers::of(HashMap::new())),
-            levels: None,
-            strip: None,
+            solo: false,
+            mask: Vec::new(),
+            parked: false,
             bare: None,
             chosen: None,
             hot: None,
@@ -942,12 +910,11 @@ impl Rig {
     /// Everything is in its place at once, as if the model had been there for `time` seconds.
     pub fn settle(&mut self, time: f32) {
         self.time = time;
-        let levels = self.levels.is_some();
         for n in 0..self.items.len() {
             let taken = f32::from(u8::from(self.raised(&self.items[n])));
             let i = &mut self.items[n];
             (i.shown, i.taken) = (1.0, taken);
-            i.power = if levels { 1.0 } else { 1.0 - taken };
+            (i.power, i.dark) = if self.solo { (1.0, 1.0 - taken) } else { (1.0 - taken, 0.0) };
         }
         self.stale = true;
     }
@@ -968,7 +935,17 @@ impl Rig {
     }
 
     pub fn set_loads(&mut self, loads: Vec<Load>) {
-        if self.loads != loads && loads.len() == self.devices.len() {
+        let same = loads.len() == self.devices.len();
+        let mut loads = loads;
+        // A part that stands still keeps its level too.
+        if self.solo && same && !self.rest.is_empty() {
+            for (n, load) in loads.iter_mut().enumerate() {
+                if !self.items.iter().any(|i| i.holds(n, &self.devices) && self.raised(i)) {
+                    *load = self.loads[n];
+                }
+            }
+        }
+        if self.loads != loads && same {
             self.loads = loads;
             self.stale = true;
         }
@@ -1037,13 +1014,6 @@ impl Rig {
         self.dyed = part;
     }
 
-    /// How much of the light of each part is on, instead of their being in place.
-    pub fn set_levels(&mut self, goal: [f32; 5]) {
-        let levels = self.levels.get_or_insert(Levels { now: goal, goal });
-        self.stale |= levels.goal != goal;
-        levels.goal = goal;
-    }
-
     /// The board alone in the same place: its traces run where the parts were.
     pub fn bare(&self, color: [u8; 3]) -> Rig {
         let mut sprites = self.layers.sprites.clone();
@@ -1056,61 +1026,17 @@ impl Rig {
         let wide = if self.laptop { 0.055 } else { 0.09 };
         rig.signals.on_bare_board(color.map(f32::from), self.fit.unit, wide);
         rig.bare = Some(0.55);
-        rig.off = self.off.clone();
-        rig.strip = self.strip.as_ref().map(|s| Strip { lit: s.lit.clone(), ..*s });
         rig.light_part(Some(3));
         rig
     }
 
-    /// The light on the chipset becomes a level strip: on the board it goes out.
-    pub fn set_strip(&mut self) {
-        let (Some(lit), Some(off)) = (self.layers.sprites.get("board"), self.off.sprites.get("board")) else { return };
-        let (lit, off) = (lit.clone(), off.clone());
-        let corners = self.corners(STRIP, true, 1.0, [0.0; 3]);
-        let [x, y] = self.fit.origin;
-        let mut carved = Sprite::clone(&lit);
-        let view = |n: usize, p: &mut [u8; 4]| {
-            let at = [x + lit.x + n as i32 % lit.w, y + lit.y + n as i32 / lit.w].map(|v| v as f32 + 0.5);
-            if inside(&corners, at[0], at[1]) > 0.0 {
-                *p = off.px[n];
-            }
-        };
-        carved.px.iter_mut().enumerate().for_each(|(n, p)| view(n, p));
-        let mut sprites = self.layers.sprites.clone();
-        sprites.insert("board".into(), Arc::new(carved));
-        self.layers = Arc::new(Layers::of(sprites));
-        self.strip = Some(Strip { lit, now: 0.0, goal: 0.0 });
-        self.stale = true;
+    pub fn go_solo(&mut self) {
+        self.solo = true;
     }
 
-    pub fn fill_strip(&mut self, goal: f32) {
-        if let Some(strip) = &mut self.strip {
-            strip.goal = goal;
-        }
-    }
-
-    /// Something is still changing, though no part moves.
-    pub fn unsettled(&self) -> bool {
-        let fills = self.strip.as_ref().is_some_and(|s| s.now != s.goal);
-        self.stale || self.moving() || fills || self.levels.as_ref().is_some_and(|l| l.now != l.goal)
-    }
-
-    /// These readings fill the level strips differently.
-    pub fn refilled(&self, loads: &[Load]) -> bool {
-        self.loads.iter().zip(loads).any(|(a, b)| a.level != b.level)
-    }
-
-    /// The model without its backdrop.
-    pub fn draw_on_black(&mut self, px: &mut Vec<[u8; 3]>) {
-        let black = vec![[0; 3]; (self.fit.size[0] * self.fit.size[1]) as usize];
-        let rest = std::mem::replace(&mut self.rest, black);
-        let mut own = std::mem::take(&mut self.rest);
-        self.in_strips(self.whole(), &mut own, |view| self.draw_parts(view));
-        self.rest = own;
-        self.light_lid(self.whole());
-        let own = std::mem::replace(&mut self.rest, rest);
-        px.clone_from(&own);
-        self.in_strips(self.whole(), px, |view| self.draw_moving(view));
+    /// Nothing in the picture moves.
+    pub fn rests(&self) -> bool {
+        self.solo && !self.moving() && self.items.iter().all(|i| i.asleep)
     }
 
     /// The layers with their light out.
@@ -1144,7 +1070,7 @@ impl Rig {
     }
 
     fn set(&self) -> Set<'_> {
-        Set { layers: &self.layers, off: &self.off, levels: self.levels.as_ref().map(|l| &l.now) }
+        Set { layers: &self.layers, off: &self.off }
     }
 
     /// How much of the light of this layer of a part is on.
@@ -1184,7 +1110,6 @@ impl Rig {
             self.slide(if self.motion && (goal - next).abs() > 0.004 { next } else { goal });
         }
         let before: Vec<_> = (0..self.items.len()).map(|n| self.on_way(n).then(|| self.reach(n))).collect();
-        self.shine(dt);
         for n in 0..self.items.len() {
             let i = &self.items[n];
             let goal = f32::from(u8::from(self.raised(i)));
@@ -1194,11 +1119,14 @@ impl Rig {
             let spin = i.gpu.map_or(load.fan, |g| load.fan.max(self.load(g).fan));
             let lamp = i.lamp().is_some();
             let (roll, wait) = (self.signals.random(), self.time < n as f32 * 0.07 + 0.05);
-            let (time, motion, levels) = (self.time, self.motion, self.levels.is_some());
+            let (time, motion, solo) = (self.time, self.motion, self.solo);
+            let idle = solo && goal == 0.0;
+            let parked = self.parked && self.looking.is_none() && self.water.still();
             let i = &mut self.items[n];
             if !motion {
                 self.stale |= i.taken != goal || i.shown < 1.0;
-                (i.taken, i.speed, i.shown, i.light, i.power) = (goal, 0.0, 1.0, 0.0, 1.0 - goal);
+                (i.taken, i.speed, i.shown, i.light) = (goal, 0.0, 1.0, 0.0);
+                (i.power, i.dark) = if solo { (1.0, 1.0 - goal) } else { (1.0 - goal, 0.0) };
                 continue;
             }
             if (!wait || i.shown > 0.0 || time > 2.0) && (i.shown < 1.0 || i.taken != goal) {
@@ -1212,8 +1140,14 @@ impl Rig {
                 i.shown = (i.shown + dt * 5.0).min(1.0);
                 changed.push(n);
             }
-            // On a page where the light tells something else, a part taken out goes on working.
-            let plugged = i.plugged() || levels;
+            let plugged = i.plugged() || solo;
+            let dark = f32::from(u8::from(idle));
+            if i.dark != dark {
+                i.dark = dark.clamp(i.dark - dt / DARKEN, i.dark + dt / DARKEN);
+                changed.push(n);
+                // The radiator goes with the pump.
+                self.stale |= matches!(i.layer, "cpu" | "lcool") || i.dark == dark;
+            }
             let power = if plugged { (i.power + dt * OUT).min(1.0) } else { (i.power - dt * OUT).max(0.0) };
             if power != i.power {
                 i.power = power;
@@ -1222,27 +1156,36 @@ impl Rig {
                 self.stale |= i.layer == "cpu" || power.fract() == 0.0;
             }
             // Fans pick up and lose speed slowly.
-            let spin = if plugged { spin } else { 0.0 };
-            i.spin += (spin - i.spin) * (dt * if plugged { 1.6 } else { 5.0 }).min(1.0);
+            let runs = plugged && !idle;
+            let spin = if runs { spin } else { 0.0 };
+            i.spin += (spin - i.spin) * (dt * if runs { 1.6 } else { 5.0 }).min(1.0);
             if i.spin >= 0.01 {
                 // Never slower than one of its eight pictures per frame: it would look jerky.
                 i.turn = (i.turn + (48.0 + i.spin * 72.0) * dt) % 8.0;
             }
             if lamp {
                 i.light = (i.light - dt * 9.0).max(0.0);
-                if plugged && roll < dt * (0.3 + load.busy * 0.35).min(16.0) {
+                if runs && roll < dt * (0.3 + load.busy * 0.35).min(16.0) {
                     i.light = 1.0;
                 }
-                if i.layer == "hdd" && plugged && load.busy > 1.0 && roll < dt * 6.0 {
+                if i.layer == "hdd" && runs && load.busy > 1.0 && roll < dt * 6.0 {
                     self.arm = (self.arm + 1) % 3;
                 }
             }
+            let stands = i.taken == 0.0 && i.dark == 1.0 && i.shown == 1.0 && i.spin < 0.01 && i.light == 0.0;
+            let asleep = idle && stands && (i.layer != "cpu" || parked);
+            // What moved is part of the still picture now, or no longer.
+            self.stale |= std::mem::replace(&mut i.asleep, asleep) != asleep;
         }
         if self.motion {
             self.signals.step(dt, &self.rates());
             let pump = self.items.iter().find(|i| i.layer == "cpu");
             let (cpu, power) = pump.map_or((0.0, 0.0), |i| (self.load(i.device).level, i.power));
-            self.water.step(dt, cpu, power);
+            if self.solo && !pump.is_some_and(|i| self.raised(i)) {
+                self.water.stop(dt);
+            } else {
+                self.water.step(dt, cpu, power);
+            }
         }
         if !self.stale && !changed.is_empty() {
             self.redraw(&changed, &before);
@@ -1256,22 +1199,6 @@ impl Rig {
             self.keep_turns();
         }
         self.stale
-    }
-
-    /// The light of the parts goes on or out.
-    fn shine(&mut self, dt: f32) {
-        let motion = self.motion;
-        if let Some(Strip { now, goal, .. }) = self.strip.as_mut().filter(|s| s.now != s.goal) {
-            let next = *now + (*goal - *now) * (1.0 - (-4.0 * dt).exp());
-            *now = if motion && (*goal - next).abs() > 0.004 { next } else { *goal };
-            self.stale |= !motion;
-        }
-        let Some(Levels { now, goal }) = self.levels.as_mut().filter(|l| l.now != l.goal) else { return };
-        for (now, goal) in now.iter_mut().zip(goal) {
-            let step = (*goal - *now) * (1.0 - (-6.0 * dt).exp());
-            *now = if motion && (*goal - *now).abs() > 0.01 { *now + step } else { *goal };
-        }
-        self.stale = true;
     }
 
     /// The more a device works, the more pulses run to it; to one that is unplugged none do, and without the
@@ -1289,10 +1216,7 @@ impl Rig {
             let own = self.items.iter().filter(|i| layers.contains(&i.layer));
             own.map(|i| i.power).reduce(f32::max).unwrap_or(1.0)
         };
-        let all = match &self.levels {
-            Some(levels) => levels.now[4],
-            None => works(&["cpu", "lcool"]),
-        };
+        let all = if self.solo { 0.0 } else { works(&["cpu", "lcool"]) };
         Rates {
             ram: (0.35 + cpu * 3.0) * all * works(&["ram", "lram"]),
             gpu: (0.25 + gpu * 3.0) * all * works(&["gpu"]),
@@ -1312,11 +1236,11 @@ impl Rig {
             rest.clone_from(&self.sky);
             self.in_strips(self.whole(), &mut rest, |view| self.draw_parts(view));
             self.rest = rest;
+            self.darken(self.whole());
             self.moved = None;
             self.find_moving(self.whole());
             self.light_lid(self.whole());
             if let Some(alpha) = self.bare {
-                let alpha = alpha * self.levels.as_ref().map_or(1.0, |l| l.now[4]);
                 let mut rest = std::mem::take(&mut self.rest);
                 self.in_strips(self.whole(), &mut rest, |view| self.signals.draw_lanes(view, alpha));
                 self.rest = rest;
@@ -1324,7 +1248,61 @@ impl Rig {
         }
         self.blinked = self.glow.as_ref().is_some_and(|g| g.wide);
         px.clone_from(&self.rest);
-        self.in_strips(self.whole(), px, |view| self.draw_moving(view));
+        self.in_strips(self.whole(), px, |view| {
+            self.draw_moving(view);
+            self.shade(view);
+        });
+    }
+
+    /// Finds what is in sight of the parts that stand still.
+    fn darken(&mut self, area: Area) {
+        if !self.solo {
+            return;
+        }
+        let (line, width) = (self.fit.size[0], (area[2] - area[0]) as usize);
+        let mut own = vec![[0u8; 3]; size(area) as usize];
+        self.in_strips(area, &mut own, |view| self.draw_mask(view));
+        self.mask.resize(size(self.whole()) as usize, [0; 3]);
+        for (y, row) in (area[1]..area[3]).zip(own.chunks_exact(width)) {
+            let from = (y * line + area[0]) as usize;
+            self.mask[from..from + width].copy_from_slice(row);
+        }
+    }
+
+    fn draw_mask(&self, view: &mut View) {
+        let lay = |view: &mut View, s: &Sprite, at: [i32; 2], alpha: f32, dark: f32| {
+            let (all, dark) = (cover(alpha), (dark * 255.0) as i32);
+            view.each([at[0] + s.x, at[1] + s.y, at[0] + s.x + s.w, at[1] + s.y + s.h], |x, y, m| {
+                let a = (u32::from(s.alpha(x - at[0], y - at[1])) * all) as i32 / 255;
+                m[0] = (i32::from(m[0]) + (((dark - i32::from(m[0])) * a) >> 8)) as u8;
+            });
+        };
+        for p in self.pieces().iter().filter(|p| p.role != Role::Ground && p.alpha > 0.0) {
+            let item = p.item.map(|n| &self.items[n]);
+            if let Some(i) = item.filter(|_| p.role == Role::Body) {
+                let lined = self.raised(i) || self.hot.is_some_and(|d| i.holds(d, &self.devices));
+                if let Some(line) = self.rims.get(i.layer).filter(|_| lined) {
+                    lay(view, line, p.at, i.shown, 0.0);
+                }
+            }
+            lay(view, p.sprite, p.at, p.alpha, item.map_or(1.0, |i| i.dark));
+        }
+    }
+
+    /// Makes what stands still half as bright, with 0.55 of its colour.
+    fn shade(&self, view: &mut View) {
+        if !self.solo || self.mask.is_empty() {
+            return;
+        }
+        let line = self.fit.size[0];
+        view.each(view.area, |x, y, px| {
+            let k = i32::from(self.mask[(y * line + x) as usize][0]);
+            if k > 0 {
+                let [r, g, b] = px.map(i32::from);
+                let grey = (55 * r + 183 * g + 18 * b) >> 8;
+                *px = [r, g, b].map(|v| (v + ((((grey * 256 + (v - grey) * 141) >> 9) - v) * k + 127) / 255) as u8);
+            }
+        });
     }
 
     fn on_way(&self, n: usize) -> bool {
@@ -1372,6 +1350,7 @@ impl Rig {
         for (y, row) in (area[1]..area[3]).zip(px.chunks_exact(width)) {
             self.rest[rows(y)].copy_from_slice(row);
         }
+        self.darken(area);
         self.moved = Some(self.moved.map_or(area, |m| union(m, area)));
         self.find_moving(area);
         self.light_lid(area);
@@ -1465,15 +1444,19 @@ impl Rig {
     /// only the first picture is waited for. Without motion the eye is open and still.
     fn watch(&mut self) {
         if self.look.is_none() {
-            let time = if self.motion { self.time } else { 3.0 };
+            let time = if self.motion && !self.solo { self.time } else { 3.0 };
             self.look = Some(Look::new(&self.eye, time, self.fit.unit, self.pump()));
         }
         if let Some(done) = self.looking.take_if(|l| l.is_finished()) {
             self.look = done.join().ok().or(self.look.take());
         }
-        if self.motion && self.looking.is_none() && self.time - self.looked >= EYE_FRAME {
-            self.looked = self.time;
-            let (id, time, unit, pump) = (self.eye.clone(), self.time, self.fit.unit, self.pump());
+        let works = !self.solo || self.items.iter().any(|i| i.layer == "cpu" && self.raised(i));
+        let park = !works && !self.moving();
+        let due = if park { !self.parked } else { self.time - self.looked >= EYE_FRAME };
+        if self.motion && self.looking.is_none() && due {
+            (self.looked, self.parked) = (self.time, park);
+            let time = if works { self.time } else { 3.0 };
+            let (id, unit, pump) = (self.eye.clone(), self.fit.unit, self.pump());
             let draw = move || Look::new(&id, time, unit, pump);
             self.looking = std::thread::Builder::new().name("opti-eye".into()).spawn(draw).ok();
         }
@@ -1485,7 +1468,7 @@ impl Rig {
             self.stale = true;
             Arc::new(Glow::still(&self.eye, self.fit.unit))
         });
-        if !self.motion {
+        if !self.motion || self.solo {
             self.glow = None;
             return;
         }
@@ -1560,7 +1543,9 @@ impl Rig {
             let from = (y * line + area[0]) as usize;
             row.copy_from_slice(&self.rest[from..from + width]);
         }
-        self.draw_moving(&mut View { area, px });
+        let mut view = View { area, px };
+        self.draw_moving(&mut view);
+        self.shade(&mut view);
     }
 
     fn draw_parts(&self, view: &mut View) {
@@ -1658,26 +1643,12 @@ impl Rig {
             }
             let (both, all) = ([p.sprite, p.off], cover(p.alpha));
             if all > 0 {
-                match self.levels.as_ref().filter(|_| i.layer == "lcool").map(|l| l.now) {
-                    None => view.glow(both, p.power, p.at, self.whole(), |_, _| all),
-                    // Each half of a notebook's cooler has its own light.
-                    Some([left, right, ..]) => {
-                        for (power, side) in [(left, false), (right, true)] {
-                            view.glow(both, power, p.at, self.whole(), |x, y| {
-                                if (self.across(p.at, x, y) > GPU_SIDE) == side {
-                                    all
-                                } else {
-                                    0
-                                }
-                            });
-                        }
-                    }
-                }
+                view.glow(both, p.power, p.at, self.whole(), |_, _| all);
             }
             if i.shown < 1.0 {
                 continue;
             }
-            let level = self.load(i.device).level * if self.levels.is_some() { 1.0 } else { i.power };
+            let level = self.load(i.device).level * i.power;
             if level <= 0.0 {
                 continue;
             }
@@ -1729,7 +1700,7 @@ impl Rig {
     /// Outside `changed` nothing has.
     fn find_moving(&mut self, changed: Area) {
         let (layers, off) = (self.layers.clone(), self.off.clone());
-        let set = Set { layers: &layers, off: &off, levels: None };
+        let set = Set { layers: &layers, off: &off };
         let pieces = pieces(&self.items, &self.fit, set, &self.hoses, self.laptop);
         let mut moving = Vec::new();
         for (p, piece) in pieces.iter().enumerate() {
@@ -1737,9 +1708,6 @@ impl Rig {
             if self.laptop && piece.role == Role::Board {
                 let ([x, y], b) = (self.fit.origin, lid::bounds(self.fit.unit));
                 moving.push((p, 0, What::Lid, [b[0] + x, b[1] + y, b[2] + x, b[3] + y]));
-            }
-            if self.strip.is_some() && piece.role == Role::Board {
-                moving.push((p, 0, What::Strip, around(&self.corners(STRIP, true, 1.0, [0.0; 3]))));
             }
             let Some(n) = piece.item.filter(|n| self.items[*n].shown >= 1.0) else { continue };
             let i = &self.items[n];
@@ -1837,9 +1805,12 @@ impl Rig {
             (What::Lid, Some(glow)) => cross(m.area, glow.at(self.fit.origin)),
             _ => m.area,
         };
-        let mut areas: Vec<Area> = self.moving.iter().map(area).collect();
+        let asleep = |m: &Moving| self.solo && (matches!(m.what, What::Lid) || self.items[m.item].asleep);
+        let mut areas: Vec<Area> = self.moving.iter().filter(|m| !asleep(m)).map(area).collect();
         areas.extend(self.moved);
-        areas.extend(self.signals.area().map(|a| cross(a, self.whole())).filter(|a| !is_empty(*a)));
+        areas.extend(
+            self.signals.area().filter(|_| !self.solo).map(|a| cross(a, self.whole())).filter(|a| !is_empty(*a)),
+        );
         self.overlays = merge(areas);
     }
 
@@ -1850,13 +1821,6 @@ impl Rig {
         for m in &self.moving {
             let within = cross(view.area, m.area);
             if is_empty(within) {
-                continue;
-            }
-            if let (What::Strip, Some(strip)) = (&m.what, &self.strip) {
-                let corners = self.corners(STRIP, true, strip.now, [0.0; 3]);
-                view.paint(&strip.lit, self.fit.origin, within, |x, y| {
-                    (m.seen(x, y) * cover(inside(&corners, x as f32 + 0.5, y as f32 + 0.5))) >> 8
-                });
                 continue;
             }
             // The board alone has no parts.
@@ -1873,9 +1837,7 @@ impl Rig {
                 }
                 What::Eye(corners) => {
                     if let Some(look) = &self.look {
-                        // Where the light tells of optimizations, the eye only grows dim.
-                        let least = if self.levels.is_some() { 0.3 } else { 0.0 };
-                        let k = cover(least + (1.0 - least) * self.power("cpu", m.item));
+                        let k = cover(self.power("cpu", m.item));
                         look.shine(view, within, corners, |x, y| (m.seen(x, y) * k) >> 8);
                     }
                 }
@@ -1913,7 +1875,7 @@ impl Rig {
                     view.tint(within, [80.0, 238.0, 152.0], |x, y| glow(near(x, y)) * seen(x, y));
                     view.tint(within, [255.0; 3], |x, y| (1.0 - near(x, y) / 0.18).max(0.0) * seen(x, y));
                 }
-                What::Lamp(_) | What::Strip => {}
+                What::Lamp(_) => {}
             }
         }
     }

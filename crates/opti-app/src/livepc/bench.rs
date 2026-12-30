@@ -1,5 +1,5 @@
-//! The model on the page "Optimization". A part shines once something is applied in it. The board is shown
-//! alone, the rest of the PC goes transparent; Windows is a window that floats over the PC.
+//! The model on the page "Optimization": the chosen part is taken out and works, the rest
+//! of the PC stands still in the dark. The board is shown alone, the PC over it goes transparent; Windows is a window that floats over the PC.
 
 use super::dye::Dyes;
 pub use super::holo::Lamp;
@@ -7,13 +7,13 @@ pub use super::holo::Lamp;
 use super::holo;
 use super::layers::{Layers, Sprite};
 use super::page::{self, picture, Reused, AWAY, FRAME, MOST_UNIT, SETTLE_TIME};
-use super::rig::{fit, layer_names, place, Fit, Item, Rig, ZONES};
+use super::rig::{fit, layer_names, place, Fit, Item, Rig};
 use super::view::{View, FULL};
 use super::{splash, Device, Kind, Load, Part};
 use crate::models::bind;
 use crate::{tweakpage, ui, Bench, LivePatch, MainWindow, TweakPart};
 use opti_core::i18n::t;
-use opti_core::pclook::{PcLook, BOARD};
+use opti_core::pclook::BOARD;
 use slint::{ComponentHandle, Image, Model, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -95,8 +95,7 @@ struct Page {
     score: Option<(u32, usize)>,
     chosen: usize,
     hot: Option<usize>,
-    /// How much of the light of each part is on, and the lamps of the window.
-    levels: [f32; 5],
+    /// The lamps of the window.
     lamps: Vec<Lamp>,
     /// How far the board and the window have come, 0–1.
     turned: [f32; 2],
@@ -112,8 +111,7 @@ struct Page {
     scenes: [Reused; 2],
     drawn: [Vec<Reused>; 2],
     patches: Rc<VecModel<LivePatch>>,
-    /// Lit and dark pictures of the parts.
-    pictures: Vec<[Image; 2]>,
+    pictures: Vec<Image>,
     cards: Rc<VecModel<TweakPart>>,
 }
 
@@ -251,51 +249,6 @@ fn resized(x: f32, y: f32, w: f32, h: f32) {
     SETTLE.with(|t| t.start(TimerMode::SingleShot, SETTLE_TIME, make));
 }
 
-/// The layers as this page wants them: the light brighter, what is without it darker.
-fn contrast(lit: &mut Layers, off: &mut Layers) {
-    let names: Vec<String> = lit.sprites.keys().filter(|n| !n.starts_with("sh_")).cloned().collect();
-    for name in names {
-        let (Some(on), Some(out)) = (lit.sprites.get(&name), off.sprites.get(&name)) else { continue };
-        let pairs = || on.px.iter().zip(&out.px);
-        let bright = |(p, q): (&[u8; 4], &[u8; 4])| {
-            let up = |i: usize| (i32::from(q[i]) + (i32::from(p[i]) - i32::from(q[i])) * 5 / 4).clamp(0, 255) as u8;
-            [up(0), up(1), up(2), p[3]]
-        };
-        let night = [4.0, 7.0, 12.0];
-        let dim = |(_, q): (&[u8; 4], &[u8; 4])| {
-            let a = f32::from(q[3]) / 255.0;
-            let down = |i: usize| (f32::from(q[i]) * 0.38 + night[i] * 0.62 * a) as u8;
-            [down(0), down(1), down(2), q[3]]
-        };
-        let new = |px| Sprite { px, x: on.x, y: on.y, w: on.w, h: on.h };
-        let both = [new(pairs().map(bright).collect()), new(pairs().map(dim).collect())];
-        let [on, out] = both.map(Arc::new);
-        lit.sprites.insert(name.clone(), on);
-        off.sprites.insert(name, out);
-    }
-}
-
-/// Layers with all their light and with none of it.
-fn both(names: Vec<String>, unit: f32, look: &PcLook) -> [Layers; 2] {
-    let dyes = Dyes::load(names, unit);
-    [true, false].map(|on| {
-        let mut look = *look;
-        look.0.iter_mut().for_each(|p| p.on = on);
-        dyes.layers(&look, None)
-    })
-}
-
-/// A picture without its light on a card: greyer and darker.
-fn faded(s: &Sprite) -> Sprite {
-    let px = s.px.iter().map(|&[r, g, b, a]| {
-        let [r, g, b] = [r, g, b].map(f32::from);
-        let grey = 0.213 * r + 0.715 * g + 0.072 * b;
-        let [r, g, b] = [r, g, b].map(|v| ((grey + (v - grey) * 0.3) * 0.55) as u8);
-        [r, g, b, a]
-    });
-    Sprite { px: px.collect(), ..*s }
-}
-
 fn make() {
     let look = page::look();
     let Some((no, devices, laptop, area, scale)) = with(|p| {
@@ -327,14 +280,16 @@ fn make() {
         let small = |name: &str| {
             let [_, _, w, h] = super::layers::frame(name);
             let unit = (THUMB.0 / w).min(THUMB.1 / h) * scale;
-            let [lit, off] = both(vec![name.into()], unit, &look);
-            let own = lit.get(name);
-            [if name == "cpu" { super::screen::pump(own, &eye, unit) } else { own.clone() }, faded(off.get(name))]
+            let own = Dyes::load(vec![name.into()], unit).layers(&look, None);
+            if name == "cpu" {
+                super::screen::pump(own.get(name), &eye, unit)
+            } else {
+                own.get(name).clone()
+            }
         };
-        let mut pictures: Vec<[Sprite; 2]> = shown.map(small).collect();
-        pictures.push([true, false].map(|on| holo::icon([THUMB.0 * scale, THUMB.1 * scale], on.then_some(glow))));
-        let [mut lit, mut off] = both(names, fit.unit, &look);
-        contrast(&mut lit, &mut off);
+        let mut pictures: Vec<Sprite> = shown.map(small).collect();
+        pictures.push(holo::icon([THUMB.0 * scale, THUMB.1 * scale], glow));
+        let layers = Dyes::load(names, fit.unit).layers(&look, None);
         let _ = slint::invoke_from_event_loop(move || {
             let again = with(|p| {
                 p.busy = false;
@@ -344,7 +299,7 @@ fn make() {
             if again {
                 make();
             } else if with(|p| p.making == no) {
-                made(&window, devices, laptop, fit, [lit, off], pictures);
+                made(&window, devices, laptop, fit, layers, pictures);
             }
         });
     };
@@ -353,22 +308,14 @@ fn make() {
     }
 }
 
-fn made(
-    window: &MainWindow,
-    devices: Vec<Device>,
-    laptop: bool,
-    fit: Fit,
-    [lit, off]: [Layers; 2],
-    pictures: Vec<[Sprite; 2]>,
-) {
+fn made(window: &MainWindow, devices: Vec<Device>, laptop: bool, fit: Fit, layers: Layers, pictures: Vec<Sprite>) {
     let motion = window.global::<crate::Theme>().get_motion();
     with(|p| {
-        p.pictures = pictures.into_iter().map(|two| two.map(|s| picture(&s))).collect();
+        p.pictures = pictures.iter().map(picture).collect();
         let sky = page::sky(window, p.area);
-        let mut rig = Rig::new(devices, laptop, fit, Arc::new(lit), sky, None, motion);
-        rig.set_off(Arc::new(off));
-        rig.set_strip();
-        rig.set_levels(p.levels);
+        let mut rig = Rig::new(devices, laptop, fit, Arc::new(layers), sky, None, motion);
+        rig.go_solo();
+        rig.set_loads(p.loads());
         rig.choose(device_of(&p.parts, p.chosen));
         rig.settle(3.0);
         p.turned = views(p.chosen);
@@ -446,39 +393,19 @@ fn mix(a: &mut [[u8; 3]], b: &[[u8; 3]], k: u32) {
     }
 }
 
-/// The PC darker and greyer, its backdrop as it is: `own` — the PC on black, `k` — how much of 256.
-fn dim(px: &mut [[u8; 3]], own: &[[u8; 3]], k: i32) {
-    for (d, c) in px.iter_mut().zip(own).filter(|(_, c)| **c != [0; 3]) {
-        let [r, g, b] = c.map(i32::from);
-        let grey = (55 * r + 183 * g + 18 * b) >> 8;
-        for i in 0..3 {
-            let v = i32::from(c[i]);
-            // Half as bright, 0.55 of the colour.
-            let dark = (grey * 256 + (v - grey) * 141) >> 9;
-            d[i] = (i32::from(d[i]) + (((dark - v) * k) >> 8)).clamp(0, 255) as u8;
-        }
-    }
-}
-
 impl Page {
     fn moving(&self) -> bool {
         self.turned != views(self.chosen) || self.rig.as_ref().is_some_and(Rig::moving)
     }
 
     fn loads(&self) -> Vec<Load> {
-        let level = |p: &Part| part_of(&p.device).map_or(0.0, |n| ((self.levels[n] - 0.6) / 0.4).max(0.0));
-        self.parts.iter().map(|p| Load { level: level(p), ..p.load() }).collect()
+        self.parts.iter().map(Part::load).collect()
     }
 
     /// Draws the picture under the window: the PC, or the board with the PC left over it.
     fn compose(&mut self) {
-        let Some(rig) = &mut self.rig else { return };
-        let [board, window] = self.turned.map(ease);
+        let board = ease(self.turned[0]);
         self.under.clone_from(&self.base);
-        if window > 0.0 {
-            rig.draw_on_black(&mut self.px);
-            dim(&mut self.under, &self.px, (window * 256.0) as i32);
-        }
         if board > 0.0 {
             mix(&mut self.under, &self.board, ((1.0 - GHOST) * board * FULL as f32) as u32);
         }
@@ -526,30 +453,20 @@ impl Page {
         rig.light_part((self.hot == Some(MAINBOARD)).then_some(BOARD));
         rig.choose(device);
         rig.light(hot);
-        rig.set_levels(self.levels);
-        rig.fill_strip(loads_of(self.levels[MAINBOARD]));
-        // Behind the board or the window the PC stands still.
-        let away = self.turned.contains(&1.0) && before == self.turned;
-        if !away || rig.refilled(&loads) {
-            rig.set_loads(loads);
-        }
+        rig.set_loads(loads);
         let turning = before != self.turned;
         let mut whole = turning;
-        let mut again = false;
-        if !away || rig.unsettled() {
-            again = rig.step(dt);
-            // Under the other view all of it is one picture.
-            if again || self.turned != [0.0; 2] {
-                rig.draw(&mut self.base);
-                again = true;
-            }
+        let mut again = rig.step(dt);
+        // Under the other view all of it is one picture.
+        if again || turning || (self.turned != [0.0; 2] && !rig.rests()) {
+            rig.draw(&mut self.base);
+            again = true;
         }
         whole |= again;
         if self.turned[0] > 0.0 {
             let board = self.bare.get_or_insert_with(|| {
                 let mut board = rig.bare(glow.glow);
                 board.set_eye(eye);
-                board.set_levels([self.levels[MAINBOARD]; 5]);
                 // The pulses are on their way already.
                 (0..90).for_each(|_| {
                     board.step(0.03);
@@ -558,8 +475,6 @@ impl Page {
             });
             board.set_motion(motion);
             board.set_score(self.score);
-            board.set_levels([self.levels[MAINBOARD]; 5]);
-            board.fill_strip(loads_of(self.levels[MAINBOARD]));
             let stale = board.step(dt);
             if stale || whole {
                 board.draw(&mut self.board);
@@ -646,11 +561,6 @@ impl Page {
     }
 }
 
-/// How much of a level strip the light of a part fills.
-fn loads_of(level: f32) -> f32 {
-    ((level - 0.6) / 0.4).max(0.0)
-}
-
 fn frame() {
     let Some(window) = ui::window() else { return };
     let (motion, eye) = (window.global::<crate::Theme>().get_motion(), window.global::<crate::Appearance>().get_eye());
@@ -686,23 +596,10 @@ pub fn fill(window: &MainWindow, parts: &[Part], score: (u32, usize)) {
     }
 }
 
-/// How brightly a part shines: the first applied optimization is seen well, all the recommended ones give the
-/// rest.
-fn level(part: usize) -> f32 {
-    let (any, share) = tweakpage::share(PARTS[part].1);
-    if any {
-        0.6 + 0.4 * share
-    } else {
-        0.0
-    }
-}
-
-/// The cards and the light of the parts.
+/// The cards of the parts.
 pub fn show(window: &MainWindow) {
     let bench = window.global::<Bench>();
-    let levels: Vec<f32> = (0..PARTS.len()).map(level).collect();
     with(|p| {
-        p.levels.copy_from_slice(&levels[..ZONES]);
         let name = |n: usize| match device_of(&p.parts, n) {
             Some(d) if n == 3 => page::title(&p.parts, d),
             _ => {
@@ -711,9 +608,9 @@ pub fn show(window: &MainWindow) {
             }
         };
         let cards = PARTS.iter().enumerate().map(|(n, (id, _))| {
-            let [lit, dark] = p.pictures.get(n).cloned().unwrap_or_default();
+            let picture = p.pictures.get(n).cloned().unwrap_or_default();
             let about = t(&format!("tweaks.about.{id}"));
-            TweakPart { name: name(n).into(), about: about.into(), lit, dark, level: levels[n], hot: p.hot == Some(n) }
+            TweakPart { name: name(n).into(), about: about.into(), picture, hot: p.hot == Some(n) }
         });
         bind(&p.cards, cards.collect(), || bench.get_parts(), |v| bench.set_parts(v));
         bench.set_chosen(p.chosen as i32);
@@ -725,6 +622,7 @@ pub fn show(window: &MainWindow) {
 mod tests {
     use super::*;
     use crate::livepc::tests::pc;
+    use opti_core::pclook::PcLook;
     use opti_core::system::history::History;
     use opti_core::tweaks::catalog::TWEAKS;
 
@@ -751,74 +649,62 @@ mod tests {
         let items = place(&devices, laptop);
         let size = [400, 300];
         let fit = fit(&items, laptop, size, size, 22.0);
-        let [mut lit, mut off] = both(layer_names(&items, laptop), fit.unit, &PcLook::default());
-        contrast(&mut lit, &mut off);
-        let mut rig = Rig::new(devices.clone(), laptop, fit, Arc::new(lit), vec![[200; 3]; 400 * 300], None, false);
-        rig.set_off(Arc::new(off));
-        rig.set_strip();
-        rig.set_levels([0.0; 5]);
+        let layers = Dyes::load(layer_names(&items, laptop), fit.unit).layers(&PcLook::default(), None);
+        let mut rig = Rig::new(devices.clone(), laptop, fit, Arc::new(layers), vec![[200; 3]; 400 * 300], None, true);
+        rig.go_solo();
         rig.settle(3.0);
         Page { rig: Some(rig), parts: devices.into_iter().map(part).collect(), laptop, ..Page::default() }
-    }
-
-    impl Page {
-        /// The model once its light has settled at `levels`.
-        fn lit(&mut self, levels: [f32; 5]) -> Vec<[u8; 3]> {
-            let rig = self.rig.as_mut().expect("made");
-            rig.set_levels(levels);
-            for _ in 0..100 {
-                rig.step(0.05);
-            }
-            let mut px = Vec::new();
-            rig.draw(&mut px);
-            px
-        }
     }
 
     fn sum(px: &[[u8; 3]]) -> u64 {
         px.as_flattened().iter().map(|v| u64::from(*v)).sum()
     }
 
+    /// The picture after `seconds` more.
+    fn later(rig: &mut Rig, seconds: f32) -> Vec<[u8; 3]> {
+        let mut px = Vec::new();
+        for _ in 0..(seconds / 0.033) as usize {
+            rig.step(0.033);
+            rig.draw(&mut px);
+            // The eye comes from another thread.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        px
+    }
+
     #[test]
-    fn a_part_shines_by_what_is_applied_in_it() {
+    fn behind_the_window_the_pc_is_dark_and_stands_still_under_the_cursor_too() {
         for kit in ["my", "note"] {
             let mut p = page(kit);
-            let dark = sum(&p.lit([0.0; 5]));
-            for n in 0..5 {
-                let mut levels = [0.0; 5];
-                levels[n] = 0.6;
-                let some = sum(&p.lit(levels));
-                levels[n] = 1.0;
-                let all = sum(&p.lit(levels));
-                assert!(dark < some && some < all, "{kit} {n}: {dark} {some} {all}");
-            }
+            let rig = p.rig.as_mut().expect("made");
+            let still = later(rig, 3.0);
+            assert!(rig.rests() && rig.overlays().is_empty(), "{kit}");
+            assert!(later(rig, 0.5) == still, "{kit}");
+            rig.light(Some(0));
+            assert!(later(rig, 0.1) != still, "{kit}: the part under the cursor is lit");
+            rig.light(None);
+            assert!(later(rig, 0.1) == still, "{kit}: everything stands where it was");
         }
     }
 
     #[test]
-    fn the_board_alone_has_its_traces_only_when_lit() {
+    fn only_the_chosen_part_works_and_keeps_its_light() {
         for kit in ["my", "note"] {
-            let p = page(kit);
-            let shown = |level: f32| {
-                let mut board = p.rig.as_ref().expect("made").bare([90, 200, 255]);
-                board.set_levels([level; 5]);
-                (0..60).for_each(|_| {
-                    board.step(0.03);
-                });
-                let mut px = Vec::new();
-                board.draw(&mut px);
-                sum(&px)
-            };
-            assert!(shown(1.0) > shown(0.0), "{kit}");
+            let mut p = page(kit);
+            let gpu = device_of(&p.parts, 1);
+            let rig = p.rig.as_mut().expect("made");
+            let loads: Vec<_> = p.parts.iter().map(|_| Load { level: 0.5, fan: 1.0, busy: 0.0 }).collect();
+            rig.set_loads(loads);
+            let dark = later(rig, 3.0);
+            rig.choose(gpu);
+            let lit = later(rig, 3.0);
+            assert!(!rig.rests() && !rig.overlays().is_empty(), "{kit}: its fans turn");
+            assert!(sum(&dark) < sum(&lit), "{kit}");
+            rig.choose(None);
+            let again = later(rig, 3.5);
+            assert!(rig.rests() && later(rig, 0.3) == again, "{kit}: back in its place it stops");
+            assert!(sum(&again).abs_diff(sum(&dark)) < sum(&dark) / 200, "{kit}: and is dark again");
         }
-    }
-
-    #[test]
-    fn dimming_leaves_the_backdrop() {
-        let mut px = [[200; 3], [180, 100, 40]];
-        dim(&mut px, &[[0; 3], [180, 100, 40]], 256);
-        assert_eq!(px[0], [200; 3]);
-        assert!(px[1].iter().zip([180, 100, 40]).all(|(a, b)| *a < b));
     }
 
     #[test]

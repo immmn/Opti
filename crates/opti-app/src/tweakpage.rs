@@ -313,15 +313,6 @@ pub fn pending_of(ids: &[&str]) -> (usize, bool) {
     })
 }
 
-/// Whether any of these changes is applied, and the share of the recommended ones that are.
-pub fn share(ids: &[&str]) -> (bool, f32) {
-    with(|p| {
-        let own: Vec<TweakState> = p.states.iter().filter(|s| ids.contains(&s.tweak.id)).cloned().collect();
-        let (applied, total) = tweakstate::recommended_progress(&own);
-        (own.iter().any(|s| s.applied), if total > 0 { applied as f32 / total as f32 } else { 1.0 })
-    })
-}
-
 /// These changes in the order of the list: what this PC cannot have is last, recommended ones go first.
 fn listed<'a>(states: &'a [TweakState], ids: &[&str]) -> Vec<&'a TweakState> {
     let mut own: Vec<_> = ids.iter().filter_map(|id| states.iter().find(|s| s.tweak.id == *id)).collect();

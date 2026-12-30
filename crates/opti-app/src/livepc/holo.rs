@@ -182,8 +182,8 @@ pub fn draw(fit: &Fit, laptop: bool, lamps: &[Lamp], by: f32, Colors { glow, dee
     s.sprite(a[0], a[1])
 }
 
-/// The window on its card, `size` — the room there; `glow` — it shines.
-pub fn icon(size: [f32; 2], glow: Option<[u8; 3]>) -> Sprite {
+/// The window on its card, `size` — the room there; `color` — of its light.
+pub fn icon(size: [f32; 2], color: [u8; 3]) -> Sprite {
     let k = (size[0] / 104.0).min(size[1] / 96.0);
     let (w, h) = ((104.0 * k).ceil(), (96.0 * k).ceil());
     let Some(pm) = Pixmap::new(w as u32, h as u32) else { return Sprite::default() };
@@ -193,7 +193,6 @@ pub fn icon(size: [f32; 2], glow: Option<[u8; 3]>) -> Sprite {
     s.fill(round(0.0, 0.0, 96.0, 66.0, 8.0), [59, 69, 82], 1.0);
     s.fill(round(0.0, 14.0, 96.0, 52.0, 8.0), [35, 42, 51], 1.0);
     s.fill(round(0.0, 14.0, 96.0, 16.0, 0.0), [35, 42, 51], 1.0);
-    let color = glow.unwrap_or([57, 66, 78]);
     s.fill(round(8.0, 22.0, 24.0, 36.0, 4.0), color, 1.0);
     s.fill(round(38.0, 22.0, 50.0, 16.0, 4.0), color, 0.75);
     s.fill(round(38.0, 43.0, 50.0, 15.0, 4.0), color, 0.45);

@@ -10,10 +10,7 @@ export struct TweakPart {
     name: string,
     // What its optimizations are about.
     about: string,
-    // Its picture with all its light and without any, and how much of the light is on.
-    lit: image,
-    dark: image,
-    level: float,
+    picture: image,
     // Under the cursor, here or on the model.
     hot: bool,
 }
@@ -83,14 +80,12 @@ component PartCard inherits Glass {
         }
         changed has-hover => { Bench.hover(self.has-hover ? root.index : -1); }
     }
-    for source[n] in [root.part.dark, root.part.lit] : Image {
+    Image {
         y: 10px;
         width: parent.width - 12px;
         height: 46px;
-        source: source;
+        source: root.part.picture;
         image-fit: contain;
-        opacity: n == 0 ? 1 : root.part.level;
-        animate opacity { duration: Theme.ms(700ms); easing: ease-out; }
     }
     Text {
         y: 60px;
@@ -624,6 +619,8 @@ export component TweaksPage inherits Rectangle {
                         item: row;
                         plain: panel.tracking;
                         changed hovered => { plate.follow(self.hovered, slot.y, slot.height); }
+                        // A mark makes the row under the cursor taller.
+                        changed height => { if (self.hovered) { plate.follow(true, slot.y, slot.height); } }
                     }
                 }
                 if panel.tracking : HorizontalLayout {
@@ -665,6 +662,7 @@ export component TweaksPage inherits Rectangle {
                                 item: row;
                                 costly: true;
                                 changed hovered => { plate.follow(self.hovered, folded.y + spot.y, spot.height); }
+                                changed height => { if (self.hovered) { plate.follow(true, folded.y + spot.y, spot.height); } }
                             }
                         }
                     }

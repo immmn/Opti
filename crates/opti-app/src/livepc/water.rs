@@ -83,6 +83,19 @@ impl Water {
         self.run += self.pace * dt;
     }
 
+    /// The pump has stopped: the water runs out of speed.
+    pub fn stop(&mut self, dt: f32) {
+        self.pace *= (-dt * 5.0).exp();
+        if self.pace < 2.0 {
+            self.pace = 0.0;
+        }
+        self.run += self.pace * dt;
+    }
+
+    pub fn still(&self) -> bool {
+        self.pace == 0.0
+    }
+
     /// Where a bubble of hose `n` is: a point of its middle line moved aside, and how clearly it is seen.
     /// The first hose leads away from the pump, the second one back to it.
     fn drift(&self, line: &[[f32; 2]], n: usize, unit: f32, [start, side, _, pace]: [f32; 4]) -> ([f32; 2], f32) {
