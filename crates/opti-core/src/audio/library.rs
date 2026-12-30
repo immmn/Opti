@@ -324,29 +324,87 @@ pub fn import_counted(id: &str, fallback_name: &str, text: &str) -> Result<(Pres
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{Filter, FilterKind};
-    use std::collections::HashSet;
+    use crate::audio::{filter::log_grid, Filter, FilterKind, Response};
 
     #[test]
-    fn builtin_library_loads_with_unique_ids() {
+    fn builtin_ids_and_categories_stay_in_order() {
+        use Category::{Fix, Games, Mic, Music, Voice};
+
+        // На ці ідентифікатори посилаються налаштування, обране, сцени й правила.
+        let expected = [
+            ("flat", Music),
+            ("balanced", Music),
+            ("bass", Music),
+            ("deep_bass", Music),
+            ("vshape", Music),
+            ("vocal", Music),
+            ("warm", Music),
+            ("detail", Music),
+            ("rock", Music),
+            ("electronic", Music),
+            ("hiphop", Music),
+            ("acoustic", Music),
+            ("quiet", Music),
+            ("steps", Games),
+            ("immersive", Games),
+            ("voice", Voice),
+            ("movie", Voice),
+            ("calls", Voice),
+            ("night", Voice),
+            ("laptop", Fix),
+            ("soft_highs", Fix),
+            ("mic_clean", Mic),
+            ("mic_rumble", Mic),
+            ("mic_hum", Mic),
+            ("mic_calls", Mic),
+            ("mic_radio", Mic),
+            ("mic_quiet", Mic),
+            ("mic_headset", Mic),
+        ];
         let lib = Library::builtin();
-        let ids: HashSet<&str> = lib.all().iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids.len(), lib.all().len());
-        assert!(lib.all().len() >= 20);
-        assert_eq!(lib.all()[0].id, FLAT);
+        let found: Vec<_> = lib.all().iter().map(|p| (p.id.as_str(), p.category)).collect();
+        assert_eq!(found, expected);
         assert!(lib.all().iter().all(|p| p.builtin));
+        assert_eq!(Mic.id(), "mic");
     }
 
-    const MIC_IDS: [&str; 7] =
-        ["mic_clean", "mic_rumble", "mic_hum", "mic_calls", "mic_radio", "mic_quiet", "mic_headset"];
+    #[test]
+    fn builtin_response_after_preamp_stays_below_zero_db() {
+        for preset in Library::builtin().all() {
+            let response = Response::new(&preset.filters);
+            let preamp = preset.preamp() - preset.gain;
+            // Густіша сітка виявить пік, який пропустив auto_preamp.
+            for hz in log_grid(20.0, 20_000.0, 8192) {
+                let db = response.db(hz) + preamp;
+                assert!(db <= 0.001, "{}: {db:.5} дБ на {hz:.2} Гц", preset.id);
+            }
+        }
+    }
 
     #[test]
-    fn builtin_has_seven_mic_presets() {
+    fn builtin_curves_are_distinct_after_level_alignment() {
+        // До оновлення найближча пара відрізнялася на 0,35 дБ RMS.
+        // Ці межі ми обрали для захисту від копій. Вони не визначають поріг чутності.
         let lib = Library::builtin();
-        let found: Vec<&str> =
-            lib.all().iter().filter(|p| p.category == Category::Mic).map(|p| p.id.as_str()).collect();
-        assert_eq!(found, MIC_IDS);
-        assert_eq!(Category::Mic.id(), "mic");
+        for (mic, minimum) in [(false, 0.6), (true, 1.0)] {
+            let mut curves = Vec::new();
+            for preset in lib.all().iter().filter(|p| (p.category == Category::Mic) == mic) {
+                let response = Response::new(&preset.filters);
+                let mut curve: Vec<_> = log_grid(30.0, 16_000.0, 4096).map(|hz| response.db(hz)).collect();
+                let mean = curve.iter().sum::<f64>() / curve.len() as f64;
+                for db in &mut curve {
+                    *db -= mean;
+                }
+                curves.push((&preset.id, curve));
+            }
+            for (i, (id, a)) in curves.iter().enumerate() {
+                for (other, b) in &curves[i + 1..] {
+                    let sum = a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>();
+                    let rms = (sum / a.len() as f64).sqrt();
+                    assert!(rms >= minimum, "{id} і {other}: {rms:.3} дБ RMS, мінімум {minimum} дБ");
+                }
+            }
+        }
     }
 
     #[test]
@@ -407,11 +465,11 @@ mod tests {
     }
 
     #[test]
-    fn no_builtin_preset_needs_more_than_nine_db_of_preamp() {
+    fn no_builtin_preset_needs_more_than_six_db_of_preamp() {
         for preset in Library::builtin().all() {
             let preamp = preset.preamp();
             // Підсилення мікрофона (`gain`) свідомо додається зверху.
-            let range = if preset.gain > 0.0 { -9.0..=preset.gain } else { -9.0..=0.0 };
+            let range = if preset.gain > 0.0 { -6.0..=preset.gain } else { -6.0..=0.0 };
             assert!(range.contains(&preamp), "{}: preamp {}", preset.id, preamp);
         }
     }
