@@ -143,6 +143,7 @@ const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryMan
 const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const SYSTEM: &str = r"SOFTWARE\Policies\Microsoft\Windows\System";
 const WU: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
 
 use Want::{ClearBits, Dword as D, Sz as S};
@@ -290,6 +291,73 @@ pub const TWEAKS: &[Tweak] = &[
         Category::Clean,
         Kind::Reg(&[cu(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", D(0), Some(D(1)))]),
     )),
+    // Значення, які Microsoft називає для кожного перемикача конфіденційності: «Manage connections from Windows
+    // operating system components to Microsoft services».
+    rec(t(
+        "tailored",
+        Category::Clean,
+        Kind::Reg(&[cu(
+            r"Software\Microsoft\Windows\CurrentVersion\Privacy",
+            "TailoredExperiencesWithDiagnosticDataEnabled",
+            D(0),
+            Some(D(1)),
+        )]),
+    )),
+    rec(admin(t(
+        "activity",
+        Category::Clean,
+        Kind::Reg(&[lm(SYSTEM, "PublishUserActivities", D(0), None), lm(SYSTEM, "UploadUserActivities", D(0), None)]),
+    ))),
+    rec(t(
+        "typing",
+        Category::Clean,
+        Kind::Reg(&[
+            cu(r"Software\Microsoft\InputPersonalization", "RestrictImplicitTextCollection", D(1), Some(D(0))),
+            cu(r"Software\Microsoft\InputPersonalization", "RestrictImplicitInkCollection", D(1), Some(D(0))),
+            cu(r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", D(0), Some(D(1))),
+        ]),
+    )),
+    rec(t(
+        "web_langs",
+        Category::Clean,
+        Kind::Reg(&[cu(r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", D(1), None)]),
+    )),
+    rec(t(
+        "feedback",
+        Category::Clean,
+        Kind::Reg(&[
+            cu(r"Software\Microsoft\Siuf\Rules", "NumberOfSIUFInPeriod", D(0), None),
+            cu(r"Software\Microsoft\Siuf\Rules", "PeriodInNanoSeconds", D(0), None),
+        ]),
+    )),
+    note(
+        t("app_launches", Category::Clean, Kind::Reg(&[cu(ADVANCED, "Start_TrackProgs", D(0), Some(D(1)))])),
+        Note::Explorer,
+    ),
+    admin(t(
+        "location",
+        Category::Clean,
+        Kind::Reg(&[lm(r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation", D(1), None)]),
+    )),
+    t(
+        "online_speech",
+        Category::Clean,
+        Kind::Reg(&[V {
+            on_when_missing: true,
+            ..cu(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", D(0), Some(D(1)))
+        }]),
+    ),
+    admin(t(
+        "error_reports",
+        Category::Clean,
+        Kind::Reg(&[lm(r"SOFTWARE\Microsoft\Windows\Windows Error Reporting", "Disabled", D(1), None)]),
+    )),
+    admin(t("cloud_clipboard", Category::Clean, Kind::Reg(&[lm(SYSTEM, "AllowCrossDeviceClipboard", D(0), None)]))),
+    admin(t(
+        "account_info",
+        Category::Clean,
+        Kind::Reg(&[lm(r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessAccountInfo", D(2), None)]),
+    )),
     // Від 24H2 Copilot — окрема програма, і ця політика її не стосується.
     Tweak {
         obsolete_from: 26_100,
@@ -388,6 +456,14 @@ pub const TWEAKS: &[Tweak] = &[
             None,
         ),
     )),
+    admin(t("svc_scan", Category::Services, Kind::Services(&[("StiSvc", StartMode::Demand)], None))),
+    // `upnphost` залежить від `SSDPSRV`, тож зупиняється першою.
+    admin(t(
+        "svc_cast",
+        Category::Services,
+        Kind::Services(&[("upnphost", StartMode::Demand), ("SSDPSRV", StartMode::Demand)], None),
+    )),
+    admin(t("svc_ai", Category::Services, Kind::Services(&[("WSAIFabricSvc", StartMode::Auto)], None))),
     note(
         rec(t(
             "sticky_keys",
@@ -537,10 +613,10 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_31_tweaks_with_unique_ids() {
+    fn catalog_has_45_tweaks_with_unique_ids() {
         let ids: HashSet<_> = TWEAKS.iter().map(|t| t.id).collect();
         assert_eq!(ids.len(), TWEAKS.len());
-        assert_eq!(TWEAKS.len(), 31);
+        assert_eq!(TWEAKS.len(), 45);
     }
 
     #[test]

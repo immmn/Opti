@@ -368,6 +368,11 @@ impl Fit {
         Fit { size: window, origin: [left, corner[1] + self.origin[1]], beside: left, alone: left, ..self }
     }
 
+    /// The same, so many pixels lower.
+    pub fn lower(self, by: i32) -> Fit {
+        Fit { origin: [self.origin[0], self.origin[1] + by], ..self }
+    }
+
     /// Where the scene's origin is in the picture.
     pub fn origin(&self) -> [i32; 2] {
         self.origin

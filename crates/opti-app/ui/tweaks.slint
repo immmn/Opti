@@ -26,6 +26,14 @@ export global Tweaks {
     in property <bool> busy;
     in property <bool> restore-point;
     in property <bool> sandbox;
+    // The switch against tracking: how many it has (0 — this part has no such switch), how many of them are on
+    // with the marked ones, and whether any is marked. The rest of its list is turned on one by one.
+    in property <int> track-all;
+    in property <int> track-on;
+    in property <bool> track-changed;
+    in property <int> extra-on;
+    in property <[TweakRow]> track-rows;
+    in property <[TweakRow]> extra-rows;
     // The state in the bar below: what is marked or what has just been done, and more about it.
     // `mood`: 1 — it went well, 2 — something is wrong.
     in property <string> headline;
@@ -36,6 +44,7 @@ export global Tweaks {
     in property <bool> result-ok;
 
     callback toggle(string, bool);
+    callback track(bool);
     callback profile(string);
     callback apply();
     callback reset();

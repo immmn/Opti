@@ -39,6 +39,12 @@ fn corner(fit: &Fit, laptop: bool) -> [f32; 2] {
     [x + aside[0] * fit.unit, y + aside[1] * fit.unit]
 }
 
+/// How far its way reaches over the top of the picture, pixels.
+pub fn over(fit: &Fit, laptop: bool) -> i32 {
+    let top = BEAM.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    ((ROOM / 33.6 - top) * fit.unit + 4.0 - corner(fit, laptop)[1]).ceil().max(0.0) as i32
+}
+
 /// Where the window is with all its way, cut to the picture.
 pub fn area(fit: &Fit, laptop: bool) -> Area {
     let ([x, y], u) = (corner(fit, laptop), fit.unit);
@@ -207,6 +213,16 @@ mod tests {
     use super::super::rig::{fit, place};
     use super::*;
     use crate::livepc::tests::pc;
+
+    #[test]
+    fn a_low_picture_leaves_room_for_the_window_over_the_pc() {
+        let (devices, laptop) = pc("my");
+        let items = place(&devices, laptop);
+        for size in [[490, 330], [560, 420], [760, 330]] {
+            let fit = super::super::bench::fitted(&items, laptop, size, 60.0);
+            assert_eq!(over(&fit, laptop), 0, "{size:?}");
+        }
+    }
 
     #[test]
     fn a_lamp_that_goes_on_is_seen_and_so_is_its_mark() {

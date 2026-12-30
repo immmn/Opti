@@ -114,6 +114,10 @@ component PartCard inherits Glass {
 
 component ItemRow inherits Rectangle {
     in property <TweakRow> item;
+    // It takes something away: the text about it says what.
+    in property <bool> costly;
+    // Every row of its list is recommended, so none says it.
+    in property <bool> plain;
     // The list draws the plate under the cursor (`HoverPlate`).
     out property <bool> hovered: touch.has-hover;
     border-radius: 14px;
@@ -140,7 +144,7 @@ component ItemRow inherits Rectangle {
                 tint: root.item.blocked ? Theme.text-2 : Theme.text;
                 title: true;
             }
-            if root.item.changed || root.item.recommended : HorizontalLayout {
+            if root.item.changed || (root.item.recommended && !root.plain) : HorizontalLayout {
                 alignment: start;
                 if root.item.changed : Rectangle {
                     height: 20px;
@@ -167,7 +171,7 @@ component ItemRow inherits Rectangle {
             }
             WrapText {
                 text: root.item.desc;
-                tint: Theme.text-2;
+                tint: root.costly ? Theme.warn-text : Theme.text-2;
             }
             if root.item.note != "" : HorizontalLayout {
                 spacing: 6px;
@@ -196,6 +200,112 @@ component ItemRow inherits Rectangle {
                 fill: LiveHome.accent;
                 enabled: !root.item.blocked && !Tweaks.busy;
                 toggled(on) => { Tweaks.toggle(root.item.id, on); }
+            }
+        }
+    }
+}
+
+// A press on it opens something: a place with an icon and a text.
+component Opener inherits Rectangle {
+    in property <string> text;
+    in property <string> label: root.text;
+    in property <image> icon;
+    in property <bool> icon-only;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    height: 36px;
+    border-radius: self.height / 2;
+    background: touch.has-hover ? Theme.hover : root.icon-only ? Theme.hover.with-alpha(0) : Theme.raised;
+    animate background { duration: Theme.ms(120ms); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        padding-left: root.icon-only ? 0px : 15px;
+        padding-right: root.icon-only ? 0px : 11px;
+        spacing: 6px;
+        if !root.icon-only : Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: Theme.text;
+            }
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        radius: root.border-radius + 3px;
+        activate => { root.clicked(); }
+    }
+}
+
+// The switch against tracking and the way to its list.
+component TrackCard inherits Rectangle {
+    callback open();
+    property <bool> all: Tweaks.track-on == Tweaks.track-all;
+    border-radius: 18px;
+    background: LiveHome.accent.with-alpha(0.11);
+    border-width: 1.5px;
+    border-color: LiveHome.accent.with-alpha(Tweaks.track-changed ? 0.6 : 0);
+    animate border-color { duration: Theme.ms(160ms); }
+    TouchArea {
+        enabled: !Tweaks.busy;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { Tweaks.track(!root.all); }
+    }
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            WrapText {
+                text: Tr.t("tweaks.track.name");
+                tint: Theme.text;
+                title: true;
+            }
+            WrapText {
+                text: Tr.t("tweaks.track.desc");
+                tint: Theme.text-2;
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: 7px;
+                Opener {
+                    text: Tr.t("tweaks.track.list") + ": " + Tweaks.track-on + " / " + Tweaks.track-all;
+                    icon: @image-url("icons/chevron-right.svg");
+                    clicked => { root.open(); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.all;
+                half: Tweaks.track-on > 0;
+                label: Tr.t("tweaks.track.name") + ", " + Tweaks.track-on + " / " + Tweaks.track-all;
+                fill: LiveHome.accent;
+                enabled: !Tweaks.busy;
+                toggled(on) => { Tweaks.track(on); }
             }
         }
     }
@@ -434,7 +544,7 @@ export component TweaksPage inherits Rectangle {
         index: i;
     }
 
-    Glass {
+    panel := Glass {
         x: root.panel-x;
         y: 0px;
         width: root.panel-w;
@@ -445,17 +555,39 @@ export component TweaksPage inherits Rectangle {
         property <TweakPart> part: Bench.parts[Bench.chosen];
         property <int> shown: Bench.chosen;
         property <int> before;
+        // The list against tracking is open in place of the part's own, with its extra rows or without.
+        property <bool> tracking;
+        property <bool> extra;
+        // How far the extra rows have come, 0–1.
+        property <float> fold: self.extra ? 1 : 0;
+        animate fold { duration: Theme.ms(260ms); easing: ease-out; }
+        function turn(tracking: bool) {
+            self.tracking = tracking;
+            slide.go(tracking ? 1 : -1);
+            list.content-y = 0px;
+        }
         changed shown => {
             slide.go(self.shown > self.before ? 1 : -1);
             self.before = self.shown;
+            self.tracking = false;
+            self.extra = false;
             list.content-y = 0px;
         }
         slide := Slide { }
+        if panel.tracking : Opener {
+            x: 14px;
+            y: 15px;
+            width: 36px;
+            icon-only: true;
+            label: Tr.t("a11y.back");
+            icon: @image-url("icons/chevron-left.svg");
+            clicked => { panel.turn(false); }
+        }
         Text {
-            x: 26px;
+            x: parent.tracking ? 56px : 26px;
             y: 18px;
-            width: parent.width - 52px;
-            text: parent.part.name;
+            width: parent.width - self.x - 26px;
+            text: parent.tracking ? Tr.t("tweaks.track.title") : parent.part.name;
             color: Theme.text;
             font-size: 22px;
             font-weight: 600;
@@ -465,7 +597,7 @@ export component TweaksPage inherits Rectangle {
             x: 26px;
             y: 47px;
             width: parent.width - 52px;
-            text: parent.part.about;
+            text: parent.tracking ? Tr.t("tweaks.track.about") : parent.part.about;
             color: Theme.text-2;
             font-size: 14px;
             overflow: elide;
@@ -477,16 +609,64 @@ export component TweaksPage inherits Rectangle {
             height: parent.height - 76px - 12px;
             content-width: self.width;
             content-height: max(self.height, items.preferred-height);
-            plate := HoverPlate { rows: Bench.chosen * 100 + Tweaks.rows.length; }
+            plate := HoverPlate { rows: Bench.chosen * 100 + Tweaks.rows.length + (panel.tracking ? 50 : 0); }
             items := VerticalLayout {
                 x: slide.dx;
                 width: list.width;
                 alignment: start;
                 spacing: 2px;
-                for row in Tweaks.rows : slot := VerticalLayout {
+                if !panel.tracking && Tweaks.track-all > 0 : VerticalLayout {
+                    padding-bottom: 4px;
+                    TrackCard { open => { panel.turn(true); } }
+                }
+                for row in panel.tracking ? Tweaks.track-rows : Tweaks.rows : slot := VerticalLayout {
                     ItemRow {
                         item: row;
+                        plain: panel.tracking;
                         changed hovered => { plate.follow(self.hovered, slot.y, slot.height); }
+                    }
+                }
+                if panel.tracking : HorizontalLayout {
+                    padding: 14px;
+                    padding-bottom: 6px;
+                    spacing: 12px;
+                    Opener {
+                        text: Tr.t("tweaks.extra");
+                        icon: panel.extra ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                        clicked => { panel.extra = !panel.extra; }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Tweaks.extra-on > 0 ? Tr.t("tweaks.extra.on") + ": " + Tweaks.extra-on : Tr.t("tweaks.extra.off");
+                        color: Theme.text-2;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if panel.tracking && panel.fold > 0 : folded := Rectangle {
+                    height: extras.preferred-height * panel.fold;
+                    clip: true;
+                    extras := VerticalLayout {
+                        y: 0px;
+                        height: self.preferred-height;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-bottom: 4px;
+                            WrapText {
+                                text: Tr.t("tweaks.extra.about");
+                                tint: Theme.text-2;
+                            }
+                        }
+                        for row in Tweaks.extra-rows : spot := VerticalLayout {
+                            ItemRow {
+                                item: row;
+                                costly: true;
+                                changed hovered => { plate.follow(self.hovered, folded.y + spot.y, spot.height); }
+                            }
+                        }
                     }
                 }
                 if Tweaks.loading : Text {

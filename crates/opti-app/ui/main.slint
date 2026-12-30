@@ -12,7 +12,7 @@ import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
 import { Appearance, AppearancePage, Keys, KeyRow } from "appearance.slint";
-import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
+import { Glass, LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow } from "livehome.slint";
 import { LiveColors, ColorPart, ColorDot, ColorKnob } from "livecolors.slint";
 import { Eye } from "eye.slint";
 import { Splash } from "splash.slint";
@@ -420,87 +420,142 @@ component Rail inherits Card {
     }
 }
 
-// One button of the title strip, drawn as Windows draws its own: 46 × 32 px, a 10 px glyph in the
-// text colour of the backdrop; close turns red under the pointer. kind: 0 minimize, 1 maximize,
-// 2 restore, 3 close, 4 the menu (at the left end, with the hidden menu).
+// One button of the title strip: a 10 px glyph on a 40 × 26 px place of the capsule. The whole height of the
+// strip takes its clicks, and the last one those up to the window's edge too (`beside`): a pointer thrown into
+// the corner of a maximized window closes it. kind: 0 minimize, 1 maximize, 2 restore, 3 close, 4 the menu.
 component CaptionButton inherits Rectangle {
     in property <int> kind;
+    in property <length> beside;
     callback clicked();
-    property <bool> close: root.kind == 3;
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
     accessible-role: button;
     accessible-label: root.kind == 0 ? Tr.t("a11y.minimize") : root.kind == 1 ? Tr.t("a11y.maximize")
         : root.kind == 2 ? Tr.t("a11y.restore") : root.kind == 3 ? Tr.t("a11y.close") : Tr.t("nav.menu.expand");
     accessible-action-default => { root.clicked(); }
-    property <color> glyph: root.close && (touch.has-hover || touch.pressed) ? #ffffff : Theme.bg-text;
-    width: 46px;
-    height: Theme.title-h;
-    background: root.close
-        ? (touch.pressed ? #c42b1ce6 : touch.has-hover ? #c42b1c : transparent)
-        : (touch.pressed ? Theme.bg-text.with-alpha(0.14) : touch.has-hover ? Theme.bg-text.with-alpha(0.08) : transparent);
-    animate background, glyph { duration: Theme.ms(100ms); }
+    property <color> glyph: root.kind == 3 && touch.has-hover ? #ffffff : Theme.text;
+    animate glyph { duration: Theme.ms(140ms); }
+    width: 40px;
+    height: 26px;
     touch := TouchArea {
+        y: (parent.height - self.height) / 2;
+        width: parent.width + root.beside;
+        height: Theme.title-h;
         clicked => { root.clicked(); }
     }
     // Minimize: a line.
     if root.kind == 0 : Rectangle {
         width: 10px;
-        height: 1px;
+        height: 1.5px;
+        border-radius: 0.75px;
         background: root.glyph;
     }
     // Maximize: a square.
     if root.kind == 1 : Rectangle {
         width: 10px;
         height: 10px;
-        border-width: 1px;
+        border-radius: 2.5px;
+        border-width: 1.5px;
         border-color: root.glyph;
     }
     // Restore: a square with the edges of another one behind it.
-    if root.kind == 2 : Rectangle {
-        width: 10px;
-        height: 10px;
-        Rectangle { x: 2px; y: 0px; width: 8px; height: 1px; background: root.glyph; }
-        Rectangle { x: 9px; y: 0px; width: 1px; height: 8px; background: root.glyph; }
-        Rectangle { x: 0px; y: 2px; width: 8px; height: 8px; border-width: 1px; border-color: root.glyph; }
+    if root.kind == 2 : Path {
+        width: 11px;
+        height: 11px;
+        viewbox-width: 11;
+        viewbox-height: 11;
+        commands: "M 3.2 0.8 H 8.2 A 2 2 0 0 1 10.2 2.8 V 7.8 M 2.6 3.2 H 6 A 1.8 1.8 0 0 1 7.8 5 V 8.4 A 1.8 1.8 0 0 1 6 10.2 H 2.6 A 1.8 1.8 0 0 1 0.8 8.4 V 5 A 1.8 1.8 0 0 1 2.6 3.2 Z";
+        stroke: root.glyph;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
     }
     // Close: a cross.
-    if root.close : Path {
+    if root.kind == 3 : Path {
         width: 10px;
         height: 10px;
         viewbox-width: 10;
         viewbox-height: 10;
-        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+        commands: "M 1 1 L 9 9 M 9 1 L 1 9";
         stroke: root.glyph;
-        stroke-width: 1px;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
     }
     // Menu: three lines, on whole pixels.
     if root.kind == 4 : Rectangle {
-        y: 11px;
         width: 14px;
-        height: 11px;
+        height: 12px;
         for i in 3 : Rectangle {
             x: 0px;
             y: i * 5px;
             width: 14px;
-            height: 1px;
+            height: 1.5px;
+            border-radius: 0.75px;
             background: root.glyph;
         }
     }
 }
 
-// Minimize, maximize or restore, close: 138 px at the right end of the title strip (Rust's hit test
-// gives this width to the buttons, `ui::TITLE_BUTTONS`).
-component CaptionButtons inherits HorizontalLayout {
-    CaptionButton {
+// The light under the pointer inside a capsule. It runs from button to button; the first one gets it in place.
+component CaptionLight inherits Rectangle {
+    // The button under the pointer, -1 — none; the last of three is "close".
+    in property <int> over: -1;
+    in property <bool> pressed;
+    property <int> last;
+    property <bool> near;
+    changed over => {
+        if (root.over >= 0) {
+            root.near = root.background.alpha > 0;
+            root.last = root.over;
+        }
+    }
+    x: 3px + root.last * 40px;
+    y: 3px;
+    width: 40px;
+    height: 26px;
+    border-radius: 13px;
+    property <color> tint: root.last == 2 ? #c42b1c : Theme.text.with-alpha(root.pressed ? 0.18 : 0.1);
+    background: root.over < 0 ? root.tint.with-alpha(0) : root.pressed && root.last == 2 ? #a32317 : root.tint;
+    animate x { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
+    animate background { duration: Theme.ms(140ms); }
+}
+
+// Minimize, maximize or restore, close: a glass capsule 126 px wide, 12 px from the right edge (Rust's hit
+// test gives these 138 px to the buttons, `ui::TITLE_BUTTONS`).
+component CaptionButtons inherits Glass {
+    radius: 16px;
+    CaptionLight {
+        over: least.hovered ? 0 : most.hovered ? 1 : close.hovered ? 2 : -1;
+        pressed: least.pressed || most.pressed || close.pressed;
+    }
+    least := CaptionButton {
+        x: 3px;
         kind: 0;
         clicked => { Shell.window-minimize(); }
     }
-    CaptionButton {
+    most := CaptionButton {
+        x: 43px;
         kind: Shell.maximized ? 2 : 1;
         clicked => { Shell.window-maximize(); }
     }
-    CaptionButton {
+    close := CaptionButton {
+        x: 83px;
         kind: 3;
+        beside: 3px + Theme.window-pad;
         clicked => { Shell.window-close(); }
+    }
+}
+
+// The hidden menu's button, a capsule of its own at the left end of the strip (`ui::MENU_BUTTON`).
+component MenuButton inherits Glass {
+    radius: 16px;
+    CaptionLight {
+        over: menu.hovered ? 0 : -1;
+        pressed: menu.pressed;
+    }
+    menu := CaptionButton {
+        x: 3px;
+        kind: 4;
+        clicked => { Shell.toggle-menu(); }
     }
 }
 
@@ -766,20 +821,22 @@ export component MainWindow inherits Window {
         y: max(0px, min(Shell.nav-hover-y - self.height / 2, root.height - self.height));
     }
 
-    // The hidden menu's button at the left end of the title strip (Rust's hit test leaves it the
-    // clicks, `ui::MENU_BUTTON`).
-    if Shell.nav-hidden : CaptionButton {
-        x: 0px;
-        y: 0px;
-        kind: 4;
-        clicked => { Shell.toggle-menu(); }
+    if Shell.nav-hidden : MenuButton {
+        x: Theme.window-pad;
+        y: 4px;
+        width: 46px;
+        height: 32px;
+        left: self.x;
+        top: self.y;
     }
 
     CaptionButtons {
-        x: root.width - self.width;
-        y: 0px;
-        width: 3 * 46px;
-        height: Theme.title-h;
+        x: root.width - self.width - Theme.window-pad;
+        y: 4px;
+        width: 126px;
+        height: 32px;
+        left: self.x;
+        top: self.y;
     }
 
     if Shell.splash : Splash {

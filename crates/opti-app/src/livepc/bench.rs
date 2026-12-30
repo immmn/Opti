@@ -7,7 +7,7 @@ pub use super::holo::Lamp;
 use super::holo;
 use super::layers::{Layers, Sprite};
 use super::page::{self, picture, Reused, AWAY, FRAME, MOST_UNIT, SETTLE_TIME};
-use super::rig::{fit, layer_names, place, Fit, Rig, ZONES};
+use super::rig::{fit, layer_names, place, Fit, Item, Rig, ZONES};
 use super::view::{View, FULL};
 use super::{splash, Device, Kind, Load, Part};
 use crate::models::bind;
@@ -24,7 +24,20 @@ use std::time::Instant;
 const PARTS: [(&str, &[&str]); 6] = [
     ("cpu", &["power_plan", "game_mode", "menu_delay", "animations"]),
     ("gpu", &["windowed_opt", "game_dvr", "gpu_scheduling", "transparency"]),
-    ("ram", &["widgets", "svc_rare", "diagtrack", "svc_xbox", "svc_print", "svc_bluetooth", "svc_biometric"]),
+    (
+        "ram",
+        &[
+            "widgets",
+            "svc_rare",
+            "svc_xbox",
+            "svc_print",
+            "svc_bluetooth",
+            "svc_biometric",
+            "svc_scan",
+            "svc_cast",
+            "svc_ai",
+        ],
+    ),
     ("disk", &["startup_delay", "hibernation", "delivery_opt"]),
     ("board", &["no_ducking", "sticky_keys", "mouse_accel"]),
     (
@@ -33,13 +46,26 @@ const PARTS: [(&str, &[&str]); 6] = [
             "wu_no_reboot",
             "wu_no_drivers",
             "ads",
-            "ad_id",
             "web_search",
-            "recall",
             "copilot",
             "show_ext",
             "classic_menu",
             "dark_mode",
+            // `tweakpage::TRACKING` and `EXTRA`: they have a list of their own.
+            "diagtrack",
+            "ad_id",
+            "tailored",
+            "activity",
+            "recall",
+            "typing",
+            "web_langs",
+            "feedback",
+            "app_launches",
+            "location",
+            "online_speech",
+            "error_reports",
+            "cloud_clipboard",
+            "account_info",
         ],
     ),
 ];
@@ -289,7 +315,7 @@ fn make() {
     };
     let items = place(&devices, laptop);
     let size = [area[2], area[3]];
-    let fit = fit(&items, laptop, size, size, (MOST_UNIT * scale).min(super::layers::K));
+    let fit = fitted(&items, laptop, size, (MOST_UNIT * scale).min(super::layers::K));
     let names = layer_names(&items, laptop);
     let thumbs = with(|p| [0, 1, 2, 3].map(|n| device_of(&p.parts, n).map(|d| page::thumb(&devices[d], laptop))));
     let glow = crate::backdrop::accent(true);
@@ -353,6 +379,13 @@ fn made(
     frame();
     window.global::<Bench>().set_ready(true);
     run();
+}
+
+/// The PC in the picture, lower and smaller where the window over it would not fit.
+pub fn fitted(items: &[Item], laptop: bool, size: [i32; 2], most: f32) -> Fit {
+    // Free pixels above the PC until the window fits.
+    let free = |above: i32| fit(items, laptop, size, [size[0], size[1] - above], most).lower(above);
+    (0..size[1] / 2).map(free).find(|f| holo::over(f, laptop) == 0).unwrap_or_else(|| free(0))
 }
 
 /// How far the board alone and the window have to come.

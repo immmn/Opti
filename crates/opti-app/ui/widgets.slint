@@ -699,6 +699,8 @@ export component PillBar inherits Rectangle {
 
 export component Toggle inherits Rectangle {
     in property <bool> checked;
+    // Part of what it switches is on: the knob stands in the middle. A click turns the rest on.
+    in property <bool> half;
     // Недоступний перемикач показує стан, але не перемикається.
     in property <bool> enabled: true;
     // The setting it switches, for screen readers (the text beside it is a separate element).
@@ -716,12 +718,12 @@ export component Toggle inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
-        : root.checked ? root.fill : Theme.track;
+        : root.checked ? root.fill : root.half ? root.fill.mix(Theme.track, 0.55) : Theme.track;
     animate background { duration: Theme.ms(150ms); }
 
     // The knob stretches to the new side like a drop: the edge that leads is twice as fast.
-    property <length> knob-a: root.checked ? 21px : 3px;
-    property <length> knob-b: root.checked ? 37px : 19px;
+    property <length> knob-a: root.checked ? 21px : root.half ? 12px : 3px;
+    property <length> knob-b: root.checked ? 37px : root.half ? 28px : 19px;
     animate knob-a { duration: root.checked ? Theme.ms(240ms) : Theme.ms(120ms); easing: ease-out; }
     animate knob-b { duration: root.checked ? Theme.ms(120ms) : Theme.ms(240ms); easing: ease-out; }
     Rectangle {
@@ -731,7 +733,7 @@ export component Toggle inherits Rectangle {
         height: 16px;
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
-            : root.checked ? Theme.invert-text : Theme.knob;
+            : root.checked || root.half ? Theme.invert-text : Theme.knob;
         animate background { duration: Theme.ms(150ms); }
     }
     TouchArea {

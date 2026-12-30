@@ -13,6 +13,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// What the switch against tracking turns off at once, in the order of its list.
+const TRACKING: [&str; 8] = ["diagtrack", "ad_id", "tailored", "activity", "recall", "typing", "web_langs", "feedback"];
+/// The rest of that list: each of these takes something away that people may miss, so only their own
+/// switches change them.
+const EXTRA: [&str; 6] =
+    ["app_launches", "location", "online_speech", "error_reports", "cloud_clipboard", "account_info"];
+
 const RESCAN_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -43,6 +50,30 @@ impl Page {
         elevated && !self.env.is_some_and(|e| e.admin)
     }
 
+    /// Marks this change to be turned on or off; `on` as it is now takes the mark away.
+    fn mark(&mut self, id: &str, on: bool) {
+        let Some(s) = self.states.iter().find(|s| s.tweak.id == id) else { return };
+        if s.available.is_err() && !s.applied {
+            return;
+        }
+        if s.applied == on {
+            self.pending.remove(s.tweak.id);
+        } else {
+            self.pending.insert(s.tweak.id, on);
+        }
+        self.result = None;
+    }
+
+    /// Of these changes this PC can have: how many there are, how many are on with the marked ones, and
+    /// whether any is marked.
+    fn group(&self, ids: &[&str]) -> (usize, usize, bool) {
+        let own = self.states.iter().filter(|s| ids.contains(&s.tweak.id) && (s.available.is_ok() || s.applied));
+        own.fold((0, 0, false), |(all, on, marked), s| {
+            let pending = self.pending.get(s.tweak.id);
+            (all + 1, on + usize::from(pending.copied().unwrap_or(s.applied)), marked || pending.is_some())
+        })
+    }
+
     fn prune_pending(&mut self) {
         self.pending.retain(|id, want| {
             self.states.iter().any(|s| s.tweak.id == *id && s.needs_change(*want) && (!*want || s.available.is_ok()))
@@ -52,7 +83,9 @@ impl Page {
 
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page { restore_point: true, ..Page::default() });
-    static ROWS: Rc<VecModel<TweakRow>> = Rc::new(VecModel::default());
+    static ROWS: Rc<VecModel<TweakRow>> = Rc::default();
+    static TRACK_ROWS: Rc<VecModel<TweakRow>> = Rc::default();
+    static EXTRA_ROWS: Rc<VecModel<TweakRow>> = Rc::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
@@ -107,16 +140,17 @@ pub fn toggle(id: &str, on: bool) {
         if p.busy {
             return;
         }
-        let Some(s) = p.states.iter().find(|s| s.tweak.id == id) else { return };
-        if s.available.is_err() && !s.applied {
-            return;
+        p.mark(id, on);
+    });
+    crate::ui::refresh();
+}
+
+/// The switch against tracking: all of `TRACKING` at once.
+pub fn track(on: bool) {
+    with(|p| {
+        if !p.busy {
+            TRACKING.iter().for_each(|id| p.mark(id, on));
         }
-        if s.applied == on {
-            p.pending.remove(s.tweak.id);
-        } else {
-            p.pending.insert(s.tweak.id, on);
-        }
-        p.result = None;
     });
     crate::ui::refresh();
 }
@@ -295,12 +329,23 @@ fn listed<'a>(states: &'a [TweakState], ids: &[&str]) -> Vec<&'a TweakState> {
     own
 }
 
-/// The same as lamps: those that are applied shine, the marked ones wait.
+/// Whether this change is in the list against tracking, not a row of its part.
+fn tracks(id: &str) -> bool {
+    TRACKING.contains(&id) || EXTRA.contains(&id)
+}
+
+/// The same as lamps: those that are applied shine, the marked ones wait. The first one is the switch
+/// against tracking.
 pub fn lamps(ids: &[&str]) -> Vec<Lamp> {
     with(|p| {
+        let (all, _, marked) = p.group(&TRACKING);
+        let on = p.states.iter().filter(|s| s.applied && TRACKING.contains(&s.tweak.id)).count();
+        let tracking = Lamp { on: if all > 0 { on as f32 / all as f32 } else { 0.0 }, marked };
         let lamp =
             |s: &TweakState| Lamp { on: f32::from(u8::from(s.applied)), marked: p.pending.contains_key(s.tweak.id) };
-        listed(&p.states, ids).into_iter().map(lamp).collect()
+        let own: Vec<_> = ids.iter().copied().filter(|id| !tracks(id)).collect();
+        let first = (own.len() < ids.len()).then_some(tracking);
+        first.into_iter().chain(listed(&p.states, &own).into_iter().map(lamp)).collect()
     })
 }
 
@@ -340,8 +385,16 @@ pub fn fill(ui: &MainWindow) {
                 elevate: t.admin && !admin,
             }
         };
-        let rows: Vec<TweakRow> = listed(&p.states, ids).into_iter().map(row).collect();
-        ROWS.with(|m| bind(m, rows, || g.get_rows(), |v| g.set_rows(v)));
+        let rows = |ids: &[&str]| -> Vec<TweakRow> { listed(&p.states, ids).into_iter().map(row).collect() };
+        let own: Vec<_> = ids.iter().copied().filter(|id| !tracks(id)).collect();
+        ROWS.with(|m| bind(m, rows(&own), || g.get_rows(), |v| g.set_rows(v)));
+        TRACK_ROWS.with(|m| bind(m, rows(&TRACKING), || g.get_track_rows(), |v| g.set_track_rows(v)));
+        EXTRA_ROWS.with(|m| bind(m, rows(&EXTRA), || g.get_extra_rows(), |v| g.set_extra_rows(v)));
+        let (all, on, changed) = p.group(&TRACKING);
+        g.set_track_all(if own.len() < ids.len() { all as i32 } else { 0 });
+        g.set_track_on(on as i32);
+        g.set_track_changed(changed);
+        g.set_extra_on(p.group(&EXTRA).1 as i32);
 
         let (applied, total) = tweakstate::recommended_progress(&p.states);
         let count = [("n", applied.to_string()), ("total", total.to_string())];
@@ -447,6 +500,33 @@ mod tests {
         assert_eq!(with(|p| (p.states[0].applied, p.busy, p.loading)), (false, false, false));
         toggle(id, true);
         assert_eq!(pending(id), Some(true));
+    }
+
+    #[test]
+    fn the_switch_against_tracking_marks_all_it_can_and_leaves_the_extra_ones() {
+        let state = |id: &str, applied, available| {
+            let tweak = opti_core::tweaks::catalog::tweak(id).expect("in the catalog");
+            TweakState { tweak, applied, partial: false, available, recommended: false }
+        };
+        let missing = Err(opti_core::tweaks::Reason::NewerWindows);
+        with(|p| {
+            *p = Page::default();
+            p.states = vec![
+                state("ad_id", true, Ok(())),
+                state("typing", false, Ok(())),
+                state("recall", false, missing),
+                state("location", false, Ok(())),
+                state("ads", false, Ok(())),
+            ];
+        });
+        assert_eq!(with(|p| p.group(&TRACKING)), (2, 1, false));
+        track(true);
+        assert_eq!(with(|p| p.pending.clone()), BTreeMap::from([("typing", true)]));
+        assert_eq!(with(|p| p.group(&TRACKING)), (2, 2, true));
+        track(false);
+        assert_eq!(with(|p| p.pending.clone()), BTreeMap::from([("ad_id", false)]));
+        assert_eq!(lamps(&["ads", "ad_id"]), [Lamp { on: 0.5, marked: true }, Lamp { on: 0.0, marked: false }]);
+        assert_eq!(lamps(&["ads"]).len(), 1);
     }
 
     #[test]

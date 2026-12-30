@@ -730,10 +730,11 @@ pub fn apply_icon() {
 }
 
 /// Height of Opti's title strip and width of its buttons, logical pixels: `Theme.title-h`, the
-/// three 46 px `CaptionButton`s at its right end and the hidden menu's one at its left end.
-const TITLE_HEIGHT: u32 = 32;
-const TITLE_BUTTONS: u32 = 3 * 46;
-const MENU_BUTTON: u32 = 46;
+/// capsule of `CaptionButtons` at its right end and the hidden menu's one at its left end, each
+/// with the 12 px beside it.
+const TITLE_HEIGHT: u32 = 40;
+const TITLE_BUTTONS: u32 = 126 + 12;
+const MENU_BUTTON: u32 = 46 + 12;
 
 /// Opti's own title strip on the native window, once it exists; with the hidden menu its left end
 /// is the menu button, not a part to drag the window by.
@@ -1179,6 +1180,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     let tweaks = ui.global::<Tweaks>();
     tweaks.on_toggle(|id, on| tweakpage::toggle(&id, on));
     tweaks.on_profile(|id| tweakpage::use_profile(&id));
+    tweaks.on_track(tweakpage::track);
     tweaks.on_apply(tweakpage::apply);
     tweaks.on_reset(tweakpage::reset);
     tweaks.on_set_restore_point(tweakpage::set_restore_point);
