@@ -216,6 +216,13 @@ pub fn look() -> PcLook {
     with(|p| if p.rig.is_some() { p.look } else { saved })
 }
 
+/// The colours the user has chosen; until then the PC follows the eye. After a change of the eye `look` is
+/// still that of the old one for a moment.
+pub fn own_look() -> Option<PcLook> {
+    let (saved, own) = colors::saved();
+    with(|p| if p.rig.is_some() { p.own.then_some(p.look) } else { own.then_some(saved) })
+}
+
 /// Another eye or mode: a new backdrop lies under the model. The PC takes the colours of the eye, unless it has
 /// some of the user's own.
 pub fn follow() {

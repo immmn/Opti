@@ -1,5 +1,5 @@
-// The top of "Games and scenes": the knob with its scale, the capsule and the three cards the scene's
-// liquid runs to. Everything that moves is drawn by Rust (`dial`), and so are the places (`Dial.place`).
+// The top of "Games and scenes": the knob with its scale and the three cards whose icons
+// fill with the scene's colour. Everything that moves is drawn by Rust (`dial`), and so are the places (`Dial.place`).
 
 import { Theme, Tr } from "theme.slint";
 import { NameText, PillButton, Run } from "widgets.slint";
@@ -38,7 +38,7 @@ export global Dial {
     in property <DialPlace> place;
     in property <[DialMark]> marks;
     in property <[DialOut]> outs;
-    // The pictures: under the parts, the parts themselves, over them.
+    // The pictures: under the knob, the knob itself, over it.
     in property <[LivePatch]> under;
     in property <[LivePatch]> still;
     in property <[LivePatch]> over;
@@ -84,6 +84,13 @@ component MarkName inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { Dial.pick(root.index); }
     }
+    Rectangle {
+        x: -6px;
+        width: parent.width + 12px;
+        border-radius: 16px;
+        background: Theme.bg-text.with-alpha(!touch.has-hover ? 0 : touch.pressed ? 0.2 : 0.12);
+        animate background { duration: Theme.ms(140ms); }
+    }
     SceneIcon {
         y: 2px;
         width: 20px;
@@ -110,7 +117,7 @@ component OutCard inherits Rectangle {
     property <bool> large: root.height >= 200px;
     accessible-role: groupbox;
     accessible-label: root.out.title + ". " + root.out.detail;
-    // New words come up into their place once the liquid has brought them.
+    // New words come up into their place once the icon begins to fill.
     changed out => { words.go(); }
     words := Run { length: 300ms; }
     VerticalLayout {

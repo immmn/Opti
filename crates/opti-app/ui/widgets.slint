@@ -80,13 +80,36 @@ export component Card inherits Rectangle {
     border-color: Theme.border;
 }
 
+// The face of everything that is pressed: a glass capsule with a thin rim, or a solid one for what is chosen
+// (the colour of the set) and for the main action. The light under the cursor lies inside it.
+export component Capsule inherits Rectangle {
+    in property <bool> over;
+    in property <bool> pressed;
+    in property <bool> enabled: true;
+    in property <bool> solid;
+    in property <color> fill: Theme.accent;
+    border-radius: self.height / 2;
+    background: root.solid ? root.fill : Theme.glass-face;
+    animate background { duration: Theme.ms(150ms); }
+    border-width: root.solid ? 0px : 1px;
+    border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: max(root.border-radius - 3px, 0px);
+        background: (root.solid ? Theme.invert-text : Theme.text)
+            .with-alpha(!root.enabled || !root.over ? 0 : root.pressed ? 0.2 : 0.12);
+        animate background { duration: Theme.ms(140ms); }
+    }
+}
+
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <color> tint: Theme.text-2;
     in property <length> diameter: 36px;
     in property <length> glyph: 18px;
-    // Кнопка помітна й без курсора: м'яка заливка замість обведення.
-    in property <bool> outlined;
     // Вимкнена кнопка приглушена кольором і не реагує на клік.
     in property <bool> enabled: true;
     // What the button does, for screen readers (the icon alone says nothing to them).
@@ -107,19 +130,10 @@ export component IconButton inherits Rectangle {
     width: root.diameter;
     height: root.diameter;
     border-radius: root.diameter / 2;
-    background: root.outlined ? Theme.glass-face : transparent;
-    border-width: root.outlined ? 1px : 0px;
-    border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
-    Rectangle {
-        property <length> inset: root.outlined ? 3px : 0px;
-        x: self.inset;
-        y: self.inset;
-        width: parent.width - 2 * self.inset;
-        height: parent.height - 2 * self.inset;
-        border-radius: self.width / 2;
-        background: !root.enabled || !touch.has-hover ? Theme.glass-light.with-alpha(0)
-            : touch.pressed ? Theme.glass-press : Theme.glass-light;
-        animate background { duration: Theme.ms(140ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        enabled: root.enabled;
     }
 
     touch := TouchArea {
@@ -166,31 +180,17 @@ export component PillButton inherits Rectangle {
     // The face gives way under the finger; the button keeps its place and size.
     property <length> dent: touch.pressed ? 2px : 0px;
     animate dent { duration: Theme.ms(90ms); easing: ease-out; }
-    Rectangle {
+    // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
+    Capsule {
         x: root.dent * 1.5;
         y: root.dent;
         width: parent.width - 2 * self.x;
         height: parent.height - 2 * self.y;
-        border-radius: self.height / 2;
-        // A disabled primary button loses its fill too: grey text on the bright fill read as clickable.
-        background: root.primary && root.enabled
-            ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
-                : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
-            : Theme.glass-face;
-        animate background { duration: Theme.ms(150ms); }
-        border-width: root.primary && root.enabled ? 0px : 1px;
-        border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
-        // The light of the window buttons.
-        if !root.primary : Rectangle {
-            x: 3px;
-            y: 3px;
-            width: parent.width - 6px;
-            height: parent.height - 6px;
-            border-radius: self.height / 2;
-            background: !root.enabled || !touch.has-hover ? Theme.glass-light.with-alpha(0)
-                : touch.pressed ? Theme.glass-press : Theme.glass-light;
-            animate background { duration: Theme.ms(140ms); }
-        }
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        enabled: root.enabled;
+        solid: root.primary && root.enabled;
+        fill: Theme.invert;
     }
 
     touch := TouchArea {
@@ -270,7 +270,7 @@ export component Tip inherits Rectangle {
             width: parent.width + 72px;
             height: parent.height + 72px;
             source: Frost.plate(root.absolute-position.x, root.absolute-position.y, root.width, root.height, 14px,
-                Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+                Theme.window-width, Theme.window-height, 1phx, Theme.eye, Theme.dark);
         }
         lay := VerticalLayout {
             padding-left: root.pad;
@@ -412,18 +412,10 @@ export component Chip inherits Rectangle {
     property <length> pad: root.on-glass ? 14px : root.compact ? 8px : 10px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
-    background: root.selected ? Theme.invert : Theme.glass-face;
-    animate background { duration: Theme.ms(150ms); }
-    border-width: root.selected ? 0px : 1px;
-    border-color: Theme.glass-rim;
-    if !root.selected : Rectangle {
-        x: 3px;
-        y: 3px;
-        width: parent.width - 6px;
-        height: parent.height - 6px;
-        border-radius: self.height / 2;
-        background: !touch.has-hover ? Theme.glass-light.with-alpha(0) : touch.pressed ? Theme.glass-press : Theme.glass-light;
-        animate background { duration: Theme.ms(140ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        solid: root.selected;
     }
 
     touch := TouchArea {
@@ -740,14 +732,13 @@ component PillLabel inherits Text {
 
 // Buttons in a row, one of them chosen: filter chips (`tabs: false`) or tabs of an equal width that
 // depends neither on the language nor on the choice. The mark of the choice flows like a drop from
-// button to button. It lies between the buttons' grey faces and their labels, hence the two rows.
+// button to button. It lies between the buttons' faces and their labels, hence the two rows.
 export component PillBar inherits Rectangle {
     in property <[{id: string, label: string}]> items;
     in property <string> selected;
     // None of these is chosen (the choice is a button outside the row).
     in property <bool> none;
     in property <bool> enabled: true;
-    in property <bool> on-glass;
     in property <bool> tabs;
     in property <length> tab-width: 104px;
     in property <length> pill-height: root.tabs ? 32px : 28px;
@@ -759,6 +750,8 @@ export component PillBar inherits Rectangle {
     callback moved(int);
 
     property <int> hot: -1;
+    property <bool> press;
+    property <bool> on-chosen;
     property <string> seen;
     property <length> to-a;
     property <length> to-b;
@@ -772,7 +765,7 @@ export component PillBar inherits Rectangle {
     };
     property <bool> still: run.t >= 1;
     property <Blob> now: root.still ? root.rest : Motion.blob(root.from, root.to-a, root.to-b, root.r, run.t);
-    property <color> ink: root.none ? transparent : root.enabled ? Theme.invert : Theme.raised;
+    property <color> ink: root.none ? transparent : root.enabled ? Theme.accent : Theme.disabled-fill;
     animate ink { duration: Theme.ms(150ms); }
 
     height: root.pill-height;
@@ -803,15 +796,14 @@ export component PillBar inherits Rectangle {
     HorizontalLayout {
         alignment: start;
         spacing: root.spacing;
-        for item[i] in root.items : Rectangle {
+        for item[i] in root.items : Capsule {
             min-width: root.tabs ? root.tab-width : 0px;
             preferred-width: root.tabs ? root.tab-width : probe.preferred-width + 2 * root.pad;
             max-width: root.tabs ? root.tab-width : 200px;
             horizontal-stretch: 0;
-            border-radius: root.r;
-            background: root.hot == i && root.enabled ? (root.on-glass ? Theme.glass-hover : Theme.hover)
-                : root.on-glass ? Theme.glass-face : Theme.raised;
-            animate background { duration: Theme.ms(150ms); }
+            over: root.hot == i && root.selected != item.id;
+            pressed: root.press;
+            enabled: root.enabled;
             probe := PillLabel {
                 visible: false;
                 text: item.label;
@@ -827,6 +819,15 @@ export component PillBar inherits Rectangle {
         height: root.pill-height;
         border-radius: root.r;
         background: root.ink;
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: root.r - 3px;
+            background: Theme.invert-text.with-alpha(root.enabled && root.on-chosen ? 0.12 : 0);
+            animate background { duration: Theme.ms(140ms); }
+        }
     }
     if !root.still : Path {
         x: 0px;
@@ -865,13 +866,18 @@ export component PillBar inherits Rectangle {
             changed chosen => { self.report(); }
             changed x => { self.report(); }
             changed width => { self.report(); }
+            property <bool> lit: self.chosen && touch.has-hover;
+            changed lit => { root.on-chosen = self.lit; }
             touch := TouchArea {
-                enabled: root.enabled && !pill.chosen;
-                mouse-cursor: self.enabled ? pointer : default;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled && !pill.chosen ? pointer : default;
                 clicked => {
-                    kb.take();
-                    root.picked(item.id);
+                    if (!pill.chosen) {
+                        kb.take();
+                        root.picked(item.id);
+                    }
                 }
+                changed pressed => { root.press = self.pressed; }
                 changed has-hover => {
                     if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; }
                 }
@@ -931,6 +937,16 @@ export component Toggle inherits Rectangle {
     animate knob-a { duration: root.checked ? Theme.ms(240ms) : Theme.ms(120ms); easing: ease-out; }
     animate knob-b { duration: root.checked ? Theme.ms(120ms) : Theme.ms(240ms); easing: ease-out; }
     Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: 9px;
+        background: (root.checked ? Theme.invert-text : Theme.text)
+            .with-alpha(!root.enabled || !touch.has-hover ? 0 : touch.pressed ? 0.2 : 0.12);
+        animate background { duration: Theme.ms(140ms); }
+    }
+    Rectangle {
         x: root.knob-a;
         y: (parent.height - self.height) / 2;
         width: max(root.knob-b - root.knob-a, 16px);
@@ -940,7 +956,7 @@ export component Toggle inherits Rectangle {
             : root.checked || root.half ? Theme.invert-text : Theme.text-3;
         animate background { duration: Theme.ms(150ms); }
     }
-    TouchArea {
+    touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
@@ -1084,7 +1100,7 @@ export component CheckBox inherits Rectangle {
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    background: root.checked ? (root.enabled ? Theme.invert : Theme.disabled-fill)
+    background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill)
         : root.enabled ? Theme.track : Theme.raised;
     animate background { duration: Theme.ms(120ms); }
     // The mark is drawn from its left end: the short stroke, then the long one (`icons/check.svg`).
@@ -1122,16 +1138,21 @@ export component TabPill inherits Rectangle {
     width: 104px;
     height: 32px;
     border-radius: 16px;
-    background: root.selected ? (root.enabled ? Theme.invert : Theme.raised)
-        : touch.has-hover && root.enabled ? Theme.hover : Theme.raised;
-    animate background { duration: Theme.ms(150ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        enabled: root.enabled;
+        solid: root.selected && root.enabled;
+    }
 
     touch := TouchArea {
-        enabled: root.enabled && !root.selected;
+        enabled: root.enabled;
         mouse-cursor: root.enabled && !root.selected ? pointer : default;
         clicked => {
-            kb.take();
-            root.clicked();
+            if (!root.selected) {
+                kb.take();
+                root.clicked();
+            }
         }
     }
     Text {

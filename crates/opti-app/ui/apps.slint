@@ -1,7 +1,7 @@
 // "Programs" page: updates of installed programs (winget) and removal of built-in Windows programs.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, CheckBox, PillBar, Keyboard, SearchField, FocusRing, Slide, HoverPlate, Count, ScrollLine, NameText } from "widgets.slint";
+import { Card, PillButton, CheckBox, PillBar, Keyboard, SearchField, FocusRing, Slide, HoverPlate, Count, ScrollLine, NameText, Capsule } from "widgets.slint";
 
 export struct UpdateRow {
     id: string,
@@ -108,8 +108,11 @@ component LinkButton inherits Rectangle {
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     height: 30px;
     border-radius: 15px;
-    background: touch.has-hover && root.enabled ? Theme.raised : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        enabled: root.enabled;
+    }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;

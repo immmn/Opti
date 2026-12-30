@@ -227,7 +227,7 @@ component Stepper inherits Rectangle {
     min-width: 128px;
     horizontal-stretch: 0;
     border-radius: 16px;
-    background: Theme.raised;
+    background: Theme.glass-well;
 
     HorizontalLayout {
         padding-left: 2px;
@@ -354,7 +354,6 @@ component Hero inherits Card {
             if Sound.editing && root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 28px;
                     glyph: 14px;
                     icon: @image-url("icons/plus.svg");
@@ -365,7 +364,6 @@ component Hero inherits Card {
             if Sound.editing && root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 28px;
                     glyph: 14px;
                     icon: @image-url("icons/minus.svg");
@@ -562,7 +560,6 @@ component Hero inherits Card {
             if !root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 32px;
                     glyph: 15px;
                     icon: @image-url("icons/plus.svg");
@@ -573,7 +570,6 @@ component Hero inherits Card {
             if !root.compact : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 32px;
                     glyph: 15px;
                     icon: @image-url("icons/minus.svg");
@@ -608,7 +604,6 @@ component Hero inherits Card {
             if !Sound.editing : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     icon: @image-url("icons/export.svg");
                     label: Tr.t("a11y.export");
                     clicked => { Sound.export(Sound.view-id); }
@@ -631,7 +626,6 @@ component Hero inherits Card {
             if Sound.editing && Sound.edit-can-delete : VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     icon: @image-url("icons/trash.svg");
                     label: Tr.t("a11y.delete");
                     tint: Theme.bad;
@@ -680,6 +674,7 @@ component PresetItem inherits Rectangle {
     background: root.item.viewed && !root.item.active && !root.covered ? Theme.hover : transparent;
     animate background { duration: Theme.ms(120ms); }
     property <bool> lit: root.covered && root.enabled;
+    out property <bool> lit-over: root.lit && touch.has-hover;
     // The row is filled with `raised` (under the cursor, or active while the list waits): the
     // letter circle steps to `hover` so it does not vanish into it.
     property <bool> on-raised: root.item.active ? !root.enabled : !root.item.viewed && touch.has-hover;
@@ -734,7 +729,7 @@ component PresetItem inherits Rectangle {
             // Без опису назва стає посередині рядка.
             if root.item.desc != "" : NameText {
                 text: root.item.desc;
-                color: root.lit ? Theme.invert-text.mix(Theme.invert, 0.8) : root.enabled ? Theme.text-2 : Theme.text-3;
+                color: root.lit ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
                 animate color { duration: Theme.ms(60ms); }
                 font-size: 11px;
             }
@@ -756,6 +751,8 @@ component PresetItem inherits Rectangle {
 }
 
 component PresetList inherits Card {
+    // The cursor is on the row that plays.
+    property <bool> lit-over;
     property <[{id: string, label: string}]> categories: [
         { id: "all", label: Tr.t("cat.all") },
         { id: "music", label: Tr.t("cat.music") },
@@ -817,10 +814,11 @@ component PresetList inherits Card {
         HorizontalLayout {
             padding-left: 6px;
             padding-right: 6px;
-            height: 24px;
+            spacing: 6px;
+            height: 28px;
             CardTitle { text: Tr.t("sound.presets"); }
             Text {
-                text: "  \{Sound.presets.length}";
+                text: Sound.presets.length;
                 color: Theme.text-3;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -875,8 +873,17 @@ component PresetList inherits Card {
                 width: parent.width;
                 height: mark.b - mark.a;
                 border-radius: 14px;
-                background: Sound.editing || Sound.mic-locked ? Theme.raised : Theme.invert;
+                background: Sound.editing || Sound.mic-locked ? Theme.raised : Theme.accent;
                 animate background { duration: Theme.ms(120ms); }
+                Rectangle {
+                    x: 3px;
+                    y: 3px;
+                    width: parent.width - 6px;
+                    height: parent.height - 6px;
+                    border-radius: 11px;
+                    background: Theme.invert-text.with-alpha(root.lit-over ? 0.12 : 0);
+                    animate background { duration: Theme.ms(140ms); }
+                }
             }
             items := VerticalLayout {
                 x: slide.dx;
@@ -885,6 +892,7 @@ component PresetList inherits Card {
                 for row in Sound.presets : PresetItem {
                     covered: root.active-row >= 0 && self.y + self.height / 2 > mark.a && self.y + self.height / 2 < mark.b;
                     changed hovered => { plate.follow(self.hovered, self.y, self.height); }
+                    changed lit-over => { root.lit-over = self.lit-over; }
                     item: row;
                     enabled: !Sound.editing && !Sound.mic-locked;
                     starrable: Sound.tab != "input";
@@ -1014,7 +1022,6 @@ component QuickCard inherits Card {
             VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 40px;
                     icon: @image-url("icons/chevron-left.svg");
                     label: Tr.t("a11y.prev");
@@ -1042,7 +1049,7 @@ component QuickCard inherits Card {
                 min-width: 150px;
                 max-width: 210px;
                 border-radius: 22px;
-                background: Theme.invert;
+                background: Theme.accent;
                 HorizontalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
@@ -1070,7 +1077,6 @@ component QuickCard inherits Card {
             VerticalLayout {
                 alignment: center;
                 IconButton {
-                    outlined: true;
                     diameter: 40px;
                     icon: @image-url("icons/chevron-right.svg");
                     label: Tr.t("a11y.next");

@@ -1,15 +1,7 @@
-//! What moves on the dial: the knob on its spring and the liquid. A scene fills the capsule from below,
-//! and each of the three tubes starts once the liquid has come up to its mouth. Nothing here draws.
+//! What moves on the dial: the knob on its spring and the liquid. A scene fills the icons of the cards
+//! with its colour, one a moment after another. Nothing here draws.
 
 pub type Rgb = [u8; 3];
-
-/// A stretch of one colour in a tube; the ends are parts of its length.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Seg {
-    pub color: Rgb,
-    pub from: f32,
-    pub to: f32,
-}
 
 /// A colour in a vessel up to this height; a later one lies over the earlier ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,83 +10,57 @@ pub struct Layer {
     pub height: f32,
 }
 
-/// A tube and the vessel at its end.
+/// The icon of a card, a glass vessel.
 #[derive(Clone, Default)]
-pub struct Channel {
-    pub segs: Vec<Seg>,
+pub struct Vessel {
     pub layers: Vec<Layer>,
-    /// How full the vessel is, 0–1.
+    /// How full it is, 0–1.
     pub level: f32,
     want: f32,
-    /// Closed until the liquid in the capsule reaches the mouth of the tube.
-    gate: bool,
+    /// The colour of a new scene and the seconds until it starts to rise.
+    next: Option<(Rgb, f32)>,
     pub slosh: f32,
     pub phase: f32,
-    speed: f32,
-    /// How far the liquid has run: the bubbles go with it.
-    pub run: f32,
-    /// The liquid of the scene has come to the vessel, or none is on its way.
-    pub done: bool,
 }
 
-/// The tube from the knob and the capsule itself.
-pub const CAPSULE: usize = 3;
-const FULL_CAPSULE: f32 = 0.92;
-/// Each tube takes this much out of the capsule.
-const SHARE: f32 = 0.045;
-/// The heights of the tubes' mouths in the capsule, from the top card down.
-const MOUTHS: [f32; 3] = [0.74, 0.5, 0.26];
+/// A vessel starts to fill this much after the one above it, seconds.
+const AFTER: f32 = 0.09;
 
-impl Channel {
+impl Vessel {
+    /// What the scene does here is already on its way or there is nothing to wait for.
+    pub fn done(&self) -> bool {
+        self.next.is_none()
+    }
+
     fn calm(&self) -> bool {
         if self.want == 0.0 {
-            self.segs.is_empty() && self.level == 0.0
+            self.level == 0.0
         } else {
-            self.done && (self.want - self.level).abs() < 0.003 && self.layers.len() < 2
+            self.done() && (self.want - self.level).abs() < 0.003 && self.layers.len() < 2
         }
     }
 
-    fn pour(&mut self, color: Rgb) {
-        self.segs.push(Seg { color, from: 0.0, to: 0.0 });
-        self.done = false;
-        if self.segs.len() > 4 {
-            self.segs.remove(0);
-        }
-    }
-
-    fn step(&mut self, dt: f32, capsule: bool) {
+    fn step(&mut self, dt: f32) {
         self.phase += dt * (2.2 + self.slosh * 5.0);
         self.slosh *= (-dt * 1.7).exp();
         if self.want == 0.0 {
+            self.next = None;
             return self.drain(dt);
         }
-        if let Some(new) = self.segs.last().copied() {
-            if new.to < 1.0 {
-                let (most, more) = if capsule { (4.2, 20.0) } else { (2.1, 6.0) };
-                self.speed = (self.speed + dt * more).min(most);
-                let by = self.speed * dt;
-                let last = self.segs.len() - 1;
-                for (i, seg) in self.segs.iter_mut().enumerate() {
-                    seg.to = (seg.to + by).min(1.0);
-                    if i < last {
-                        seg.from += by;
-                    }
-                }
-                self.segs.retain(|s| s.from < 1.0);
-                self.run += by;
-            } else if !self.done {
-                (self.done, self.speed, self.slosh) = (true, 0.0, 1.0);
-                self.segs = vec![new];
-                if self.layers.last().map(|l| l.color) != Some(new.color) {
-                    let height = if self.layers.is_empty() { self.level } else { 0.0 };
-                    self.layers.push(Layer { color: new.color, height });
-                }
+        if let Some((color, wait)) = self.next {
+            if wait > dt {
+                self.next = Some((color, wait - dt));
+                return;
+            }
+            (self.next, self.slosh) = (None, 1.0);
+            if self.layers.last().map(|l| l.color) != Some(color) {
+                let height = if self.layers.is_empty() { self.level } else { 0.0 };
+                self.layers.push(Layer { color, height });
             }
         }
-        let Some(top) = self.layers.last_mut().filter(|_| self.done) else { return };
-        let (settles, rises) = if capsule { (7.0, 2.5) } else { (4.2, 1.25) };
-        self.level += (self.want - self.level) * (1.0 - (-dt * settles).exp());
-        top.height = (top.height + dt * rises).min(self.level);
+        let Some(top) = self.layers.last_mut() else { return };
+        self.level += (self.want - self.level) * (1.0 - (-dt * 4.2).exp());
+        top.height = (top.height + dt * 1.25).min(self.level);
         let top = *top;
         if self.layers.len() > 1 && top.height >= self.level - 0.004 {
             self.layers = vec![top];
@@ -104,32 +70,22 @@ impl Channel {
         }
     }
 
-    /// First the vessel, then the tube.
     fn drain(&mut self, dt: f32) {
-        (self.done, self.speed) = (true, 0.0);
         if self.level > 0.004 {
             self.level = (self.level - dt * (0.5 + self.level * 2.2)).max(0.0);
             for layer in &mut self.layers {
                 layer.height = layer.height.min(self.level);
             }
-            self.run -= dt * 1.4;
         } else {
             self.level = 0.0;
             self.layers.clear();
-            if !self.segs.is_empty() {
-                self.run -= dt * 2.6;
-            }
-            for seg in &mut self.segs {
-                seg.to -= dt * 2.6;
-            }
-            self.segs.retain(|s| s.to > s.from);
         }
     }
 }
 
 #[derive(Clone)]
 pub struct Liquid {
-    pub channels: [Channel; 4],
+    pub vessels: [Vessel; 3],
     /// Where the knob points: 0 — off, 1 — the first scene.
     pub at: f32,
     speed: f32,
@@ -143,12 +99,11 @@ pub struct Liquid {
 
 impl Default for Liquid {
     fn default() -> Self {
-        let mut channels: [Channel; 4] = Default::default();
-        for (i, c) in channels.iter_mut().enumerate() {
-            c.phase = i as f32 * 2.1;
-            c.done = true;
+        let mut vessels: [Vessel; 3] = Default::default();
+        for (i, v) in vessels.iter_mut().enumerate() {
+            v.phase = i as f32 * 2.1;
         }
-        Liquid { channels, at: 0.0, speed: 0.0, goal: 0, held: false, due: 0.0, scene: None, clock: 0.0 }
+        Liquid { vessels, at: 0.0, speed: 0.0, goal: 0, held: false, due: 0.0, scene: None, clock: 0.0 }
     }
 }
 
@@ -157,21 +112,13 @@ impl Liquid {
     pub fn set(&mut self, scene: Option<(usize, Rgb)>, wants: [f32; 3]) {
         let same = scene.map(|s| s.0) == self.scene;
         self.scene = scene.map(|s| s.0);
-        if !same {
-            let capsule = &mut self.channels[CAPSULE];
-            if let Some((_, color)) = scene {
-                capsule.pour(color);
-            }
-            capsule.want = if scene.is_some() { FULL_CAPSULE } else { 0.0 };
-        }
-        for (c, want) in self.channels.iter_mut().zip(wants) {
-            let had = std::mem::replace(&mut c.want, want);
+        for (n, (v, want)) in self.vessels.iter_mut().zip(wants).enumerate() {
+            let had = std::mem::replace(&mut v.want, want);
             match scene {
                 Some((_, color)) if want > 0.0 && (!same || had == 0.0) => {
-                    c.pour(color);
-                    c.gate = !same;
+                    v.next = Some((color, if same { 0.0 } else { AFTER * n as f32 }));
                 }
-                _ if want != had => c.slosh = 1.0,
+                _ if want != had => v.slosh = 1.0,
                 _ => {}
             }
         }
@@ -227,47 +174,17 @@ impl Liquid {
         }
         let fired = self.due > 0.0 && !self.held && self.due <= dt;
         self.due = if self.held { self.due } else { (self.due - dt).max(0.0) };
-        self.flow(dt);
+        self.vessels.iter_mut().for_each(|v| v.step(dt));
         fired
     }
 
-    fn flow(&mut self, dt: f32) {
-        let (outs, capsule) = self.channels.split_at_mut(CAPSULE);
-        let capsule = &mut capsule[0];
-        if self.scene.is_some() && capsule.done {
-            let taken = outs.iter().filter(|c| c.want > 0.0 && c.done).count();
-            let want = FULL_CAPSULE - SHARE * taken as f32;
-            if want < capsule.want {
-                capsule.slosh = capsule.slosh.max(0.5);
-            }
-            capsule.want = want;
-        }
-        // Without a scene everything first comes back to the capsule, then to the knob.
-        if capsule.want > 0.0 || outs.iter().all(|c| c.segs.is_empty()) {
-            capsule.step(dt, true);
-        } else {
-            capsule.phase += dt * 2.2;
-        }
-        for (c, mouth) in outs.iter_mut().zip(MOUTHS) {
-            let new = c.segs.last().map(|s| s.color);
-            let up = capsule.layers.last().is_some_and(|l| Some(l.color) == new && l.height >= mouth);
-            c.gate &= c.want > 0.0 && !(capsule.done && up);
-            if !c.gate {
-                c.step(dt, false);
-            } else if let [.., old, _] = c.segs.as_mut_slice() {
-                // What was already on its way goes on.
-                old.to = (old.to + dt * 1.8).min(1.0);
-            }
-        }
-    }
-
     pub fn moving(&self) -> bool {
-        self.busy() || self.at != self.goal as f32 || !self.channels.iter().all(Channel::calm)
+        self.busy() || self.at != self.goal as f32 || !self.vessels.iter().all(Vessel::calm)
     }
 
-    /// Bubbles rise and the surface stirs while there is any liquid.
+    /// The surface stirs while there is any liquid.
     pub fn wet(&self) -> bool {
-        self.channels.iter().any(|c| !c.segs.is_empty() || !c.layers.is_empty())
+        self.vessels.iter().any(|v| !v.layers.is_empty())
     }
 
     /// At once as it would be in the end.
@@ -301,21 +218,20 @@ mod tests {
     fn check(l: &Liquid, scene: Option<usize>) {
         assert!(!l.moving(), "still");
         let wants = scene.map_or([0.0; 3], |i| WANTS[i]);
-        for (c, want) in l.channels.iter().zip(wants) {
-            assert!((c.level - want).abs() < 0.01, "{} instead of {want}", c.level);
+        for (v, want) in l.vessels.iter().zip(wants) {
+            assert!((v.level - want).abs() < 0.01, "{} instead of {want}", v.level);
             let color = scene.filter(|_| want > 0.0).map(|i| COLORS[i]);
-            assert_eq!(c.layers.last().map(|l| l.color), color);
-            assert_eq!(c.segs.iter().map(|s| s.color).collect::<Vec<_>>(), Vec::from_iter(color));
+            assert_eq!(v.layers.iter().map(|l| l.color).collect::<Vec<_>>(), Vec::from_iter(color));
         }
-        assert_eq!(l.channels[CAPSULE].layers.is_empty(), scene.is_none());
     }
 
     #[test]
-    fn a_scene_fills_the_capsule_and_then_the_vessels() {
+    fn a_scene_fills_the_vessels_one_after_another() {
         let mut l = Liquid::default();
         on(&mut l, Some(1));
-        run(&mut l, 0.3);
-        assert!(l.channels[..3].iter().all(|c| c.level == 0.0 && !c.done), "nothing has come to the cards yet");
+        run(&mut l, 0.05);
+        let [a, b, c] = [0, 1, 2].map(|n| l.vessels[n].level);
+        assert!(a > 0.0 && b == 0.0 && c == 0.0 && !l.vessels[2].done(), "{a} {b} {c}");
         run(&mut l, 3.0);
         check(&l, Some(1));
         on(&mut l, None);
@@ -347,9 +263,9 @@ mod tests {
         on(&mut l, Some(0));
         run(&mut l, 4.0);
         l.set(Some((0, COLORS[0])), [0.93, 0.34, 0.93]);
-        assert!(l.channels[0].done && l.channels[1].done && !l.channels[2].done);
+        assert!(l.vessels[0].done() && l.vessels[1].done() && !l.vessels[2].done());
         run(&mut l, 4.0);
-        assert!((l.channels[1].level - 0.34).abs() < 0.01 && (l.channels[2].level - 0.93).abs() < 0.01);
+        assert!((l.vessels[1].level - 0.34).abs() < 0.01 && (l.vessels[2].level - 0.93).abs() < 0.01);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // drawn by Rust (`livepc::bench`); a part shines once something is applied in it.
 
 import { Theme, Tr } from "theme.slint";
-import { FocusRing, HoverPlate, Keycap, PillButton, ScrollLine, Slide, Toggle } from "widgets.slint";
+import { FocusRing, HoverPlate, Keycap, PillButton, ScrollLine, Slide, Toggle, Capsule } from "widgets.slint";
 import { Glass, LiveHome, LivePatch } from "livehome.slint";
 import { TweakRow, Tweaks } from "tweaks.slint";
 
@@ -212,8 +212,10 @@ component Opener inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     height: 36px;
     border-radius: self.height / 2;
-    background: touch.has-hover ? Theme.hover : root.icon-only ? Theme.hover.with-alpha(0) : Theme.raised;
-    animate background { duration: Theme.ms(120ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -317,8 +319,11 @@ component ProfilePill inherits Rectangle {
     accessible-action-default => { if (root.free) { Tweaks.profile(root.id); } }
     height: 36px;
     border-radius: 18px;
-    background: touch.has-hover && root.free ? Theme.hover : Theme.raised;
-    animate background { duration: Theme.ms(120ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+        enabled: root.free;
+    }
     touch := TouchArea {
         enabled: root.free;
         mouse-cursor: self.enabled ? pointer : default;

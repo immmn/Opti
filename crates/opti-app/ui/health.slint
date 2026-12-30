@@ -2,7 +2,7 @@
 // точки відновлення, завантаження, система. Тексти й рівні готує Rust (healthpage.rs).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Dot, FocusRing, ScrollLine, NameText } from "widgets.slint";
+import { Card, PillButton, Dot, FocusRing, ScrollLine, NameText, Capsule } from "widgets.slint";
 
 // Пункт зведення.
 export struct Issue {
@@ -145,8 +145,10 @@ component IssueChip inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 
     border-radius: self.height / 2;
-    background: touch.has-hover ? Theme.hover : Theme.raised;
-    animate background { duration: Theme.ms(150ms); }
+    Capsule {
+        over: touch.has-hover;
+        pressed: touch.pressed;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {

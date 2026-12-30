@@ -3,7 +3,7 @@
 
 import { Appearance } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle, ScrollLine, NameText, Frost } from "widgets.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle, ScrollLine, NameText, Frost, Capsule } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
 import { ColorPanel, LiveColors, PartColors } from "livecolors.slint";
@@ -287,7 +287,11 @@ component DeviceDetails inherits VerticalLayout {
                 width: max(38px, label.preferred-width + 18px);
                 height: 30px;
                 border-radius: 15px;
-                background: chip.on ? Theme.invert : Theme.raised;
+                Capsule {
+                    over: chip-touch.has-hover;
+                    pressed: chip-touch.pressed;
+                    solid: chip.on;
+                }
                 accessible-role: button;
                 accessible-label: chip.label;
                 accessible-item-selectable: true;
@@ -299,7 +303,7 @@ component DeviceDetails inherits VerticalLayout {
                     font-size: 12px;
                     font-weight: 600;
                 }
-                TouchArea {
+                chip-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
                         kb.take();

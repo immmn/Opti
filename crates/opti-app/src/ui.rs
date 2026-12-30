@@ -1397,6 +1397,7 @@ fn fill(ui: &MainWindow) {
     let dark = !light_theme();
     ui.global::<Theme>().set_dark(dark);
     ui.global::<crate::Appearance>().set_eye(settings.eye.as_str().into());
+    ui.global::<Theme>().set_eye(settings.eye.as_str().into());
     ui.global::<Theme>().set_motion(motion_on());
     ui.global::<Theme>().set_p(slint_palette(&themes::palette(&settings.eye, dark)));
     crate::livepc::show_accent(ui);

@@ -1,6 +1,6 @@
-//! The top of "Games and scenes": a knob chooses the scene, a glass capsule beside it takes the scene's
-//! liquid and gives it to three icons, the sound, the power plan and the programs of the scene
-//! (`ui/dial.slint`). Which scene is on and what it does comes from `playpage`; the knob asks it for another.
+//! The top of "Games and scenes": a knob chooses the scene, and three icons, the sound, the power plan and
+//! the programs of the scene, fill with its colour (`ui/dial.slint`). Which scene is on and what it does
+//! comes from `playpage`; the knob asks it for another.
 
 mod art;
 mod liquid;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 /// Something flows or turns: a frame for each one of the monitor (`drawn`), the timer only keeps it going.
 const FRAME: Duration = Duration::from_micros(16_666);
-/// Only bubbles rise, or the user works in another window.
+/// Only the surface stirs, or the user works in another window.
 const QUIET: Duration = Duration::from_micros(33_333);
 /// Nobody sees the window: only a look whether that has changed.
 const ASLEEP: Duration = Duration::from_millis(500);
@@ -63,7 +63,7 @@ struct Page {
     again: bool,
     ids: Vec<String>,
     outs: [Out; 3],
-    /// What the cards say while the liquid is on its way.
+    /// What the cards say: an old text stays until the new liquid starts to rise.
     shown: Rc<VecModel<DialOut>>,
     marks: Rc<VecModel<DialMark>>,
     names: Vec<String>,
@@ -230,9 +230,9 @@ fn show() {
         dial.set_value(p.names.get(p.liquid.goal).map(SharedString::from).unwrap_or_default());
         dial.set_goal(p.liquid.goal as i32);
         dial.set_last(count.saturating_sub(1) as i32);
-        // A card says the new thing once the liquid has come to it.
-        let outs = p.outs.iter().zip(&p.liquid.channels).enumerate().map(|(n, (out, c))| {
-            match p.shown.row_data(n).filter(|_| !c.done) {
+        // A card says the new thing once its icon begins to fill.
+        let outs = p.outs.iter().zip(&p.liquid.vessels).enumerate().map(|(n, (out, v))| {
+            match p.shown.row_data(n).filter(|_| !v.done()) {
                 Some(old) => old,
                 None => {
                     DialOut { title: (&out.title).into(), detail: (&out.detail).into(), action: (&out.action).into() }
@@ -444,11 +444,9 @@ impl Page {
         let l = &self.liquid;
         let timed = |on: bool| if on { Key::Time(l.clock) } else { Key::Still };
         match n {
-            0..=3 => timed(!l.channels[n].segs.is_empty()),
-            4..=6 => timed(!l.channels[n - 4].layers.is_empty()),
-            7 => timed(l.at > 0.0),
-            8 => Key::At(l.at),
-            _ => timed(!l.channels[liquid::CAPSULE].layers.is_empty()),
+            0..=2 => timed(!l.vessels[n].layers.is_empty()),
+            3 => timed(l.at > 0.0),
+            _ => Key::At(l.at),
         }
     }
 

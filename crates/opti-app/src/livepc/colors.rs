@@ -461,7 +461,7 @@ fn chosen(look: Option<PcLook>) -> Option<PcLook> {
 /// largest one first).
 pub fn accent(dark: bool) -> slint::Color {
     let usual = of_eye(&crate::state::app().settings().eye);
-    own_light(&super::page::look(), &usual).map_or_else(
+    super::page::own_look().and_then(|look| own_light(&look, &usual)).map_or_else(
         || crate::backdrop::accent(dark),
         |[a, b]| {
             let [r, g, b] = readable(blend(a, b, 0.5), dark).map(|v| encoded(v).round() as u8);

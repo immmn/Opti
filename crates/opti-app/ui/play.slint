@@ -643,7 +643,6 @@ component SceneEditor inherits Sheet {
     // Another scene: what was changed in this one is saved together with it.
     HorizontalLayout {
         PillBar {
-            on-glass: true;
             pill-height: 34px;
             pad: 16px;
             font-size: 14px;
@@ -667,7 +666,6 @@ component SceneEditor inherits Sheet {
         height: 32px;
         SettingName { text: Tr.t("dial.power"); }
         PillBar {
-            on-glass: true;
             pill-height: 32px;
             pad: 12px;
             font-size: 13px;
@@ -829,7 +827,7 @@ component Letter inherits Rectangle {
     width: 32px;
     height: 32px;
     border-radius: 16px;
-    background: root.strong ? Theme.invert : root.hovered ? Theme.glass-hover : Theme.glass-face;
+    background: root.strong ? Theme.accent : root.hovered ? Theme.glass-hover : Theme.glass-face;
     animate background { duration: Theme.ms(150ms); }
     Text {
         text: root.text;
@@ -892,7 +890,6 @@ component RuleLine inherits Rectangle {
             alignment: center;
             Chip {
                 text: root.item.preset;
-                selected: true;
                 on-glass: true;
                 clicked => { Play.open-picker("rule:" + root.item.path); }
             }

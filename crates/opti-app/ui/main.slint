@@ -150,7 +150,7 @@ component NavCapsule inherits Rectangle {
         width: parent.width + 72px;
         height: parent.height + 72px;
         source: Frost.plate(root.left, root.top, root.width, root.height, 20px,
-            Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+            Theme.window-width, Theme.window-height, 1phx, Theme.eye, Theme.dark);
     }
     if !root.plated : Rectangle {
         border-radius: 20px;
@@ -192,7 +192,7 @@ component NavCapsule inherits Rectangle {
                 width: parent.width + 72px;
                 height: parent.height + 72px;
                 source: Frost.plate(root.left + name.x, root.top + name.y, name.width, name.height, 17px,
-                    Theme.window-width, Theme.window-height, 1phx, "", Theme.dark);
+                    Theme.window-width, Theme.window-height, 1phx, Theme.eye, Theme.dark);
             }
             lay := HorizontalLayout {
                 padding-left: 13px;
@@ -431,6 +431,15 @@ component Rail inherits Rectangle {
         height: 40px + self.stretch;
         border-radius: 20px;
         background: Theme.accent;
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: 17px;
+            background: Theme.invert-text.with-alpha(!root.on || root.lit != root.at(root.current) ? 0 : root.pressed ? 0.2 : 0.12);
+            animate background { duration: Theme.ms(140ms); }
+        }
         // Its own icons: the colour changes exactly at its edge.
         Rectangle {
             clip: true;

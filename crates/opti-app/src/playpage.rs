@@ -503,7 +503,7 @@ fn instead(key: &str, name: &str) -> String {
     i18n::tv(key, &[("name", name)])
 }
 
-/// Ручка, капсула й картки того, що робить сцена.
+/// Ручка й картки того, що робить сцена.
 fn fill_dial(play_ui: &Play, scenes: &[Scene], session: Option<&SceneSession>, sound: bool, schemes: &play::Schemes) {
     let id = scene_on();
     let on = scenes.iter().position(|s| Some(&s.id) == id.as_ref());
