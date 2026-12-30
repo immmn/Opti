@@ -1,4 +1,6 @@
-// Сторінка «Оптимізація»: п'ять варіантів над одним станом. Справжній перелік оптимізацій і кольори очей — у data.js.
+// Сторінка «Оптимізація». Вибрано (30.12.2026): «Просто на ПК», плата окремо, Windows вікном над ПК, повзунок-лінія.
+// Відхилені варіанти лишилися за адресою: #1, #3, #4, #5, #2b, #2c, #bar2…#bar4. Справжній перелік оптимізацій і кольори очей — у data.js.
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const PATHS = { home: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10', sl: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6', snd: 'M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14', pad: 'M6 11h4M8 9v4M15 12h.01M18 10h.01M17.3 5H6.7a4 4 0 0 0-4 3.6l-.9 8a2.5 2.5 0 0 0 4.6 1.6L8 16h8l1.6 2.2a2.5 2.5 0 0 0 4.6-1.6l-.9-8a4 4 0 0 0-4-3.6z', bin: 'M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V3h6v3', pow: 'M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10', cpu: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3', box: 'M21 16V8l-9-5-9 5v8l9 5zM3.3 7L12 12l8.7-5M12 22V12', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1l2.1-2.1M17 7l2.1-2.1', left: 'M15 18l-6-6 6-6', lock: 'M6 11h12v10H6zM8.5 11V7a3.5 3.5 0 0 1 7 0v4' };
 const ic = (n, s = 20) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><path d="${PATHS[n]}"/></svg>`;
@@ -19,6 +21,7 @@ const SUBS = [
   ['2. Як був', VARIANTS[1][1]],
   ['2а. Зі світлом', 'Деталь на ПК світить тим яскравіше, що більше в ній увімкнено. Позначте щось і натисніть «Застосувати».'],
   ['2б. Плата окремо', 'Плата: решта ПК стає прозорою, на платі світяться доріжки. Windows: показано на екрані помпи.'],
+  ['2г. Вибране', 'Деталь світить тим яскравіше, що більше в ній увімкнено; якщо нічого, вона темна.'],
   ['2в. Плата знизу', 'Плата: усі деталі піднімаються над нею. Windows: вікно висить над ПК, його перемикачі повторюють список.'],
 ];
 // Повзунок прокрутки: його можна тягнути, а натискання на доріжку прокручує до того місця
@@ -31,9 +34,10 @@ const BARS = [
 // Чого на цьому вигаданому ПК увімкнути не можна й чому
 const BLOCK = { copilot: 'Тут Copilot — окрема програма: її можна видалити в «Програмах»', svc_bluetooth: 'Є Bluetooth — служби потрібні' };
 const byId = Object.fromEntries(TW.map(t => [t.id, t]));
+let SOME;
 var st = {
-  v: 1, sub: 1, bar: 0, note: '', part: 'gpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
-  on: new Set('power_plan menu_delay game_mode startup_delay ads ad_id show_ext web_search no_ducking windowed_opt dark_mode'.split(' ')), pend: new Set(['game_dvr', 'diagtrack']),
+  v: 1, sub: 3, glow: true, bar: 0, note: '', part: 'gpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
+  on: new Set(SOME = 'power_plan menu_delay game_mode startup_delay ads ad_id show_ext web_search no_ducking windowed_opt dark_mode'.split(' ')), pend: new Set(['game_dvr', 'diagtrack']),
 };
 const want = id => st.on.has(id) !== st.pend.has(id);
 const of = p => TW.filter(t => t.part === p).sort((a, b) => !!BLOCK[a.id] - !!BLOCK[b.id] || b.rec - a.rec), recs = l => l.filter(t => t.rec && !BLOCK[t.id]);
@@ -54,17 +58,37 @@ const profiles = () => `<div class="pf" role="group" aria-label="Профілі"
 const model = () => `<div class="model" id="model" role="img" aria-label="Модель вашого ПК"></div>`;
 // ПК без світла, а поверх — світло кожної деталі окремо
 const LIGHTS = { 1: 'cpu', 2: 'gpu', 3: 'ram', 4: 'board', 5: 'nvme' };
-const lay = (s, c = '') => `<div class="lay ${c}"><img src="${url(`a-${s}-${st.eye}`)}" alt="">${(s === 'o' ? [4] : Object.keys(LIGHTS)).map(k => `<img class="add" data-light="${LIGHTS[k]}" src="${url(`l-${s === 'h' ? 9 : s}-${k}-${st.eye}`)}" alt="">`).join('')}</div>`;
-const traces = s => `<svg class="tr" viewBox="0 0 1000 760">${TRACES[s].map((d, i) => `<path d="${d}"/><path class="go" pathLength="100" style="animation-delay:${-(i * 37 % 26) / 10}s" d="${d}"/>`).join('')}</svg>`;
+const lay = (s, c = '') => `<div class="lay ${c}"><img src="${url(`a-${s}-${st.eye}`)}" alt="">${st.v === 1 && st.sub ? (s === 'o' ? [4] : 'hx'.includes(s) ? [] : Object.keys(LIGHTS)).map(k => `<img class="shade" data-shade="${LIGHTS[k]}" src="${url(`k-${s}-${k}`)}" alt="">`).join('') : ''}${(s === 'o' ? [4] : Object.keys(LIGHTS)).map(k => `<img class="add" data-light="${LIGHTS[k]}" src="${url(`l-${s === 'h' ? 9 : s}-${k}-${st.eye}`)}" alt="">`).join('')}</div>`;
+// Сигнали на платі, як у livepc/signals.rs: вогник із хвостом біжить усією доріжкою, перед перешкодою згасає, за нею з'являється
+const TRACKS = LANES.map(({ p, l, v, e }) => {
+  let k = 0, done = 0; const pts = [...v].map((_, i) => { const d = i * .1; while (k + 2 < p.length && d > done + l[k]) done += l[k++]; const t = Math.min(1, (d - done) / l[k]); return [0, 1].map(j => p[k][j] + (p[k + 1][j] - p[k][j]) * t); });
+  const see = [...v].map(c => c === '1' ? 1 : 0); let run = 4; const a = see.map(x => run = x ? run + 1 : 0); run = 4; for (let i = a.length; i--;) { run = a[i] ? run + 1 : 0; const n = Math.min(1, Math.min(a[i], run) / 4); see[i] = n * n * (3 - 2 * n); }
+  return { pts, see, end: e && pts.at(-1), open: see.filter(x => x > .65).length > 3 };
+});
+function signals(cv) {
+  const c = cv.getContext('2d'), css = getComputedStyle($('#win')), glow = css.getPropertyValue('--glow').trim(), bright = `color-mix(in srgb,${glow} 55%,#fff)`, pulses = [], still = calm.matches || document.documentElement.classList.contains('still'); let was = 0;
+  const line = (a, b, w, al, col) => { c.globalAlpha = al; c.lineWidth = w; c.strokeStyle = col; c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.stroke(); };
+  const step = dt => { TRACKS.forEach((t, n) => { if (t.open && Math.random() < .3 * dt) pulses.push({ t, at: 0, v: 50 + Math.random() * 40, tail: 13 + Math.random() * 17, back: Math.random() < .35 }); }); for (let i = pulses.length; i--;) { const p = pulses[i]; p.at += p.v * dt; if (p.at >= p.t.pts.length + p.tail) pulses.splice(i, 1); } };
+  const draw = () => {
+    const w = Math.round(cv.getBoundingClientRect().width * devicePixelRatio), h = Math.round(w * .76); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, w, h); c.scale(w / 1000, w / 1000); c.lineJoin = 'round'; c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = .42; c.lineWidth = 1.8; c.strokeStyle = glow; c.beginPath(); for (const { pts, see } of TRACKS) pts.forEach((p, i) => { if (see[i] > .5) see[i - 1] > .5 ? c.lineTo(...p) : c.moveTo(...p); }); c.stroke();
+    for (const { end } of TRACKS) if (end) { c.globalAlpha = .55; c.fillStyle = glow; c.beginPath(); c.arc(...end, 2.2, 0, 7); c.fill(); }
+    for (const { t, at, tail, back } of pulses) { const last = t.pts.length - 1, ix = i => back ? last - i : i; for (let i = Math.max(0, Math.ceil(at - tail)), end = Math.min(last, at | 0); i < end; i++) { const al = Math.max(0, 1 - (at - i) / tail) ** 1.5 * Math.min(t.see[ix(i)], t.see[ix(i + 1)]); if (al < .03) continue; const a = t.pts[ix(i)], b = t.pts[ix(i + 1)]; if (at - i < 7) line(a, b, 7, al * .2, glow); line(a, b, 3, al, bright); } }
+  };
+  for (let i = 0; i < 90; i++) step(.03); // заходимо, коли сигнали вже біжать
+  const go = now => { if (!cv.isConnected) return; step(Math.min(.05, (now - was) / 1000)); was = now; draw(); requestAnimationFrame(go); };
+  if (still) draw(); else { was = performance.now(); requestAnimationFrame(go); }
+}
 // Вікно Windows: десять перемикачів — десять її оптимізацій; світяться ті, що діють
 const desk = back => `${back ? '<rect width="640" height="374" fill="var(--deep)"/><rect x="205" y="334" width="230" height="28" rx="9" fill="var(--glow)" opacity=".28"/>' + [0, 1, 2, 3, 4].map(i => `<rect x="${224 + i * 41}" y="340" width="26" height="16" rx="4" fill="var(--glow)" opacity="${i ? .5 : 1}"/>`).join('') : ''}<g${back ? ' transform="translate(70 22) scale(.78 .8)"' : ''}><rect class="pane" x="3" y="3" width="634" height="368" rx="22"/><path d="M3 62H637" class="edge"/><circle cx="34" cy="33" r="9" fill="var(--glow)"/><rect x="56" y="26" width="150" height="14" rx="7" fill="var(--glow)" opacity=".6"/><path d="M536 33h20M577 24h18v18h-18zM612 24l16 16M628 24l-16 16" class="edge"/>${of('win').map((t, i) => { const x = 30 + (i % 2) * 305, y = 84 + (i >> 1) * 56; return `<g data-lamp="${t.id}"><rect class="bar1" x="${x}" y="${y + 12}" width="${150 + (i * 53) % 50}" height="13" rx="6.5"/><rect class="pill" x="${x + 212}" y="${y}" width="66" height="37" rx="18.5"/><circle class="dot" cx="${x + 230.5}" cy="${y + 18.5}" r="12"/></g>`; }).join('')}</g>`;
 const PUMP = 'matrix(.17629 -.10178 .13293 .20995 370.615 301.381)', HOLO = 'matrix(.453 -.2615 0 .52 312 158)';
 function scene(p) {
   const sub = st.v === 1 ? st.sub : 0;
-  if (sub === 2 && p === 'board') return lay('o') + traces('o') + `<div class="lay ghost"><img src="${url(`a-9-${st.eye}`)}" alt=""></div>`;
-  if (sub === 3 && p === 'board') return lay('x') + traces('x');
+  if ((sub === 2 || sub === 3) && p === 'board') return lay('o') + '<canvas class="tr"></canvas>' + `<div class="lay ghost"><img src="${url(`a-9-${st.eye}`)}" alt=""></div>`;
+  if (sub === 4 && p === 'board') return lay('x');
   if (sub === 2 && p === 'win') return lay('h', 'dim') + `<div class="lay cut" style="--m:url(${url('mask-pump')})"><img src="${url(`a-h-${st.eye}`)}" alt=""></div><svg class="art" viewBox="0 0 1000 760"><g transform="${PUMP}">${desk(1)}</g></svg>`;
-  if (sub === 3 && p === 'win') return lay('9', 'dim') + `<svg class="art holo" viewBox="0 0 1000 760"><path class="beam" d="M371 301L483 236L602 324L602 -9L312 158L312 352L420 380Z"/><g transform="${HOLO}">${desk(0)}</g></svg>`;
+  if (sub >= 3 && p === 'win') return lay('9', 'dim') + `<svg class="art holo" viewBox="0 0 1000 760"><path class="beam" d="M371 301L483 236L602 324L602 -9L312 158L312 352L420 380Z"/><g transform="${HOLO}">${desk(0)}</g></svg>`;
   return lay(MODEL[p] ?? 9);
 }
 const head = () => `<header id="head"></header>`;
@@ -99,9 +123,7 @@ function paint() {
   w.innerHTML = `${sky(s.sky)}<div class="gl rail">${RAIL.map(n => `<span${n === 'sl' ? ' class="on"' : ''}>${ic(n)}</span>`).join('')}</div>${PAGES[st.v]()}<div class="wc" aria-hidden="true"><span><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></span><span><svg viewBox="0 0 12 12"><path d="M1.5 1.5h9v9h-9z"/></svg></span><span><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></span></div>`;
   show(st.part); lists(); bars(); sync();
   const sc = $('#scroll'); if (sc) { sc.onscroll = spy; if (st.part !== 'cpu') sc.scrollTop = $('#s-' + st.part).offsetTop - 6; spy(); }
-  $$('#variants button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.v)); $$('#mode button').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.dark === st.dark)); $$('#eyes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.eye === st.eye));
-  $('#subs').hidden = st.v !== 1; $$('#subs button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.sub));
-  $$('#bars button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.bar));
+  $$('#mode button').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.dark === st.dark)); $$('#eyes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.eye === st.eye));
   $('#about').textContent = st.note || (st.v === 1 ? SUBS[st.sub][1] : VARIANTS[st.v][1]);
 }
 // Вибрана деталь: заголовок, рядки, модель
@@ -109,7 +131,7 @@ function show(p) {
   st.part = p; $$('[data-part]').forEach(b => b.setAttribute('aria-current', b.dataset.part === p));
   if ($('#head')) { $('#head').innerHTML = headText(p); $('#rows').innerHTML = `<div class="swap">${rows(p)}</div>`; $('#rows').scrollTop = 0; bars(); }
   const m = $('#model'); if (!m) return; [...m.children].forEach(i => { i.classList.add('out'); setTimeout(() => i.remove(), 460); });
-  m.append(Object.assign(document.createElement('div'), { className: 'scene', innerHTML: scene(p) }));
+  m.append(Object.assign(document.createElement('div'), { className: 'scene', innerHTML: scene(p) })); const cv = $('canvas.tr', m.lastChild); if (cv) signals(cv);
 }
 // ——— Повзунок прокрутки ———
 function bars() {
@@ -138,7 +160,6 @@ function grab(e, s, b) {
   const move = ev => { s.scrollTop = (at(ev) - hold) / room * far; }, end = () => { b.classList.remove('drag'); b.removeEventListener('pointermove', move); };
   b.addEventListener('pointermove', move); b.addEventListener('pointerup', end, { once: true }); b.addEventListener('pointercancel', end, { once: true });
 }
-const calm = matchMedia('(prefers-reduced-motion:reduce)');
 function lists() {
   const can = $('#can'); if (!can) return; const l = TW.filter(t => !st.only || t.part === st.only), a = l.filter(t => !st.on.has(t.id)).sort((x, y) => !!BLOCK[x.id] - !!BLOCK[y.id] || y.rec - x.rec), b = l.filter(t => st.on.has(t.id));
   can.innerHTML = a.map(t => row(t, 1)).join('') || '<p class="none">Тут уже ввімкнено все.</p>'; $('#has').innerHTML = b.map(t => row(t, 1)).join('') || '<p class="none">Поки нічого не ввімкнено.</p>'; $('#n1').textContent = a.length; $('#n2').textContent = b.length;
@@ -155,8 +176,11 @@ function apply(kind) {
 // Лише стан: перемикачі, лічильники, світло
 function sync() {
   $$('[data-tw]').forEach(r => { const id = r.dataset.tw; r.setAttribute('aria-checked', want(id)); r.classList.toggle('pend', st.pend.has(id)); $('.st', r).textContent = want(id) ? 'увімкнеться' : 'вимкнеться'; });
-  $$('[data-pic]').forEach(x => x.style.setProperty('--lit', share(x.dataset.pic)));
-  $$('[data-light]').forEach(x => { x.style.opacity = st.v === 1 && st.sub ? share(x.dataset.light) : 1; });
+  $$('[data-pic]').forEach(x => x.style.setProperty('--lit', st.glow ? share(x.dataset.pic) : 1));
+  $$('[data-glow]').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.glow === st.glow));
+  const lit = p => st.v === 1 && st.sub && st.glow ? share(p) : 1;
+  $$('[data-light]').forEach(x => { x.style.opacity = lit(x.dataset.light); });
+  $$('[data-shade]').forEach(x => { x.style.opacity = .62 * (1 - lit(x.dataset.shade)); });
   $$('[data-lamp]').forEach(x => { x.classList.toggle('on', st.on.has(x.dataset.lamp)); x.classList.toggle('mark', st.pend.has(x.dataset.lamp)); });
   $$('[data-tick]').forEach(x => { x.className = st.pend.has(x.dataset.tick) ? 'mark' : st.on.has(x.dataset.tick) ? 'on' : ''; });
   $$('[data-count]').forEach(x => { x.textContent = count(x.dataset.count || x.closest('[data-part]').dataset.part); });
@@ -188,12 +212,11 @@ $('#win').addEventListener('click', e => {
 // Деталі прямо на моделі: натискання вибирає, наведення підсвічує її картку
 $('#win').addEventListener('pointerover', e => { const p = e.target.dataset?.hot; $$('.v2 .pt').forEach(b => b.classList.toggle('lit', b.dataset.part === p)); });
 $('#win').addEventListener('click', e => { const p = e.target.dataset?.hot; if (p) { show(p); sync(); } });
-$('#variants').innerHTML = VARIANTS.map(([n], i) => `<button data-v="${i}">${i + 1}. ${n}</button>`).join('');
-$('#subs').innerHTML = SUBS.map(([n], i) => `<button data-sub="${i}">${n}</button>`).join('');
-$('#bars').innerHTML += BARS.map(([n], i) => `<button data-bar="${i}">${n}</button>`).join('');
 $('#eyes').innerHTML = EYES.map(e => `<button data-eye="${e.id}" aria-label="${e.n}" title="${e.n}" style="--c:#${e.dark.accent}"></button>`).join('');
-$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if (d.v) { st.v = +d.v; st.open = false; } if (d.sub) st.sub = +d.sub; st.note = ''; if (d.bar) { st.bar = +d.bar; st.note = BARS[st.bar][1]; if ($$('#win .sb').every(b => b.hidden)) st.part = 'win'; } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
+// Щоб побачити світло: порожній ПК, частково й повністю налаштований
+function fill(k) { st.on = new Set(k === 'none' ? [] : k === 'some' ? SOME : recs(TW).map(t => t.id)); st.pend = new Set(k === 'some' ? ['game_dvr', 'diagtrack'] : []); st.done = 0; st.profile = ''; }
+$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if ('glow' in d) { st.glow = !!d.glow; return sync(); } if (d.set) { fill(d.set); lists(); return sync(); } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
 const fit = () => { const f = $('#fit'), k = Math.min((f.clientWidth - 24) / 1120, (f.clientHeight - 24) / 752, 1.25); $('#win').style.transform = `scale(${k})`; };
 // #4-tide-night-gpu чи #2b-tide-board відкриває макет одразу на потрібному варіанті, оці, режимі й деталі
-for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abc]$/.test(w)) { st.v = 1; st.sub = ' abc'.indexOf(w[1]); } if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'press') setTimeout(() => $$('.sb').forEach(b => b.classList.add('drag')), 300); if (w === 'still') document.documentElement.classList.add('still'); }
+for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abgc]$/.test(w)) { st.v = 1; st.sub = ' abgc'.indexOf(w[1]); } if (/^(none|all)$/.test(w)) fill(w); if (w === 'dull') st.glow = false; if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'press') setTimeout(() => $$('.sb').forEach(b => b.classList.add('drag')), 300); if (w === 'still') document.documentElement.classList.add('still'); }
 new ResizeObserver(fit).observe($('#fit')); paint();

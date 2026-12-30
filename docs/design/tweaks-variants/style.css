@@ -42,7 +42,7 @@ b,.num{font-variant-numeric:tabular-nums}
 /* Картинка деталі: дві копії, без світла й зі світлом; скільки ввімкнено, стільки й світить */
 .pic{position:relative;flex:none;display:block}
 .pic>*{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transition:opacity .5s ease-out}
-.pic>:first-child{filter:saturate(.35) brightness(.86)}
+.pic>:first-child{filter:saturate(.3) brightness(.55)}
 .pic .lit{opacity:var(--lit,1)}
 
 /* Рядок оптимізації */
@@ -96,17 +96,17 @@ b,.num{font-variant-numeric:tabular-nums}
 .ok{color:var(--ok)}
 
 .model{position:absolute;pointer-events:none}
-.model .scene,.model .lay,.model img,.model svg{position:absolute;inset:0;width:100%;height:100%}
+.model .scene,.model .lay,.model img,.model svg,.model canvas{position:absolute;inset:0;width:100%;height:100%}
 .model .scene{animation:in .45s ease-out}.model .out{opacity:0;transition:opacity .45s ease-out}
 .lay{isolation:isolate}
 .lay .add{mix-blend-mode:plus-lighter;transition:opacity .7s ease-out}
+.lay .shade{transition:opacity .7s ease-out}
+/* Світло розтікається довкола лампи */
+.v2 .lay .add{filter:brightness(1.25) drop-shadow(0 0 9px color-mix(in srgb,var(--glow) 80%,transparent))}
 /* Плата й Windows на ПК */
 .dim{filter:brightness(.5) saturate(.55)}
-.ghost{opacity:.16}
+.ghost{opacity:.12}
 .cut{mask:var(--m) 0 0/100% 100%}
-.tr path{fill:none;stroke:var(--glow);stroke-width:1.8;stroke-linejoin:round;opacity:.45}
-.tr .go{stroke:color-mix(in srgb,var(--glow) 55%,#fff);stroke-width:3;stroke-linecap:round;stroke-dasharray:9 91;opacity:1;animation:go 2.6s linear infinite}
-@keyframes go{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
 .art{overflow:visible}
 .art .pane{fill:color-mix(in srgb,var(--deep) 82%,var(--glow));stroke:var(--glow);stroke-width:3}
 .art .edge{fill:none;stroke:var(--glow);stroke-width:3;opacity:.7}
@@ -187,7 +187,7 @@ b,.num{font-variant-numeric:tabular-nums}
 .sb .th{position:absolute;left:50%;top:0;transform:translate(-50%,var(--y,0))}
 /* Товщає лише під натиском: туди швидше, назад повільніше */
 .b0 .th{width:4px;border-radius:5px;background:var(--off-l);opacity:.7;transition:width .34s cubic-bezier(.22,1,.36,1),opacity .2s}
-.b0:hover .th{opacity:1}.b0.drag .th{width:9px;opacity:1;transition-duration:.22s,.1s}
+.b0:hover .th{opacity:1}.b0.drag .th{width:6.5px;opacity:1;transition-duration:.22s,.1s}
 .b1::before{content:'';position:absolute;inset:0 4px;border-radius:7px;background:var(--groove);box-shadow:inset 0 1px 3px #0003}
 .b1 .th{width:14px;border-radius:7px;background:var(--raised);box-shadow:0 0 0 1.5px var(--off-l),0 2px 6px #0003;transition:background-color .16s}
 .b1 .th::after{content:'';position:absolute;left:4px;right:4px;top:50%;height:9px;margin-top:-5px;background:linear-gradient(var(--off-l) 0 0) 0 0/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 50%/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 100%/100% 1.5px;background-repeat:no-repeat}
