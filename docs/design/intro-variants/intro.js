@@ -473,18 +473,18 @@ function preparePieces() {
     pieces.unshift({id,x,y,w,h,dx,dy,end,serial,slot,solid:solid.canvas,mono:mono.canvas,sketch});
   }
   rest.globalCompositeOperation='destination-out';
-  piece('gpu',[-625,75,810,568],-249,-265,9.2,10.7,()=>{
+  piece('gpu',[-625,75,810,568],-249,-265,9.2,12.2,()=>{
     part('gpu_post'); part('gpu_on'); rotors('gpu',4.62,0);
   });
-  piece('nvme',[14,541,253,154],394,152,8.05,9.38,()=>part('nvme'));
+  piece('nvme',[14,541,253,154],394,152,8.05,10.88,()=>part('nvme'));
   for (let i=3;i>=0;i--) {
     const x=36.77*i,y=21.23*i;
-    piece('ram',[126+x,170+y,304,272],276+i*36,-285+i*28,6.85+i*.24,6.56+i*.54,()=>{
+    piece('ram',[126+x,170+y,304,272],276+i*36,-285+i*28,6.85+i*.24,8.06+i*.54,()=>{
       part('ram_on',x,y);
     },i);
   }
   piece('cpu',[-143,-3,390,382],0,-338,5.94,5,()=>mountPump(1,0));
-  piece('tubes',[76,37,724,334],0,-80,6.26,5.43,()=>{part('tube1');part('tube0')});
+  piece('tubes',[76,37,724,334],0,-80,6.26,6.95,()=>{part('tube1');part('tube0')});
   piece('board',[-623,-58,1371,866],0,118,4,2.45,()=>{
     part('board');
     for (let i=0;i<4;i++) {
@@ -557,7 +557,7 @@ function traces(t,fade) {
 // Спільний план або окрема підказка перед посадкою кожної деталі.
 function landing(t) {
   const water=variant===5, serial=variant===6;
-  const finish=serial?10.7:9.2;
+  const finish=serial?12.2:9.2;
   if (t>=finish) {
     if (water) circulation(1.5+(t-finish)*6/4.3,true);
     else {
@@ -576,7 +576,7 @@ function landing(t) {
   for (const p of pieces) {
     if (!present(p)) continue;
     const end=serial?p.serial:p.end;
-    const flight=p.id==='tubes' ? .65 : p.id==='ram' ? .96 : 1.34;
+    const flight=p.id==='tubes' ? (serial?1.8:.65) : p.id==='ram' ? .96 : 1.34;
     const arrive=ease(t,end-flight,end);
     if (arrive) shade(p,arrive);
     const start=serial ? end-flight-.58 : .24+p.end*.09;
@@ -586,8 +586,11 @@ function landing(t) {
     c.save();
     c.globalAlpha=ease(arrive,0,.46);
     const up=1-arrive;
-    if (p.id==='board'||p.id==='tubes') {
+    if (p.id==='board') {
       sweep(-1100+2510*arrive);
+    } else if (p.id==='tubes') {
+      // Від помпи до радіатора: межа йде лише самими трубками.
+      sweep(-90+930*arrive);
     } else {
       c.translate(p.dx*up,p.dy*up);
     }
@@ -641,7 +644,7 @@ function suspended(t) {
 }
 
 const stories=[assembly,drawing,circulation,gaze,landing,landing,landing,suspended];
-const lengths=[8,8,8,8,11,14,12,13];
+const lengths=[8,8,8,8,11,14,13.5,13];
 let duration=lengths[0];
 const timestamp=t=>'0:'+String(Math.floor(t)).padStart(2,'0');
 let k,center,edgeFade;
