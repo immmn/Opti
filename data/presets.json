@@ -22,7 +22,7 @@
 
   { "id": "vocal", "category": "music", "filters": [
     { "kind": "low_shelf", "fc": 140, "gain": -1.5, "q": 0.7 },
-    { "kind": "peak", "fc": 380, "gain": 1.3, "q": 0.95 },
+    { "kind": "peak", "fc": 380, "gain": 0.5, "q": 0.95 },
     { "kind": "peak", "fc": 1550, "gain": 2.3, "q": 0.85 },
     { "kind": "peak", "fc": 6500, "gain": -1.6, "q": 1.7 } ] },
 
@@ -43,10 +43,10 @@
     { "kind": "high_shelf", "fc": 6500, "gain": 2, "q": 0.7 } ] },
 
   { "id": "electronic", "category": "music", "filters": [
-    { "kind": "peak", "fc": 48, "gain": 4.4, "q": 0.95 },
+    { "kind": "peak", "fc": 52, "gain": 4.4, "q": 0.85 },
     { "kind": "peak", "fc": 240, "gain": -2.4, "q": 0.85 },
-    { "kind": "peak", "fc": 7000, "gain": 2.5, "q": 1.4 },
-    { "kind": "high_shelf", "fc": 9200, "gain": 3.8, "q": 0.7 } ] },
+    { "kind": "peak", "fc": 4500, "gain": 1.6, "q": 1.25 },
+    { "kind": "high_shelf", "fc": 8500, "gain": 2.8, "q": 0.7 } ] },
 
   { "id": "hiphop", "category": "music", "filters": [
     { "kind": "peak", "fc": 62, "gain": 4, "q": 1 },
@@ -56,8 +56,8 @@
     { "kind": "high_shelf", "fc": 7800, "gain": 2.2, "q": 0.7 } ] },
 
   { "id": "acoustic", "category": "music", "filters": [
-    { "kind": "peak", "fc": 190, "gain": 2.4, "q": 0.9 },
-    { "kind": "high_shelf", "fc": 9500, "gain": 1.6, "q": 0.7 } ] },
+    { "kind": "peak", "fc": 125, "gain": 1.9, "q": 0.75 },
+    { "kind": "high_shelf", "fc": 8500, "gain": 2, "q": 0.7 } ] },
 
   { "id": "quiet", "category": "music", "filters": [
     { "kind": "low_shelf", "fc": 190, "gain": 5, "q": 0.6 },
@@ -67,18 +67,18 @@
     { "kind": "low_shelf", "fc": 110, "gain": -4, "q": 0.7 },
     { "kind": "peak", "fc": 360, "gain": -1.8, "q": 1 },
     { "kind": "peak", "fc": 2100, "gain": 1.5, "q": 1 },
-    { "kind": "peak", "fc": 4500, "gain": 2.8, "q": 1.25 } ] },
+    { "kind": "peak", "fc": 4500, "gain": 2.5, "q": 1.25 } ] },
 
   { "id": "immersive", "category": "games", "filters": [
     { "kind": "low_shelf", "fc": 150, "gain": 2.5, "q": 0.7 },
-    { "kind": "peak", "fc": 3000, "gain": -3, "q": 0.9 },
+    { "kind": "peak", "fc": 3000, "gain": -2.5, "q": 0.9 },
     { "kind": "high_shelf", "fc": 8500, "gain": 2, "q": 0.7 } ] },
 
   { "id": "voice", "category": "voice", "filters": [
-    { "kind": "low_shelf", "fc": 125, "gain": -3, "q": 0.7 },
+    { "kind": "low_shelf", "fc": 145, "gain": -4.2, "q": 0.7 },
     { "kind": "peak", "fc": 315, "gain": -2.5, "q": 1 },
     { "kind": "peak", "fc": 1050, "gain": 1.4, "q": 1 },
-    { "kind": "peak", "fc": 2200, "gain": 1.5, "q": 1 } ] },
+    { "kind": "peak", "fc": 2400, "gain": 2.1, "q": 1 } ] },
 
   { "id": "movie", "category": "voice", "filters": [
     { "kind": "low_shelf", "fc": 62, "gain": 3.4, "q": 0.7 },
@@ -90,16 +90,16 @@
     { "kind": "high_pass", "fc": 90, "q": 0.7 },
     { "kind": "peak", "fc": 240, "gain": -1.6, "q": 1 },
     { "kind": "peak", "fc": 1800, "gain": 1.8, "q": 0.85 },
-    { "kind": "high_shelf", "fc": 5800, "gain": -3, "q": 0.7 } ] },
+    { "kind": "high_shelf", "fc": 5800, "gain": -2, "q": 0.7 } ] },
 
   { "id": "night", "category": "voice", "filters": [
     { "kind": "low_shelf", "fc": 195, "gain": -7, "q": 0.7 },
     { "kind": "peak", "fc": 1200, "gain": 1, "q": 0.8 },
-    { "kind": "high_shelf", "fc": 4400, "gain": -3, "q": 0.7 } ] },
+    { "kind": "high_shelf", "fc": 4400, "gain": -1.5, "q": 0.7 } ] },
 
   { "id": "laptop", "category": "fix", "filters": [
     { "kind": "high_pass", "fc": 115, "q": 0.7 },
-    { "kind": "peak", "fc": 205, "gain": 3, "q": 1 },
+    { "kind": "peak", "fc": 205, "gain": 2.2, "q": 1 },
     { "kind": "peak", "fc": 650, "gain": -2, "q": 1.3 } ] },
 
   { "id": "soft_highs", "category": "fix", "filters": [
@@ -124,7 +124,7 @@
     { "kind": "high_pass", "fc": 105, "q": 0.7 },
     { "kind": "peak", "fc": 300, "gain": -1.5, "q": 1 },
     { "kind": "peak", "fc": 2800, "gain": 2.8, "q": 0.9 },
-    { "kind": "high_shelf", "fc": 6100, "gain": -2.8, "q": 0.7 } ] },
+    { "kind": "high_shelf", "fc": 6100, "gain": -2, "q": 0.7 } ] },
 
   { "id": "mic_radio", "category": "mic", "filters": [
     { "kind": "high_pass", "fc": 300, "q": 0.71 },
