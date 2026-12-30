@@ -46,8 +46,9 @@ svg.ic{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap
 /* 1. Капсули */
 .v1 button{left:8px;width:44px;height:40px;border-radius:20px}
 .v1 .c{position:absolute;inset:0;border-radius:20px;background:var(--face);box-shadow:inset 0 0 0 1px var(--rim)}
-.v1 .drop{position:absolute;left:8px;width:44px;border-radius:20px;background:var(--on)}
-.v1 button{transition:color .12s}.v1 button.on{color:var(--onk)}
+/* крапля лежить над значками й показує під собою їхні світлі копії: колір міняється рівно по її краю */
+.v1 .drop{position:absolute;border-radius:20px;background:var(--on);overflow:hidden;pointer-events:none;z-index:3}
+.v1 .drop span{position:absolute;left:0;top:0}.v1 .drop b{position:absolute;left:13px;color:var(--onk)}
 
 /* 2. Рідина */
 .v2 .gl{position:absolute;inset:0;border-radius:30px;background:var(--card);box-shadow:inset 0 0 0 1px var(--rim),0 6px 22px #0000001f;backdrop-filter:blur(20px)}

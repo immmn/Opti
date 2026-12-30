@@ -58,7 +58,7 @@ function button(i, h, inner = '') {
 const eyeBtn = (y, w, h, inner = '') => `<button data-eye aria-expanded="${st.names}" aria-label="${st.names ? 'Сховати назви' : 'Показати назви'}" style="${y ? `top:${y - h / 2}px;height:${h}px` : ''}">${inner}${eye(w)}</button>`;
 const all = (h, inner) => [...Array(10).keys()].map(i => button(i, h, inner)).join('');
 const NAV = [
-  () => `<i class="drop"></i>${eyeBtn(28, 24, 40, '<i class="c"></i>')}${all(40, '<i class="c"></i>')}`,
+  () => `${eyeBtn(28, 24, 40, '<i class="c"></i>')}${all(40, '<i class="c"></i>')}<i class="drop"><span>${SEC.map((s, i) => `<b style="top:${Y[i] - 9}px">${ic(s[2])}</b>`).join('')}</span></i>`,
   () => `<div class="gl"></div><svg width="60" height="699" id="tube"></svg>${eyeBtn(28, 24, 40)}${all(40)}`,
   () => `<img class="base" src="img/base${st.own ? 'w' : 'k'}.webp" alt=""><i class="led"></i>${eyeBtn(34, 26, 46, '<i class="k"></i>')}${all(46, '<i class="k"></i>')}`,
   () => `<div class="pcb"></div><svg width="60" height="699" id="pcb"></svg>${eyeBtn(28, 26, 34)}${all(34, '<i class="pad"></i>')}`,
@@ -90,6 +90,7 @@ function draw() {   // усе вікно: інший варіант чи кол�
 function go(p) { if (p === st.page) return; st.page = p; $$('.nav button[data-i]').forEach(b => { const on = +b.dataset.i === cur(); b.classList.toggle('on', on); if (+b.dataset.i < 9) b.setAttribute('aria-current', on ? 'page' : 'false'); }); page(); mark(false); }
 
 // ——— позначка вибраного: пружина ———
+const STRETCH = 12;   // більше капсула не видовжується, хоч який далекий перехід
 const m = { a: 0, va: 0, b: 0, vb: 0, sl: 0, ph: 0, raf: 0, t: 0, until: 0 };
 function goal() {
   if (st.v !== 4) { const y = ys()[cur()]; return [y, y]; }
@@ -100,6 +101,7 @@ function run() { m.until = performance.now() + 700; if (!m.raf) { m.t = 0; m.raf
 function tick(t) {
   m.raf = 0; const dt = Math.min(.033, m.t ? (t - m.t) / 1000 : .008); m.t = t; const [ga, gb] = goal(), down = ga + gb > m.a + m.b;
   if (still()) Object.assign(m, { a: ga, b: gb, sl: 0 });
+  else if (st.v === 0) for (let k = 0; k < 4; k++) { const h = dt / 4; m.vb += ((gb - m.b) * 320 - m.vb * 33) * h; m.b += m.vb * h; m.a = m.b; }   // капсула їде цілою
   else for (let k = 0; k < 4; k++) { const h = dt / 4, s = [st.v === 1 ? 150 : 420, st.v === 1 ? 19 : 38]; m.va += ((ga - m.a) * s[0] * (down ? .55 : 1.3) - m.va * s[1] * (down ? .8 : 1.1)) * h; m.a += m.va * h; m.vb += ((gb - m.b) * s[0] * (down ? 1.3 : .55) - m.vb * s[1] * (down ? 1.1 : .8)) * h; m.b += m.vb * h; }
   m.sl *= Math.exp(-dt * 1.6); m.ph += dt * (2 + m.sl * 7); paint();
   if (t < m.until || Math.abs(ga - m.a) + Math.abs(gb - m.b) > .2 || st.v === 1 && !still() && !document.hidden) m.raf = requestAnimationFrame(tick);
@@ -107,7 +109,7 @@ function tick(t) {
 const BUB = [...Array(7)].map((_, i) => ({ x: 9 + i * 37 % 9, s: 16 + i * 13 % 17, o: i * 91 % 600, r: .9 + i % 3 * .5 }));
 function paint() {
   const nav = $('.nav'); if (!nav) return;
-  if (st.v === 0) { const d = $('.drop', nav); d.style.top = Math.min(m.a, m.b) - 20 + 'px'; d.style.height = Math.abs(m.b - m.a) + 40 + 'px'; }
+  if (st.v === 0) { const d = $('.drop', nav), s = STRETCH * (1 - Math.exp(-Math.abs(m.vb) / 600)), top = m.b - 20 - s / 2; d.style.cssText = `top:${top}px;height:${40 + s}px;left:${8 + s / 8}px;width:${44 - s / 4}px`; d.firstChild.style.transform = `translate(${-s / 8}px,${-top}px)`; }
   if (st.v === 1) { const y = m.b, w = Math.sin(m.ph * 3) * (.6 + m.sl * 2.6), [x0, x1, bot] = [7, 19, 674], bulb = `M${x1 - 2} ${y - 3}Q${x1 + 3} ${y - 4} ${x1 + 5} ${y - 9}A17 17 0 1 1 ${x1 + 5} ${y + 9}Q${x1 + 3} ${y + 4} ${x1 - 2} ${y + 3}Z`;
     const top = y - 9 + w, bub = still() ? '' : BUB.map(b => { const h = bot - y - 8, p = h > 30 ? (b.o + m.ph * b.s) % h : -1; return p < 0 ? '' : `<circle cx="${b.x + Math.sin(p / 14)}" cy="${bot - p}" r="${b.r}" fill="#fff" opacity=".55"/>`; }).join('');
     $('#tube').innerHTML = `<defs><linearGradient id="lq" x1="0" y1="0" x2="0" y2="1"><stop stop-color="var(--la)"/><stop offset="1" stop-color="var(--lb)"/></linearGradient><linearGradient id="gs"><stop stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".16"/></linearGradient></defs>
