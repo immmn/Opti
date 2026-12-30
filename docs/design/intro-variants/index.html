@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Opti · Перший запуск</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;font:16px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--ink);background:#d8ecfa;--glass:#ffffff85;--edge:#ffffffcd;--hover:#ffffff90;--active:white;--line:#18385026}
+body.dark{--glass:#06102075;--edge:#ffffff2b;--hover:#ffffff19;--active:#0b1120;--line:#ffffff38}
+.sky,canvas{position:fixed;width:100%;inset:0}
+.sky{height:100%;z-index:-1}
+canvas{height:100%;pointer-events:none}
+header{position:relative;z-index:1}
+header,.settings,.row,.modes,button,.eyes{display:flex;align-items:center}
+header{justify-content:space-between;padding:24px clamp(22px,4vw,74px)}
+.brand{font-size:26px;letter-spacing:-1.1px;font-weight:700;gap:9px}
+.brand svg{width:38px;height:30px}
+h1{font-size:16px;font-weight:500;letter-spacing:0;margin:1px 0 0 9px;padding-left:18px;border-left:1px solid var(--line)}
+button{cursor:pointer;color:inherit;background:none;border:0;font:inherit;font-weight:600;justify-content:center;padding:0;gap:9px;border-radius:12px;min-height:40px}
+button:hover{background:var(--hover)}
+button:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+button svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.settings{gap:22px}
+.eyes{gap:12px}
+.eyes button{height:32px;width:32px;min-height:0;border-radius:50%;background:var(--image) center/285% auto;box-shadow:inset 0 0 0 1px var(--edge)}
+.eyes button[aria-pressed=true],.eyes button:hover{outline:2px solid currentColor;outline-offset:3px}
+.modes,.player{background:var(--glass);border:1px solid var(--edge);box-shadow:0 8px 32px #142d5210}
+.modes{border-radius:24px;padding:3px}
+.modes button{min-height:34px;border-radius:24px;width:40px}
+.modes button[aria-pressed=true]{color:var(--accent);background:var(--hover);box-shadow:0 1px 5px #16245514}
+.player{position:fixed;bottom:clamp(16px,3.6vh,42px);left:50%;transform:translateX(-50%);width:min(834px,94%);padding:10px;border-radius:25px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+nav button{height:50px;border-radius:16px}
+nav button[aria-pressed=true],#speed[aria-pressed=true]{background:var(--accent);color:var(--active)}
+.transport{gap:12px;padding:9px 8px 0;font-size:14px}
+#again{width:38px}
+#speed{padding:0 10px;min-height:30px;border:1px solid var(--line);border-radius:10px}
+time{font-variant-numeric:tabular-nums;font-size:13px;font-weight:600}
+.track{height:4px;flex:1;background:var(--line);border-radius:4px}
+.track div{height:100%;background:var(--accent);border-radius:inherit;transform-origin:left}
+#skip{padding:0 10px 0 14px;gap:6px}
+#skip svg{width:18px}
+@media(max-height:660px){
+ header{padding-block:10px}.player{bottom:8px}
+ nav button{height:40px}.player{padding:6px}.transport{padding-top:2px}
+}
+@media(max-width:680px){
+ header{padding:16px}.brand{font-size:22px;gap:6px}.brand svg{width:30px}
+ h1{display:none}.settings{gap:14px}.eyes button{height:26px;width:26px}
+ .modes button{width:32px;min-height:30px}.modes svg{width:18px}
+ nav button{flex-direction:column;font-size:clamp(10px,2.8vw,14px);gap:3px;height:54px;border-radius:13px}
+ .transport{gap:7px;padding:6px 0 0;font-size:12px}.player{padding:6px;border-radius:19px}
+ #skip,#speed{padding:0 5px}#again{width:31px}time{font-size:11px}
+}
+</style>
+<body>
+<svg class="sky" viewBox="0 0 1120 752" preserveAspectRatio="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="base" x2="1" y2="1"><stop/><stop offset=".55"/><stop offset="1"/></linearGradient>
+    <linearGradient id="top"><stop/><stop offset="1"/></linearGradient>
+    <linearGradient id="bottom" y1="1" x2="1" y2="0"><stop/><stop offset="1"/></linearGradient>
+  </defs>
+  <rect width="1120" height="752" fill="url(#base)"/>
+  <path d="M0 60C200 0 260 230 470 190S760 0 1120 40V0H0Z" fill="url(#top)"/>
+  <path d="M0 640C220 560 420 740 700 620S1000 360 1120 330V752H0Z" fill="url(#bottom)"/>
+</svg>
+<header>
+  <div class="brand row">
+    <svg viewBox="0 0 40 30" fill="none" aria-hidden="true"><path d="M2 15Q20 -8 38 15Q20 38 2 15Z" stroke="currentColor" stroke-width="3.4"/><circle cx="20" cy="15" r="7" fill="currentColor"/><circle cx="22.5" cy="12.5" r="2" fill="var(--active)"/></svg>
+    Opti<h1>Перший запуск</h1>
+  </div>
+  <div class="settings">
+    <div class="eyes" role="group" aria-label="Око">
+      <button title="Приплив" aria-label="Приплив" style="--image:url(img/tide-eye.webp)"></button>
+      <button title="Затемнення" aria-label="Затемнення" style="--image:url(img/eclipse-eye.webp)"></button>
+      <button title="Світанок" aria-label="Світанок" style="--image:url(img/dawn-eye.webp)"></button>
+    </div>
+    <div class="modes" role="group" aria-label="Тло">
+      <button title="Світле тло" aria-label="Світле тло"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg></button>
+      <button title="Темне тло" aria-label="Темне тло"><svg viewBox="0 0 24 24"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></svg></button>
+    </div>
+  </div>
+</header>
+<canvas aria-label="Модель ПК"></canvas>
+<section class="player" aria-label="Перегляд вступу">
+  <nav aria-label="Варіант вступу">
+    <button><svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Складання</button>
+    <button><svg viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><path d="M12 3V1m-1 7L5 21M13 8l6 13M3 12a12 12 0 0 0 18 0"/></svg>Креслення</button>
+    <button><svg viewBox="0 0 24 24"><path d="M12 2C9 6 5 10 5 14a7 7 0 1 0 14 0c0-4-4-8-7-12ZM9 14q0 3 3 3"/></svg>Кругообіг</button>
+    <button><svg viewBox="0 0 24 24"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3.4"/></svg>Погляд</button>
+  </nav>
+  <div class="row transport">
+    <button id="again" aria-label="Повторити" title="Повторити"><svg viewBox="0 0 24 24"><path d="M4 10a8.2 8.2 0 1 1 .5 6M4 4v6h6"/></svg></button>
+    <button id="speed" aria-pressed="false" title="Удвічі повільніше">0,5×</button>
+    <time>0:00</time><div class="track"><div></div></div><time>0:08</time>
+    <button id="skip" title="Пропустити (↵, пробіл або ⎋)">Пропустити<svg viewBox="0 0 24 24"><path d="m6 5 7 7-7 7m12-14v14"/></svg></button>
+  </div>
+</section>
+<script src="intro.js"></script>
+</body>
+</html>
