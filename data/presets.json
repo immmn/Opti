@@ -64,50 +64,47 @@
     { "kind": "high_shelf", "fc": 9300, "gain": 1.6, "q": 0.7 } ] },
 
   { "id": "steps", "category": "games", "filters": [
-    { "kind": "low_shelf", "fc": 100, "gain": -3, "q": 0.71 },
-    { "kind": "peak", "fc": 200, "gain": -2, "q": 1 },
-    { "kind": "peak", "fc": 2500, "gain": 4, "q": 1.2 },
-    { "kind": "peak", "fc": 4500, "gain": 3, "q": 1.5 },
-    { "kind": "high_shelf", "fc": 10000, "gain": 1, "q": 0.71 } ] },
+    { "kind": "low_shelf", "fc": 110, "gain": -4, "q": 0.7 },
+    { "kind": "peak", "fc": 360, "gain": -1.8, "q": 1 },
+    { "kind": "peak", "fc": 2100, "gain": 1.5, "q": 1 },
+    { "kind": "peak", "fc": 4500, "gain": 2.8, "q": 1.25 } ] },
 
   { "id": "immersive", "category": "games", "filters": [
-    { "kind": "low_shelf", "fc": 80, "gain": 4, "q": 0.7 },
-    { "kind": "peak", "fc": 400, "gain": -1.5, "q": 1 },
-    { "kind": "peak", "fc": 3000, "gain": 2, "q": 1 },
-    { "kind": "high_shelf", "fc": 9000, "gain": 2, "q": 0.7 } ] },
+    { "kind": "low_shelf", "fc": 150, "gain": 2.5, "q": 0.7 },
+    { "kind": "peak", "fc": 3000, "gain": -3, "q": 0.9 },
+    { "kind": "high_shelf", "fc": 8500, "gain": 2, "q": 0.7 } ] },
 
   { "id": "voice", "category": "voice", "filters": [
-    { "kind": "low_shelf", "fc": 120, "gain": -4, "q": 0.71 },
-    { "kind": "peak", "fc": 250, "gain": -2, "q": 1 },
-    { "kind": "peak", "fc": 1000, "gain": 1, "q": 1 },
-    { "kind": "peak", "fc": 2500, "gain": 3, "q": 1 } ] },
+    { "kind": "low_shelf", "fc": 125, "gain": -3, "q": 0.7 },
+    { "kind": "peak", "fc": 315, "gain": -2.5, "q": 1 },
+    { "kind": "peak", "fc": 1050, "gain": 1.4, "q": 1 },
+    { "kind": "peak", "fc": 2200, "gain": 1.5, "q": 1 } ] },
 
   { "id": "movie", "category": "voice", "filters": [
-    { "kind": "low_shelf", "fc": 70, "gain": 4.5, "q": 0.7 },
-    { "kind": "peak", "fc": 300, "gain": -1.5, "q": 1 },
-    { "kind": "peak", "fc": 2500, "gain": 2.5, "q": 1 },
-    { "kind": "high_shelf", "fc": 10000, "gain": 1.5, "q": 0.7 } ] },
+    { "kind": "low_shelf", "fc": 62, "gain": 3.4, "q": 0.7 },
+    { "kind": "peak", "fc": 230, "gain": -1.5, "q": 1 },
+    { "kind": "peak", "fc": 1700, "gain": 2.3, "q": 0.8 },
+    { "kind": "high_shelf", "fc": 7000, "gain": -2, "q": 0.7 } ] },
 
   { "id": "calls", "category": "voice", "filters": [
-    { "kind": "high_pass", "fc": 80, "q": 0.71 },
-    { "kind": "peak", "fc": 200, "gain": -2, "q": 1 },
-    { "kind": "peak", "fc": 3000, "gain": 3.5, "q": 1 },
-    { "kind": "high_shelf", "fc": 9000, "gain": -2, "q": 0.7 } ] },
+    { "kind": "high_pass", "fc": 90, "q": 0.7 },
+    { "kind": "peak", "fc": 240, "gain": -1.6, "q": 1 },
+    { "kind": "peak", "fc": 1800, "gain": 1.8, "q": 0.85 },
+    { "kind": "high_shelf", "fc": 5800, "gain": -3, "q": 0.7 } ] },
 
   { "id": "night", "category": "voice", "filters": [
-    { "kind": "low_shelf", "fc": 120, "gain": -6, "q": 0.7 },
-    { "kind": "peak", "fc": 2500, "gain": 2, "q": 1 },
-    { "kind": "high_shelf", "fc": 9000, "gain": -1, "q": 0.7 } ] },
+    { "kind": "low_shelf", "fc": 195, "gain": -7, "q": 0.7 },
+    { "kind": "peak", "fc": 1200, "gain": 1, "q": 0.8 },
+    { "kind": "high_shelf", "fc": 4400, "gain": -3, "q": 0.7 } ] },
 
   { "id": "laptop", "category": "fix", "filters": [
-    { "kind": "high_pass", "fc": 90, "q": 0.71 },
-    { "kind": "peak", "fc": 180, "gain": 3, "q": 1 },
-    { "kind": "peak", "fc": 3000, "gain": -2, "q": 1.5 },
-    { "kind": "high_shelf", "fc": 9000, "gain": 2, "q": 0.7 } ] },
+    { "kind": "high_pass", "fc": 115, "q": 0.7 },
+    { "kind": "peak", "fc": 205, "gain": 3, "q": 1 },
+    { "kind": "peak", "fc": 650, "gain": -2, "q": 1.3 } ] },
 
   { "id": "soft_highs", "category": "fix", "filters": [
     { "kind": "peak", "fc": 3200, "gain": -3, "q": 1.4 },
-    { "kind": "peak", "fc": 6500, "gain": -3, "q": 2.5 } ] },
+    { "kind": "high_shelf", "fc": 6000, "gain": -3, "q": 0.7 } ] },
 
   { "id": "mic_clean", "category": "mic", "filters": [
     { "kind": "high_pass", "fc": 80, "q": 0.71 },
