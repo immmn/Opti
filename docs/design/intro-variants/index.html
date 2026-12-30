@@ -28,9 +28,13 @@ button svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8
 .modes{border-radius:24px;padding:3px}
 .modes button{min-height:34px;border-radius:24px;width:40px}
 .modes button[aria-pressed=true]{color:var(--accent);background:var(--hover);box-shadow:0 1px 5px #16245514}
+.memory{gap:4px;font-size:14px;font-weight:600}
+.memory span{margin-right:4px}
+.memory button{width:32px;min-height:32px;border-radius:50%;border:1px solid var(--line)}
+.memory button[aria-pressed=true]{background:var(--accent);color:var(--active);border-color:transparent}
 .player{position:fixed;bottom:clamp(16px,3.6vh,42px);left:50%;transform:translateX(-50%);width:min(834px,94%);padding:10px;border-radius:25px}
 nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
-nav button{height:50px;border-radius:16px}
+nav button{height:42px;border-radius:14px;font-size:15px}
 nav button[aria-pressed=true],#speed[aria-pressed=true]{background:var(--accent);color:var(--active)}
 .transport{gap:12px;padding:9px 8px 0;font-size:14px}
 #again{width:38px}
@@ -44,13 +48,27 @@ time{font-variant-numeric:tabular-nums;font-size:13px;font-weight:600}
  header{padding-block:10px}.player{bottom:8px}
  nav button{height:40px}.player{padding:6px}.transport{padding-top:2px}
 }
+@media(max-width:840px){
+ h1{display:none}
+ nav button{font-size:13px;gap:5px}
+}
 @media(max-width:680px){
  header{padding:16px}.brand{font-size:22px;gap:6px}.brand svg{width:30px}
  h1{display:none}.settings{gap:14px}.eyes button{height:26px;width:26px}
  .modes button{width:32px;min-height:30px}.modes svg{width:18px}
- nav button{flex-direction:column;font-size:clamp(10px,2.8vw,14px);gap:3px;height:54px;border-radius:13px}
+ .memory{position:absolute;top:62px;left:50%;transform:translateX(-50%)}
+ header{padding-bottom:42px}
+ nav button{flex-direction:column;font-size:clamp(10px,2.8vw,14px);gap:3px;height:54px;border-radius:13px;line-height:1.12}
+ nav button svg{width:17px;height:17px;flex:none}
  .transport{gap:7px;padding:6px 0 0;font-size:12px}.player{padding:6px;border-radius:19px}
  #skip,#speed{padding:0 5px}#again{width:31px}time{font-size:11px}
+}
+@media(max-width:355px){
+ header{padding-inline:9px}.brand{font-size:18px}.settings{gap:10px}.eyes{gap:9px}
+}
+@media(max-height:470px) and (min-width:520px){
+ header{padding-block:5px}.player{bottom:3px}nav button{height:30px;min-height:30px;font-size:12px}nav button svg{display:none}
+ .memory{position:static;transform:none;font-size:12px}.memory button{width:27px;min-height:27px}
 }
 </style>
 <body>
@@ -70,6 +88,9 @@ time{font-variant-numeric:tabular-nums;font-size:13px;font-weight:600}
     Opti<h1>Перший запуск</h1>
   </div>
   <div class="settings">
+    <div class="memory row" role="group" aria-label="Кількість планок пам’яті">
+      <span>Планок:</span><button>1</button><button>2</button><button>4</button>
+    </div>
     <div class="eyes" role="group" aria-label="Око">
       <button title="Приплив" aria-label="Приплив" style="--image:url(img/tide-eye.webp)"></button>
       <button title="Затемнення" aria-label="Затемнення" style="--image:url(img/eclipse-eye.webp)"></button>
@@ -88,6 +109,10 @@ time{font-variant-numeric:tabular-nums;font-size:13px;font-weight:600}
     <button><svg viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><path d="M12 3V1m-1 7L5 21M13 8l6 13M3 12a12 12 0 0 0 18 0"/></svg>Креслення</button>
     <button><svg viewBox="0 0 24 24"><path d="M12 2C9 6 5 10 5 14a7 7 0 1 0 14 0c0-4-4-8-7-12ZM9 14q0 3 3 3"/></svg>Кругообіг</button>
     <button><svg viewBox="0 0 24 24"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3.4"/></svg>Погляд</button>
+    <button><svg viewBox="0 0 24 24"><path d="M3 4h11M3 4v16h18v-7M7 16l1-4L18 2l4 4-10 10zM16 4l4 4"/></svg>За кресленням</button>
+    <button><svg viewBox="0 0 24 24"><path d="M2 7h8M2 12h5M2 17h5M15 3C13 7 9 11 9 15a6 6 0 0 0 12 0c0-4-4-8-6-12ZM12 15q0 3 3 3"/></svg>З водою</button>
+    <button><svg viewBox="0 0 24 24"><rect x="2" y="13" width="7" height="7" rx="1"/><rect x="15" y="4" width="7" height="7" rx="1"/><path d="M6 10V7h5m3 10h5v-2" stroke-dasharray="2 3"/></svg>По черзі</button>
+    <button><svg viewBox="0 0 24 24"><path d="m12 2 9 4-9 4-9-4zM3 18l9 4 9-4M3 10v4m18-4v4M12 13v5m-3-3 3 3 3-3"/></svg>У повітрі</button>
   </nav>
   <div class="row transport">
     <button id="again" aria-label="Повторити" title="Повторити"><svg viewBox="0 0 24 24"><path d="M4 10a8.2 8.2 0 1 1 .5 6M4 4v6h6"/></svg></button>

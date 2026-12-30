@@ -104,6 +104,7 @@ const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const images = {};
 let c = ctx, theme = themes[0], dark = false, variant = 0, accent, ready = false;
 let time = 0, slow = false, last, request;
+let slots=[0,1,2,3];
 
 const clamp = t => Math.min(1,Math.max(0,t));
 function ease(t,a,b) {
@@ -170,6 +171,19 @@ function guide(x,y,dx,dy,f) {
   ring(x,y,12,7,accent,f);
 }
 
+function mountPump(lock,light) {
+  function rail(name,x) {
+    part(name);
+    for (const y of [3.4,7.6]) {
+      part('bolt'+Math.round(8*lock),(x-9.38-y+3.4)*36.77,(x-9.38+y-3.4)*21.23-75*(1-lock));
+    }
+  }
+  rail('rail1',4.42);
+  part('cpu');
+  pumpEye(light);
+  rail('rail0',9.38);
+}
+
 // Усі зміщення відраховуємо від положень деталей на Головній.
 function model(t,turn=0,screen=true) {
   const rad=1-ease(t,.12,1.95), pump=1-ease(t,1.5,2.98);
@@ -186,7 +200,7 @@ function model(t,turn=0,screen=true) {
   part('sh_cpu',0,0,1-pump);
   part('sh_gpu',0,0,1-card);
   part('sh_nvme',0,0,1-disk);
-  for (let i=0;i<4;i++) {
+  for (const i of slots) {
     const seated=ease(t,2.75+.18*i,3.75+.18*i);
     part('sh_ram',i*36.77,i*21.23,seated);
   }
@@ -199,21 +213,15 @@ function model(t,turn=0,screen=true) {
   part('tube0',0,0,ease(t,2.76,3.42));
   c.save();
   c.translate(0,-475*pump);
-  function rail(name,x) {
-    part(name);
-    const lock=ease(t,2.81,3.52);
-    for (const y of [3.4,7.6]) {
-      part('bolt'+Math.round(8*lock),(x-9.38-y+3.4)*36.77,(x-9.38+y-3.4)*21.23-75*(1-lock));
-    }
-  }
-  rail('rail1',4.42);
-  part('cpu');
-  if (screen) pumpEye(light);
-  rail('rail0',9.38);
+  mountPump(ease(t,2.81,3.52),screen?light:0);
   c.restore();
   for (let i=0;i<4;i++) {
     const x=36.77*i,y=21.23*i,up=1-ease(t,2.75+.18*i,3.75+.18*i);
     part('latch0_0_0',x,y);
+    if (!slots.includes(i)) {
+      part('latch0_1_0',x,y);
+      continue;
+    }
     if (up) guide(140+x,426+y,280+i*36,-238+i*38,up);
     c.save();
     c.translate(x+(280+i*36)*up,y+(-238+i*38)*up);
@@ -294,8 +302,7 @@ function sweep(x) {
   c.lineTo(-1250,1000);
   c.clip();
 }
-function drawing(t) {
-  const grid=1-ease(t,5.35,7.4), trace=ease(t,0,2.7);
+function draftingGrid(grid,trace) {
   for (let i=-16;i<=16;i++) {
     const a=i*63, opacity=(1-Math.abs(i)/17)*grid*.22;
     line([[-3460,a-1726],[3740,a+2432]],accent,1.8,opacity);
@@ -308,6 +315,10 @@ function drawing(t) {
     line([[x-44,y],[x+44,y]],accent,2,grid);
     line([[x,y-28],[x,y+28]],accent,2,grid);
   }
+}
+function drawing(t) {
+  const grid=1-ease(t,5.35,7.4), trace=ease(t,0,2.7);
+  draftingGrid(grid,trace);
   c.globalAlpha=(.19+.81*ease(t,1.4,4.2))*grid;
   c.drawImage(outline.canvas,-645,-280);
   c.globalAlpha=1;
@@ -334,12 +345,13 @@ function flow(path,f,alpha) {
     ring(x+(u-x)*(j%1),y+(v-y)*(j%1),3,3,'white',.82*alpha*(1-f));
   }
 }
-function circulation(t) {
-  const fill=ease(t,0,2), glow=1-ease(t,5.96,7.36);
-  const near=1-ease(t,.6,6.95);
+function circulation(t,fixed=false) {
+  const fill=fixed?ease(t,1.5,2.3):ease(t,0,2);
+  const glow=(1-ease(t,5.96,7.36))*(fixed?ease(t,1.5,1.9):1);
+  const near=fixed?0:1-ease(t,.6,6.95);
   c.translate(150,275);
   c.scale(1+near,1+near);
-  c.translate(-150-482*(1-ease(t,1,4.5)),-275+95*near);
+  c.translate(-150-(fixed?0:482*(1-ease(t,1,4.5))),-275+95*near);
   const radius=1100*ease(t,4.8,7.47);
   c.save();
   c.beginPath();
@@ -353,7 +365,7 @@ function circulation(t) {
   c.beginPath();
   c.roundRect(839,level,77,392-level,22);
   c.clip();
-  part('tank');
+  part('tank',0,0,fixed?ease(t,1.5,1.9):1);
   c.restore();
   ring(878,level+5,37,15,theme.glow,glow);
   for(let i=0;i<11;i++) {
@@ -416,7 +428,222 @@ function gaze(t) {
   c.restore();
 }
 
-const stories=[assembly,drawing,circulation,gaze];
+// Вирізаємо контури з готового креслення від ближніх деталей до дальніх.
+// На порожніх гніздах не повинно лишитися ліній від жодної з чотирьох планок.
+let pieces=[], pieceTheme;
+function preparePieces() {
+  const rest=surface(1640,1120);
+  rest.drawImage(images.drawing,0,0);
+  pieces=[];
+  pieceTheme=theme;
+  function piece(id,bounds,dx,dy,end,serial,draw,slot) {
+    const [x,y,w,h]=bounds;
+    const solid=surface(w,h), sketch=surface(w,h);
+    c=solid;
+    c.translate(-x,-y);
+    draw();
+    c=ctx;
+    const mono=surface(w,h);
+    const sx=645+x, sy=280+y;
+    if (id!=='ram') {
+      mono.drawImage(solid.canvas,0,0);
+      mono.globalCompositeOperation='source-in';
+      mono.drawImage(rest.canvas,-sx,-sy);
+    }
+    for (const [u,v] of [[-3,0],[3,0],[0,-3],[0,3]]) {
+      sketch.drawImage(solid.canvas,u,v);
+      rest.drawImage(solid.canvas,sx+u,sy+v);
+    }
+    sketch.globalCompositeOperation='destination-out';
+    sketch.drawImage(solid.canvas,0,0);
+    sketch.globalCompositeOperation='source-over';
+    if (id==='ram') {
+      c=sketch;
+      line([[6,171],[292,6]],'white',4);
+      line([[7,196],[290,33]],'white',2);
+      line([[21,224],[280,75]],'white',2);
+      c=ctx;
+    } else {
+      sketch.drawImage(mono.canvas,0,0);
+    }
+    rest.drawImage(solid.canvas,sx,sy);
+    mono.globalCompositeOperation='copy';
+    mono.filter='grayscale(1) contrast(.82)';
+    mono.drawImage(solid.canvas,0,0);
+    pieces.unshift({id,x,y,w,h,dx,dy,end,serial,slot,solid:solid.canvas,mono:mono.canvas,sketch});
+  }
+  rest.globalCompositeOperation='destination-out';
+  piece('gpu',[-625,75,810,568],-249,-265,9.2,10.7,()=>{
+    part('gpu_post'); part('gpu_on'); rotors('gpu',4.62,0);
+  });
+  piece('nvme',[14,541,253,154],394,152,8.05,9.38,()=>part('nvme'));
+  for (let i=3;i>=0;i--) {
+    const x=36.77*i,y=21.23*i;
+    piece('ram',[126+x,170+y,304,272],276+i*36,-285+i*28,6.85+i*.24,6.56+i*.54,()=>{
+      part('ram_on',x,y);
+    },i);
+  }
+  piece('cpu',[-143,-3,390,382],0,-338,5.94,5,()=>mountPump(1,0));
+  piece('tubes',[76,37,724,334],0,-80,6.26,5.43,()=>{part('tube1');part('tube0')});
+  piece('board',[-623,-58,1371,866],0,118,4,2.45,()=>{
+    part('board');
+    for (let i=0;i<4;i++) {
+      part('latch0_0_0',i*36.77,i*21.23);
+      part('latch0_1_0',i*36.77,i*21.23);
+    }
+    part('gpu_latch_0');
+  });
+  piece('rad',[127,-263,810,696],156,-124,4.96,3.75,()=>{
+    part('rad'); rotors('rad',5.5,0); part('tank');
+  });
+}
+
+function present(p) {
+  return p.id!=='ram'||slots.includes(p.slot);
+}
+function inkPieces() {
+  for (const p of pieces) {
+    const s=p.sketch;
+    s.globalCompositeOperation='source-in';
+    s.fillStyle=dark?'#e9faff':theme.ink;
+    s.fillRect(0,0,p.w,p.h);
+    if (p.id!=='board'&&p.id!=='rad') {
+      const paper=surface(p.w,p.h);
+      paper.drawImage(p.solid,0,0);
+      paper.globalCompositeOperation='source-in';
+      paper.fillStyle=dark?theme.ink:'#eefaff';
+      paper.fillRect(0,0,p.w,p.h);
+      p.paper=paper.canvas;
+    }
+  }
+  if (slots.length!==4) {
+    outline.clearRect(0,0,1640,1120);
+    outline.globalCompositeOperation='source-over';
+    for (const p of pieces) if (present(p)) outline.drawImage(p.sketch.canvas,p.x+645,p.y+280);
+  }
+}
+
+function blueprint(p,progress,opacity,backing=0) {
+  if (opacity<=0||progress<=0) return;
+  c.save();
+  c.globalAlpha=opacity;
+  if (progress<1) {
+    c.beginPath();
+    const x=p.x+(p.w+p.h*.5)*progress;
+    c.moveTo(p.x,p.y);
+    c.lineTo(x,p.y);
+    c.lineTo(x-p.h*.5,p.y+p.h);
+    c.lineTo(p.x-p.h*.5,p.y+p.h);
+    c.clip();
+  }
+  if (p.paper&&backing) {
+    c.globalAlpha=opacity*backing;
+    c.drawImage(p.paper,p.x,p.y);
+    c.globalAlpha=opacity;
+  }
+  c.drawImage(p.sketch.canvas,p.x,p.y);
+  c.restore();
+}
+
+function shade(p,amount) {
+  if (p.id==='board') part('sh_board',0,0,.75*amount);
+  else if (p.id==='ram') part('sh_ram',36.77*p.slot,21.23*p.slot,amount);
+  else if (p.id!=='rad'&&p.id!=='tubes') part('sh_'+p.id,0,0,amount);
+}
+function traces(t,fade) {
+  lanes.forEach((path,i)=>line(path,accent,3.4,fade,.04+.96*ease(t,.02*(i%10),1.1+(i%11)*.1)));
+}
+
+// Спільний план або окрема підказка перед посадкою кожної деталі.
+function landing(t) {
+  const water=variant===5, serial=variant===6;
+  const finish=serial?10.7:9.2;
+  if (t>=finish) {
+    if (water) circulation(1.5+(t-finish)*6/4.3,true);
+    else {
+      model(8,40*ease(t,finish,duration-.5),false);
+      pumpEye(ease(t,finish,finish+.55));
+    }
+    return;
+  }
+  const scale=.87+.13*ease(t,finish-1.34,finish);
+  c.translate(150,275);
+  c.scale(scale,scale);
+  c.translate(-150,-275);
+  const fade=1-ease(t,finish-2,finish);
+  draftingGrid(fade,ease(t,-.65,serial?1.2:2.4));
+  traces(t*(serial?1.65:1),1-ease(t,serial?1.6:3,serial?2.45:4));
+  for (const p of pieces) {
+    if (!present(p)) continue;
+    const end=serial?p.serial:p.end;
+    const flight=p.id==='tubes' ? .65 : p.id==='ram' ? .96 : 1.34;
+    const arrive=ease(t,end-flight,end);
+    if (arrive) shade(p,arrive);
+    const start=serial ? end-flight-.58 : .24+p.end*.09;
+    const progress=p.id==='board' ? .34+.66*ease(t,0,serial?1.25:2.2) : ease(t,start,serial?end-flight+.24:2.68);
+    blueprint(p,progress,1-ease(arrive,.72,1),.73*ease(t,serial?1.5:2.76,serial?2.48:4));
+    if (!arrive) continue;
+    c.save();
+    c.globalAlpha=ease(arrive,0,.46);
+    const up=1-arrive;
+    if (p.id==='board'||p.id==='tubes') {
+      sweep(-1100+2510*arrive);
+    } else {
+      c.translate(p.dx*up,p.dy*up);
+    }
+    c.drawImage(water?p.mono:p.solid,p.x,p.y);
+    c.restore();
+  }
+}
+
+// Вода оживляє рознесені деталі. Увесь контур охолодження опускається разом.
+function suspended(t) {
+  if (t>=11.4) {
+    model(8,32*ease(t,11.4,12.5));
+    return;
+  }
+  const up=1-ease(t,8,11.4);
+  const radius=1590*ease(t,3.96,8.64);
+  c.translate(150,275);
+  c.scale(1-.29*up,1-.29*up);
+  c.translate(-150+87*up,-275+70*up);
+  for (const p of pieces) {
+    if (!present(p)) continue;
+    const cooler=['cpu','rad','tubes'].includes(p.id);
+    let dx=cooler?106:p.dx, dy=cooler?-276:p.dy;
+    if (p.id==='ram') dy=5+p.slot*13;
+    if (p.id==='gpu') { dx=-412; dy=0; }
+    shade(p,1-up);
+    c.save();
+    c.translate(dx*up,dy*up);
+    if (p.id==='board') {
+      draftingGrid(1-ease(t,5,8),ease(t,0,2.3));
+      traces(t,1-ease(t,5,7));
+    }
+    const start=cooler?-1.42:p.end*.14;
+    blueprint(p,ease(t,start,start+2.1),1-ease(t,7,8.5));
+    if (radius>0) {
+      c.save();
+      c.beginPath();
+      c.arc(158-dx*up,-106-dy*up,radius,0,2*Math.PI);
+      c.clip();
+      c.drawImage(p.solid,p.x,p.y);
+      c.restore();
+    }
+    if (p.id==='tubes') {
+      const intensity=1-ease(t,6.6,8);
+      flow(outward,ease(t,1.78,4.18),intensity);
+      flow(hoses[0],ease(t,4.18,6.6),intensity);
+    }
+    if (p.id==='cpu') pumpEye(ease(t,4.2,4.94));
+    c.restore();
+  }
+}
+
+const stories=[assembly,drawing,circulation,gaze,landing,landing,landing,suspended];
+const lengths=[8,8,8,8,11,14,12,13];
+let duration=lengths[0];
+const timestamp=t=>'0:'+String(Math.floor(t)).padStart(2,'0');
 let k,center,edgeFade;
 function paint() {
   if (!ready) return;
@@ -424,7 +651,7 @@ function paint() {
   ctx.clearRect(0,0,canvas.width,canvas.height);
   ctx.setTransform(k,0,0,k,canvas.width/2-150*k,center-275*k);
   ctx.save();
-  if (time>=7.5) still();
+  if (time>=duration-.5) still();
   else stories[variant](time);
   ctx.restore();
   if (variant===2 && time<6.95 && edgeFade) {
@@ -436,8 +663,8 @@ function paint() {
     ctx.fillRect(0,0,canvas.width,canvas.height);
     ctx.restore();
   }
-  $('.track div').style.transform='scaleX('+time/8+')';
-  $('time').textContent='0:0'+Math.floor(time);
+  $('.track div').style.transform='scaleX('+time/duration+')';
+  $('time').textContent=timestamp(time);
 }
 function resize() {
   const d=Math.min(devicePixelRatio,1800/canvas.clientWidth,1120/canvas.clientHeight);
@@ -469,20 +696,22 @@ function palette() {
   mark('.eyes',themes.indexOf(theme));
   mark('.modes',+dark);
   if (ready) {
+    if (pieceTheme!==theme) preparePieces();
     compose();
     tintLines();
+    inkPieces();
     paint();
   }
 }
 function tick(now) {
-  time=Math.min(8,time+Math.max(0,now-last)/(slow?2000:1000));
+  time=Math.min(duration,time+Math.max(0,now-last)/(slow?2000:1000));
   last=now;
   paint();
-  if (time<8) request=requestAnimationFrame(tick);
+  if (time<duration) request=requestAnimationFrame(tick);
 }
 function skip() {
   cancelAnimationFrame(request);
-  time=8;
+  time=duration;
   paint();
 }
 function replay() {
@@ -496,7 +725,20 @@ function replay() {
 function choose(group,fn) {
   document.querySelectorAll(group+' button').forEach((b,i)=>b.onclick=()=>fn(i));
 }
-choose('nav',i=>{ variant=i; mark('nav',i); replay(); });
+choose('nav',i=>{
+  variant=i;
+  duration=lengths[i];
+  $('time:last-of-type').textContent=timestamp(duration);
+  mark('nav',i);
+  replay();
+});
+const layouts=[[1],[1,3],[0,1,2,3]];
+mark('.memory',2);
+choose('.memory',i=>{
+  slots=layouts[i];
+  mark('.memory',i);
+  palette();
+});
 choose('.eyes',i=>{ theme=themes[i]; palette(); });
 choose('.modes',i=>{ dark=!!i; palette(); });
 $('#again').onclick=replay;
@@ -506,7 +748,7 @@ $('#speed').onclick=()=>{
   $('#speed').setAttribute('aria-pressed',slow);
 };
 addEventListener('keydown',e=>{
-  if (e.key==='Escape'||(time<8&&(e.key==='Enter'||e.key===' '))) {
+  if (e.key==='Escape'||(time<duration&&(e.key==='Enter'||e.key===' '))) {
     e.preventDefault();
     skip();
   }
@@ -523,5 +765,5 @@ Promise.all(['parts','drawing',...themes.flatMap(t=>[t.id,t.id+'-eye'])].map(nam
   ready=true;
   resize();
   palette();
-  if (time<8) replay();
+  if (time<duration) replay();
 });
