@@ -212,6 +212,9 @@ pub fn open_page(page: &str) {
     if left == "tweaks" && page != "tweaks" {
         crate::livepc::bench::forget();
     }
+    if left == "play" && page != "play" {
+        crate::dial::forget();
+    }
     if left == "health" && page != "health" {
         healthpage::leave();
     }
@@ -592,6 +595,7 @@ fn watch_redraws(ui: &MainWindow) {
             // тож область ще не очищена. Власні перемальовування winit її не мають.
             WindowEvent::RedrawRequested => {
                 crate::livepc::drawn();
+                crate::dial::drawn();
                 if FIRST_PAINT.get().is_none() {
                     FIRST_PAINT.set(Some(Instant::now()));
                 }
@@ -823,6 +827,7 @@ fn apply_mode() {
     shortcut::retheme_in_background(light);
     refresh();
     crate::livepc::follow();
+    crate::dial::follow();
 }
 
 /// Interface language: saved, the tray tooltip retold in it, the window refilled.
@@ -1202,6 +1207,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     tweaks.on_reset(tweakpage::reset);
     tweaks.on_set_restore_point(tweakpage::set_restore_point);
     playpage::connect(&ui);
+    crate::dial::connect(&ui);
     healthpage::connect(&ui);
     appspage::connect(&ui);
 
@@ -1247,6 +1253,7 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
         slint::Timer::single_shot(Duration::from_millis(50), || {
             WINDOW.with(|w| w.borrow_mut().take());
             crate::livepc::forget();
+            crate::dial::forget();
             state::log("window: unloaded");
             system::trim_memory();
         });
@@ -1722,6 +1729,15 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ui) = window() {
             ui.global::<crate::Play>().invoke_edit_scene(id.into());
         }
+    }
+    // OPTI_SCREENSHOT_DIAL=<id>[;…] — "Games and scenes": these scenes one after another, 2.5 s each, shown
+    // only: with it set neither the knob nor a click switches anything on this PC. Empty — no scene.
+    for (n, id) in (0u64..).zip(std::env::var("OPTI_SCREENSHOT_DIAL").unwrap_or_default().split(';').map(String::from)) {
+        slint::Timer::single_shot(Duration::from_millis(300 + n * 2500), move || {
+            if !id.is_empty() {
+                crate::playpage::choose(Some(id));
+            }
+        });
     }
     // OPTI_SCREENSHOT_HOTKEYS=1 — the hotkeys window (settings); OPTI_SCREENSHOT_RULES=1 — the
     // per-app sound rules ("Games and scenes").

@@ -8,7 +8,7 @@ mod colors;
 mod dye;
 mod holo;
 mod hose;
-mod layers;
+pub mod layers;
 mod lid;
 mod page;
 mod rig;

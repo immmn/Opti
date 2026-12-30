@@ -1,20 +1,11 @@
-// Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
+// Сторінка «Ігри й сцени»: ручка вибирає сцену (`dial.slint`), під нею — ігровий режим, журнал ігор,
+// звук за програмами й вікно поверх усіх. Подробиці — у вікнах поверх сторінки.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate, ScrollLine } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate, ScrollLine, NameText } from "widgets.slint";
 import { Keys } from "appearance.slint";
-
-export struct SceneTile {
-    id: string,
-    name: string,
-    sound: string,
-    power: string,
-    // скільки програм вмикають сцену самі
-    apps: int,
-    active: bool,
-    // увімкнена програмою, а не кліком
-    by-app: bool,
-}
+import { Glass } from "livehome.slint";
+import { Dial, SceneIcon, Stage } from "dial.slint";
 
 export struct GameRow {
     path: string,
@@ -47,7 +38,11 @@ export struct RuleRow {
 }
 
 export global Play {
-    in property <[SceneTile]> scenes;
+    // The scenes for the row of the editor.
+    in property <[{id: string, label: string}]> scenes;
+    // The line under the page's title.
+    in property <string> status;
+    in property <string> last-game;
     in property <[GameRow]> games;
     in property <[GameRow]> candidates;
     // Програми, позначені «не гра»; список розгортається клацанням.
@@ -69,7 +64,6 @@ export global Play {
 
     // Редактор сцени: порожній id — закрито.
     in property <string> edit-id;
-    in property <string> edit-name;
     in property <string> edit-sound;
     in property <string> edit-power;
     in property <[AppRow]> edit-apps;
@@ -78,8 +72,9 @@ export global Play {
     in property <[string]> edit-hotkey-keys;
     // Що збережена комбінація зайнята іншою програмою; порожньо — усе гаразд.
     in property <string> edit-hotkey-status;
-    // Вибір пресета: "" — закрито, "game" або "scene" — для чого.
+    // Вибір зі списку: "" — закрито, інакше для чого (`playpage`), і заголовок вікна.
     in property <string> picker;
+    in property <string> picker-title;
     in property <[Choice]> choices;
     in property <int> choice-index;
 
@@ -88,11 +83,14 @@ export global Play {
     // Rules outrank scenes and game mode that have their own sound.
     in property <bool> auto-over-scenes;
     in property <[RuleRow]> rules;
-    // The first two rules, for the card (the third row is the «over scenes» toggle).
-    in property <[RuleRow]> rules-preview;
+    // «Valorant, Discord» — the programs with a rule.
+    in property <string> rules-names;
     // «Valorant · Кроки» — правило, що діє зараз; порожньо — звичайний пресет.
     in property <string> auto-now;
     in property <bool> rules-open;
+    // «Що він робить» і список ігор.
+    in-out property <bool> mode-open;
+    in-out property <bool> games-open;
     // Search in the rules window (program, path, preset); never saved, cleared when it closes.
     in-out property <string> rules-query;
     // The rules the search shows, in the list's order.
@@ -109,7 +107,7 @@ export global Play {
     // That the combination is taken by another program; empty — all good.
     in property <string> pin-status;
 
-    callback toggle-scene(string);
+    // Порожній id — сцена, на якій стоїть ручка.
     callback edit-scene(string);
     callback set-enabled(bool);
     callback set-option(string, bool);
@@ -141,162 +139,6 @@ export global Play {
     callback add-rule(string);
     callback add-rule-file();
     callback set-pin-enabled(bool);
-}
-
-component SceneIcon inherits Image {
-    in property <string> id;
-    source: root.id == "game" ? @image-url("icons/gamepad.svg")
-        : root.id == "work" ? @image-url("icons/briefcase.svg")
-        : root.id == "movie" ? @image-url("icons/film.svg")
-        : @image-url("icons/moon.svg");
-}
-
-// Невеликий рядок «іконка + текст» усередині плитки сцени.
-component TileLine inherits HorizontalLayout {
-    in property <image> icon;
-    in property <string> text;
-    in property <color> tint;
-    spacing: 6px;
-    VerticalLayout {
-        alignment: center;
-        Image {
-            source: root.icon;
-            width: 12px;
-            height: 12px;
-            colorize: root.tint;
-        }
-    }
-    Text {
-        text: root.text;
-        color: root.tint;
-        font-size: 11px;
-        overflow: elide;
-        vertical-alignment: center;
-    }
-}
-
-component SceneCard inherits Rectangle {
-    in property <SceneTile> item;
-    accessible-role: button;
-    accessible-label: root.item.name;
-    accessible-checkable: true;
-    accessible-checked: root.item.active;
-    accessible-action-default => { Play.toggle-scene(root.item.id); }
-    property <color> fg: root.item.active ? Theme.invert-text : Theme.text;
-    animate fg, fg-2 { duration: Theme.ms(150ms); }
-    property <color> fg-2: root.item.active ? Theme.invert-text.mix(Theme.invert, 0.7) : Theme.text-2;
-
-    border-radius: 16px;
-    background: root.item.active ? Theme.invert : touch.has-hover ? Theme.hover : Theme.raised;
-    animate background { duration: Theme.ms(150ms); }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            kb.take();
-            Play.toggle-scene(root.item.id);
-        }
-    }
-    kb := FocusRing {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
-        radius: root.border-radius + 3px;
-        activate => { Play.toggle-scene(root.item.id); }
-    }
-    VerticalLayout {
-        padding: 14px;
-        spacing: 6px;
-        HorizontalLayout {
-            Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 17px;
-                // Плитка залита `raised`, тож кружок — кольором картки, щоб не злитися з нею.
-                background: root.item.active ? Theme.invert-text : Theme.card;
-                animate background { duration: Theme.ms(150ms); }
-                SceneIcon {
-                    id: root.item.id;
-                    width: 16px;
-                    height: 16px;
-                    colorize: root.item.active ? Theme.invert : Theme.text;
-                    animate colorize { duration: Theme.ms(150ms); }
-                }
-            }
-            Rectangle { }
-            IconButton {
-                diameter: 28px;
-                glyph: 14px;
-                icon: @image-url("icons/edit.svg");
-                label: Tr.t("a11y.edit");
-                tint: root.fg-2;
-                clicked => { Play.edit-scene(root.item.id); }
-            }
-        }
-        Rectangle { height: 2px; }
-        Text {
-            text: root.item.name;
-            color: root.fg;
-            font-size: 15px;
-            font-weight: 600;
-            overflow: elide;
-        }
-        if root.item.sound != "" : TileLine {
-            icon: @image-url("icons/music.svg");
-            text: root.item.sound;
-            tint: root.fg-2;
-        }
-        TileLine {
-            icon: @image-url("icons/zap.svg");
-            text: root.item.power;
-            tint: root.fg-2;
-        }
-        Rectangle { vertical-stretch: 1; }
-        Text {
-            text: root.item.active ? (root.item.by-app ? Tr.t("play.scene.by_app") : Tr.t("play.scene.back"))
-                : root.item.apps > 0 ? Tr.t("play.scene.apps") + " " + root.item.apps : "";
-            color: root.fg-2;
-            font-size: 10px;
-            overflow: elide;
-        }
-    }
-}
-
-component ScenesCard inherits Card {
-    VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: Tr.t("play.scenes");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: Tr.t("play.scenes_hint");
-                color: Theme.text-3;
-                font-size: 11px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            // Ширина однакова й не залежить від тексту: інакше плитки різні й «стрибають»,
-            // коли змінюється назва пресета чи схеми.
-            for scene in Play.scenes : SceneCard {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                item: scene;
-            }
-        }
-    }
 }
 
 component GameLine inherits Rectangle {
@@ -444,7 +286,12 @@ component ExcludedToggle inherits Rectangle {
     }
 }
 
-component GamesCard inherits Card {
+component GamesDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
+    width: 520px;
+    height: 520px;
+    TouchArea { }
     VerticalLayout {
         padding: 14px;
         spacing: 4px;
@@ -465,6 +312,16 @@ component GamesCard inherits Card {
                 horizontal-stretch: 0;
                 text: Tr.t("play.add_game");
                 clicked => { Play.add-game(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    diameter: 30px;
+                    glyph: 14px;
+                    icon: @image-url("icons/x.svg");
+                    label: Tr.t("a11y.close");
+                    clicked => { Play.games-open = false; }
+                }
             }
         }
         Rectangle {
@@ -555,8 +412,13 @@ component OptionRow inherits HorizontalLayout {
     }
 }
 
-component GameModeCard inherits Card {
-    VerticalLayout {
+component GameModeDialog inherits Card {
+    // A popup over the page: opaque even in the glass themes.
+    solid: true;
+    width: 440px;
+    height: lay.preferred-height;
+    TouchArea { }
+    lay := VerticalLayout {
         padding: 18px;
         spacing: 14px;
         HorizontalLayout {
@@ -576,6 +438,13 @@ component GameModeCard inherits Card {
                     label: Tr.t("play.mode");
                     toggled(on) => { Play.set-enabled(on); }
                 }
+            }
+            IconButton {
+                diameter: 30px;
+                glyph: 14px;
+                icon: @image-url("icons/x.svg");
+                label: Tr.t("a11y.close");
+                clicked => { Play.mode-open = false; }
             }
         }
         // Що зараз: гра, очікування або вимкнено.
@@ -687,78 +556,12 @@ component GameModeCard inherits Card {
     }
 }
 
-// "Always on top": description, combination (click to enter a new one) and switch in one row.
-component PinCard inherits Card {
-    HorizontalLayout {
-        padding: 18px;
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            horizontal-stretch: 1;
-            Text {
-                text: Tr.t("pin.title");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                text: Play.pin-status != "" ? Play.pin-status : Tr.t("pin.desc");
-                color: Play.pin-status != "" ? Theme.bad-text : Theme.text-3;
-                animate color { duration: Theme.ms(150ms); }
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-        }
-        // The combination is changed in the hotkeys window on the settings page: a click opens it.
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 170px;
-                height: 30px;
-                border-radius: 8px;
-                background: pin-key-touch.has-hover ? Theme.raised : transparent;
-                animate background { duration: Theme.ms(150ms); }
-                pin-key-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Keys.show(); }
-                }
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    spacing: 4px;
-                    alignment: end;
-                    if Play.pin-keys.length == 0 : Text {
-                        text: Tr.t("play.edit.hotkey_none");
-                        color: Theme.text-2;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                    for key in Play.pin-keys : VerticalLayout {
-                        alignment: center;
-                        Keycap { text: key; }
-                    }
-                }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Toggle {
-                checked: Play.pin-enabled;
-                label: Tr.t("pin.title");
-                toggled(on) => { Play.set-pin-enabled(on); }
-            }
-        }
-    }
-}
-
 // Затемнення під вікном поверх сторінки; клік повз вікно закриває його.
 component Picker inherits Card {
     // A popup over the page: opaque even in the glass themes.
     solid: true;
     width: 360px;
-    height: 480px;
+    height: min(480px, 70px + Play.choices.length * 38px);
     TouchArea { }   // клік усередині не закриває
     VerticalLayout {
         padding: 16px;
@@ -766,7 +569,7 @@ component Picker inherits Card {
         HorizontalLayout {
             Text {
                 horizontal-stretch: 1;
-                text: Tr.t("play.pick_sound");
+                text: Play.picker-title;
                 color: Theme.text;
                 font-size: 15px;
                 font-weight: 600;
@@ -880,14 +683,18 @@ component SceneEditor inherits Card {
                     colorize: Theme.text;
                 }
             }
-            Text {
-                horizontal-stretch: 1;
-                text: Play.edit-name;
-                color: Theme.text;
-                font-size: 17px;
-                font-weight: 600;
-                vertical-alignment: center;
+            // Another scene: what was changed in this one is saved together with it.
+            VerticalLayout {
+                alignment: center;
+                PillBar {
+                    pad: 12px;
+                    font-size: 13px;
+                    items: Play.scenes;
+                    selected: Play.edit-id;
+                    picked(id) => { Play.edit-scene(id); }
+                }
             }
+            Rectangle { }
         }
         if Play.sound-available : Text {
             text: Tr.t("play.edit.sound");
@@ -1092,91 +899,6 @@ component Letter inherits Rectangle {
     }
 }
 
-component AutoCard inherits Card {
-    VerticalLayout {
-        padding: 18px;
-        spacing: 10px;
-        HorizontalLayout {
-            spacing: 10px;
-            Text {
-                horizontal-stretch: 1;
-                text: Tr.t("auto.title");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    checked: Play.auto-enabled;
-                    label: Tr.t("auto.title");
-                    toggled(on) => { Play.set-auto-enabled(on); }
-                }
-            }
-        }
-        Text {
-            text: Play.rules.length == 0 ? Tr.t("auto.hint_empty") : Tr.t("auto.hint");
-            color: Theme.text-3;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        // Перші правила — щоб було видно, що налаштовано, не відкриваючи редактор.
-        for r in Play.rules-preview : HorizontalLayout {
-            spacing: 8px;
-            height: 22px;
-            VerticalLayout {
-                alignment: center;
-                Dot { background: r.active ? Theme.ok : Theme.disabled-fill; }
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: r.name;
-                color: Theme.text-2;
-                font-size: 12px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Text {
-                text: r.preset;
-                color: Theme.text;
-                font-size: 12px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-        }
-        if Play.rules.length > 2 : Text {
-            text: Tr.t("auto.more") + " " + (Play.rules.length - 2);
-            color: Theme.text-3;
-            font-size: 11px;
-        }
-        Rectangle { vertical-stretch: 1; }
-        OptionRow {
-            title: Tr.t("auto.over_scenes");
-            checked: Play.auto-over-scenes;
-            toggled(on) => { Play.set-auto-over-scenes(on); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                horizontal-stretch: 1;
-                text: Play.auto-now;
-                color: Theme.text-3;
-                font-size: 11px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            PillButton {
-                height: 32px;
-                horizontal-stretch: 0;
-                primary: Play.rules.length == 0;
-                text: Play.rules.length == 0 ? Tr.t("auto.add") : Tr.t("auto.setup");
-                clicked => { Play.open-rules(); }
-            }
-        }
-    }
-}
-
 // Висота рядка правила — від неї рахується, куди лягає перетягнутий рядок.
 global RuleMetrics {
     out property <length> row: 54px;
@@ -1345,6 +1067,11 @@ component RulesEditor inherits Card {
                 content-y <=> rules.content-y;
             }
         }
+        OptionRow {
+            title: Tr.t("auto.over_scenes");
+            checked: Play.auto-over-scenes;
+            toggled(on) => { Play.set-auto-over-scenes(on); }
+        }
         HorizontalLayout {
             spacing: 8px;
             PillButton {
@@ -1463,67 +1190,238 @@ component RunningChooser inherits Card {
     }
 }
 
-// Без Equalizer APO замість «Звуку за програмами» — підказка з кнопкою встановлення.
-component EngineHintCard inherits Card {
-    VerticalLayout {
-        padding: 18px;
-        spacing: 10px;
-        Text {
-            text: Tr.t("auto.title");
-            color: Theme.text;
-            font-size: 15px;
-            font-weight: 600;
-        }
-        Text {
-            text: Tr.t("auto.no_engine");
-            color: Theme.text-2;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            ApoButton {
-                width: 130px;
-                primary: true;
-            }
-            Rectangle { }
-        }
-        if ApoSetup.status != "" : ApoStatus { }
-        Rectangle { vertical-stretch: 1; }
+// A card of the row under the knob: its name, what is there now, its buttons.
+component StripCard inherits Glass {
+    in property <string> title;
+    in property <bool> has-switch;
+    in property <bool> checked;
+    // A dot before the line, coloured by `mood`: -1 — none, 0 — off, 1 — waits, 2 — works.
+    in property <int> mood: -1;
+    in property <string> line;
+    in property <bool> bad;
+    callback toggled(bool);
+    property <length> pad: 18px;
+    radius: 24px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    NameText {
+        x: root.pad;
+        y: 14px;
+        width: min(self.preferred-width, parent.width - 2 * root.pad - (root.has-switch ? 48px : 0px));
+        height: 22px;
+        text: root.title;
+        color: Theme.text;
+        font-size: root.width < 230px ? 13px : 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.has-switch : Toggle {
+        x: parent.width - self.width - root.pad;
+        y: 14px;
+        checked: root.checked;
+        label: root.title;
+        toggled(on) => { root.toggled(on); }
+    }
+    if root.mood >= 0 : Rectangle {
+        x: root.pad;
+        y: 49px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.mood == 2 ? Theme.ok : root.mood == 1 ? Theme.text-2 : transparent;
+        border-width: root.mood == 0 ? 1.5px : 0px;
+        border-color: Theme.text-2;
+    }
+    NameText {
+        x: root.pad + (root.mood >= 0 ? 16px : 0px);
+        y: 43px;
+        width: parent.width - self.x - root.pad;
+        height: 20px;
+        text: root.line;
+        color: root.bad ? Theme.bad-text : Theme.text-2;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    HorizontalLayout {
+        x: root.pad;
+        y: parent.height - self.height - 14px;
+        width: parent.width - 2 * root.pad;
+        height: 32px;
+        spacing: 8px;
+        alignment: start;
+        @children
     }
 }
 
 export component PlayPage inherits Rectangle {
-    HorizontalLayout {
-        spacing: Theme.gap;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: Theme.gap;
-            ScenesCard { height: 236px; }
-            PinCard { }
-            GamesCard { vertical-stretch: 1; }
+    // Its corner in the window.
+    in property <length> left;
+    in property <length> top;
+
+    pure function snap(v: length) -> length {
+        return round(v / 1phx) * 1phx;
+    }
+    property <length> strip-h: root.snap(124px);
+    property <length> strip-y: root.snap(root.height - root.strip-h);
+    property <length> step: (root.width + Theme.gap) / 4;
+    property <length> card-w: root.snap(root.step - Theme.gap);
+
+    Text {
+        x: 16px;
+        y: 0px;
+        text: Tr.t("nav.play");
+        color: Theme.bg-text;
+        font-size: 26px;
+        font-weight: 600;
+    }
+    NameText {
+        x: 16px;
+        y: 33px;
+        width: min(self.preferred-width, scenes.x - 32px);
+        text: Play.status;
+        color: Theme.bg-text;
+        font-size: 14px;
+    }
+    scenes := PillButton {
+        x: root.width - self.width - 8px;
+        y: 6px;
+        width: self.preferred-width;
+        text: Tr.t("dial.scenes");
+        clicked => { Play.edit-scene(""); }
+    }
+    Stage {
+        x: 0px;
+        y: root.snap(60px);
+        width: root.width;
+        height: root.strip-y - self.y - Theme.gap;
+        left: root.left;
+        top: root.top + self.y;
+    }
+    StripCard {
+        y: root.strip-y;
+        width: root.card-w;
+        height: root.strip-h;
+        x: 0px;
+        left: root.left + self.x;
+        top: root.top + self.y;
+        title: Tr.t("play.mode");
+        has-switch: true;
+        checked: Play.enabled;
+        toggled(on) => { Play.set-enabled(on); }
+        mood: Play.now-title != "" ? 2 : Play.enabled ? 1 : 0;
+        line: Play.now-title != "" ? Tr.t("play.now") + ": " + Play.now-title
+            : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
+        PillButton {
+            text: Tr.t("dial.mode");
+            clicked => { Play.mode-open = true; }
         }
-        // У низькому вікні картки не вміщаються: стовпець гортається коліщатком.
-        Rectangle {
-            width: 320px;
-            side := Flickable {
-                interactive: false;
-                content-width: self.width;
-                content-height: max(self.height, cards.preferred-height);
-                cards := VerticalLayout {
-                    height: side.content-height;
-                    spacing: Theme.gap;
-                    GameModeCard { }
-                    if Play.sound-available : AutoCard { vertical-stretch: 1; }
-                    if !Play.sound-available : EngineHintCard { vertical-stretch: 1; }
+        if Play.now-title != "" : IconButton {
+            diameter: 32px;
+            glyph: 14px;
+            icon: @image-url("icons/x.svg");
+            label: Tr.t("play.end");
+            clicked => { Play.end-game(); }
+        }
+    }
+    StripCard {
+        y: root.strip-y;
+        width: root.card-w;
+        height: root.strip-h;
+        x: root.snap(root.step);
+        left: root.left + self.x;
+        top: root.top + self.y;
+        title: Play.games.length > 0 ? Tr.t("play.games") + ": " + Play.games.length : Tr.t("play.games");
+        line: Play.candidates.length > 0 ? Tr.t("dial.candidates") + ": " + Play.candidates.length
+            : Play.last-game != "" ? Tr.t("dial.last") + ": " + Play.last-game : Tr.t("dial.no_games");
+        PillButton {
+            text: Tr.t("dial.list");
+            clicked => { Play.games-open = true; }
+        }
+        PillButton {
+            text: Tr.t("dial.add");
+            clicked => { Play.add-game(); }
+        }
+    }
+    StripCard {
+        y: root.strip-y;
+        width: root.card-w;
+        height: root.strip-h;
+        x: root.snap(2 * root.step);
+        left: root.left + self.x;
+        top: root.top + self.y;
+        title: Tr.t("auto.title");
+        has-switch: Play.sound-available;
+        checked: Play.auto-enabled;
+        toggled(on) => { Play.set-auto-enabled(on); }
+        line: !Play.sound-available ? (ApoSetup.status != "" ? ApoSetup.status : Tr.t("dial.no_engine"))
+            : Play.auto-now != "" ? Play.auto-now : Play.rules-names != "" ? Play.rules-names : Tr.t("dial.no_rules");
+        if Play.sound-available : PillButton {
+            text: Play.rules.length == 0 ? Tr.t("auto.add") : Tr.t("auto.setup");
+            clicked => { Play.open-rules(); }
+        }
+        if !Play.sound-available : ApoButton { primary: true; }
+    }
+    StripCard {
+        y: root.strip-y;
+        width: root.width - self.x;
+        height: root.strip-h;
+        x: root.snap(3 * root.step);
+        left: root.left + self.x;
+        top: root.top + self.y;
+        title: Tr.t("pin.title");
+        has-switch: true;
+        checked: Play.pin-enabled;
+        toggled(on) => { Play.set-pin-enabled(on); }
+        line: Play.pin-status != "" ? Play.pin-status : Tr.t("dial.pin");
+        bad: Play.pin-status != "";
+        // The combination is changed in the hotkeys window on the settings page: a click opens it.
+        keys := Rectangle {
+            width: caps.preferred-width;
+            accessible-role: button;
+            accessible-label: Tr.t("dial.pin_keys");
+            accessible-action-default => { Keys.show(); }
+            caps := HorizontalLayout {
+                spacing: 4px;
+                if Play.pin-keys.length == 0 : Text {
+                    text: Tr.t("play.edit.hotkey_none");
+                    color: Theme.text-2;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                for key in Play.pin-keys : VerticalLayout {
+                    alignment: center;
+                    Keycap { text: key; }
                 }
             }
-            if side.content-height > side.height : ScrollLine {
-                x: parent.width - 11.5px;
-                y: 0px;
-                height: parent.height;
-                content: side.content-height;
-                content-y <=> side.content-y;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    keys-kb.take();
+                    Keys.show();
+                }
             }
+            keys-kb := FocusRing {
+                x: -4px;
+                y: 0px;
+                width: parent.width + 8px;
+                height: parent.height;
+                radius: 9px;
+                activate => { Keys.show(); }
+            }
+        }
+    }
+    if Play.games-open : Scrim {
+        dismiss => { Play.games-open = false; }
+        GamesDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    if Play.mode-open : Scrim {
+        dismiss => { Play.mode-open = false; }
+        GameModeDialog {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
     }
     if Play.rules-open : Scrim {

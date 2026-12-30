@@ -1,74 +1,118 @@
 //! Сторінка «Ігри та сцени»: сцени, ігровий режим, журнал ігор, редактор сцени.
 
+use crate::dial::{self, Mark, Out};
 use crate::keycapture;
 use crate::models::bind;
 use crate::{play, state};
-use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow, SceneTile};
+use crate::{AppRow, Choice, GameRow, MainWindow, Play, RuleRow};
 use opti_core::audio::{Preset, FLAT};
 use opti_core::play::games::normalize;
-use opti_core::play::{rules, scenes, AppRule, GameLog, Power, Scene, When};
+use opti_core::play::{rules, scenes, AppRule, GameLog, Power, Scene, SceneSession, When};
 use opti_core::{hotkey, i18n, listview, system::format};
-use opti_win::{dialogs, procs};
-use slint::{ComponentHandle, Model, VecModel};
-use std::cell::{Cell, RefCell};
+use opti_win::{dialogs, power, procs};
+use slint::{ComponentHandle, VecModel};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 #[derive(Default)]
 struct Page {
-    /// Чернетка сцени в редакторі.
-    draft: Option<Scene>,
-    /// Для чого відкрито вибір пресета: "game", "scene", "rule:<шлях>" або "" (закрито).
+    /// Сцена в редакторі й чернетки всіх, які в ньому відкривали.
+    editing: String,
+    drafts: Vec<Scene>,
+    /// Для чого відкрито вибір: пресет — "game" (ігровий режим), "scene" (редактор сцени), "now"
+    /// (ввімкнена сцена), "rule:<шлях>"; "power" — живлення ввімкненої сцени; "" — закрито.
     picker: String,
     rules_open: bool,
     /// Запущені програми для вибору; `None` — список закрито.
     running: Option<Vec<String>>,
 }
 
+impl Page {
+    fn draft(&mut self) -> Option<&mut Scene> {
+        self.drafts.iter_mut().find(|d| d.id == self.editing)
+    }
+
+    fn close_editor(&mut self) -> Vec<Scene> {
+        self.editing.clear();
+        self.picker.clear();
+        std::mem::take(&mut self.drafts)
+    }
+}
+
+/// Scenes chosen with the knob so far, and the lock they are switched under: only the last choice counts.
+static CHOICES_MADE: AtomicU64 = AtomicU64::new(0);
+static SWITCHING: Mutex<()> = Mutex::new(());
+
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
-    static SCENES: Rc<VecModel<SceneTile>> = Rc::new(VecModel::default());
+    static SCENES: Rc<VecModel<(slint::SharedString, slint::SharedString)>> = Rc::new(VecModel::default());
     static GAMES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static CANDIDATES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static EXCLUDED: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static CHOICES: Rc<VecModel<Choice>> = Rc::new(VecModel::default());
     static APPS: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     static RULES: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
-    static RULES_PREVIEW: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
     static RULES_SHOWN: Rc<VecModel<RuleRow>> = Rc::new(VecModel::default());
     static RUNNING: Rc<VecModel<AppRow>> = Rc::new(VecModel::default());
     /// Назви програм за шляхом: опис файлу читається з диска, тож не на кожне оновлення.
     static NAMES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
-    /// A scene clicked in the window and shown on (`true`) or off at once, while it is still
-    /// being switched: the sound and the power plan take a moment (`play::toggle_scene`).
-    static CLICKED: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
-    /// Clicks on scenes so far: only the last click's switch clears `CLICKED`.
-    static CLICKS: Cell<u64> = const { Cell::new(0) };
+    /// The choice of the knob (`Some(None)` — no scene), shown at once while it is still being
+    /// switched: the sound and the power plan take a moment.
+    static CHOSEN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
 }
 
-/// Whether a scene tile shows on and "turned on by a program", given the click being switched.
-fn shown_state(id: &str, active: bool, by_app: bool, clicked: &Option<(String, bool)>) -> (bool, bool) {
-    match clicked {
-        Some((scene, on)) if scene == id => (*on, by_app && *on),
-        // One scene at a time: the clicked one being turned on turns the others off.
-        Some((_, true)) => (false, false),
-        _ => (active, by_app),
+/// Turns this scene on instead of the one that is on; `None` — turns that one off.
+pub fn choose(id: Option<String>) {
+    CHOSEN.set(Some(id.clone()));
+    crate::ui::refresh();
+    // Snapshots only show the choice: the sound and the power plan of this PC stay as they are.
+    if std::env::var_os("OPTI_SCREENSHOT_DIAL").is_some() {
+        return;
     }
-}
-
-/// Shows the clicked scene on the tiles at once, without a whole refresh of the window.
-fn show_clicked(ui: &MainWindow) {
-    let clicked = CLICKED.with(|c| c.borrow().clone());
-    let model = ui.global::<Play>().get_scenes();
-    for i in 0..model.row_count() {
-        let Some(mut tile) = model.row_data(i) else { continue };
-        let (active, by_app) = shown_state(&tile.id, tile.active, tile.by_app, &clicked);
-        if (active, by_app) != (tile.active, tile.by_app) {
-            tile.active = active;
-            tile.by_app = by_app;
-            model.set_row_data(i, tile);
+    // The sound and the power plan take a moment: not on the window thread.
+    let choice = CHOICES_MADE.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let _one = SWITCHING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = move || CHOICES_MADE.load(Ordering::SeqCst) == choice;
+        if last() {
+            play::choose_scene(id.as_deref());
         }
-    }
+        let _ = slint::invoke_from_event_loop(move || {
+            if last() {
+                CHOSEN.set(None);
+                crate::ui::refresh();
+            }
+        });
+    });
+}
+
+/// The scene that is on, or the one being turned on.
+fn scene_on() -> Option<String> {
+    CHOSEN.with_borrow(Clone::clone).unwrap_or_else(play::active_scene)
+}
+
+/// Changes the scene that is on and applies the change at once.
+fn change_scene(f: impl FnOnce(&mut Scene)) {
+    let Some(id) = scene_on() else { return };
+    state::app().update_settings(|s| {
+        if let Some(scene) = s.scenes.iter_mut().find(|s| s.id == id) {
+            f(scene);
+        }
+    });
+    reapply(vec![id]);
+}
+
+/// A changed active scene is turned on again so its new sound and power apply: a moment, so not on the
+/// window thread.
+fn reapply(ids: Vec<String>) {
+    std::thread::spawn(move || {
+        ids.iter().for_each(|id| play::reapply_scene(id));
+        play::sync_watcher();
+        crate::ui::request_fill();
+    });
 }
 
 /// Пресети для вибору: як на вкладці «Вивід», без мікрофонних. Уже вибраний лишається в списку,
@@ -79,6 +123,21 @@ fn choosable<'a>(presets: &'a [Preset], selected: Option<&'a str>) -> impl Itera
 
 fn app_name(path: &str) -> String {
     NAMES.with(|n| n.borrow_mut().entry(normalize(path)).or_insert_with(|| play::title_of(path)).clone())
+}
+
+/// Відкриває редактор цієї сцени; `None` — сцени, на якій стоїть ручка.
+fn edit(id: Option<String>) {
+    let scenes = state::app().settings().scenes.clone();
+    let id = id.or_else(scene_on).or_else(|| scenes.first().map(|s| s.id.clone()));
+    if let Some(scene) = scenes.into_iter().find(|s| Some(&s.id) == id.as_ref()) {
+        with(|p| {
+            p.editing.clone_from(&scene.id);
+            if p.draft().is_none() {
+                p.drafts.push(scene);
+            }
+        });
+    }
+    crate::ui::refresh();
 }
 
 /// Змінює правила, зберігає й одразу застосовує.
@@ -117,33 +176,14 @@ const EXE_FILTER: &[(&str, &str)] = &[("*.exe", "*.exe")];
 
 pub fn connect(ui: &MainWindow) {
     let play_ui = ui.global::<Play>();
-    // The sound and the power plan take a moment: not on the window thread. The tile shows the
-    // click at once and the real state once the switch is done.
-    play_ui.on_toggle_scene(|id| {
-        let on = play::active_scene().as_deref() != Some(id.as_str());
-        let click = CLICKS.with(|c| {
-            c.set(c.get() + 1);
-            c.get()
-        });
-        CLICKED.with(|c| *c.borrow_mut() = Some((id.to_string(), on)));
-        if let Some(ui) = crate::ui::window() {
-            show_clicked(&ui);
+    ui.global::<crate::Dial>().on_ask(|card| match card {
+        0 | 1 => {
+            with(|p| p.picker = if card == 0 { "now" } else { "power" }.into());
+            crate::ui::refresh();
         }
-        std::thread::spawn(move || {
-            play::toggle_scene(&id);
-            let _ = slint::invoke_from_event_loop(move || {
-                if CLICKS.with(Cell::get) == click {
-                    CLICKED.with(|c| *c.borrow_mut() = None);
-                }
-                crate::ui::refresh();
-            });
-        });
+        _ => edit(None),
     });
-    play_ui.on_edit_scene(|id| {
-        let scene = state::app().settings().scenes.iter().find(|s| s.id == id.as_str()).cloned();
-        with(|p| p.draft = scene);
-        crate::ui::refresh();
-    });
+    play_ui.on_edit_scene(|id| edit(Some(id.to_string()).filter(|id| !id.is_empty())));
     play_ui.on_set_enabled(|on| {
         play::set_enabled(on);
         crate::ui::refresh();
@@ -180,9 +220,13 @@ pub fn connect(ui: &MainWindow) {
             }
         } else if target == "game" {
             state::app().update_settings(|s| s.game.sound = sound);
+        } else if target == "now" {
+            change_scene(|s| s.sound = sound);
+        } else if target == "power" {
+            change_scene(|s| s.power = Power::from_key(&id));
         } else {
             with(|p| {
-                if let Some(d) = p.draft.as_mut() {
+                if let Some(d) = p.draft() {
                     d.sound = sound;
                 }
             });
@@ -191,7 +235,7 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_edit_power_set(|key| {
         with(|p| {
-            if let Some(d) = p.draft.as_mut() {
+            if let Some(d) = p.draft() {
                 d.power = Power::from_key(&key);
             }
         });
@@ -204,7 +248,7 @@ pub fn connect(ui: &MainWindow) {
             let path = path.to_string_lossy().into_owned();
             let _ = slint::invoke_from_event_loop(move || {
                 with(|p| {
-                    if let Some(d) = p.draft.as_mut() {
+                    if let Some(d) = p.draft() {
                         let low = path.to_lowercase();
                         if !d.apps.iter().any(|a| a.to_lowercase() == low) {
                             d.apps.push(path);
@@ -217,7 +261,7 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_edit_remove_app(|path| {
         with(|p| {
-            if let Some(d) = p.draft.as_mut() {
+            if let Some(d) = p.draft() {
                 d.apps.retain(|a| a.as_str() != path.as_str());
             }
         });
@@ -233,7 +277,7 @@ pub fn connect(ui: &MainWindow) {
     });
     play_ui.on_edit_reset(|| {
         with(|p| {
-            if let Some(d) = p.draft.as_mut() {
+            if let Some(d) = p.draft() {
                 if let Some(default) = scenes::defaults().into_iter().find(|s| s.id == d.id) {
                     d.sound = default.sound;
                     d.power = default.power;
@@ -243,32 +287,26 @@ pub fn connect(ui: &MainWindow) {
         crate::ui::refresh();
     });
     play_ui.on_edit_cancel(|| {
-        with(|p| {
-            p.draft = None;
-            p.picker.clear();
-        });
+        with(Page::close_editor);
         crate::ui::refresh();
     });
     play_ui.on_edit_save(|| {
-        let Some(mut draft) = with(|p| p.draft.take()) else {
-            return;
-        };
-        drop_deleted_sound(&mut draft);
-        let id = draft.id.clone();
+        let drafts = with(Page::close_editor);
+        let mut changed = Vec::new();
         state::app().update_settings(|s| {
-            if let Some(slot) = s.scenes.iter_mut().find(|sc| sc.id == id) {
-                // The combination is not the editor's (the hotkeys window changes it): the saved one stays.
-                draft.hotkey = slot.hotkey.take();
-                *slot = draft;
+            for mut draft in drafts {
+                drop_deleted_sound(&mut draft);
+                if let Some(slot) = s.scenes.iter_mut().find(|sc| sc.id == draft.id) {
+                    // The combination is not the editor's (the hotkeys window changes it): the saved one stays.
+                    draft.hotkey.clone_from(&slot.hotkey);
+                    if *slot != draft {
+                        changed.push(draft.id.clone());
+                        *slot = draft;
+                    }
+                }
             }
         });
-        // A changed active scene is turned on again so the new sound, power and screen apply; the
-        // screen may take a second to switch, so not on the window thread.
-        std::thread::spawn(move || {
-            play::reapply_scene(&id);
-            play::sync_watcher();
-            crate::ui::request_fill();
-        });
+        reapply(changed);
         crate::ui::refresh();
     });
     play_ui.on_confirm_game(|path| {
@@ -450,14 +488,125 @@ fn sound_name(id: Option<&str>) -> String {
     id.map(preset_name).unwrap_or_else(|| i18n::t("play.keep_sound"))
 }
 
-/// Назва схеми; `short` — для вузьких плиток сцен.
-fn power_name(p: Power, short: bool, schemes: &play::Schemes) -> String {
-    let name = i18n::t(&format!("power.{}{}", if short { "short." } else { "" }, p.key()));
+/// Назва схеми живлення.
+fn power_name(p: Power, schemes: &play::Schemes) -> String {
+    let name = i18n::t(&format!("power.{}", p.key()));
     if play::power_available(p, schemes) {
         name
     } else {
-        format!("{name} · {}", i18n::t("play.unavailable"))
+        format!("{name} ({})", i18n::t("play.unavailable"))
     }
+}
+
+/// «Звук замість «Музики»».
+fn instead(key: &str, name: &str) -> String {
+    i18n::tv(key, &[("name", name)])
+}
+
+/// Ручка, капсула й картки того, що робить сцена.
+fn fill_dial(play_ui: &Play, scenes: &[Scene], session: Option<&SceneSession>, sound: bool, schemes: &play::Schemes) {
+    let id = scene_on();
+    let on = scenes.iter().position(|s| Some(&s.id) == id.as_ref());
+    let scene = on.map(|n| &scenes[n]);
+    // Поки сцена вмикається, минула сесія каже, яким усе було до сцен.
+    let undo = session.map(|s| &s.undo);
+    let usual_sound = undo
+        .and_then(|u| u.sound.as_ref().map(|c| c.before.clone()))
+        .or_else(|| state::app().engine().and_then(|e| e.settled().ok()));
+    let usual_sound = match usual_sound {
+        Some(id) => preset_name(id.as_deref().unwrap_or(FLAT)),
+        None => i18n::t("dial.sound"),
+    };
+    let usual_power = undo.and_then(|u| u.power.as_ref().map(|c| c.before.clone())).or_else(power::active);
+    let usual_plan = usual_power.as_deref().and_then(|guid| schemes.power_of(guid));
+    let usual_power = match usual_plan {
+        // Своя назва звичної схеми: у Windows вона буває іншою мовою.
+        Some(p) => i18n::t(&format!("power.{}", p.key())),
+        None => usual_power
+            .and_then(|guid| power::schemes().into_iter().find(|(g, _)| *g == guid))
+            .map_or_else(|| i18n::t("dial.power"), |(_, name)| name),
+    };
+
+    let button = |key: &str| if scene.is_some() { i18n::t(key) } else { String::new() };
+    let own = scene.and_then(|s| s.sound.as_deref());
+    let sound_out = if !sound {
+        Out { title: i18n::t("dial.sound"), detail: i18n::t("dial.no_engine"), action: String::new() }
+    } else {
+        let (title, detail) = match (own.map(preset_name), scene.is_some()) {
+            (Some(name), _) if name != usual_sound => (name, instead("dial.sound.instead", &usual_sound)),
+            (_, true) => (usual_sound, i18n::t("dial.sound.kept")),
+            _ => (usual_sound, i18n::t("dial.sound.usual")),
+        };
+        Out { title, detail, action: button("dial.sound.change") }
+    };
+    let plan = scene.map_or(Power::Keep, |s| s.power);
+    let known = play::power_available(plan, schemes);
+    let (title, detail) = match plan {
+        Power::Keep if scene.is_some() => (usual_power, i18n::t("dial.power.kept")),
+        Power::Keep => (usual_power, i18n::t("dial.power.usual")),
+        p if !known => (i18n::t(&format!("power.{}", p.key())), i18n::t("dial.power.missing")),
+        p => {
+            // Схема сцени могла бути ввімкнена й без неї.
+            let detail = if usual_plan == Some(p) { i18n::t("dial.power.kept") } else { instead("dial.power.instead", &usual_power) };
+            (i18n::t(&format!("power.{}", p.key())), detail)
+        }
+    };
+    let power_out = Out { title, detail, action: button("dial.power.change") };
+
+    let apps = scene.map(|s| s.apps.as_slice()).unwrap_or_default();
+    let by_app = session.is_some_and(|s| s.by_app.is_some() && Some(&s.id) == id.as_ref());
+    let apps_out = match (scene, apps) {
+        (None, _) => {
+            Out { title: i18n::t("dial.apps.off"), detail: i18n::t("dial.apps.off_hint"), action: String::new() }
+        }
+        (Some(s), []) => Out {
+            title: i18n::t("play.edit.no_apps"),
+            detail: match s.hotkey.as_deref().map(hotkey::parse) {
+                Some(Ok(combo)) => i18n::tv("dial.apps.keys", &[("keys", combo.parts().join("+").as_str())]),
+                _ => i18n::t("dial.apps.none"),
+            },
+            action: button("dial.apps.choose"),
+        },
+        (Some(_), [first, more @ ..]) => {
+            let name = app_name(first);
+            let count = more.len().to_string();
+            Out {
+                title: if more.is_empty() {
+                    instead("dial.apps.with", &name)
+                } else {
+                    i18n::tv("dial.apps.with_more", &[("name", name.as_str()), ("n", count.as_str())])
+                },
+                detail: i18n::t(if by_app { "play.scene.by_app" } else { "dial.apps.self" }),
+                action: button("dial.apps.change"),
+            }
+        }
+    };
+
+    let level = |on: bool| if on { 0.93 } else { 0.0 };
+    let plan_level = match plan {
+        _ if !known => 0.0,
+        Power::Keep => 0.0,
+        Power::Saver => 0.34,
+        Power::Balanced => 0.64,
+        Power::High => 0.95,
+    };
+    let wants = [level(sound && own.is_some()), plan_level, level(!apps.is_empty())];
+    let status = match scene {
+        Some(s) => instead("dial.status.on", &play::scene_name(s)),
+        None => i18n::t("dial.status.off"),
+    };
+    play_ui.set_status(status.into());
+    let names: Vec<_> = scenes.iter().map(|s| (s.id.as_str().into(), play::scene_name(s).into())).collect();
+    let items = SCENES.with(|m| {
+        crate::models::sync(m, names);
+        slint::ModelRc::from(m.clone())
+    });
+    if play_ui.get_scenes() != items {
+        play_ui.set_scenes(items);
+    }
+    let scenes = scenes.iter().map(|s| Mark { id: s.id.clone(), name: play::scene_name(s) }).collect();
+    let off = i18n::t("play.off");
+    dial::fill(dial::State { scenes, off, on, wants, outs: [sound_out, power_out, apps_out] });
 }
 
 fn letter(title: &str) -> String {
@@ -469,34 +618,15 @@ pub fn fill(ui: &MainWindow) {
     let snap = play::snapshot();
     let now = play::now();
     let page = PAGE.with(|p| {
-        let p = p.borrow();
-        (p.draft.clone(), p.picker.clone())
+        let mut p = p.borrow_mut();
+        (p.draft().cloned(), p.picker.clone())
     });
     let play_ui = ui.global::<Play>();
     let sound = state::app().sound_available();
     play_ui.set_sound_available(sound);
     let schemes = play::available_schemes();
 
-    let clicked = CLICKED.with(|c| c.borrow().clone());
-    let tiles: Vec<SceneTile> = settings
-        .scenes
-        .iter()
-        .map(|s| {
-            let active = snap.scene.as_ref().filter(|a| a.id == s.id);
-            let (active, by_app) =
-                shown_state(&s.id, active.is_some(), active.is_some_and(|a| a.by_app.is_some()), &clicked);
-            SceneTile {
-                id: s.id.as_str().into(),
-                name: play::scene_name(s).into(),
-                sound: if sound { sound_name(s.sound.as_deref()) } else { String::new() }.into(),
-                power: power_name(s.power, true, &schemes).into(),
-                apps: s.apps.len() as i32,
-                active,
-                by_app,
-            }
-        })
-        .collect();
-    SCENES.with(|m| bind(m, tiles, || play_ui.get_scenes(), |v| play_ui.set_scenes(v)));
+    fill_dial(&play_ui, &settings.scenes, snap.scene.as_ref(), sound, &schemes);
 
     let log = GameLog::load(&play::games_path()).unwrap_or_default();
     let games: Vec<GameRow> = log
@@ -519,6 +649,7 @@ pub fn fill(ui: &MainWindow) {
             },
         })
         .collect();
+    play_ui.set_last_game(games.first().map(|g| g.title.clone()).unwrap_or_default());
     GAMES.with(|m| bind(m, games, || play_ui.get_games(), |v| play_ui.set_games(v)));
     let candidates: Vec<GameRow> = log
         .candidates()
@@ -598,7 +729,6 @@ pub fn fill(ui: &MainWindow) {
     match &draft {
         Some(d) => {
             play_ui.set_edit_id(d.id.as_str().into());
-            play_ui.set_edit_name(play::scene_name(d).into());
             play_ui.set_edit_sound(sound_name(d.sound.as_deref()).into());
             play_ui.set_edit_power(d.power.key().into());
             // The saved combination: the hotkeys window may have changed it while the editor was open.
@@ -643,7 +773,8 @@ pub fn fill(ui: &MainWindow) {
             }
         })
         .collect();
-    let preview: Vec<RuleRow> = rules.iter().take(2).cloned().collect();
+    let names: Vec<&str> = rules.iter().map(|r| r.name.as_str()).collect();
+    play_ui.set_rules_names(names.join(", ").into());
     let query = play_ui.get_rules_query().to_string();
     let shown: Vec<RuleRow> = rules.iter().filter(|r| rule_matches(r, &query)).cloned().collect();
     let not_found = if !rules.is_empty() && shown.is_empty() {
@@ -654,7 +785,6 @@ pub fn fill(ui: &MainWindow) {
     play_ui.set_rules_not_found(not_found.into());
     RULES_SHOWN.with(|m| bind(m, shown, || play_ui.get_rules_shown(), |v| play_ui.set_rules_shown(v)));
     RULES.with(|m| bind(m, rules, || play_ui.get_rules(), |v| play_ui.set_rules(v)));
-    RULES_PREVIEW.with(|m| bind(m, preview, || play_ui.get_rules_preview(), |v| play_ui.set_rules_preview(v)));
     play_ui.set_auto_enabled(settings.auto.enabled);
     play_ui.set_auto_over_scenes(settings.auto.over_scenes);
     play_ui.set_auto_now(
@@ -678,11 +808,21 @@ pub fn fill(ui: &MainWindow) {
     play_ui.set_running_open(running.is_some());
 
     // Спершу список і позиція, потім відкриття: щоб вікно вибору одразу мало що прокручувати.
-    if !picker.is_empty() {
+    let on = || scene_on().and_then(|id| settings.scenes.iter().find(|s| s.id == id));
+    play_ui.set_picker_title(i18n::t(if picker == "power" { "dial.power" } else { "play.pick_sound" }).into());
+    if picker == "power" {
+        let now = on().map(|s| s.power);
+        let all = [Power::Keep, Power::Saver, Power::Balanced, Power::High];
+        let choices =
+            all.map(|p| Choice { id: p.key().into(), name: power_name(p, &schemes).into(), selected: now == Some(p) });
+        play_ui.set_choice_index(0);
+        CHOICES.with(|m| bind(m, choices.into(), || play_ui.get_choices(), |v| play_ui.set_choices(v)));
+    } else if !picker.is_empty() {
         let rule_target = picker.strip_prefix("rule:").map(normalize);
         let selected = match &rule_target {
             Some(path) => settings.auto.rules.iter().find(|r| normalize(&r.path) == *path).map(|r| r.preset.clone()),
             None if picker == "game" => g.sound.clone(),
+            None if picker == "now" => on().and_then(|s| s.sound.clone()),
             None => draft.and_then(|d| d.sound),
         };
         let app = state::app();
@@ -706,7 +846,7 @@ pub fn fill(ui: &MainWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{choosable, drop_deleted_sound, nth_shown, shown_state, sound_name};
+    use super::{choosable, drop_deleted_sound, nth_shown, sound_name};
     use crate::state;
     use opti_core::audio::{library, Library, Preset, FLAT};
     use opti_core::play::{Power, Scene};
@@ -761,17 +901,5 @@ mod tests {
         assert_eq!(nth_shown(matching, 2), Some(4));
         assert_eq!(nth_shown(matching, 3), None);
         assert_eq!(nth_shown([false, false], 0), None);
-    }
-
-    #[test]
-    fn a_clicked_scene_shows_its_new_state_and_turns_the_others_off() {
-        let on = Some(("work".to_string(), true));
-        assert_eq!(shown_state("work", false, false, &on), (true, false));
-        assert_eq!(shown_state("game", true, true, &on), (false, false));
-        let off = Some(("work".to_string(), false));
-        assert_eq!(shown_state("work", true, true, &off), (false, false));
-        // Turning one scene off leaves the others as they are.
-        assert_eq!(shown_state("game", false, false, &off), (false, false));
-        assert_eq!(shown_state("game", true, true, &None), (true, true));
     }
 }

@@ -24,6 +24,7 @@ mod chart;
 mod cleanpage;
 mod curve;
 mod denoiseplugin;
+mod dial;
 mod discord;
 mod editor;
 pub mod eyes;

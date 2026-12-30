@@ -550,6 +550,14 @@ pub fn available_schemes() -> Schemes {
     Schemes { all, copies: copies.filter_map(|g| g.as_str().map(String::from)).collect() }
 }
 
+impl Schemes {
+    /// Який вибір умикає цю схему.
+    pub fn power_of(&self, guid: &str) -> Option<Power> {
+        let all = [Power::Saver, Power::Balanced, Power::High];
+        all.into_iter().find(|p| p.scheme(&self.all, &self.copies).as_deref() == Some(guid))
+    }
+}
+
 /// Чи є серед `schemes` (`available_schemes`) схема для цього вибору.
 pub fn power_available(p: Power, schemes: &Schemes) -> bool {
     p == Power::Keep || p.scheme(&schemes.all, &schemes.copies).is_some()
@@ -856,6 +864,21 @@ pub fn active_scene() -> Option<String> {
 /// Клік по сцені: увімкнути, а якщо вона вже активна — повернути як було.
 pub fn toggle_scene(id: &str) {
     let _one = play_lock();
+    switch_scene(id);
+}
+
+/// Вмикає саме цю сцену; `None` — вимикає ту, що ввімкнена.
+pub fn choose_scene(id: Option<&str>) {
+    let _one = play_lock();
+    let now = active_scene();
+    if now.as_deref() != id {
+        if let Some(id) = id.or(now.as_deref()) {
+            switch_scene(id);
+        }
+    }
+}
+
+fn switch_scene(id: &str) {
     // Клавіша чи меню сцени під час виходу: нічого нового не вмикаємо.
     if CLOSING.load(Ordering::SeqCst) || !can_start() {
         return;

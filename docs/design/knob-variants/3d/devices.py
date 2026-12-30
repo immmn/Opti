@@ -29,9 +29,9 @@ def knob():
     for i in range(6): a = i*math.tau/6+.52; screw(9.42*math.cos(a), 9.42*math.sin(a), .98, .24)
     cyl(0, 0, 1.0, 8.3, 3.0, M('knurl'), .3, 256)
     for i in range(120): a = i*math.tau/120; P.cyl(8.33*math.cos(a), 8.33*math.sin(a), 1.2, .15, 2.5, M('knurl'), .06, 10)
-    cyl(0, 0, 3.7, 7.75, .55, M('alum'), .4, 256); cyl(0, 0, 4.2, 7.2, .5, M('knurl'), .12, 256); cyl(0, 0, 4.25, 6.95, .62, brushed('alum'), .22, 256); shot(s, 'knob', 21, 21, 34)
+    cyl(0, 0, 3.7, 7.75, .55, M('alum'), .4, 256); cyl(0, 0, 4.2, 7.2, .5, M('knurl'), .12, 256); cyl(0, 0, 4.25, 6.95, .62, brushed('alum'), .22, 256); shot(s, 'knob', 21, 21, 44)
 def collar():
-    s = fresh(); cyl(0, 0, 0, 1.02, 3.6, M('alum'), .14, 96, 'x'); cyl(-.55, 0, 0, 1.62, 1.5, M('knurl'), .16, 6, 'x'); cyl(.85, 0, 0, 1.28, .55, M('alum'), .14, 96, 'x'); cyl(1.55, 0, 0, 1.16, .3, M('rubberk'), .1, 96, 'x'); shot(s, 'collar', 4.2, 4.2, 40)
+    s = fresh(); cyl(0, 0, 0, 1.02, 3.6, M('alum'), .14, 96, 'x'); cyl(-.55, 0, 0, 1.62, 1.5, M('knurl'), .16, 6, 'x'); cyl(.85, 0, 0, 1.28, .55, M('alum'), .14, 96, 'x'); cyl(1.55, 0, 0, 1.16, .3, M('rubberk'), .1, 96, 'x'); shot(s, 'collar', 4.2, 4.2, 44)
 def vial(name, r, l, px, port):   # скляна колба з металевими кришками; рідину домальовує сторінка
     s = fresh(); g = glass(); gtube(r, l, g)
     for q_ in (-1, 1): cyl(0, q_*(l/2+.35), 0, r*1.07, 1.3, M('alum'), .2, 160, 'y'); cyl(0, q_*(l/2-.42), 0, r*1.05, .3, M('rubberk'), .1, 160, 'y'); cyl(0, q_*(l/2+.35), 0, r*1.09, .26, M('knurl'), .06, 160, 'y'); cyl(0, q_*(l/2+1.3), 0, r*port, .9, M('knurl'), .14, 96, 'y')
@@ -52,5 +52,5 @@ def cell():   # капсула на кріпленні: cellb — усе поз�
     f = set(P.COL.objects)-b
     for name, hide in (('cellb', f), ('cellf', b)):   # сховане від камери далі дає тіні й відблиски
         for o in P.COL.objects: o.visible_camera = o not in hide
-        shot(s, name, 10.4, 23, 32, .55, .3)
+        shot(s, name, 10.4, 23, 44, .55, .3)
 for n in want.split(','): globals()[n]()

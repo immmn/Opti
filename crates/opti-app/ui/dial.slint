@@ -1,0 +1,283 @@
+// The top of "Games and scenes": the knob with its scale, the capsule and the three cards the scene's
+// liquid runs to. Everything that moves is drawn by Rust (`dial`), and so are the places (`Dial.place`).
+
+import { Theme, Tr } from "theme.slint";
+import { NameText, PillButton, Run } from "widgets.slint";
+import { Glass, LivePatch } from "livehome.slint";
+
+// A place of the knob: "off" (an empty id) or a scene.
+export struct DialMark {
+    id: string,
+    name: string,
+    x: length,
+    y: length,
+    // Room for the name.
+    w: length,
+}
+
+export struct DialOut {
+    title: string,
+    detail: string,
+    // The words on its button; empty — no button.
+    action: string,
+}
+
+export struct DialPlace {
+    knob-x: length,
+    knob-y: length,
+    // Half the side of the square the hand can take the knob in.
+    reach: length,
+    cards: length,
+    card-w: length,
+    card-h: length,
+    card-step: length,
+    text: length,
+}
+
+export global Dial {
+    in property <DialPlace> place;
+    in property <[DialMark]> marks;
+    in property <[DialOut]> outs;
+    // The pictures: under the parts, the parts themselves, over them.
+    in property <[LivePatch]> under;
+    in property <[LivePatch]> still;
+    in property <[LivePatch]> over;
+    // The mark the knob is near, the one it goes to, the last one, and the name of the goal.
+    in property <int> near;
+    in property <int> goal;
+    in property <int> last;
+    in property <string> value;
+    callback resized(length, length);
+    callback pick(int);
+    callback step(int);
+    callback scroll(int);
+    callback press(length, length);
+    callback drag(length, length);
+    callback release();
+    // The button of a card: 0 — sound, 1 — power, 2 — programs.
+    callback ask(int);
+}
+
+export component SceneIcon inherits Image {
+    in property <string> id;
+    source: root.id == "game" ? @image-url("icons/gamepad.svg")
+        : root.id == "work" ? @image-url("icons/briefcase.svg")
+        : root.id == "movie" ? @image-url("icons/film.svg")
+        : root.id == "night" ? @image-url("icons/moon.svg")
+        : @image-url("icons/power.svg");
+}
+
+component MarkName inherits Rectangle {
+    in property <DialMark> mark;
+    in property <int> index;
+    property <bool> near: Dial.near == root.index;
+    property <color> ink: root.near || touch.has-hover ? Theme.bg-text : Theme.bg-text-2;
+    animate ink { duration: Theme.ms(160ms); }
+    width: root.mark.w;
+    height: 46px;
+    accessible-role: button;
+    accessible-label: root.mark.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: Dial.goal == root.index;
+    accessible-action-default => { Dial.pick(root.index); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Dial.pick(root.index); }
+    }
+    SceneIcon {
+        y: 2px;
+        width: 20px;
+        height: 20px;
+        id: root.mark.id;
+        colorize: root.ink;
+    }
+    NameText {
+        x: (parent.width - self.width) / 2;
+        y: 25px;
+        width: min(self.preferred-width, parent.width);
+        text: root.mark.name;
+        color: root.ink;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+}
+
+component OutCard inherits Rectangle {
+    in property <DialOut> out;
+    in property <int> index;
+    // In a large window the parts are larger: so are the words.
+    property <bool> large: root.height >= 200px;
+    accessible-role: groupbox;
+    accessible-label: root.out.title + ". " + root.out.detail;
+    // New words come up into their place once the liquid has brought them.
+    changed out => { words.go(); }
+    words := Run { length: 300ms; }
+    VerticalLayout {
+        y: 7px * Math.pow(1 - words.t, 3);
+        height: parent.height;
+        alignment: center;
+        opacity: min(words.t * 1.6, 1);
+        NameText {
+            text: root.out.title;
+            color: Theme.text;
+            font-size: root.large ? 24px : 18px;
+            font-weight: 600;
+        }
+        Rectangle { height: 2px; }
+        NameText {
+            text: root.out.detail;
+            color: Theme.text-2;
+            font-size: root.large ? 16px : 13px;
+        }
+        if root.out.action != "" : HorizontalLayout {
+            padding-top: 9px;
+            alignment: start;
+            PillButton {
+                height: 32px;
+                text: root.out.action;
+                clicked => { Dial.ask(root.index); }
+            }
+        }
+    }
+}
+
+export component Stage inherits Rectangle {
+    // Its corner in the window.
+    in property <length> left;
+    in property <length> top;
+    property <bool> ready: Dial.still.length > 0;
+
+    pure function snap(v: length) -> length {
+        return round(v / 1phx) * 1phx;
+    }
+    property <length> pixel: 1phx;
+    function tell() { Dial.resized(self.width, self.height); }
+    init => { self.tell(); }
+    changed width => { self.tell(); }
+    changed height => { self.tell(); }
+    changed pixel => { self.tell(); }
+
+    for out[i] in Dial.outs : Glass {
+        x: root.snap(Dial.place.cards);
+        y: root.snap(Dial.place.card-step * i);
+        width: root.snap(Dial.place.card-w);
+        height: root.snap(Dial.place.card-h);
+        left: root.left + self.x;
+        top: root.top + self.y;
+    }
+    // From whole physical pixels in the window: pictures from Rust are neither stretched nor blurred.
+    Rectangle {
+        x: root.snap(root.left) - root.left;
+        y: root.snap(root.top) - root.top;
+        opacity: root.ready ? 1 : 0;
+        animate opacity { duration: root.ready ? Theme.ms(280ms) : 0ms; easing: ease-out; }
+        for patch in Dial.under : Image {
+            x: patch.x * 1phx;
+            y: patch.y * 1phx;
+            width: patch.w * 1phx;
+            height: patch.h * 1phx;
+            source: patch.source;
+        }
+        for patch in Dial.still : Image {
+            x: patch.x * 1phx;
+            y: patch.y * 1phx;
+            width: patch.w * 1phx;
+            height: patch.h * 1phx;
+            source: patch.source;
+        }
+        for patch in Dial.over : Image {
+            x: patch.x * 1phx;
+            y: patch.y * 1phx;
+            width: patch.w * 1phx;
+            height: patch.h * 1phx;
+            source: patch.source;
+        }
+    }
+    // The wheel turns the knob anywhere left of the cards.
+    TouchArea {
+        x: 0px;
+        width: Dial.place.cards;
+        property <length> rolled;
+        scroll-event(event) => {
+            self.rolled += event.delta-y;
+            if (abs(self.rolled / 1px) >= 30) {
+                Dial.scroll(self.rolled > 0px ? -1 : 1);
+                self.rolled = 0px;
+            }
+            return accept;
+        }
+        knob := Rectangle {
+            x: Dial.place.knob-x - Dial.place.reach;
+            y: Dial.place.knob-y - Dial.place.reach;
+            width: 2 * Dial.place.reach;
+            height: 2 * Dial.place.reach;
+            accessible-role: slider;
+            accessible-label: Tr.t("dial.scene");
+            accessible-value: Dial.value;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: Dial.last;
+            accessible-value-step: 1;
+            accessible-action-increment => { Dial.step(1); }
+            accessible-action-decrement => { Dial.step(-1); }
+            hand := TouchArea {
+                mouse-cursor: self.pressed ? grabbing : grab;
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left) {
+                        if (event.kind == PointerEventKind.down) {
+                            keys.focus();
+                            Dial.press(knob.x + self.mouse-x, knob.y + self.mouse-y);
+                        } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                            Dial.release();
+                        }
+                    }
+                }
+                moved => { Dial.drag(knob.x + self.mouse-x, knob.y + self.mouse-y); }
+            }
+            keys := FocusScope {
+                property <bool> ring;
+                focus-on-click: false;
+                // A switch to another window and back keeps the ring as it was.
+                focus-gained(reason) => {
+                    if (reason != FocusReason.window-activation) {
+                        self.ring = reason == FocusReason.tab-navigation;
+                    }
+                }
+                focus-lost(reason) => {
+                    if (reason != FocusReason.window-activation) {
+                        self.ring = false;
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.modifiers.control || event.modifiers.alt) { return reject; }
+                    if (event.text == Key.RightArrow || event.text == Key.UpArrow) { Dial.step(1); return accept; }
+                    if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { Dial.step(-1); return accept; }
+                    if (event.text == Key.Home) { Dial.pick(0); return accept; }
+                    if (event.text == Key.End) { Dial.pick(Dial.last); return accept; }
+                    reject
+                }
+            }
+            if keys.ring : Rectangle {
+                width: parent.width * 0.86;
+                height: self.width;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: Theme.bg-text;
+            }
+        }
+        for mark[i] in Dial.marks : MarkName {
+            x: mark.x - self.width / 2;
+            y: mark.y - 23px;
+            mark: mark;
+            index: i;
+        }
+    }
+    for out[i] in Dial.outs : OutCard {
+        x: Dial.place.cards + Dial.place.text;
+        y: Dial.place.card-step * i;
+        width: Dial.place.card-w - Dial.place.text - 20px;
+        height: Dial.place.card-h;
+        out: out;
+        index: i;
+    }
+}
