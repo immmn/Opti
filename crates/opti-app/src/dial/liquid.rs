@@ -190,6 +190,11 @@ impl Liquid {
         (self.goal, self.due) = (goal, wait.max(f32::MIN_POSITIVE));
     }
 
+    /// The goal that was still waiting for the hand to go on.
+    pub fn hurry(&mut self) -> Option<usize> {
+        (std::mem::take(&mut self.due) > 0.0).then_some(self.goal)
+    }
+
     /// Follows the hand; past the last marks the knob gets stiff.
     pub fn drag(&mut self, to: f32, last: usize) {
         let last = last as f32;
@@ -358,6 +363,9 @@ mod tests {
         assert_eq!(fired, 0);
         (0..60).for_each(|_| fired += usize::from(l.step(0.016)));
         assert_eq!((fired, l.goal), (1, 3));
+        assert_eq!(l.hurry(), None);
+        l.aim(2, 0.3);
+        assert_eq!((l.hurry(), l.hurry()), (Some(2), None), "the page is left before the hand has stopped");
         l.drag(9.0, 4);
         assert!(l.at > 4.0 && l.at < 4.2 && l.goal == 4, "past the end it is stiff");
     }

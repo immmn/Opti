@@ -339,6 +339,10 @@ fn made(art: Art, raws: Option<Arc<Raws>>) {
 /// The page is left or the window is gone: the pictures are made anew next time.
 pub fn forget() {
     FRAMES.with(Timer::stop);
+    // The hand has just let the knob go: what it stopped at still counts.
+    if let Some(goal) = with(|p| p.liquid.hurry()) {
+        ask(goal);
+    }
     with(|p| {
         let (busy, liquid) = (p.busy, std::mem::take(&mut p.liquid));
         *p = Page { busy, liquid, fresh: true, ..Page::default() };

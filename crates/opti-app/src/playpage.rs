@@ -533,7 +533,7 @@ fn fill_dial(play_ui: &Play, scenes: &[Scene], session: Option<&SceneSession>, s
         Out { title: i18n::t("dial.sound"), detail: i18n::t("dial.no_engine"), action: String::new() }
     } else {
         let (title, detail) = match (own.map(preset_name), scene.is_some()) {
-            (Some(name), _) if name != usual_sound => (name, instead("dial.sound.instead", &usual_sound)),
+            (Some(name), _) if name != usual_sound => (name, instead("dial.instead", &usual_sound)),
             (_, true) => (usual_sound, i18n::t("dial.sound.kept")),
             _ => (usual_sound, i18n::t("dial.sound.usual")),
         };
@@ -547,11 +547,8 @@ fn fill_dial(play_ui: &Play, scenes: &[Scene], session: Option<&SceneSession>, s
         p if !known => (i18n::t(&format!("power.{}", p.key())), i18n::t("dial.power.missing")),
         p => {
             // Схема сцени могла бути ввімкнена й без неї.
-            let detail = if usual_plan == Some(p) {
-                i18n::t("dial.power.kept")
-            } else {
-                instead("dial.power.instead", &usual_power)
-            };
+            let detail =
+                if usual_plan == Some(p) { i18n::t("dial.power.kept") } else { instead("dial.instead", &usual_power) };
             (i18n::t(&format!("power.{}", p.key())), detail)
         }
     };

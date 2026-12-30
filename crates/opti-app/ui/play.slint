@@ -288,7 +288,8 @@ component GamesDialog inherits Card {
     // A popup over the page: opaque even in the glass themes.
     solid: true;
     width: 520px;
-    height: 520px;
+    // As tall as the list, up to the window.
+    height: min(items.preferred-height + 76px, 520px);
     TouchArea { }
     VerticalLayout {
         padding: 14px;
@@ -388,14 +389,14 @@ component OptionRow inherits HorizontalLayout {
             text: root.title;
             color: root.enabled ? Theme.text : Theme.text-3;
             animate color { duration: Theme.ms(150ms); }
-            font-size: 12px;
+            font-size: 13px;
             font-weight: 600;
             overflow: elide;
         }
         if root.desc != "" : Text {
             text: root.desc;
             color: Theme.text-3;
-            font-size: 11px;
+            font-size: 12px;
             wrap: word-wrap;
         }
     }
@@ -449,15 +450,6 @@ component GameModeDialog inherits Card {
         Rectangle {
             border-radius: 14px;
             background: Theme.raised;
-            // A game is running.
-            Rectangle {
-                x: 4px;
-                width: 3px;
-                height: Play.now-title != "" ? 24px : 0px;
-                border-radius: 1.5px;
-                background: Theme.ok;
-                animate height { duration: Theme.ms(180ms); easing: ease-out; }
-            }
             VerticalLayout {
                 padding: 14px;
                 spacing: Play.now-title != "" ? 6px : 4px;
@@ -490,12 +482,16 @@ component GameModeDialog inherits Card {
                         }
                     }
                 }
-                Text {
-                    text: Play.now-title != "" ? Play.now-title : Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
-                    color: Play.now-title != "" ? Theme.text : Theme.text-2;
-                    animate color { duration: Theme.ms(150ms); }
-                    font-size: Play.now-title != "" ? 18px : 12px;
-                    font-weight: Play.now-title != "" ? 600 : 400;
+                if Play.now-title != "" : NameText {
+                    text: Play.now-title;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                if Play.now-title == "" : Text {
+                    text: Play.enabled ? Tr.t("play.waiting_hint") : Tr.t("play.off_hint");
+                    color: Theme.text-2;
+                    font-size: 13px;
                     wrap: word-wrap;
                 }
                 if Play.now-detail != "" : Text {
@@ -531,7 +527,7 @@ component GameModeDialog inherits Card {
                 horizontal-stretch: 1;
                 text: Tr.t("play.opt.sound");
                 color: Theme.text;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -1274,6 +1270,7 @@ export component PlayPage inherits Rectangle {
         font-size: 14px;
     }
     scenes := PillButton {
+        on-glass: true;
         x: root.width - self.width - 8px;
         y: 6px;
         width: self.preferred-width;
@@ -1303,6 +1300,7 @@ export component PlayPage inherits Rectangle {
         line: Play.now-title != "" ? Tr.t("play.now") + ": " + Play.now-title
             : Play.enabled ? Tr.t("play.waiting") : Tr.t("play.off");
         PillButton {
+            on-glass: true;
             text: Tr.t("dial.mode");
             clicked => { Play.mode-open = true; }
         }
@@ -1325,10 +1323,12 @@ export component PlayPage inherits Rectangle {
         line: Play.candidates.length > 0 ? Tr.t("dial.candidates") + ": " + Play.candidates.length
             : Play.last-game != "" ? Tr.t("dial.last") + ": " + Play.last-game : Tr.t("dial.no_games");
         PillButton {
+            on-glass: true;
             text: Tr.t("dial.list");
             clicked => { Play.games-open = true; }
         }
         PillButton {
+            on-glass: true;
             text: Tr.t("dial.add");
             clicked => { Play.add-game(); }
         }
@@ -1347,6 +1347,7 @@ export component PlayPage inherits Rectangle {
         line: !Play.sound-available ? (ApoSetup.status != "" ? ApoSetup.status : Tr.t("dial.no_engine"))
             : Play.auto-now != "" ? Play.auto-now : Play.rules-names != "" ? Play.rules-names : Tr.t("dial.no_rules");
         if Play.sound-available : PillButton {
+            on-glass: true;
             text: Play.rules.length == 0 ? Tr.t("auto.add") : Tr.t("auto.setup");
             clicked => { Play.open-rules(); }
         }
@@ -1402,6 +1403,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.games-open : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.games-open = false; }
         GamesDialog {
             x: (parent.width - self.width) / 2;
@@ -1409,6 +1413,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.mode-open : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.mode-open = false; }
         GameModeDialog {
             x: (parent.width - self.width) / 2;
@@ -1416,6 +1423,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.rules-open : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.close-rules(); }
         RulesEditor {
             x: (parent.width - self.width) / 2;
@@ -1423,6 +1433,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.running-open : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.close-running(); }
         RunningChooser {
             x: (parent.width - self.width) / 2;
@@ -1430,6 +1443,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.edit-id != "" : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.edit-cancel(); }
         SceneEditor {
             x: (parent.width - self.width) / 2;
@@ -1437,6 +1453,9 @@ export component PlayPage inherits Rectangle {
         }
     }
     if Play.picker != "" : Scrim {
+        left: root.left;
+        top: root.top;
+        pad: Theme.window-pad;
         dismiss => { Play.close-picker(); }
         Picker {
             x: (parent.width - self.width) / 2;

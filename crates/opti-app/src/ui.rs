@@ -1836,6 +1836,8 @@ fn press_keys(window: &slint::Window, keys: &str) {
             ("enter", _) => press(Key::Return.into()),
             ("tab", _) => press(Key::Tab.into()),
             ("space", _) => press(" ".into()),
+            ("right", _) => press(Key::RightArrow.into()),
+            ("left", _) => press(Key::LeftArrow.into()),
             (_, Some(key)) => {
                 window.dispatch_event(Event::KeyPressed { text: Key::Control.into() });
                 press(key.into());

@@ -398,6 +398,7 @@ component ApplyBar inherits Glass {
         VerticalLayout {
             alignment: center;
             PillButton {
+                on-glass: true;
                 height: 42px;
                 text: Tr.t("tweaks.reset");
                 enabled: root.waiting;
@@ -407,6 +408,7 @@ component ApplyBar inherits Glass {
         VerticalLayout {
             alignment: center;
             PillButton {
+                on-glass: true;
                 height: 42px;
                 primary: true;
                 text: Tweaks.busy ? Tr.t("tweaks.applying") : Tr.t("tweaks.apply");

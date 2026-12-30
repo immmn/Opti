@@ -146,6 +146,8 @@ export component PillButton inherits Rectangle {
     in property <bool> primary;
     // Вимкнена кнопка приглушена кольором і не реагує на клік.
     in property <bool> enabled: true;
+    // On glass or on the backdrop itself: the usual face is nearly the colour of light glass there.
+    in property <bool> on-glass;
     callback clicked();
 
     accessible-role: button;
@@ -167,6 +169,8 @@ export component PillButton inherits Rectangle {
         background: root.primary && root.enabled
             ? (touch.pressed ? Theme.invert.mix(Theme.card, 0.74)
                 : touch.has-hover ? Theme.invert.mix(Theme.card, 0.86) : Theme.invert)
+            : root.on-glass
+                ? Theme.text.with-alpha(touch.pressed ? 0.12 : touch.has-hover && root.enabled ? 0.16 : 0.08)
             : (touch.pressed ? Theme.hover : touch.has-hover && root.enabled ? Theme.border : Theme.raised);
         animate background { duration: Theme.ms(150ms); }
     }
@@ -1146,7 +1150,17 @@ export component Scrim inherits Rectangle {
     property <float> dim: 0;
     animate dim { duration: Theme.ms(140ms); easing: ease-out; }
     init => { root.dim = 0.72; }
-    background: Theme.bg.with-alpha(root.dim);
+    // A page that reaches the edges of the window is dimmed up to them: how far the dimming goes past this element.
+    in property <length> left;
+    in property <length> top;
+    in property <length> pad;
+    Rectangle {
+        x: -root.left;
+        y: -root.top;
+        width: root.width + root.left + root.pad;
+        height: root.height + root.top + root.pad;
+        background: Theme.bg.with-alpha(root.dim);
+    }
     TouchArea { clicked => { root.dismiss(); } }
     start := FocusScope {
         width: 0px;

@@ -134,6 +134,7 @@ component OutCard inherits Rectangle {
             padding-top: 9px;
             alignment: start;
             PillButton {
+                on-glass: true;
                 height: 32px;
                 text: root.out.action;
                 clicked => { Dial.ask(root.index); }

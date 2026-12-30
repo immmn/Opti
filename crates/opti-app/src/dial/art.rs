@@ -87,7 +87,7 @@ impl Place {
     pub fn mark_room(&self, n: usize, of: usize) -> f32 {
         let x = self.mark(n, of)[0];
         let right = self.cell[0] - GLASS[0] * CELL * self.unit - x;
-        2.0 * (x + 10.0).min(if x > self.knob[0] + 1.0 { right } else { 70.0 }).min(70.0)
+        2.0 * (x + 4.0).min(if x > self.knob[0] + 1.0 { right } else { 70.0 }).min(70.0)
     }
 
     /// Where the name of a mark stands: 0 — off, then the scenes.
