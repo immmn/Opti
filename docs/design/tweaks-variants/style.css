@@ -8,7 +8,8 @@ h1,h2,p{margin:0;font-size:inherit}
 
 /* Смуга макета: не частина Opti */
 .mock{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px;background:#22252a;color:#f2f3f5}
-.mock p{color:#c3c8cf;font-size:13px;flex:1 1 260px}
+.mock p{color:#c3c8cf;font-size:13px;flex:1 1 100%;min-height:18px}
+.seg span{align-self:center;padding:0 4px 0 12px;color:#c3c8cf;font-size:13px}
 .seg{display:flex;border:1px solid #6b727c;border-radius:6px;overflow-x:auto;flex:0 1 auto}
 .seg button{height:34px;padding:0 12px;white-space:nowrap;flex:none}
 .seg button[aria-pressed=true]{background:#f2f3f5;color:#16181c;font-weight:600}
@@ -63,7 +64,8 @@ b,.num{font-variant-numeric:tabular-nums}
 .sw::after{content:'';position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:transform .22s cubic-bezier(.2,.8,.2,1)}
 [aria-checked=true]>.sw{background:var(--on);box-shadow:none}[aria-checked=true]>.sw::after{transform:translateX(18px);background:var(--knob)}
 [aria-disabled=true]>.sw{background:var(--dis);box-shadow:none}[aria-disabled=true]>.sw::after{background:var(--disk);box-shadow:none}
-.scr{overflow-y:auto;padding-bottom:16px;mask-image:linear-gradient(#000 calc(100% - 20px),transparent);scrollbar-width:thin;scrollbar-color:var(--track) transparent}
+.scr{overflow-y:auto;flex:1;padding-bottom:16px;mask-image:linear-gradient(#000 calc(100% - 20px),transparent);scrollbar-width:none}
+.scr::-webkit-scrollbar{display:none}
 
 /* Кнопка деталі */
 .pt{display:flex;align-items:center;gap:12px;border-radius:20px;transition:background-color .15s,box-shadow .15s;width:100%}
@@ -94,8 +96,27 @@ b,.num{font-variant-numeric:tabular-nums}
 .ok{color:var(--ok)}
 
 .model{position:absolute;pointer-events:none}
-.model img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;animation:in .45s ease-out}
-.model img.out{opacity:0;transition:opacity .45s ease-out}
+.model .scene,.model .lay,.model img,.model svg{position:absolute;inset:0;width:100%;height:100%}
+.model .scene{animation:in .45s ease-out}.model .out{opacity:0;transition:opacity .45s ease-out}
+.lay{isolation:isolate}
+.lay .add{mix-blend-mode:plus-lighter;transition:opacity .7s ease-out}
+/* Плата й Windows на ПК */
+.dim{filter:brightness(.5) saturate(.55)}
+.ghost{opacity:.16}
+.cut{mask:var(--m) 0 0/100% 100%}
+.tr path{fill:none;stroke:var(--glow);stroke-width:1.8;stroke-linejoin:round;opacity:.45}
+.tr .go{stroke:color-mix(in srgb,var(--glow) 55%,#fff);stroke-width:3;stroke-linecap:round;stroke-dasharray:9 91;opacity:1;animation:go 2.6s linear infinite}
+@keyframes go{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+.art{overflow:visible}
+.art .pane{fill:color-mix(in srgb,var(--deep) 82%,var(--glow));stroke:var(--glow);stroke-width:3}
+.art .edge{fill:none;stroke:var(--glow);stroke-width:3;opacity:.7}
+.art .bar1{fill:var(--glow);opacity:.4;transition:opacity .5s}.art .on .bar1{opacity:.9}
+.art .pill{fill:transparent;stroke:var(--glow);stroke-width:3;opacity:.55;transition:fill .5s,opacity .5s}.art .on .pill{fill:var(--glow);opacity:1}
+.art .dot{fill:var(--glow);opacity:.55;transition:transform .5s ease-out,fill .5s}.art .on .dot{fill:var(--deep);opacity:1;transform:translateX(29px)}
+.art .mark .pill{stroke:#fff;opacity:1;stroke-dasharray:9 6}
+.holo{animation:float 5s ease-in-out infinite alternate}.holo .pane{fill-opacity:.84}
+.holo .beam{fill:var(--glow);opacity:.13}
+@keyframes float{from{transform:translateY(-3px)}to{transform:translateY(4px)}}
 @keyframes in{from{opacity:0}}
 .swap{animation:in .22s ease-out}
 .hot{position:absolute;border-radius:14px}
@@ -161,4 +182,21 @@ b,.num{font-variant-numeric:tabular-nums}
 .v5 .c2 .row{padding-block:9px}.v5 .c2 .row .d,.v5 .c2 .row .tag{display:none}.v5 .c2 .row .n{font-size:14px}
 .v5 .none{padding:20px 14px;color:var(--mu)}
 
+/* Повзунок прокрутки. Смуга для миші завширшки 22, малюнок у ній вужчий */
+.sb{position:absolute;right:1px;width:22px;z-index:3;touch-action:none;cursor:grab}.sb.drag{cursor:grabbing}
+.sb .th{position:absolute;left:50%;top:0;transform:translate(-50%,var(--y,0))}
+.b0 .th{width:4px;border-radius:5px;background:var(--off-l);opacity:.75;transition:width .16s ease-out,background-color .16s,opacity .16s}
+.b0:hover .th{width:10px;opacity:1}.b0.drag .th{width:10px;opacity:1;background:var(--on)}
+.b1::before{content:'';position:absolute;inset:0 4px;border-radius:7px;background:var(--groove);box-shadow:inset 0 1px 3px #0003}
+.b1 .th{width:14px;border-radius:7px;background:var(--raised);box-shadow:0 0 0 1.5px var(--off-l),0 2px 6px #0003;transition:background-color .16s}
+.b1 .th::after{content:'';position:absolute;left:4px;right:4px;top:50%;height:9px;margin-top:-5px;background:linear-gradient(var(--off-l) 0 0) 0 0/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 50%/100% 1.5px,linear-gradient(var(--off-l) 0 0) 0 100%/100% 1.5px;background-repeat:no-repeat}
+.b1:hover .th{background:var(--hover)}.b1.drag .th{background:var(--on);box-shadow:0 2px 6px #0004}.b1.drag .th::after{opacity:0}
+.b2::before{content:'';position:absolute;inset:0 10px;border-radius:1px;background:var(--off-l);opacity:.45}
+.b2 .th{width:16px;scale:calc(1 - (var(--sy,1) - 1)*.4) var(--sy,1);transition:scale .28s cubic-bezier(.2,1.5,.4,1);border-radius:50% 50% 50% 50%/62% 62% 38% 38%;background:radial-gradient(circle at 34% 40%,#fff 0 9%,transparent 24%),linear-gradient(160deg,color-mix(in srgb,var(--on) 60%,#fff),var(--on) 65%);box-shadow:0 3px 8px color-mix(in srgb,var(--on) 45%,transparent)}
+.b3 .ticks{position:absolute;inset:0}.b3 i{position:absolute;right:6px;width:8px;height:2.5px;margin-top:-1px;border-radius:2px;background:var(--off-l);opacity:.65}
+.b3 i.on{background:var(--on);opacity:1}.b3 i.mark{width:14px;right:4px;height:4px;margin-top:-2px;background:var(--ink);opacity:1}
+.b3 .th{width:20px;border-radius:7px;background:color-mix(in srgb,var(--on) 14%,transparent);box-shadow:inset 0 0 0 1.5px var(--off-l);transition:background-color .16s}
+.b3:hover .th{background:color-mix(in srgb,var(--on) 26%,transparent)}.b3.drag .th{box-shadow:inset 0 0 0 2px var(--on)}
+
+.still *,.still *::before,.still *::after{animation:none!important;transition:none!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

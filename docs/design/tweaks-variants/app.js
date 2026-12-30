@@ -14,11 +14,25 @@ const VARIANTS = [
   ['Світло в деталях', 'Що більше ввімкнено, то яскравіше світить деталь. Натисніть її, щоб побачити перелік.'],
   ['Що ще ввімкнути', 'Два списки: що можна ввімкнути й що вже працює. Після застосування рядок переходить праворуч.'],
 ];
+// Другий варіант у чотирьох виглядах: як показати на ПК, що ввімкнено, а також плату й Windows, які не піднімеш
+const SUBS = [
+  ['2. Як був', VARIANTS[1][1]],
+  ['2а. Зі світлом', 'Деталь на ПК світить тим яскравіше, що більше в ній увімкнено. Позначте щось і натисніть «Застосувати».'],
+  ['2б. Плата окремо', 'Плата: решта ПК стає прозорою, на платі світяться доріжки. Windows: показано на екрані помпи.'],
+  ['2в. Плата знизу', 'Плата: усі деталі піднімаються над нею. Windows: вікно висить над ПК, його перемикачі повторюють список.'],
+];
+// Повзунок прокрутки: його можна тягнути, а натискання на доріжку прокручує до того місця
+const BARS = [
+  ['А. Лінія', 'Повзунок А: тонка лінія, як зараз. Під курсором товщає, щоб її легко було схопити.'],
+  ['Б. Капсула', 'Повзунок Б: помітна капсула в жолобі, завжди однакова.'],
+  ['В. Крапля', 'Повзунок В: крапля води. Тягнеться за рухом і знову збирається.'],
+  ['Г. Мітки', 'Повзунок Г: риска на кожну оптимізацію. Яскраві діють, довгі білі позначені; рамка показує, що зараз видно.'],
+];
 // Чого на цьому вигаданому ПК увімкнути не можна й чому
 const BLOCK = { copilot: 'Тут Copilot — окрема програма: її можна видалити в «Програмах»', svc_bluetooth: 'Є Bluetooth — служби потрібні' };
 const byId = Object.fromEntries(TW.map(t => [t.id, t]));
 var st = {
-  v: 0, part: 'cpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
+  v: 1, sub: 1, bar: 0, note: '', part: 'gpu', eye: 'tide', dark: false, open: false, only: '', point: true, busy: false, few: false, done: 0, profile: '',
   on: new Set('power_plan menu_delay game_mode startup_delay ads ad_id show_ext web_search no_ducking windowed_opt dark_mode'.split(' ')), pend: new Set(['game_dvr', 'diagtrack']),
 };
 const want = id => st.on.has(id) !== st.pend.has(id);
@@ -38,6 +52,21 @@ const rows = p => of(p).map(t => row(t)).join('');
 const parts = (w, h, small) => Object.keys(PARTS).map(p => `<button class="pt${small === 'gl' ? ' gl' : ''}" data-part="${p}">${pic(p, w, h)}<span><b>${PARTS[p][0]}</b>${small && small !== 'gl' ? '<small data-count></small>' : ''}</span></button>`).join('');
 const profiles = () => `<div class="pf" role="group" aria-label="Профілі">${PROF.map(p => `<button data-prof="${p.id}" title="${p.d}">${p.n}</button>`).join('')}</div>`;
 const model = () => `<div class="model" id="model" role="img" aria-label="Модель вашого ПК"></div>`;
+// ПК без світла, а поверх — світло кожної деталі окремо
+const LIGHTS = { 1: 'cpu', 2: 'gpu', 3: 'ram', 4: 'board', 5: 'nvme' };
+const lay = (s, c = '') => `<div class="lay ${c}"><img src="${url(`a-${s}-${st.eye}`)}" alt="">${(s === 'o' ? [4] : Object.keys(LIGHTS)).map(k => `<img class="add" data-light="${LIGHTS[k]}" src="${url(`l-${s === 'h' ? 9 : s}-${k}-${st.eye}`)}" alt="">`).join('')}</div>`;
+const traces = s => `<svg class="tr" viewBox="0 0 1000 760">${TRACES[s].map((d, i) => `<path d="${d}"/><path class="go" pathLength="100" style="animation-delay:${-(i * 37 % 26) / 10}s" d="${d}"/>`).join('')}</svg>`;
+// Вікно Windows: десять перемикачів — десять її оптимізацій; світяться ті, що діють
+const desk = back => `${back ? '<rect width="640" height="374" fill="var(--deep)"/><rect x="205" y="334" width="230" height="28" rx="9" fill="var(--glow)" opacity=".28"/>' + [0, 1, 2, 3, 4].map(i => `<rect x="${224 + i * 41}" y="340" width="26" height="16" rx="4" fill="var(--glow)" opacity="${i ? .5 : 1}"/>`).join('') : ''}<g${back ? ' transform="translate(70 22) scale(.78 .8)"' : ''}><rect class="pane" x="3" y="3" width="634" height="368" rx="22"/><path d="M3 62H637" class="edge"/><circle cx="34" cy="33" r="9" fill="var(--glow)"/><rect x="56" y="26" width="150" height="14" rx="7" fill="var(--glow)" opacity=".6"/><path d="M536 33h20M577 24h18v18h-18zM612 24l16 16M628 24l-16 16" class="edge"/>${of('win').map((t, i) => { const x = 30 + (i % 2) * 305, y = 84 + (i >> 1) * 56; return `<g data-lamp="${t.id}"><rect class="bar1" x="${x}" y="${y + 12}" width="${150 + (i * 53) % 50}" height="13" rx="6.5"/><rect class="pill" x="${x + 212}" y="${y}" width="66" height="37" rx="18.5"/><circle class="dot" cx="${x + 230.5}" cy="${y + 18.5}" r="12"/></g>`; }).join('')}</g>`;
+const PUMP = 'matrix(.17629 -.10178 .13293 .20995 370.615 301.381)', HOLO = 'matrix(.453 -.2615 0 .52 312 158)';
+function scene(p) {
+  const sub = st.v === 1 ? st.sub : 0;
+  if (sub === 2 && p === 'board') return lay('o') + traces('o') + `<div class="lay ghost"><img src="${url(`a-9-${st.eye}`)}" alt=""></div>`;
+  if (sub === 3 && p === 'board') return lay('x') + traces('x');
+  if (sub === 2 && p === 'win') return lay('h', 'dim') + `<div class="lay cut" style="--m:url(${url('mask-pump')})"><img src="${url(`a-h-${st.eye}`)}" alt=""></div><svg class="art" viewBox="0 0 1000 760"><g transform="${PUMP}">${desk(1)}</g></svg>`;
+  if (sub === 3 && p === 'win') return lay('9', 'dim') + `<svg class="art holo" viewBox="0 0 1000 760"><path class="beam" d="M371 301L483 236L602 324L602 -9L312 158L312 352L420 380Z"/><g transform="${HOLO}">${desk(0)}</g></svg>`;
+  return lay(MODEL[p] ?? 9);
+}
 const head = () => `<header id="head"></header>`;
 const headText = p => `<h2>${PARTS[p][0]}</h2><p class="mu">${PARTS[p][1]}</p>`;
 const totals = () => '<p class="mu" data-total></p>';
@@ -63,23 +92,53 @@ function sky(c) {
 }
 function paint() {
   const e = EYES.find(x => x.id === st.eye), s = e[st.dark ? 'dark' : 'light'], p = s.p, w = $('#win');
-  const vars = { ink: p.text, mu: p['text-2'], ln: p.outline, raised: p.raised, hover: p.hover, track: p['ring-lit'], inv: p.invert, 'inv-t': p['invert-text'], on: '#' + s.accent, off: `color-mix(in srgb,${p['text-3']} ${st.dark ? 45 : 80}%,transparent)`, 'off-l': p['text-3'], dis: p['disabled-fill'], disk: p['disabled-knob'], bgt: p['bg-text'], bgm: p['bg-text-2'], ok: `color-mix(in srgb,${p.ok} 55%,${p.text})`, tag: `color-mix(in srgb,#${s.accent} ${st.dark ? 40 : 72}%,${p.text})`, glow: '#' + e.dark.accent, knob: st.dark ? '#10202c' : '#fff', dim: st.dark ? .62 : 1,
+  const vars = { ink: p.text, mu: p['text-2'], ln: p.outline, raised: p.raised, hover: p.hover, track: p['ring-lit'], inv: p.invert, 'inv-t': p['invert-text'], on: '#' + s.accent, off: `color-mix(in srgb,${p['text-3']} ${st.dark ? 45 : 80}%,transparent)`, 'off-l': p['text-3'], dis: p['disabled-fill'], disk: p['disabled-knob'], bgt: p['bg-text'], bgm: p['bg-text-2'], ok: `color-mix(in srgb,${p.ok} 55%,${p.text})`, tag: `color-mix(in srgb,#${s.accent} ${st.dark ? 40 : 72}%,${p.text})`, glow: '#' + e.dark.accent, deep: e.dark.p['bg-2'], groove: `color-mix(in srgb,${p['text-3']} 20%,transparent)`, knob: st.dark ? '#10202c' : '#fff', dim: st.dark ? .62 : 1,
     pend: st.dark ? `color-mix(in srgb,${p.raised} 75%,transparent)` : `color-mix(in srgb,#${s.accent} 9%,transparent)`, gl: st.dark ? 'linear-gradient(150deg,#ffffff33,#ffffff12 45%,#ffffff21)' : 'linear-gradient(150deg,#ffffffd1,#ffffff8f 50%,#ffffffb8)', sh: st.dark ? 'inset 1.5px 1.5px 1px #ffffff78,inset -1px -1px 1px #ffffff3d,0 14px 34px #020c2459' : 'inset 1.5px 1.5px 1px #fff,inset -1px -1px 1px #ffffffb3,0 0 0 1px #1b45681a,0 12px 30px #1b456829' };
   for (const [k, v] of Object.entries(vars)) w.style.setProperty('--' + k, v);
   w.className = `win v${st.v + 1}`;
   w.innerHTML = `${sky(s.sky)}<div class="gl rail">${RAIL.map(n => `<span${n === 'sl' ? ' class="on"' : ''}>${ic(n)}</span>`).join('')}</div>${PAGES[st.v]()}<div class="wc" aria-hidden="true"><span><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></span><span><svg viewBox="0 0 12 12"><path d="M1.5 1.5h9v9h-9z"/></svg></span><span><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></span></div>`;
-  show(st.part); lists(); sync();
+  show(st.part); lists(); bars(); sync();
   const sc = $('#scroll'); if (sc) { sc.onscroll = spy; if (st.part !== 'cpu') sc.scrollTop = $('#s-' + st.part).offsetTop - 6; spy(); }
   $$('#variants button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.v)); $$('#mode button').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.dark === st.dark)); $$('#eyes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.eye === st.eye));
-  $('#about').textContent = VARIANTS[st.v][1];
+  $('#subs').hidden = st.v !== 1; $$('#subs button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.sub));
+  $$('#bars button').forEach((b, i) => b.setAttribute('aria-pressed', i === st.bar));
+  $('#about').textContent = st.note || (st.v === 1 ? SUBS[st.sub][1] : VARIANTS[st.v][1]);
 }
 // Вибрана деталь: заголовок, рядки, модель
 function show(p) {
   st.part = p; $$('[data-part]').forEach(b => b.setAttribute('aria-current', b.dataset.part === p));
-  if ($('#head')) { $('#head').innerHTML = headText(p); $('#rows').innerHTML = `<div class="swap">${rows(p)}</div>`; $('#rows').scrollTop = 0; }
-  const m = $('#model'); if (!m) return; $$('img', m).forEach(i => { i.className = 'out'; setTimeout(() => i.remove(), 460); });
-  m.append(Object.assign(new Image(), { alt: '', src: url(`m-${MODEL[p] ?? 9}-${st.eye}`) }));
+  if ($('#head')) { $('#head').innerHTML = headText(p); $('#rows').innerHTML = `<div class="swap">${rows(p)}</div>`; $('#rows').scrollTop = 0; bars(); }
+  const m = $('#model'); if (!m) return; [...m.children].forEach(i => { i.classList.add('out'); setTimeout(() => i.remove(), 460); });
+  m.append(Object.assign(document.createElement('div'), { className: 'scene', innerHTML: scene(p) }));
 }
+// ——— Повзунок прокрутки ———
+function bars() {
+  $$('#win .scr').forEach(s => {
+    let b = s.nextElementSibling; if (!b?.classList.contains('sb')) { b = document.createElement('div'); s.after(b); b.innerHTML = '<div class="ticks"></div><div class="th"></div>'; s.addEventListener('scroll', () => place(s, b)); b.addEventListener('pointerdown', e => grab(e, s, b)); }
+    b.className = `sb b${st.bar}`; b.hidden = s.scrollHeight <= s.clientHeight + 1; if (b.hidden) return;
+    b.setAttribute('role', 'scrollbar'); b.setAttribute('aria-orientation', 'vertical'); b.setAttribute('aria-label', 'Прокрутка'); if (s.id) b.setAttribute('aria-controls', s.id);
+    b.style.top = s.offsetTop + 4 + 'px'; b.style.height = s.clientHeight - 8 + 'px';
+    const H = s.scrollHeight, box = s.getBoundingClientRect(), k = box.height / s.clientHeight;
+    $('.ticks', b).innerHTML = st.bar === 3 ? $$('.row', s).map(r => { const q = r.getBoundingClientRect(); return `<i data-tick="${r.dataset.tw}" style="top:${((q.top + q.height / 2 - box.top) / k + s.scrollTop) / H * 100}%"></i>`; }).join('') : '';
+    place(s, b);
+  });
+}
+const thumb = (s, h) => st.bar === 2 ? 34 : Math.max(36, h * s.clientHeight / s.scrollHeight);
+function place(s, b) {
+  const h = s.clientHeight - 8, t = thumb(s, h), far = s.scrollHeight - s.clientHeight, y = (h - t) * s.scrollTop / far, th = $('.th', b), now = performance.now();
+  // Крапля тягнеться за рухом
+  if (st.bar === 2 && b.was) { const v = (y - b.y) / Math.max(8, now - b.was); th.style.setProperty('--sy', 1 + Math.min(.75, Math.abs(v) * .5)); th.style.transformOrigin = v > 0 ? '50% 100%' : '50% 0'; clearTimeout(b.calm); b.calm = setTimeout(() => th.style.setProperty('--sy', 1), 60); }
+  b.y = y; b.was = now; th.style.height = t + 'px'; th.style.setProperty('--y', y + 'px'); b.setAttribute('aria-valuenow', Math.round(100 * s.scrollTop / far));
+}
+function grab(e, s, b) {
+  if (e.button) return; e.preventDefault(); const th = $('.th', b), box = b.getBoundingClientRect(), k = box.height / b.clientHeight, t = th.offsetHeight, room = b.clientHeight - t, far = s.scrollHeight - s.clientHeight;
+  const at = ev => (ev.clientY - box.top) / k, on = at(e) >= b.y && at(e) <= b.y + t, hold = on ? at(e) - b.y : t / 2;
+  if (!on) s.scrollTo({ top: (at(e) - hold) / room * far, behavior: calm.matches ? 'auto' : 'smooth' });
+  b.setPointerCapture(e.pointerId); b.classList.add('drag');
+  const move = ev => { s.scrollTop = (at(ev) - hold) / room * far; }, end = () => { b.classList.remove('drag'); b.removeEventListener('pointermove', move); };
+  b.addEventListener('pointermove', move); b.addEventListener('pointerup', end, { once: true }); b.addEventListener('pointercancel', end, { once: true });
+}
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
 function lists() {
   const can = $('#can'); if (!can) return; const l = TW.filter(t => !st.only || t.part === st.only), a = l.filter(t => !st.on.has(t.id)).sort((x, y) => !!BLOCK[x.id] - !!BLOCK[y.id] || y.rec - x.rec), b = l.filter(t => st.on.has(t.id));
   can.innerHTML = a.map(t => row(t, 1)).join('') || '<p class="none">Тут уже ввімкнено все.</p>'; $('#has').innerHTML = b.map(t => row(t, 1)).join('') || '<p class="none">Поки нічого не ввімкнено.</p>'; $('#n1').textContent = a.length; $('#n2').textContent = b.length;
@@ -97,6 +156,9 @@ function apply(kind) {
 function sync() {
   $$('[data-tw]').forEach(r => { const id = r.dataset.tw; r.setAttribute('aria-checked', want(id)); r.classList.toggle('pend', st.pend.has(id)); $('.st', r).textContent = want(id) ? 'увімкнеться' : 'вимкнеться'; });
   $$('[data-pic]').forEach(x => x.style.setProperty('--lit', share(x.dataset.pic)));
+  $$('[data-light]').forEach(x => { x.style.opacity = st.v === 1 && st.sub ? share(x.dataset.light) : 1; });
+  $$('[data-lamp]').forEach(x => { x.classList.toggle('on', st.on.has(x.dataset.lamp)); x.classList.toggle('mark', st.pend.has(x.dataset.lamp)); });
+  $$('[data-tick]').forEach(x => { x.className = st.pend.has(x.dataset.tick) ? 'mark' : st.on.has(x.dataset.tick) ? 'on' : ''; });
   $$('[data-count]').forEach(x => { x.textContent = count(x.dataset.count || x.closest('[data-part]').dataset.part); });
   $$('[data-rec]').forEach(b => { b.hidden = recs(of(b.dataset.rec)).every(t => want(t.id)); });
   $$('[data-few]').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.few === st.few));
@@ -110,9 +172,9 @@ const set = (id, on) => { if (BLOCK[id]) return; st.on.has(id) === on ? st.pend.
 $('#win').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled || st.busy) return; const d = b.dataset;
   if (d.tw) { if (BLOCK[d.tw]) return; set(d.tw, !want(d.tw)); st.profile = ''; st.done = 0; }
-  else if (d.part && st.v === 2) return $('#scroll').scrollTo({ top: $('#s-' + d.part).offsetTop - 6, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  else if (d.part && st.v === 2) return $('#scroll').scrollTo({ top: $('#s-' + d.part).offsetTop - 6, behavior: calm.matches ? 'auto' : 'smooth' });
   else if (d.part) show(d.part);
-  else if ('only' in d) { st.only = d.only; lists(); }
+  else if ('only' in d) { st.only = d.only; lists(); bars(); }
   else if (d.open) { st.part = d.open; st.open = true; paint(); $('[data-back]').focus({ focusVisible: false }); return; }
   else if ('back' in d) { st.open = false; paint(); $(`[data-open="${st.part}"]`).focus({ focusVisible: false }); return; }
   else if (d.rec) { recs(of(d.rec)).forEach(t => set(t.id, true)); st.profile = ''; st.done = 0; }
@@ -120,16 +182,18 @@ $('#win').addEventListener('click', e => {
   else if ('few' in d) { st.few = !!d.few; st.part = 'cpu'; paint(); $(`[data-few="${d.few}"]`).focus({ focusVisible: false }); return; }
   else if ('point' in d) st.point = !st.point;
   else if ('reset' in d) { st.pend.clear(); st.profile = ''; }
-  else if ('apply' in d) { st.busy = true; setTimeout(() => { st.done = st.pend.size; st.pend.forEach(id => st.on.has(id) ? st.on.delete(id) : st.on.add(id)); st.pend.clear(); st.busy = false; st.profile = ''; lists(); sync(); }, 1100); }
+  else if ('apply' in d) { st.busy = true; setTimeout(() => { st.done = st.pend.size; st.pend.forEach(id => st.on.has(id) ? st.on.delete(id) : st.on.add(id)); st.pend.clear(); st.busy = false; st.profile = ''; lists(); bars(); sync(); }, 1100); }
   sync();
 });
 // Деталі прямо на моделі: натискання вибирає, наведення підсвічує її картку
 $('#win').addEventListener('pointerover', e => { const p = e.target.dataset?.hot; $$('.v2 .pt').forEach(b => b.classList.toggle('lit', b.dataset.part === p)); });
 $('#win').addEventListener('click', e => { const p = e.target.dataset?.hot; if (p) { show(p); sync(); } });
 $('#variants').innerHTML = VARIANTS.map(([n], i) => `<button data-v="${i}">${i + 1}. ${n}</button>`).join('');
+$('#subs').innerHTML = SUBS.map(([n], i) => `<button data-sub="${i}">${n}</button>`).join('');
+$('#bars').innerHTML += BARS.map(([n], i) => `<button data-bar="${i}">${n}</button>`).join('');
 $('#eyes').innerHTML = EYES.map(e => `<button data-eye="${e.id}" aria-label="${e.n}" title="${e.n}" style="--c:#${e.dark.accent}"></button>`).join('');
-$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if (d.v) { st.v = +d.v; st.open = false; } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
+$('.mock').addEventListener('click', e => { const d = e.target.closest('button')?.dataset; if (!d) return; if (d.v) { st.v = +d.v; st.open = false; } if (d.sub) st.sub = +d.sub; st.note = ''; if (d.bar) { st.bar = +d.bar; st.note = BARS[st.bar][1]; if ($$('#win .sb').every(b => b.hidden)) st.part = 'win'; } if ('dark' in d) st.dark = !!d.dark; if (d.eye) st.eye = d.eye; paint(); });
 const fit = () => { const f = $('#fit'), k = Math.min((f.clientWidth - 24) / 1120, (f.clientHeight - 24) / 752, 1.25); $('#win').style.transform = `scale(${k})`; };
-// #4-tide-night-gpu відкриває макет одразу на потрібному варіанті, оці, режимі й деталі
-for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) st.v = w - 1; if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; }
+// #4-tide-night-gpu чи #2b-tide-board відкриває макет одразу на потрібному варіанті, оці, режимі й деталі
+for (const w of location.hash.slice(1).split('-')) { if (/^[1-5]$/.test(w)) { st.v = w - 1; st.sub = 0; } if (/^2[abc]$/.test(w)) { st.v = 1; st.sub = ' abc'.indexOf(w[1]); } if (EYES.some(e => e.id === w)) st.eye = w; if (w === 'night') st.dark = true; if (PARTS[w]) st.part = w; if (w === 'open') st.open = true; if (/^bar[1-4]$/.test(w)) st.bar = w[3] - 1; if (w === 'still') document.documentElement.classList.add('still'); }
 new ResizeObserver(fit).observe($('#fit')); paint();
