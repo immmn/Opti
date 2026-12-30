@@ -73,6 +73,8 @@ pub struct Page {
     choice: Choice,
     hot: Option<String>,
     last: Option<Instant>,
+    /// The last frame is not on screen yet.
+    waits: bool,
     /// When the last reading was taken and when it came here, and how often they come.
     sampled_at: Option<Instant>,
     wave_from: Option<Instant>,
@@ -535,7 +537,7 @@ fn run() {
     FRAMES.with(|t| {
         if !t.running() {
             with(|p| p.last = None);
-            t.start(TimerMode::Repeated, FRAME, || {
+            t.start(TimerMode::Repeated, ui::beat(&window, FRAME), || {
                 if ui::home_shown() {
                     tick();
                     let due = with(|p| {
@@ -555,10 +557,11 @@ fn run() {
 
 /// A tick of the timer. While parts move, `drawn` leads and the timer only makes sure it goes on.
 fn tick() {
-    if with(|p| !p.moving() || p.last.is_none_or(|last| last.elapsed() >= FRAME)) {
+    if with(|p| (!p.moving() && !p.waits) || p.last.is_none_or(|last| last.elapsed() >= FRAME)) {
         frame();
     }
-    let every = if ui::focused() { FRAME } else { AWAY };
+    let Some(window) = ui::window() else { return };
+    let every = ui::beat(&window, if ui::focused() { FRAME } else { AWAY });
     FRAMES.with(|t| {
         if t.running() && t.interval() != every {
             t.set_interval(every);
@@ -569,8 +572,14 @@ fn tick() {
 /// The window is drawing a frame. While parts move the next one is begun right after it: at the monitor's
 /// rate where there is time for that, and never a frame that nobody would see.
 pub fn drawn() {
-    if FRAMES.with(Timer::running) && with(|p| p.moving()) {
-        let _ = slint::invoke_from_event_loop(frame);
+    if FRAMES.with(Timer::running) {
+        let shown = with(|p| std::mem::take(&mut p.waits));
+        if with(|p| p.moving()) {
+            let _ = slint::invoke_from_event_loop(frame);
+        } else if shown {
+            // Counted from here the frames come at equal gaps.
+            FRAMES.with(Timer::restart);
+        }
     }
     super::bench::drawn();
 }
@@ -585,6 +594,7 @@ fn frame() {
     with(|p| {
         let now = Instant::now();
         let dt = p.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
+        p.waits = true;
         let index = |id: &String| p.parts.iter().position(|part| part.device.id == *id);
         let (chosen, hot) = (p.chosen(), p.hot.as_ref().and_then(index));
         let open = p.choice != Choice::Nothing;

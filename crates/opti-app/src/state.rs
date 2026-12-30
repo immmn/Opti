@@ -326,6 +326,8 @@ pub struct App {
     library: RwLock<Library>,
     presets_dir: PathBuf,
     settings: Mutex<Settings>,
+    /// Хто змінює налаштування: зміни йдуть по одній і в тому ж порядку лягають на диск.
+    changing: Mutex<()>,
     settings_path: PathBuf,
     settings_writable: AtomicBool,
     settings_unsaved: AtomicBool,
@@ -452,6 +454,7 @@ impl App {
             oversized_presets: AtomicUsize::new(oversized),
             presets_dir: dir.join("presets"),
             settings: Mutex::new(settings),
+            changing: Mutex::new(()),
             settings_path,
             settings_writable: AtomicBool::new(writable),
             settings_unsaved: AtomicBool::new(false),
@@ -464,35 +467,47 @@ impl App {
         }
     }
 
+    /// Замок береться лише на мить: вікно читає налаштування щокроку, тож під ним не можна ні
+    /// працювати з диском, ні питати Windows про пристрої. Змінюють налаштування через [`App::edit`].
     pub fn settings(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Змінює налаштування й одразу зберігає їх на диск.
     pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) {
-        let mut settings = self.fresh_settings();
+        let (_one, mut settings) = self.edit_fresh();
         change(&mut settings);
-        self.save_settings(&settings);
+        self.save_settings(settings);
     }
 
-    /// Налаштування перед зміною. Якщо на старті файл не прочитався, спершу пробує ще раз.
-    fn fresh_settings(&self) -> MutexGuard<'_, Settings> {
-        let mut settings = self.settings();
+    /// Копія налаштувань, яку можна змінювати: доки живе замок, інших змін немає. Готову копію
+    /// записує `save_settings` чи `save_pins`. Порядок замків: `changing`, потім `settings`.
+    fn edit(&self) -> (MutexGuard<'_, ()>, Settings) {
+        let one = self.changing.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = self.settings().clone();
+        (one, copy)
+    }
+
+    /// Те саме. Якщо на старті файл не прочитався, спершу пробує ще раз.
+    fn edit_fresh(&self) -> (MutexGuard<'_, ()>, Settings) {
+        let (one, mut settings) = self.edit();
         if !self.settings_writable.load(Ordering::SeqCst) {
             if let Some(saved) = Settings::load_checked(&self.settings_path) {
-                *settings = saved;
+                settings = saved;
+                *self.settings() = settings.clone();
                 self.settings_writable.store(true, Ordering::SeqCst);
             }
         }
-        settings
+        (one, settings)
     }
 
     pub fn settings_unsaved(&self) -> bool {
         self.settings_unsaved.load(Ordering::SeqCst)
     }
 
-    fn save_settings(&self, settings: &Settings) {
-        let saved = self.write_settings(settings);
+    fn save_settings(&self, settings: Settings) {
+        *self.settings() = settings.clone();
+        let saved = self.write_settings(&settings);
         self.note_unsaved(!saved);
     }
 
@@ -517,14 +532,9 @@ impl App {
 
     /// Закріплення на диску мусить збігатися з конфігом: зберігає `next`, а як не вдалося — повертає
     /// файли Equalizer APO (`undo`) й лишає налаштування, як були.
-    fn save_pins(
-        &self,
-        settings: &mut Settings,
-        next: Settings,
-        undo: Option<(&Engine, Snapshot)>,
-    ) -> Result<(), Failure> {
+    fn save_pins(&self, next: Settings, undo: Option<(&Engine, Snapshot)>) -> Result<(), Failure> {
         if self.write_settings(&next) {
-            *settings = next;
+            *self.settings() = next;
             self.note_unsaved(false);
             return Ok(());
         }
@@ -537,10 +547,10 @@ impl App {
     /// Перечитує налаштування з диска (їх могла змінити інша копія програми).
     /// Не прочитався (зайнятий чи зіпсований) — лишаємо те, що в пам'яті, а не типові.
     pub fn reload_settings(&self) {
-        let mut current = self.settings();
+        let _one = self.edit();
         match Settings::load_checked(&self.settings_path) {
             Some(settings) => {
-                *current = settings;
+                *self.settings() = settings;
                 self.settings_writable.store(true, Ordering::SeqCst);
             }
             None => log("settings: reload skipped, the file could not be read"),
@@ -675,22 +685,18 @@ impl App {
         };
         // Що саме ввімкнути й на якому пристрої, вирішує `control` у ядрі — там це покрито тестами.
         let library = self.library();
-        let mut settings = self.settings();
-        let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
+        let (_one, mut next) = self.edit();
+        let known = Self::device_snapshot(&next, next.sound.mic.denoise);
         // Пресети закріплених пристроїв є лише в налаштуваннях: не збереглися — конфіг теж вертаємо.
-        let pins = !settings.sound.devices.is_empty();
+        let pins = !next.sound.devices.is_empty();
         let before = pins.then(|| engine.snapshot()).transpose().map_err(Failure::from_io)?;
-        let mut next = settings.clone();
         let switched = control::perform(engine, &library, &mut next.sound, &step, known.devices())
             .map_err(Failure::from_control)?;
         match before {
             Some(before) if matches!(switched.target, control::Target::Device(_)) => {
-                self.save_pins(&mut settings, next, Some((engine, before)))?;
+                self.save_pins(next, Some((engine, before)))?;
             }
-            _ => {
-                *settings = next;
-                self.save_settings(&settings);
-            }
+            _ => self.save_settings(next),
         }
         Ok(Some(switched.preset))
     }
@@ -746,7 +752,7 @@ impl App {
     fn run_mic(&self, action: &MicMove) -> Outcome {
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
-        let mut settings = self.settings();
+        let (_one, mut settings) = self.edit();
         // Новий рівень шумоприглушення пишеться в конфіг тією ж дією.
         let denoise = match action {
             MicMove::Denoise(level) => *level,
@@ -761,7 +767,7 @@ impl App {
                 _ => Failure::Unknown,
             },
         )?;
-        self.save_settings(&settings);
+        self.save_settings(settings);
         Ok(Some(playing))
     }
 
@@ -781,7 +787,7 @@ impl App {
         let Some(engine) = self.engine() else { return };
         let _turn = self.stop_previews();
         let library = self.library();
-        let settings = self.settings();
+        let settings = self.settings().clone();
         // Налаштування чи файл пресета не прочиталися — у конфігу правильніше, ніж у пам'яті.
         let unread = |id: &str| library.get(id).is_none() && self.presets_dir.join(format!("{id}.json")).exists();
         let pinned = settings.sound.devices.iter().map(|d| d.preset.clone());
@@ -805,7 +811,7 @@ impl App {
         let _turn = self.stop_previews();
         let engine = self.engine().ok_or(Failure::NoEngine)?;
         let library = self.library();
-        let settings = self.settings();
+        let settings = self.settings().clone();
         let known = Self::device_snapshot(&settings, settings.sound.mic.denoise);
         let result =
             control::restore(&engine, &library, &settings.sound, known.devices()).map_err(Failure::from_control);
@@ -824,7 +830,7 @@ impl App {
 
     /// Пам'ять перемикання цілі: (що грало, що грало перед ним) — у пристрою своя, у загального своя.
     fn target_memory(&self) -> (Option<String>, Option<String>) {
-        let settings = self.settings();
+        let settings = self.settings().clone();
         let playing = Self::playing_device(&settings);
         match control::target(&settings.sound, playing.as_deref()) {
             control::Target::Device(id) => settings
@@ -859,8 +865,8 @@ impl App {
         let _turn = self.stop_previews();
         let device = list.iter().find(|d| d.apo && d.id.eq_ignore_ascii_case(id)).ok_or(Failure::Unknown)?;
         let library = self.library();
-        let mut settings = self.fresh_settings();
-        if let Some(pinned) = settings.sound.device(id) {
+        let (_one, mut next) = self.edit_fresh();
+        if let Some(pinned) = next.sound.device(id) {
             return Ok(Some(pinned.preset.clone()));
         }
         let general = match engine.settled() {
@@ -870,7 +876,6 @@ impl App {
         };
         // Усе на копії: не вдасться записати конфіг чи налаштування — лишиться, як було.
         let before = engine.snapshot().map_err(Failure::from_io)?;
-        let mut next = settings.clone();
         next.sound.pin(&device.id, &device.name, &general);
         let known = Self::device_snapshot(&next, next.sound.mic.denoise);
         let step = Move::ApplyTo(control::Target::Device(device.id.clone()), general.clone());
@@ -878,7 +883,7 @@ impl App {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,
         })?;
-        self.save_pins(&mut settings, next, Some((engine, before)))?;
+        self.save_pins(next, Some((engine, before)))?;
         Ok(Some(general))
     }
 
@@ -890,7 +895,7 @@ impl App {
     fn unpin_device(&self, id: &str, engine: &Engine) -> Outcome {
         let _turn = self.stop_previews();
         let library = self.library();
-        let mut settings = self.fresh_settings();
+        let (_one, settings) = self.edit_fresh();
         settings.sound.device(id).ok_or(Failure::Unknown)?;
         let mut next = settings.clone();
         next.sound.unpin(id);
@@ -898,7 +903,7 @@ impl App {
             Ok(Some(general)) => general,
             // Конфіг не наш: закріплення прибираємо лише в налаштуваннях, конфіг користувача не чіпаємо.
             Ok(None) if !engine.is_managed() => {
-                self.save_pins(&mut settings, next, None)?;
+                self.save_pins(next, None)?;
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Failure::from_io(error)),
@@ -911,7 +916,7 @@ impl App {
             control::Failure::Io(error) => Failure::from_io(error),
             _ => Failure::Unknown,
         })?;
-        self.save_pins(&mut settings, next, Some((engine, before)))?;
+        self.save_pins(next, Some((engine, before)))?;
         Ok(Some(general))
     }
 
@@ -919,7 +924,7 @@ impl App {
     /// (`None` — діє загальний пресет), і пресет, який там грає (`None` — Opti не керує конфігом).
     pub fn sound_view(&self) -> SoundView {
         let general = self.engine().and_then(|e| e.current());
-        let settings = self.settings();
+        let settings = self.settings().clone();
         let playing = Self::playing_device(&settings);
         let (target, preset) = control::active(&settings.sound, general, playing.as_deref());
         let device = match &target {
@@ -1355,6 +1360,26 @@ mod tests {
         assert_eq!(app.unpin_device(HEADPHONES, &engine), Ok(None));
         assert_eq!(std::fs::read_to_string(&config).expect("конфіг"), "Include: peace.txt\n");
         assert!(App::load(dir.0.clone()).settings().sound.devices.is_empty());
+    }
+
+    #[test]
+    fn settings_are_read_while_a_change_goes_on_and_no_change_is_lost() {
+        let (_temp, app, ..) = speakers_and_headphones("state-changing");
+        let (one, mut next) = app.edit();
+        // Вікно читає, поки зміна ще не закінчилася.
+        assert!(app.settings.try_lock().is_ok());
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| app.update_settings(|s| s.eye = "tide".into()));
+            next.sound.osd = !next.sound.osd;
+            let osd = next.sound.osd;
+            app.save_settings(next);
+            drop(one);
+            other.join().expect("друга зміна");
+            for settings in [app.settings().clone(), Settings::load_checked(&app.settings_path).expect("на диску")]
+            {
+                assert_eq!((settings.sound.osd, settings.eye.as_str()), (osd, "tide"));
+            }
+        });
     }
 
     /// Колонки із закріпленим «voice» і навушники, за якими нічого не закріплено; загальний — «warm».

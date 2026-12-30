@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Page {
@@ -46,8 +47,12 @@ impl Page {
 static CHOICES_MADE: AtomicU64 = AtomicU64::new(0);
 static SWITCHING: Mutex<()> = Mutex::new(());
 
+/// Сторінка оновлюється кілька разів на одне клацання; перелік схем живлення Windows віддає за 3–4 мс.
+const SCHEMES_FOR: Duration = Duration::from_secs(2);
+
 thread_local! {
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
+    static SCHEMES: RefCell<Option<(Instant, Rc<play::Schemes>)>> = const { RefCell::new(None) };
     static SCENES: Rc<VecModel<(slint::SharedString, slint::SharedString)>> = Rc::new(VecModel::default());
     static GAMES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
     static CANDIDATES: Rc<VecModel<GameRow>> = Rc::new(VecModel::default());
@@ -614,6 +619,13 @@ fn letter(title: &str) -> String {
     title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
 }
 
+fn schemes() -> Rc<play::Schemes> {
+    SCHEMES.with_borrow_mut(|known| match known {
+        Some((at, schemes)) if at.elapsed() < SCHEMES_FOR => schemes.clone(),
+        _ => known.insert((Instant::now(), Rc::new(play::available_schemes()))).1.clone(),
+    })
+}
+
 pub fn fill(ui: &MainWindow) {
     let settings = state::app().settings().clone();
     let snap = play::snapshot();
@@ -625,7 +637,7 @@ pub fn fill(ui: &MainWindow) {
     let play_ui = ui.global::<Play>();
     let sound = state::app().sound_available();
     play_ui.set_sound_available(sound);
-    let schemes = play::available_schemes();
+    let schemes = schemes();
 
     fill_dial(&play_ui, &settings.scenes, snap.scene.as_ref(), sound, &schemes);
 

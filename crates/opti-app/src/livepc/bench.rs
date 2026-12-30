@@ -101,6 +101,8 @@ struct Page {
     turned: [f32; 2],
     time: f32,
     last: Option<Instant>,
+    /// The last frame is not on screen yet.
+    waits: bool,
     /// The PC, the board, what is under the window, and a buffer.
     base: Vec<[u8; 3]>,
     board: Vec<[u8; 3]>,
@@ -355,7 +357,7 @@ fn run() {
     FRAMES.with(|t| {
         if !t.running() {
             with(|p| p.last = None);
-            t.start(TimerMode::Repeated, FRAME, || {
+            t.start(TimerMode::Repeated, ui::beat(&window, FRAME), || {
                 if ui::shown("tweaks") {
                     tick();
                 } else {
@@ -367,10 +369,11 @@ fn run() {
 }
 
 fn tick() {
-    if with(|p| !p.moving() || p.last.is_none_or(|last| last.elapsed() >= FRAME)) {
+    if with(|p| (!p.moving() && !p.waits) || p.last.is_none_or(|last| last.elapsed() >= FRAME)) {
         frame();
     }
-    let every = if ui::focused() { FRAME } else { AWAY };
+    let Some(window) = ui::window() else { return };
+    let every = ui::beat(&window, if ui::focused() { FRAME } else { AWAY });
     FRAMES.with(|t| {
         if t.running() && t.interval() != every {
             t.set_interval(every);
@@ -380,8 +383,13 @@ fn tick() {
 
 /// The window is drawing a frame: while something moves the next one begins right after it (`page::drawn`).
 pub fn drawn() {
-    if FRAMES.with(Timer::running) && with(|p| p.moving()) {
-        let _ = slint::invoke_from_event_loop(frame);
+    if FRAMES.with(Timer::running) {
+        let shown = with(|p| std::mem::take(&mut p.waits));
+        if with(|p| p.moving()) {
+            let _ = slint::invoke_from_event_loop(frame);
+        } else if shown {
+            FRAMES.with(Timer::restart);
+        }
     }
 }
 
@@ -471,6 +479,7 @@ impl Page {
     fn frame(&mut self, bench: &Bench, rim: [u8; 3], glow: holo::Colors, eye: &str, motion: bool) {
         let now = Instant::now();
         let dt = self.last.replace(now).map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
+        self.waits = true;
         let loads = self.loads();
         let (device, hot) = (device_of(&self.parts, self.chosen), self.hot.and_then(|h| device_of(&self.parts, h)));
         let Some(rig) = self.rig.as_mut().filter(|_| !self.stale) else { return };

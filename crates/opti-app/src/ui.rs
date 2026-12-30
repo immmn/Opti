@@ -45,6 +45,8 @@ thread_local! {
     static DRESSED: Cell<isize> = const { Cell::new(0) };
     /// The window has the keyboard focus (is the active window), and when it last lost it.
     static FOCUSED: Cell<bool> = const { Cell::new(false) };
+    /// The refresh rate of the window's monitor, mHz, and when Windows was asked for it.
+    static REFRESH: Cell<Option<(u32, Instant)>> = const { Cell::new(None) };
     /// The window has already been put somewhere since Opti started.
     static PLACED: Cell<bool> = const { Cell::new(false) };
     static FOCUS_LOST: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -239,6 +241,26 @@ fn rewatch() {
 /// The user works in Opti's window now.
 pub fn focused() -> bool {
     FOCUSED.get()
+}
+
+/// The timer of a picture that moves about every `period`. It is a whole number of the monitor's refreshes, less
+/// a half: the frame is then ready in time for the refresh it is meant for. Restarted when a frame is shown.
+pub fn beat(ui: &MainWindow, period: Duration) -> Duration {
+    let (rate, read) = REFRESH.get().unwrap_or((60_000, Instant::now()));
+    if REFRESH.get().is_none() || read.elapsed() > Duration::from_secs(2) {
+        let asked = ui.window().with_winit_window(|w| w.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
+        // Windows says 0 or 1 Hz for some virtual displays.
+        let rate = asked.flatten().filter(|&r| r >= 20_000).unwrap_or(60_000);
+        REFRESH.set(Some((rate, Instant::now())));
+        return beat_at(rate, period);
+    }
+    beat_at(rate, period)
+}
+
+fn beat_at(millihertz: u32, period: Duration) -> Duration {
+    let refresh = 1000.0 / f64::from(millihertz);
+    let count = (period.as_secs_f64() / refresh).round().max(1.0);
+    Duration::from_secs_f64((count - 0.5) * refresh)
 }
 
 /// Some of the window is on screen, not under another one. A snapshot is taken wherever the window is.
@@ -1851,6 +1873,20 @@ fn save_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_beat_is_ready_half_a_refresh_before_the_one_it_is_for() {
+        let sixty = Duration::from_micros(16_666);
+        // The monitor, mHz, and how many of its refreshes a frame takes.
+        for (rate, count) in
+            [(60_000, 1), (59_940, 1), (75_000, 1), (120_000, 2), (144_000, 2), (170_000, 3), (240_000, 4)]
+        {
+            let refresh = 1000.0 / f64::from(rate);
+            let beat = beat_at(rate, sixty).as_secs_f64() / refresh;
+            assert!((beat - (f64::from(count) - 0.5)).abs() < 0.001, "{rate}: {beat}");
+        }
+        assert!((beat_at(170_000, sixty * 2).as_secs_f64() * 170.0 - 5.5).abs() < 0.001);
+    }
 
     #[test]
     fn the_folder_is_probed_again_only_after_it_or_the_rights_change() {

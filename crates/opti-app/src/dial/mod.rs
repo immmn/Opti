@@ -373,7 +373,9 @@ fn run() {
     FRAMES.with(|t| {
         if !t.running() || t.interval() > FRAME {
             if !t.running() {
-                with(|p| p.last = None);
+                // The first frame comes at once, not after a tick that only starts the clock.
+                with(|p| p.last = Some(Instant::now()));
+                let _ = slint::invoke_from_event_loop(frame);
             }
             t.start(TimerMode::Repeated, FRAME, tick);
         }
