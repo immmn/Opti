@@ -153,7 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui::set_start_page(&page);
     }
     let screenshot = value_of("--screenshot");
-    if screenshot.is_none() && !system::single_instance(INSTANCE_NAME) {
+    // A test copy with its own data folder starts beside the real one.
+    let test = std::env::var_os("OPTI_DATA_DIR").map(|_| format!("{INSTANCE_NAME}.{}", std::process::id()));
+    if screenshot.is_none() && !system::single_instance(test.as_deref().unwrap_or(INSTANCE_NAME)) {
         bg::post_to_running(bg::EXTERNAL_SHOW);
         return Ok(());
     }
@@ -180,7 +182,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     rotate_log(&state::data_dir());
     app.restore_library_sound();
-    let icon = eyes::icon(&app.settings().eye, !ui::light_theme());
+    // A separate `let`: `light_theme` takes the settings too.
+    let dark = !ui::light_theme();
+    let icon = eyes::icon(&app.settings().eye, dark);
     let service = bg::spawn(icon, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
