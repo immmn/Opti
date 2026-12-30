@@ -146,7 +146,7 @@ component ToggleRow inherits HorizontalLayout {
 }
 
 // An eye to pick: the eye itself, playing while the cursor is on it, and its name.
-// The size depends on the window width only; the selection ring is drawn inside it.
+// The size depends on the window width only; the ring around the chosen one is a `Drop` of the page.
 export component Tile inherits Rectangle {
     in property <string> eye;
     property <string> label: Tr.t("appearance.eye." + eye);
@@ -166,8 +166,8 @@ export component Tile inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     border-radius: 14px;
     border-width: 2px;
-    border-color: root.selected ? Theme.text : touch.has-hover ? Theme.outline : transparent;
-    animate border-color { duration: Theme.ms(150ms); }
+    border-color: touch.has-hover && !root.selected ? Theme.outline : transparent;
+    animate border-color { duration: Theme.fade; }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -209,7 +209,7 @@ export component Tile inherits Rectangle {
             height: 16px;
             text: root.label;
             color: root.selected ? Theme.text : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             font-weight: root.selected ? 600 : 500;
             horizontal-alignment: center;
@@ -240,7 +240,7 @@ component KeyLine inherits HorizontalLayout {
         accessible-description: Keys.capturing == root.line.id ? Tr.t("keys.press") : root.combo;
         accessible-action-default => { Keys.capture(root.line.id); }
         background: Keys.capturing == root.line.id || touch.has-hover ? Theme.raised : transparent;
-        animate background { duration: Theme.ms(150ms); }
+        animate background { duration: Theme.fade; }
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => {
@@ -261,7 +261,7 @@ component KeyLine inherits HorizontalLayout {
                 min-width: 0px;
                 text: root.line.label;
                 color: root.line.dimmed ? Theme.text-3 : Theme.text-2;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 13px;
                 vertical-alignment: center;
             }
@@ -365,7 +365,7 @@ component KeysEditor inherits Card {
         Text {
             text: Keys.status != "" ? Keys.status : Tr.t("keys.editor_hint");
             color: Keys.status != "" ? Theme.bad-text : Theme.text-3;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 11px;
             wrap: word-wrap;
         }
@@ -421,7 +421,7 @@ component KeysCard inherits Card {
             Text {
                 text: Keys.summary;
                 color: Keys.summary-bad ? Theme.bad-text : Theme.text-3;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 12px;
                 overflow: elide;
             }

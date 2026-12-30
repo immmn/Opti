@@ -1,7 +1,7 @@
 // Головне вікно Opti: вузька бічна панель із розділами і сторінка.
 
 import { Palette, Theme, Tr } from "theme.slint";
-import { ApoSetup, FocusRing, Keyboard, Motion, Blob, Rise, Run, Tip, Names, Frost } from "widgets.slint";
+import { ApoSetup, FocusRing, Keyboard, Drop, Rise, Tip, Names, Frost } from "widgets.slint";
 import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "sound.slint";
 import { Home, ScorePart, AdviceRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
@@ -17,7 +17,7 @@ import { LiveHome, LiveHomePage, LiveCard, LiveChip, LiveTweak, LivePatch, FactR
 import { LiveColors, ColorPart, ColorDot, ColorKnob } from "livecolors.slint";
 import { Splash } from "splash.slint";
 
-export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, ScorePart, AdviceRow, InfoRow }
+export { ApoSetup, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, ScorePart, AdviceRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, GameRow, Choice, AppRow }
 export { Dial, DialMark, DialOut, DialPlace }
 export { Bench, TweakPart, Health, Issue, Line, Problem, Frost }
@@ -224,46 +224,6 @@ component NavCapsule inherits Rectangle {
     }
 }
 
-// The drop on the open section: a critically damped spring from capsule to capsule. It keeps its speed when
-// another section is chosen on its way, and stretches with it by `most` at the most, however far it goes.
-component Drop inherits Rectangle {
-    in property <string> id;
-    in property <length> goal;
-    // The middle of the drop, and how much longer than a capsule it is now.
-    out property <length> middle: root.to + (root.a + root.b * root.t) * root.fade;
-    out property <length> stretch: root.most * (1 - Math.pow(2.71828, -abs(root.speed / 600px)));
-    property <length> most: 12px;
-    property <float> w: 17.9;
-    property <float> t: run.t * 0.6;
-    property <float> fade: run.t >= 1 ? 0 : Math.pow(2.71828, -root.w * root.t);
-    // Pixels a second.
-    property <length> speed: (root.b - (root.a + root.b * root.t) * root.w) * root.fade;
-    property <length> to;
-    property <length> a;
-    property <length> b;
-    property <string> seen;
-    run := Run { length: 600ms; }
-    // Another section: from where the drop is. The same one in another place (the window's height): at once.
-    function place() {
-        if (root.id != root.seen && root.seen != "") {
-            let from = root.middle;
-            let speed = root.speed;
-            root.a = from - root.goal;
-            root.b = speed + root.a * root.w;
-            root.to = root.goal;
-            run.go();
-        } else if (root.goal != root.to) {
-            root.a = 0px;
-            root.b = 0px;
-            root.to = root.goal;
-        }
-        root.seen = root.id;
-    }
-    init => { root.place(); }
-    changed id => { root.place(); }
-    changed goal => { root.place(); }
-}
-
 // The menu: glass capsules on the backdrop. The light under the cursor runs from one to another, the drop
 // goes to the open section.
 component Rail inherits Rectangle {
@@ -418,8 +378,8 @@ component Rail inherits Rectangle {
         height: 34px;
         border-radius: 17px;
         background: root.ink.with-alpha(!root.on ? 0 : root.pressed ? 0.2 : 0.12);
-        animate y { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
-        animate background { duration: Theme.ms(140ms); }
+        animate y { duration: root.near ? Theme.glide : 0ms; easing: ease-out; }
+        animate background { duration: Theme.fade; }
     }
     drop := Drop {
         id: Shell.page;
@@ -438,7 +398,7 @@ component Rail inherits Rectangle {
             height: parent.height - 6px;
             border-radius: 17px;
             background: Theme.invert-text.with-alpha(!root.on || root.lit != root.at(root.current) ? 0 : root.pressed ? 0.2 : 0.12);
-            animate background { duration: Theme.ms(140ms); }
+            animate background { duration: Theme.fade; }
         }
         // Its own icons: the colour changes exactly at its edge.
         Rectangle {
@@ -474,7 +434,7 @@ component CaptionButton inherits Rectangle {
         : root.kind == 2 ? Tr.t("a11y.restore") : root.kind == 3 ? Tr.t("a11y.close") : Tr.t("nav.menu.expand");
     accessible-action-default => { root.clicked(); }
     property <color> glyph: root.kind == 3 && touch.has-hover ? #ffffff : Theme.bg-text;
-    animate glyph { duration: Theme.ms(140ms); }
+    animate glyph { duration: Theme.fade; }
     width: 40px;
     height: 26px;
     touch := TouchArea {
@@ -555,8 +515,8 @@ component CaptionLight inherits Rectangle {
     border-radius: 11px;
     property <color> tint: root.last == 2 ? #c42b1c : Theme.bg-text.with-alpha(root.pressed ? 0.2 : 0.12);
     background: root.over < 0 ? root.tint.with-alpha(0) : root.pressed && root.last == 2 ? #a32317 : root.tint;
-    animate x { duration: root.near ? Theme.ms(220ms) : 0ms; easing: ease-out; }
-    animate background { duration: Theme.ms(140ms); }
+    animate x { duration: root.near ? Theme.glide : 0ms; easing: ease-out; }
+    animate background { duration: Theme.fade; }
 }
 
 // Minimize, maximize or restore, close: glyphs on the backdrop, each in a capsule of its own, 126 px, 12 px from the right edge
@@ -824,7 +784,7 @@ export component MainWindow inherits Window {
         Rectangle {
             property <color> tint: Theme.dark ? #000000 : Theme.bg;
             background: self.tint.with-alpha(!root.floating ? 0 : Theme.dark ? 0.5 : 0.6);
-            animate background { duration: Theme.ms(180ms); }
+            animate background { duration: Theme.fade; }
         }
         // The menu over the page: a click outside closes it (Esc too, above).
         if root.floating : TouchArea {

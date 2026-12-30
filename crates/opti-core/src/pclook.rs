@@ -100,21 +100,20 @@ impl<'de> Deserialize<'de> for PcLook {
     }
 }
 
-/// The colours of the PC with this eye on its pump, until the user picks other ones: the light of the eye on
-/// every part.
+/// The colours of the PC with this eye on its pump, until the user picks other ones: every part has the light of
+/// the eye and a body that goes with it.
 pub fn of_eye(id: &str) -> PcLook {
-    let lit = |a: u32, b: u32| PcLook([Paint { light: [rgb(a), rgb(b)], ..Paint::default() }; 4]);
+    // The bodies are in the order of `PARTS`.
+    let dressed = |a: u32, b: u32, bodies: [u32; 4]| {
+        PcLook(bodies.map(|body| Paint { on: true, light: [rgb(a), rgb(b)], body: Some(rgb(body)) }))
+    };
     match id {
-        "tide" => lit(0x6fe3ff, 0x1f7dff),
-        "flower" => lit(0xff8f80, 0xff1f3d),
-        "dawn" => lit(0xffc15e, 0xff4a2a),
-        "eclipse" => lit(0xc79bff, 0x6a2cff),
-        "wings" => lit(0xb6ff9e, 0x0fc98f),
-        "shutter" => {
-            let mut look = lit(0xffffff, 0xffffff);
-            look.0[RAM].body = Some(BLACK);
-            look
-        }
+        "tide" => dressed(0x6fe3ff, 0x1f7dff, [0xeef2f7, 0xf1f3f6, 0xf1f3f6, 0xc9d3de]),
+        "flower" => dressed(0xff8f80, 0xff1f3d, [0x5c1826, 0x86202f, 0xd9c3c4, 0x2a161b]),
+        "dawn" => dressed(0xffc15e, 0xff4a2a, [0xe8d5bb, 0xefe0c9, 0xe8d5bb, 0x4b3a30]),
+        "eclipse" => dressed(0xc79bff, 0x6a2cff, [0x43327c, 0x5f47a8, 0xcfc8ea, 0x251c40]),
+        "wings" => dressed(0xb6ff9e, 0x0fc98f, [0x1a5544, 0x237a5e, 0xcfe3d6, 0x15291f]),
+        "shutter" => dressed(0xffffff, 0xffffff, [0x8d939b, 0xc3c8ce, 0x1b1f26, 0x2a2e34]),
         _ => PcLook::default(),
     }
 }

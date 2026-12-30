@@ -102,7 +102,7 @@ component TopCard inherits Card {
                 text: Health.status != "" ? Health.status : Tr.t("health.subtitle");
                 color: Health.status == "" ? Theme.text-3 : Health.status-neutral ? Theme.text-2
                     : Health.status-ok ? Theme.ok-text : Theme.warn-text;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 12px;
                 overflow: elide;
             }
@@ -215,7 +215,7 @@ component SummaryCard inherits Card {
                 alignment: center;
                 Dot {
                     background: Health.state == "ready" ? Health.level-color(Health.summary-level) : Theme.text-3;
-                    animate background { duration: Theme.ms(150ms); }
+                    animate background { duration: Theme.fade; }
                 }
             }
             Text {
@@ -265,14 +265,14 @@ component LineRow inherits Rectangle {
         if root.line.name : NameText {
             text: root.line.title;
             color: root.info ? Theme.text-2 : Theme.text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 13px;
             font-weight: root.info ? 400 : 600;
         }
         if !root.line.name : Text {
             text: root.line.title;
             color: root.info ? Theme.text-2 : Theme.text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 13px;
             font-weight: root.info ? 400 : 600;
             wrap: word-wrap;
@@ -280,7 +280,7 @@ component LineRow inherits Rectangle {
         if root.line.text != "" : Text {
             text: root.line.text;
             color: root.info ? Theme.text-3 : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             wrap: word-wrap;
         }

@@ -358,6 +358,16 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// Where a picture of the model that fits as `old` goes, so that the model in it stands and is as large as in
+    /// this one: left, top, width, height.
+    pub fn carry(&self, old: &Fit, aside: bool) -> [i32; 4] {
+        let k = self.unit / old.unit;
+        let left = if aside { self.beside } else { self.alone };
+        let at = |own: i32, old: i32| (own as f32 - old as f32 * k).round() as i32;
+        let [w, h] = old.size.map(|v| (v as f32 * k).round() as i32);
+        [at(left, old.origin[0]), at(self.origin[1], old.origin[1]), w, h]
+    }
+
     /// The same picture `k` times larger.
     pub fn times(self, k: f32) -> Fit {
         let by = |v: i32| (v as f32 * k).round() as i32;
@@ -928,6 +938,12 @@ impl Rig {
             (self.look, self.looking) = (None, None);
             (self.glow, self.was, self.glowing) = (None, None, None);
         }
+    }
+
+    /// Another backdrop under the picture; gives the one that was there.
+    pub fn set_sky(&mut self, sky: Vec<[u8; 3]>) -> Vec<[u8; 3]> {
+        self.stale = true;
+        std::mem::replace(&mut self.sky, sky)
     }
 
     pub fn whole(&self) -> Area {

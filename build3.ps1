@@ -1,4 +1,4 @@
-# Збирає Opti 3 (Rust) і кладе Opti3.exe поруч із цим скриптом.
+# Збирає Opti 3 (Rust) і кладе Opti.exe поруч із цим скриптом.
 # Usage:  powershell -ExecutionPolicy Bypass -File build3.ps1 [-NoTests] [-Arch x64|x86|arm64]
 #
 # Лінкер MinGW не вміє шляхів із не-ASCII символами (тека «Своє»), тому проміжні
@@ -6,7 +6,7 @@
 #
 # x86 і ARM64 збирає llvm-mingw (%LOCALAPPDATA%\llvm-mingw або $env:LLVM_MINGW) — потрібні
 # цілі Rust: rustup target add i686-pc-windows-gnullvm aarch64-pc-windows-gnullvm.
-# Тести й clippy для них не запускаються; exe — Opti3-x86.exe і Opti3-arm64.exe.
+# Тести й clippy для них не запускаються; exe — Opti-x86.exe і Opti-arm64.exe.
 param([switch]$NoTests, [ValidateSet("x64", "x86", "arm64")][string]$Arch = "x64")
 
 $ErrorActionPreference = "Stop"
@@ -30,7 +30,7 @@ try {
         cargo clippy --workspace --all-targets --quiet -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw "Clippy found problems - build aborted" }
     }
-    Write-Host "Building Opti3.exe ($Arch)..."
+    Write-Host "Building Opti.exe ($Arch)..."
     if ($triple) { cargo build --release -p opti-app --target $triple }
     else { cargo build --release -p opti-app }
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }
@@ -40,10 +40,10 @@ try {
 
 if ($triple) {
     $built = Join-Path $env:CARGO_TARGET_DIR "$triple\release\Opti.exe"
-    $target = Join-Path $root "Opti3-$Arch.exe"
+    $target = Join-Path $root "Opti-$Arch.exe"
 } else {
     $built = Join-Path $env:CARGO_TARGET_DIR "release\Opti.exe"
-    $target = Join-Path $root "Opti3.exe"
+    $target = Join-Path $root "Opti.exe"
 }
 if (Test-Path $target) {
     # Запущений exe заблоковано, але його можна перейменувати.

@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, LineInput, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate, ScrollLine, NameText } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, LineInput, SearchField, Scrim, FocusRing, Drop, Slide, HoverPlate, ScrollLine, NameText } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 // The frequency response as two paths: the line and the fill under it.
@@ -247,7 +247,7 @@ component Stepper inherits Rectangle {
             horizontal-stretch: 1;
             text: root.value;
             color: root.enabled ? Theme.text : Theme.text-3;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -486,7 +486,7 @@ component Hero inherits Card {
                 border-width: 2px;
                 border-color: Theme.text;
                 background: handle.selected ? Theme.text : Theme.card;
-                animate background { duration: Theme.ms(150ms); }
+                animate background { duration: Theme.fade; }
                 drag := TouchArea {
                     mouse-cursor: move;
                     pointer-event(event) => {
@@ -591,7 +591,7 @@ component Hero inherits Card {
             if Sound.status != "" : Text {
                 text: Sound.status;
                 color: Sound.status-ok ? Theme.ok-text : Theme.warn-text;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 12px;
                 vertical-alignment: center;
                 // Довге повідомлення займає два рядки: стільки й уміщається.
@@ -672,7 +672,7 @@ component PresetItem inherits Rectangle {
     in property <bool> covered;
     out property <bool> hovered: touch.has-hover;
     background: root.item.viewed && !root.item.active && !root.covered ? Theme.hover : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    animate background { duration: Theme.fade; }
     property <bool> lit: root.covered && root.enabled;
     out property <bool> lit-over: root.lit && touch.has-hover;
     // The row is filled with `raised` (under the cursor, or active while the list waits): the
@@ -783,18 +783,7 @@ component PresetList inherits Card {
     }
     changed active-row => {
         root.reveal-active();
-        root.mark-active();
     }
-    // The plate of the preset that plays goes to the next one; a filter that moves the row does not
-    // send it anywhere.
-    property <string> active-id: Sound.active-id;
-    changed active-id => { root.mark-active(); }
-    init => { root.mark-active(); }
-    function mark-active() {
-        let top = root.active-row * root.row-pitch;
-        mark.place(root.active-row < 0 ? "" : root.active-id, top, top + root.row-pitch - 2px);
-    }
-    mark := Chase { }
     slide := Slide { }
     // Перший показ: `changed` не спрацьовує на початкове значення, а висота списку
     // відома лише після розкладки — тому один раз трохи згодом.
@@ -867,14 +856,19 @@ component PresetList inherits Card {
             content-width: self.width;
                 content-height: max(self.height, items.preferred-height);
             plate := HoverPlate { rows: Sound.presets.length; }
-            if root.active-row >= 0 : Rectangle {
+            // The plate of the preset that plays goes to the next one; a filter that moves the row does not
+            // send it anywhere.
+            mark := Drop {
+                id: root.active-row < 0 ? "" : Sound.active-id;
+                goal: root.active-row * root.row-pitch + root.row-pitch / 2 - 1px;
+                visible: root.active-row >= 0;
                 x: slide.dx;
-                y: mark.a;
+                y: self.middle - self.height / 2;
                 width: parent.width;
-                height: mark.b - mark.a;
+                height: root.row-pitch - 2px;
                 border-radius: 14px;
                 background: Sound.editing || Sound.mic-locked ? Theme.raised : Theme.accent;
-                animate background { duration: Theme.ms(120ms); }
+                animate background { duration: Theme.fade; }
                 Rectangle {
                     x: 3px;
                     y: 3px;
@@ -882,7 +876,7 @@ component PresetList inherits Card {
                     height: parent.height - 6px;
                     border-radius: 11px;
                     background: Theme.invert-text.with-alpha(root.lit-over ? 0.12 : 0);
-                    animate background { duration: Theme.ms(140ms); }
+                    animate background { duration: Theme.fade; }
                 }
             }
             items := VerticalLayout {
@@ -890,7 +884,7 @@ component PresetList inherits Card {
                 alignment: start;
                 spacing: 2px;
                 for row in Sound.presets : PresetItem {
-                    covered: root.active-row >= 0 && self.y + self.height / 2 > mark.a && self.y + self.height / 2 < mark.b;
+                    covered: root.active-row >= 0 && abs((self.y + self.height / 2 - mark.middle) / 1px) < mark.height / 2px;
                     changed hovered => { plate.follow(self.hovered, self.y, self.height); }
                     changed lit-over => { root.lit-over = self.lit-over; }
                     item: row;
@@ -1124,7 +1118,7 @@ component EngineCard inherits Card {
                 alignment: center;
                 Dot {
                     background: !Sound.engine-found ? Theme.bad : !Sound.engine-writable ? Theme.warn : Theme.ok;
-                    animate background { duration: Theme.ms(150ms); }
+                    animate background { duration: Theme.fade; }
                 }
             }
         }
@@ -1223,7 +1217,7 @@ component FavoritesOrder inherits Card {
                         Rectangle {
                             border-radius: 10px;
                             background: slot.lifted ? Theme.hover : slot.hovered ? Theme.raised : transparent;
-                            animate background { duration: Theme.ms(150ms); }
+                            animate background { duration: Theme.fade; }
                             HorizontalLayout {
                                 padding-left: 6px;
                                 padding-right: 4px;
@@ -1374,7 +1368,7 @@ component LinkText inherits Rectangle {
     label := Text {
         text: root.text;
         color: !root.enabled ? Theme.text-3 : touch.has-hover ? Theme.text : Theme.text-2;
-        animate color { duration: Theme.ms(150ms); }
+        animate color { duration: Theme.fade; }
         font-size: 12px;
         vertical-alignment: center;
     }
@@ -1384,7 +1378,7 @@ component LinkText inherits Rectangle {
         width: label.preferred-width;
         height: 1px;
         background: touch.has-hover && root.enabled ? Theme.text-2 : Theme.outline;
-        animate background { duration: Theme.ms(150ms); }
+        animate background { duration: Theme.fade; }
     }
 }
 
@@ -1440,7 +1434,7 @@ component DevicesDialog inherits Card {
                         height: root.row-height;
                         border-radius: 10px;
                         background: row-touch.has-hover && !Sound.fx-busy ? Theme.raised : transparent;
-                        animate background { duration: Theme.ms(150ms); }
+                        animate background { duration: Theme.fade; }
                         // Клік по всьому рядку — те саме, що по перемикачу.
                         row-touch := TouchArea {
                             enabled: !Sound.fx-busy;
@@ -1575,7 +1569,7 @@ component DevicesDialog inherits Card {
                 x: 0;
                 y: 5px;
                 background: Sound.fx-busy ? Theme.text-3 : Sound.fx-status-ok ? Theme.ok : Theme.bad;
-                animate background { duration: Theme.ms(150ms); }
+                animate background { duration: Theme.fade; }
             }
             status := Text {
                 x: 16px;
@@ -1783,7 +1777,7 @@ component MicCard inherits Card {
                     x: 0;
                     y: 5px;
                     background: Sound.denoise-busy ? Theme.text-3 : Sound.denoise-ready ? Theme.ok : Theme.bad;
-                    animate background { duration: Theme.ms(150ms); }
+                    animate background { duration: Theme.fade; }
                 }
                 status := Text {
                     x: 16px;
@@ -1820,7 +1814,7 @@ component MicCard inherits Card {
                     Text {
                         text: "github.com/werman/noise-suppression-for-voice";
                         color: license-touch.has-hover ? Theme.text : Theme.text-2;
-                        animate color { duration: Theme.ms(150ms); }
+                        animate color { duration: Theme.fade; }
                         font-size: 11px;
                         overflow: elide;
                     }

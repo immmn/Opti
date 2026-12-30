@@ -1,4 +1,4 @@
-//! Генератор знака «погляд униз» (`docs/design/logo-variants`, варіант 1): два `.ico` (світла й темна плитка), `eye.svg`, `preview.png`.
+//! Генератор знака «погляд униз» (`docs/design/logo-variants`, варіант 1) на чорній плитці: `.ico`, `eye.svg`, `preview.png`.
 //!
 //! Запуск (з кореня репозиторію; шлях із кирилицею ламає лінкер, тому окрема тека збірки):
 //!   set CARGO_TARGET_DIR=%LOCALAPPDATA%\opti-icongen
@@ -7,35 +7,34 @@ use resvg::{tiny_skia, usvg};
 use std::{fs, path::Path};
 
 const SIZES: [u32; 10] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 256];
-/// (плитка від кута до кута, око): світла — для світлої теми, темна — для темної й для exe.
-type Tile = ([&'static str; 2], &'static str);
-const LIGHT: Tile = (["#f6f7ff", "#cdd4fb"], "#222144");
-const DARK: Tile = (["#5259d6", "#1b1750"], "#ffffff");
+/// Плитка й око; чорний той самий, що на значках решти очей (`eyes/sign.rs`).
+const TILE: &str = "#111112";
+const INK: &str = "#ffffff";
 
 /// SVG плитки з оком; око накреслено в полі 40 × 40 і має ширину 36.
-fn svg(size: u32, ([from, to], ink): Tile) -> String {
+fn svg(size: u32) -> String {
     // У дрібних розмірах око займає більше плитки, а зіниця менша, щоб темне кільце довкола неї не злилося.
     let t = ((f64::from(size) - 16.0) / 32.0).clamp(0.0, 1.0);
     let (scale, pupil) = ((0.82 - 0.17 * t) * 64.0 / 36.0, 3.7 + 0.5 * t);
     let circle = |y: f64, r: f64| format!("M{} {y}A{r} {r} 0 1 0 {} {y}A{r} {r} 0 1 0 {} {y}Z", 20.0 - r, 20.0 + r, 20.0 - r);
     let (iris, pupil) = (circle(22.6, 8.0), circle(24.0, pupil));
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="{from}"/><stop offset="1" stop-color="{to}"/></linearGradient></defs><rect width="64" height="64" rx="14.08" fill="url(#g)"/><path transform="translate(32 32) scale({scale}) translate(-20 -20)" fill="{ink}" fill-rule="evenodd" d="M2 20C8 10.5 13.5 7.5 20 7.5S32 10.5 38 20C32 29.5 26.5 32.5 20 32.5S8 29.5 2 20Z{iris}{pupil}"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 64 64"><rect width="64" height="64" rx="14.08" fill="{TILE}"/><path transform="translate(32 32) scale({scale}) translate(-20 -20)" fill="{INK}" fill-rule="evenodd" d="M2 20C8 10.5 13.5 7.5 20 7.5S32 10.5 38 20C32 29.5 26.5 32.5 20 32.5S8 29.5 2 20Z{iris}{pupil}"/></svg>"#
     )
 }
 
-fn render(size: u32, tile: Tile) -> tiny_skia::Pixmap {
-    let tree = usvg::Tree::from_str(&svg(size, tile), &usvg::Options::default()).expect("SVG");
+fn render(size: u32) -> tiny_skia::Pixmap {
+    let tree = usvg::Tree::from_str(&svg(size), &usvg::Options::default()).expect("SVG");
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
     pixmap
 }
 
-fn ico(tile: Tile) -> Vec<u8> {
+fn ico() -> Vec<u8> {
     let images: Vec<Vec<u8>> = SIZES
         .iter()
         .map(|&s| {
-            let pm = render(s, tile);
+            let pm = render(s);
             if s == 256 {
                 return pm.encode_png().expect("png");
             }
@@ -90,7 +89,7 @@ fn blit(canvas: &mut tiny_skia::Pixmap, src: &tiny_skia::Pixmap, x0: u32, y0: u3
     }
 }
 
-/// Усі розміри обох плиток: у натуральну величину й ×8 (до 64 — 256 ×8 було б завелике) на двох тлах.
+/// Усі розміри плитки: у натуральну величину й ×8 (до 64 — 256 ×8 було б завелике) на двох тлах.
 fn preview() -> tiny_skia::Pixmap {
     let pad = 24;
     let big: Vec<u32> = SIZES.iter().copied().filter(|&s| s <= 64).collect();
@@ -98,27 +97,25 @@ fn preview() -> tiny_skia::Pixmap {
     let row8: u32 = big.iter().map(|s| s * 8 + pad).sum::<u32>() + pad;
     let width = row1.max(row8);
     let block = pad + 256 + pad + 64 * 8 + pad; // 1:1, потім ×8
-    let height = block * 4; // два тла × дві плитки
+    let height = block * 2; // два тла
     let mut canvas = tiny_skia::Pixmap::new(width, height).expect("canvas");
     let mut top = 0;
     for bg in [[0x0b, 0x0b, 0x0c], [0xe9, 0xe9, 0xeb]] {
-        for tile in [LIGHT, DARK] {
-            let rect = tiny_skia::Rect::from_xywh(0.0, top as f32, width as f32, block as f32).expect("rect");
-            let mut paint = tiny_skia::Paint::default();
-            paint.set_color_rgba8(bg[0], bg[1], bg[2], 255);
-            canvas.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
-            let mut x = pad;
-            for &s in &SIZES {
-                blit(&mut canvas, &render(s, tile), x, top + pad, 1);
-                x += s + pad;
-            }
-            let mut x = pad;
-            for &s in &big {
-                blit(&mut canvas, &render(s, tile), x, top + pad + 256 + pad, 8);
-                x += s * 8 + pad;
-            }
-            top += block;
+        let rect = tiny_skia::Rect::from_xywh(0.0, top as f32, width as f32, block as f32).expect("rect");
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(bg[0], bg[1], bg[2], 255);
+        canvas.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+        let mut x = pad;
+        for &s in &SIZES {
+            blit(&mut canvas, &render(s), x, top + pad, 1);
+            x += s + pad;
         }
+        let mut x = pad;
+        for &s in &big {
+            blit(&mut canvas, &render(s), x, top + pad + 256 + pad, 8);
+            x += s * 8 + pad;
+        }
+        top += block;
     }
     canvas
 }
@@ -128,8 +125,7 @@ fn main() {
     let logo = Path::new("docs/design/logo");
     fs::create_dir_all(assets).expect("assets");
     fs::create_dir_all(logo).expect("logo");
-    fs::write(assets.join("eye-tile-light.ico"), ico(LIGHT)).expect("ico");
-    fs::write(assets.join("eye-tile-dark.ico"), ico(DARK)).expect("ico");
-    fs::write(logo.join("eye.svg"), svg(256, DARK)).expect("svg");
+    fs::write(assets.join("eye-tile.ico"), ico()).expect("ico");
+    fs::write(logo.join("eye.svg"), svg(256)).expect("svg");
     preview().save_png(logo.join("preview.png")).expect("png");
 }

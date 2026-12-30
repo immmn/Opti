@@ -25,6 +25,8 @@ const ASLEEP: Duration = Duration::from_millis(500);
 /// Wheel and arrow keys may go past scenes on the way: only the one they stop at is turned on. Seconds.
 const WHEEL_WAIT: f32 = 0.32;
 const KEY_WAIT: f32 = 0.28;
+/// So do clicks this soon after a switch; the first one works at once.
+const AGAIN: Duration = Duration::from_millis(700);
 
 /// A scene as the knob shows it.
 #[derive(Clone, PartialEq)]
@@ -73,6 +75,8 @@ struct Page {
     /// What each picture was drawn for, to leave alone those that have not changed.
     drawn: [Option<Key>; PIECES],
     last: Option<Instant>,
+    /// When the last scene was turned on or off from here.
+    asked: Option<Instant>,
     /// Where the hand took the knob, the difference to its value then, whether it has moved since.
     grip: Option<([f32; 2], f32, bool)>,
 }
@@ -171,7 +175,8 @@ fn choose(goal: usize, wait: f32) {
     let motion = ui::motion_on();
     let goal = with(|p| {
         let goal = goal.min(p.ids.len());
-        p.liquid.aim(goal, wait);
+        let soon = p.asked.is_some_and(|at| at.elapsed() < AGAIN);
+        p.liquid.aim(goal, if soon { wait.max(KEY_WAIT) } else { wait });
         if !motion {
             p.liquid.settle();
         }
@@ -187,7 +192,10 @@ fn choose(goal: usize, wait: f32) {
 }
 
 fn ask(goal: usize) {
-    let id = with(|p| goal.checked_sub(1).and_then(|n| p.ids.get(n).cloned()));
+    let id = with(|p| {
+        p.asked = Some(Instant::now());
+        goal.checked_sub(1).and_then(|n| p.ids.get(n).cloned())
+    });
     playpage::choose(id);
 }
 

@@ -1,5 +1,4 @@
-1 ICON "eye-tile-dark.ico"
-2 ICON "eye-tile-light.ico"
+1 ICON "eye-tile.ico"
 
 // The version is the one of Cargo.toml (checked by a test in main.rs).
 1 VERSIONINFO
@@ -15,7 +14,7 @@ BEGIN
       VALUE "FileDescription", "Opti"
       VALUE "FileVersion", "3.0.0"
       VALUE "InternalName", "Opti"
-      VALUE "OriginalFilename", "Opti3.exe"
+      VALUE "OriginalFilename", "Opti.exe"
       VALUE "ProductName", "Opti"
       VALUE "ProductVersion", "3.0.0"
     END

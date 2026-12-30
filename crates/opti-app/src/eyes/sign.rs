@@ -91,7 +91,7 @@ fn solid(hex: &str) -> Paint<'static> {
 /// Windows reads each size as a 32-bit DIB with straight BGRA, bottom row first.
 pub fn icon(id: &str, dark: bool) -> Cow<'static, [u8]> {
     let Some(i) = index(id) else {
-        return Cow::Borrowed(opti_win::winicon::for_theme(!dark, crate::ICONS));
+        return Cow::Borrowed(crate::ICON);
     };
     let sizes = [16u32, 20, 24, 28, 32, 40, 48, 56, 64, 256];
     let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];

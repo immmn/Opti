@@ -770,10 +770,7 @@ mod tests {
 
     #[test]
     fn eye_icons_have_every_size() {
-        for ico in [
-            &include_bytes!("../../opti-app/assets/eye-tile-light.ico")[..],
-            &include_bytes!("../../opti-app/assets/eye-tile-dark.ico")[..],
-        ] {
+        for ico in [&include_bytes!("../../opti-app/assets/eye-tile.ico")[..]] {
             assert_eq!(ico_sizes(ico), vec![16, 20, 24, 28, 32, 40, 48, 56, 64, 256]);
             // Запасний значок — спільний `IDI_APPLICATION`; справжній створюється заново, тож відрізняється.
             let fallback = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };

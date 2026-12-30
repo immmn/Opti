@@ -40,7 +40,6 @@ mod keyspage;
 mod livepc;
 mod loadconfig;
 mod models;
-mod motion;
 mod pin;
 mod play;
 mod playpage;
@@ -65,9 +64,8 @@ use opti_win::bg::{self, Event};
 use opti_win::system;
 use state::Action;
 
-/// Значки програми: світла й темна плитка ока (див. `opti_win::winicon::for_theme`).
-const ICONS: [&[u8]; 2] =
-    [include_bytes!("../assets/eye-tile-light.ico"), include_bytes!("../assets/eye-tile-dark.ico")];
+/// Значок програми: око на чорній плитці.
+const ICON: &[u8] = include_bytes!("../assets/eye-tile.ico");
 const INSTANCE_NAME: &str = "Local\\Opti3.SingleInstance";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -171,10 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return ui::screenshot(&path);
     }
 
-    // Окремий `let`: захисник `settings()` не має дожити до `spawn`.
-    let light = ui::start_mode();
-    // Ярлики користувача на цей exe — до поточної теми (у фоні, запуск не гальмує).
-    opti_win::shortcut::retheme_in_background(light);
+    ui::start_mode();
     // The exe was renamed or moved: autostart follows it (test runs on their own data do not).
     if std::env::var_os("OPTI_DATA_DIR").is_none() {
         if let Ok(exe) = std::env::current_exe() {
@@ -185,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     rotate_log(&state::data_dir());
     app.restore_library_sound();
-    let icon = eyes::icon(&app.settings().eye, !light);
+    let icon = eyes::icon(&app.settings().eye, !ui::light_theme());
     let service = bg::spawn(icon, "Opti", on_event, || state::app().tray_menu());
     state::log(&format!(
         "start: service={} engine={:?}",
@@ -215,8 +210,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(handle) = service {
         handle.shutdown();
     }
-    // Тема могла змінитись перед самим виходом — ярлик, що саме пишеться, дописуємо.
-    opti_win::shortcut::wait_idle(std::time::Duration::from_secs(1));
     Ok(())
 }
 

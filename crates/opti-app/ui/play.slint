@@ -162,7 +162,7 @@ component GameLine inherits Rectangle {
                 height: 32px;
                 border-radius: 16px;
                 background: Theme.glass-face;
-                animate background { duration: Theme.ms(150ms); }
+                animate background { duration: Theme.fade; }
                 Text {
                     text: root.item.letter;
                     color: Theme.text-2;
@@ -249,7 +249,7 @@ component ExcludedToggle inherits Rectangle {
     height: 36px;
     border-radius: 10px;
     background: touch.has-hover ? Theme.glass-face : transparent;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -405,7 +405,7 @@ component OptionRow inherits HorizontalLayout {
         Text {
             text: root.title;
             color: root.enabled ? Theme.text : Theme.text-3;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 14px;
             font-weight: 600;
             overflow: elide;
@@ -578,7 +578,7 @@ component Picker inherits Sheet {
                 height: 42px;
                 border-radius: 14px;
                 background: c.selected ? Theme.glass-face : ct.has-hover ? Theme.glass-well : transparent;
-                animate background { duration: Theme.ms(150ms); }
+                animate background { duration: Theme.fade; }
                 ct := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
@@ -597,7 +597,7 @@ component Picker inherits Sheet {
                         horizontal-stretch: 1;
                         text: c.name;
                         color: c.id == "" ? Theme.text-2 : Theme.text;
-                        animate color { duration: Theme.ms(150ms); }
+                        animate color { duration: Theme.fade; }
                         font-size: 14px;
                         font-weight: c.selected ? 600 : 400;
                         vertical-alignment: center;
@@ -706,7 +706,7 @@ component SceneEditor inherits Sheet {
             min-width: 0px;
             text: Play.edit-hotkey-status != "" ? Play.edit-hotkey-status : Tr.t("play.edit.hotkey_where");
             color: Play.edit-hotkey-status != "" ? Theme.bad-text : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 13px;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -828,11 +828,11 @@ component Letter inherits Rectangle {
     height: 32px;
     border-radius: 16px;
     background: root.strong ? Theme.accent : root.hovered ? Theme.glass-hover : Theme.glass-face;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     Text {
         text: root.text;
         color: root.strong ? Theme.invert-text : Theme.text-2;
-        animate color { duration: Theme.ms(150ms); }
+        animate color { duration: Theme.fade; }
         font-size: 13px;
         font-weight: 600;
     }
@@ -851,7 +851,7 @@ component RuleLine inherits Rectangle {
     height: RuleMetrics.row;
     border-radius: 12px;
     background: root.lifted ? Theme.glass-hover : root.hover ? Theme.glass-face : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    animate background { duration: Theme.fade; }
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 6px;
@@ -1030,7 +1030,7 @@ component RunningChooser inherits Sheet {
                     height: 54px;
                     border-radius: 14px;
                     background: at.has-hover ? Theme.glass-face : transparent;
-                    animate background { duration: Theme.ms(150ms); }
+                    animate background { duration: Theme.fade; }
                     at := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {

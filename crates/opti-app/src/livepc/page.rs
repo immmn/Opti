@@ -91,6 +91,8 @@ pub struct Page {
     /// The same for the whole scene.
     scenes: [Reused; 2],
     px: Vec<[u8; 3]>,
+    /// The model cut out of its picture, for the time the window changes its size, and how it fitted there.
+    ghost: Option<(Image, Fit)>,
     cards: Rc<VecModel<LiveCard>>,
     chips: Rc<VecModel<LiveChip>>,
     facts: Rc<VecModel<FactRow>>,
@@ -150,6 +152,27 @@ impl Page {
         let room = [self.room[0], if self.colors.open { self.room[1] } else { self.area[3] }];
         let most = (MOST_UNIT * self.scale).min(super::layers::K);
         fit(items, self.laptop, [self.area[2], self.area[3]], room, most)
+    }
+
+    /// The size of the window changes: the model keeps its shape and goes to where it will stand.
+    fn haunt(&mut self, live: &LiveHome) {
+        let devices: Vec<Device> = self.parts.iter().map(|part| part.device.clone()).collect();
+        let fit = self.fit(&place(&devices, self.laptop));
+        let Some(rig) = &mut self.rig else { return };
+        let (image, old) = self.ghost.get_or_insert_with(|| {
+            let size = rig.fit.size;
+            let on = |shade: u8| {
+                let sky = rig.set_sky(vec![[shade; 3]; (size[0] * size[1]) as usize]);
+                let mut px = Vec::new();
+                rig.draw(&mut px);
+                rig.set_sky(sky);
+                px
+            };
+            (cut_out(on, size), rig.fit)
+        });
+        let aside = self.choice != Choice::Nothing || self.colors.part.is_some();
+        let [x, y, w, h] = fit.carry(old, aside);
+        live.set_ghost(LivePatch { source: image.clone(), x, y, w, h });
     }
 
     fn chosen(&self) -> Option<usize> {
@@ -363,6 +386,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32, room: f32, tall: f32) {
             (p.drawn, p.scenes) = Default::default();
             // What is being made is for the old area.
             p.making += 1;
+            p.haunt(&window.global());
         }
         (same, p.rig.is_none() && !p.busy)
     });
@@ -373,7 +397,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32, room: f32, tall: f32) {
         make();
         return;
     }
-    // The patches are gone until then, so the frames wait too.
+    // Until then the model is a picture of its own, so the frames wait too.
     FRAMES.with(Timer::stop);
     SETTLE.with(|t| t.start(TimerMode::SingleShot, SETTLE_TIME, make));
 }
@@ -461,6 +485,8 @@ pub fn make() {
                 }
                 show_texts(&window);
                 frame();
+                with(|p| p.ghost = None);
+                window.global::<LiveHome>().set_ghost(LivePatch::default());
                 run();
             }
         });
@@ -468,6 +494,18 @@ pub fn make() {
     if std::thread::Builder::new().name("opti-scene".into()).spawn(load).is_err() {
         with(|p| p.busy = false);
     }
+}
+
+/// A picture without its backdrop: `on` draws it on black and on white, and what differs is how clear it is.
+pub fn cut_out(mut on: impl FnMut(u8) -> Vec<[u8; 3]>, [w, h]: [i32; 2]) -> Image {
+    let (dark, light) = (on(0), on(255));
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+    for (out, (d, l)) in buffer.make_mut_slice().iter_mut().zip(dark.iter().zip(&light)) {
+        let clear: u32 = (0..3).map(|i| u32::from(l[i].saturating_sub(d[i]))).sum();
+        let a = 255 - (clear / 3) as u8;
+        *out = Rgba8Pixel { r: d[0].min(a), g: d[1].min(a), b: d[2].min(a), a };
+    }
+    Image::from_rgba8_premultiplied(buffer)
 }
 
 /// The window backdrop under the model.
@@ -552,7 +590,7 @@ fn frame() {
         let open = p.choice != Choice::Nothing;
         p.light_pump(&eye);
         let Some(rig) = p.rig.as_mut().filter(|_| !p.stale) else { return };
-        // While the area changes its size the old picture stretches.
+        // While the area changes its size `ghost` stands there.
         if rig.fit.size != [p.area[2], p.area[3]] {
             return;
         }

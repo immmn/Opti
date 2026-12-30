@@ -72,7 +72,7 @@ component MarkName inherits Rectangle {
     in property <int> index;
     property <bool> near: Dial.near == root.index;
     property <color> ink: root.near || touch.has-hover ? Theme.bg-text : Theme.bg-text-2;
-    animate ink { duration: Theme.ms(160ms); }
+    animate ink { duration: Theme.fade; }
     width: root.mark.w;
     height: 46px;
     accessible-role: button;
@@ -89,7 +89,7 @@ component MarkName inherits Rectangle {
         width: parent.width + 12px;
         border-radius: 16px;
         background: Theme.bg-text.with-alpha(!touch.has-hover ? 0 : touch.pressed ? 0.2 : 0.12);
-        animate background { duration: Theme.ms(140ms); }
+        animate background { duration: Theme.fade; }
     }
     SceneIcon {
         y: 2px;

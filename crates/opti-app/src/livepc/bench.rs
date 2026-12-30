@@ -108,6 +108,8 @@ struct Page {
     px: Vec<[u8; 3]>,
     /// The step of the window's floating that is drawn.
     floated: i32,
+    /// As in `page::Page`.
+    ghost: Option<(Image, Fit)>,
     scenes: [Reused; 2],
     drawn: [Vec<Reused>; 2],
     patches: Rc<VecModel<LivePatch>>,
@@ -209,6 +211,7 @@ pub fn forget() {
         let bench = window.global::<Bench>();
         bench.set_ready(false);
         bench.set_scene(Image::default());
+        bench.set_ghost(LivePatch::default());
         bench.set_patches(Default::default());
     }
 }
@@ -227,6 +230,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32) {
     if area[2] < 40 || area[3] < 40 {
         return;
     }
+    let glow = holo_colors(&window.global::<crate::Appearance>().get_eye());
     let (same, first) = with(|p| {
         let same = p.area == area && p.scale == scale;
         (p.area, p.scale) = (area, scale);
@@ -234,6 +238,7 @@ fn resized(x: f32, y: f32, w: f32, h: f32) {
             p.patches.set_vec(Vec::new());
             (p.drawn, p.scenes) = Default::default();
             p.making += 1;
+            p.haunt(&window.global(), glow);
         }
         (same, p.rig.is_none() && !p.busy)
     });
@@ -244,7 +249,6 @@ fn resized(x: f32, y: f32, w: f32, h: f32) {
         make();
         return;
     }
-    // While the area changes its size the old picture stretches.
     FRAMES.with(Timer::stop);
     SETTLE.with(|t| t.start(TimerMode::SingleShot, SETTLE_TIME, make));
 }
@@ -271,8 +275,7 @@ fn make() {
     let fit = fitted(&items, laptop, size, (MOST_UNIT * scale).min(super::layers::K));
     let names = layer_names(&items, laptop);
     let thumbs = with(|p| [0, 1, 2, 3].map(|n| device_of(&p.parts, n).map(|d| page::thumb(&devices[d], laptop))));
-    let glow = super::colors::accent(true);
-    let glow = [glow.red(), glow.green(), glow.blue()];
+    let glow = bytes(super::colors::accent(true));
     let eye = ui::window().map(|w| w.global::<crate::Appearance>().get_eye()).unwrap_or_default();
     let load = move || {
         let missing = ["cpu", "cgpu", "ram", "nvme"];
@@ -324,6 +327,8 @@ fn made(window: &MainWindow, devices: Vec<Device>, laptop: bool, fit: Fit, layer
     });
     show(window);
     frame();
+    with(|p| p.ghost = None);
+    window.global::<Bench>().set_ghost(LivePatch::default());
     window.global::<Bench>().set_ready(true);
     run();
 }
@@ -400,6 +405,38 @@ impl Page {
 
     fn loads(&self) -> Vec<Load> {
         self.parts.iter().map(Part::load).collect()
+    }
+
+    /// The size of the window changes: the picture goes with it (`page::Page::haunt`).
+    fn haunt(&mut self, bench: &Bench, glow: holo::Colors) {
+        let Some(old) = self.rig.as_ref().map(|r| r.fit) else { return };
+        if self.ghost.is_none() {
+            let size = old.size;
+            let image = page::cut_out(|shade| self.on(shade, size, glow), size);
+            self.ghost = Some((image, old));
+        }
+        let Some((image, old)) = &self.ghost else { return };
+        let devices: Vec<Device> = self.parts.iter().map(|part| part.device.clone()).collect();
+        let most = (MOST_UNIT * self.scale).min(super::layers::K);
+        let fit = fitted(&place(&devices, self.laptop), self.laptop, [self.area[2], self.area[3]], most);
+        let [x, y, w, h] = fit.carry(old, false);
+        bench.set_ghost(LivePatch { source: image.clone(), x, y, w, h });
+    }
+
+    /// The whole picture on a plain backdrop.
+    fn on(&mut self, shade: u8, [w, h]: [i32; 2], glow: holo::Colors) -> Vec<[u8; 3]> {
+        for (rig, px) in [(self.rig.as_mut(), &mut self.base), (self.bare.as_mut(), &mut self.board)] {
+            let Some(rig) = rig else { continue };
+            let sky = rig.set_sky(vec![[shade; 3]; (w * h) as usize]);
+            rig.draw(px);
+            rig.set_sky(sky);
+        }
+        self.compose();
+        self.px.clone_from(&self.under);
+        if let Some(fit) = self.rig.as_ref().map(|r| r.fit).filter(|_| self.turned[1] > 0.0) {
+            self.draw_window(fit, glow, [0, 0, w, h]);
+        }
+        self.px.clone()
     }
 
     /// Draws the picture under the window: the PC, or the board with the PC left over it.
@@ -564,11 +601,18 @@ impl Page {
 fn frame() {
     let Some(window) = ui::window() else { return };
     let (motion, eye) = (window.global::<crate::Theme>().get_motion(), window.global::<crate::Appearance>().get_eye());
-    let of = |c: slint::Color| [c.red(), c.green(), c.blue()];
-    let deep = of(ui::slint_color(&opti_core::themes::palette(&eye, true).bg_2));
-    let glow = holo::Colors { glow: of(super::colors::accent(true)), deep };
-    let rim = of(window.global::<crate::Theme>().get_accent());
+    let glow = holo_colors(&eye);
+    let rim = bytes(window.global::<crate::Theme>().get_accent());
     with(|p| p.frame(&window.global(), rim, glow, &eye, motion));
+}
+
+fn bytes(c: slint::Color) -> [u8; 3] {
+    [c.red(), c.green(), c.blue()]
+}
+
+fn holo_colors(eye: &str) -> holo::Colors {
+    let deep = bytes(ui::slint_color(&opti_core::themes::palette(eye, true).bg_2));
+    holo::Colors { glow: bytes(super::colors::accent(true)), deep }
 }
 
 /// New readings.

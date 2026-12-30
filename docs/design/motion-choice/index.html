@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="uk"><head><meta charset="utf-8"><title>Анімації Opti</title>
+<meta name="claude:search" content="Сторінка вибору анімацій програми Opti. Для кожного місця інтерфейсу є живий зразок і кілька варіантів руху; вибір збирається в список, який можна скопіювати. Темно-червоне тло, скляні кнопки-капсули.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#2a0912;--deep:#1a050b;--top:#a51f38;--ink:#fff3f3;--soft:#e9bfc4;--acc:#ff8f8f;--on:#4a0d18;--glass:rgba(255,255,255,.08);--rim:rgba(255,255,255,.2);--card:rgba(28,6,12,.62)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;color-scheme:dark;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI","Noto Sans",sans-serif;overflow-x:clip}
+header{background:linear-gradient(165deg,var(--top),#6d1427 60%,var(--bg));padding:44px 0 34px}
+.w{width:min(1180px,100% - 32px);margin:auto}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;margin:0 0 10px}h2{font-size:20px;margin:0}
+p{margin:0;max-width:68ch}header p{color:#ffe1e3}
+button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--rim);background:var(--glass);border-radius:99px;min-height:44px;padding:6px 18px;position:relative}
+button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+button[aria-pressed=true]{background:var(--ink);color:var(--on);border-color:var(--ink);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.speed{margin-top:22px}.speed span{margin-right:6px}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;padding:30px 0;border-bottom:1px solid rgba(255,255,255,.12);align-items:center}
+section p{color:var(--soft);margin:4px 0 16px;font-size:15px}
+.stage{background:var(--card);border:1px solid rgba(255,255,255,.12);border-radius:24px;min-height:190px;padding:24px;display:grid;place-items:center;position:relative;overflow:hidden}
+.set{position:relative;display:flex;gap:6px}.set.v{flex-direction:column}
+.set button,.lit button{min-height:36px;padding:4px 14px;font-size:14px}
+.set.round button{width:44px;height:44px;padding:0}
+.set.list{width:min(330px,100%);gap:2px}.set.list button{border-radius:14px;height:52px;text-align:left;border-color:transparent;background:none}
+.set.cards button{width:84px;height:92px;border-radius:18px;padding:4px}
+.mark{position:absolute;background:var(--acc);border-radius:22px;pointer-events:none;z-index:1}
+.list .mark{border-radius:14px}.cards .mark{background:none;border:2.5px solid #fff;border-radius:18px;z-index:2}
+.set button{z-index:2;transition:color .14s}.set:not(.cards) button.on{color:var(--on)}
+.glow{position:absolute;pointer-events:none;background:rgba(255,255,255,.18);border-radius:22px;opacity:0}
+.tog{width:64px;height:34px;padding:0;min-height:0}.tog i{position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:12px;background:#fff}
+.tog.on{background:var(--acc)}.tog.on i{background:var(--on)}
+.view{width:100%;height:150px;position:relative;overflow:hidden}.sheet{position:absolute;inset:0;border-radius:16px;background:rgba(255,255,255,.09);padding:16px;font-weight:600}
+.sheet::after{content:"";display:block;height:64px;margin-top:14px;border-radius:12px;background:rgba(255,255,255,.1)}
+.panel{position:absolute;right:0;top:0;width:52%;height:100%;border-radius:18px;background:#7b2334;padding:14px;font-weight:600}
+.bar{width:min(330px,100%);height:14px;border-radius:7px;background:rgba(255,255,255,.14);overflow:hidden}.bar i{display:block;height:100%;width:30%;border-radius:7px;background:var(--acc)}
+.big{background:#fff;color:var(--on);font-weight:700;padding:8px 30px;overflow:hidden}
+.again{position:absolute;right:12px;bottom:10px;min-height:32px;font-size:13px;padding:2px 12px;z-index:5}
+footer{background:var(--deep);padding:36px 0 60px}footer h2{font-size:28px;margin-bottom:14px}
+#out{white-space:pre-wrap;background:rgba(255,255,255,.07);border-radius:16px;padding:18px;margin:0 0 16px;font:inherit;line-height:1.75}
+#said{color:var(--soft);margin-left:10px}
+@media(max-width:760px){section{grid-template-columns:minmax(0,1fr);gap:16px}.set button{padding:4px 10px}}
+</style></head><body>
+<header><div class="w"><h1>Анімації Opti</h1>
+<p>Тут усі рухи, які є в програмі. Клацайте варіант — зразок поруч одразу його покаже. Самі зразки теж живі: наводьте й натискайте. Спершу скрізь вибрано те, що раджу я.</p>
+<div class="row speed" id="speed"><span>Швидкість усього:</span></div></div></header>
+<main class="w" id="main"></main>
+<footer><div class="w"><h2>Ваш вибір</h2><pre id="out"></pre><button id="copy">Скопіювати вибір</button><span id="said" role="status"></span></div></footer>
+<script>{
+const SPEED={fast:['Швидко',.65],norm:['Звично',1],calm:['Спокійно',1.5]};
+const CH={fade:['Проявляється на місці','старе гасне, нове світлішає'],slide:['Переїжджає рівно','розмір не міняється'],drop:['Крапля','у дорозі трохи видовжується'],now:['Одразу','без руху']};
+const P=[
+ ['menu','Меню збоку','Позначка відкритого розділу.','pick','round v',['⌂','≡','◉','✦'],CH,'drop'],
+ ['chips','Фільтри й вкладки','«Усі, Музика, Ігри», «День, Ніч», профілі «Оптимізації».','pick','',['Усі','Музика','Ігри','Голос'],CH,'slide'],
+ ['list','Вибраний рядок у списку','Пресети звуку. Рядок великий, тож довга дорога впадає в око.','pick','list v',['Бас','Глибокий бас','Яскравий','Теплий'],CH,'fade'],
+ ['cards','Плитки з рамкою','Комплектуючі на «Оптимізації», очі в «Кольорах».','pick','cards',['Процесор','Відео','Памʼять'],CH,'slide'],
+ ['light','Світло під курсором на кнопках','Кнопки вікна, круглі кнопки, капсули. Наведіть курсор на сусідні.','hover','',['—','▢','×','Клавіші'],{glide:['Переїжджає до сусідньої'],fade:['Спалахує на місці'],grow:['Кнопка трохи росте'],none:['Без світла']},'glide'],
+ ['rows','Рядок списку під курсором','Програми, автозапуск, очищення.','hover','list v',['Discord','Steam','Chrome'],{fade:['Спалахує на місці'],glide:['Їде за курсором'],none:['Без світла']},'fade'],
+ ['press','Натискання великої кнопки','«Очистити», «Застосувати».','press','','',{dark:['Темнішає'],small:['Трохи стискається'],wave:['Хвиля від курсора']},'small'],
+ ['toggle','Перемикач','Увімкнути чи вимкнути.','toggle','','',{slide:['Кружок їде рівно'],drop:['Кружок видовжується'],now:['Одразу']},'slide'],
+ ['page','Перехід між розділами','Коли натискаєте інший розділ у меню.','page','','',{side:['Виїжджає трохи збоку'],up:['Піднімається знизу'],fade:['Проявляється'],now:['Одразу']},'fade'],
+ ['panel','Вікно деталей і «Кольори»','Панель, що відкривається поверх сторінки.','panel','','',{side:['Виїжджає збоку'],grow:['Виростає'],fade:['Проявляється'],now:['Одразу']},'side'],
+ ['bars','Смуги й шкали','Місце на диску, хід очищення.','bars','','',{grow:['Заповнюється плавно'],now:['Одразу']},'grow']];
+const KEY='opti-motion-1',$=(s,e=document)=>e.querySelector(s);
+let st={speed:'norm'};for(const p of P)st[p[0]]=p[7];
+const known=o=>{for(const p of P)if(p[6][o?.[p[0]]])st[p[0]]=o[p[0]];if(SPEED[o?.speed])st.speed=o.speed};
+try{known(JSON.parse(localStorage.getItem(KEY)))}catch{}
+const calm=matchMedia('(prefers-reduced-motion:reduce)');
+const ms=v=>calm.matches?1:v*SPEED[st.speed][1];
+const go=(e,k,t,o={})=>e.animate(k,{duration:ms(t),easing:'cubic-bezier(.2,.8,.3,1)',...o});
+const at=e=>({left:e.offsetLeft,top:e.offsetTop,width:e.offsetWidth,height:e.offsetHeight});
+const px=r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,v+'px']));
+// Та сама пружина, що в меню програми.
+function drop(a,b,vert){const w=17.9,out=[];for(let i=0;i<=30;i++){const t=i/30*.6,f=(1+w*t)*Math.exp(-w*t),d=vert?a.top-b.top:a.left-b.left,s=12*(1-Math.exp(-Math.abs(d)*w*w*t*Math.exp(-w*t)/600));
+ const r={};for(const k in b)r[k]=b[k]+(a[k]-b[k])*f;if(i<30){r[vert?'top':'left']-=s/2;r[vert?'height':'width']+=s}out.push(px(r))}return out}
+function move(mark,a,b,how,vert){for(const x of mark.getAnimations())x.cancel();Object.assign(mark.style,px(b));
+ if(how==='slide')go(mark,[px(a),px(b)],220);
+ if(how==='drop')go(mark,drop(a,b,vert),600,{easing:'linear'});
+ if(how==='fade'){const old=mark.cloneNode();Object.assign(old.style,px(a));mark.after(old);go(old,[{opacity:1},{opacity:0}],140).onfinish=()=>old.remove();go(mark,[{opacity:0},{opacity:1}],140)}}
+const demo={
+ pick(id,cls,items,box){box.innerHTML=`<div class="set ${cls}"><div class="mark"></div>${items.map(t=>`<button>${t}</button>`).join('')}</div>`;
+  const m=$('.mark',box),bs=[...box.querySelectorAll('button')];let n=0;
+  const to=i=>{const a=m.offsetWidth?at(m):at(bs[i]);n=i;bs.forEach((b,j)=>b.classList.toggle('on',i===j));move(m,a,at(bs[i]),st[id],cls.includes('v'))};
+  bs.forEach((b,i)=>b.onclick=()=>i!==n&&to(i));bs[0].classList.add('on');Object.assign(m.style,px(at(bs[0])));
+  new ResizeObserver(()=>{if(!m.getAnimations().length)Object.assign(m.style,px(at(bs[n])))}).observe(box);
+  return()=>to(n===0?bs.length-1:0)},
+ hover(id,cls,items,box){box.innerHTML=`<div class="set ${cls}"><div class="glow"></div>${items.map(t=>`<button>${t}</button>`).join('')}</div>`;
+  const g=$('.glow',box),bs=[...box.querySelectorAll('button')];let seen=0;
+  const on=b=>{const how=st[id],b0=at(b);for(const x of g.getAnimations())x.cancel();bs.forEach(x=>x.style.transform='');
+   if(how==='none')return;if(how==='grow'){b.style.transition=`transform ${ms(140)}ms`;b.style.transform='scale(1.1)'}
+   const a=at(g),near=g.style.opacity==='1'||performance.now()-seen<200;Object.assign(g.style,px(b0),{opacity:1,borderRadius:cls?'14px':'22px'});
+   if(how==='glide'&&near)go(g,[px(a),px(b0)],220);else go(g,[{opacity:0},{opacity:1}],140)};
+  const off=()=>{if(g.style.opacity==='1'){seen=performance.now();g.style.opacity=0;go(g,[{opacity:1},{opacity:0}],140)}bs.forEach(x=>x.style.transform='')};
+  bs.forEach(b=>{b.onpointerenter=()=>on(b);b.onfocus=()=>b.matches(':focus-visible')&&on(b);b.onblur=off});$('.set',box).onpointerleave=off;
+  let run=0;return()=>{const me=++run;bs.forEach((b,i)=>setTimeout(()=>me===run&&on(b),i*ms(330)));setTimeout(()=>me===run&&off(),bs.length*ms(330)+300)}},
+ press(id,c,i,box){box.innerHTML='<button class="big">Очистити</button>';const b=$('.big',box);
+  const hit=(x,y)=>{const h=st[id];if(h==='dark')go(b,[{filter:'none'},{filter:'brightness(.78)'},{filter:'none'}],260);
+   if(h==='small')go(b,[{transform:'none'},{transform:'scale(.95)'},{transform:'none'}],260);
+   if(h==='wave'){const w=document.createElement('i');w.style.cssText=`position:absolute;left:${x}px;top:${y}px;width:10px;height:10px;margin:-5px;border-radius:50%;background:rgba(200,40,60,.35)`;b.append(w);go(w,[{transform:'scale(1)',opacity:1},{transform:'scale(34)',opacity:0}],480).onfinish=()=>w.remove()}};
+  b.onclick=e=>hit(e.offsetX||70,e.offsetY||20);return()=>hit(70,20)},
+ toggle(id,c,i,box){box.innerHTML='<button class="tog" role="switch" aria-checked="false" aria-label="Зразок перемикача"><i></i></button>';const b=$('.tog',box),k=$('i',b);let on=false;
+  const flip=()=>{const a=on?34:4;on=!on;const z=on?34:4;b.classList.toggle('on',on);b.setAttribute('aria-checked',on);k.style.left=z+'px';if(st[id]==='slide')go(k,[{left:a+'px'},{left:z+'px'}],180);
+   if(st[id]==='drop')go(k,[{left:a+'px',width:'24px'},{left:'6px',width:'50px'},{left:z+'px',width:'24px'}],260)};b.onclick=flip;return flip},
+ page(id,c,i,box){box.innerHTML='<div class="view"><div class="sheet">Головна</div></div>';const s=$('.sheet',box);let n=0;const N=['Головна','Звук','Очищення'];
+  return()=>{n=(n+1)%3;s.textContent=N[n];const k={side:[{transform:'translateX(16px)',opacity:.3},{}],up:[{transform:'translateY(16px)',opacity:.3},{}],fade:[{opacity:0},{}]}[st[id]];if(k)go(s,[k[0],{transform:'none',opacity:1}],200)}},
+ panel(id,c,i,box){box.innerHTML='<div class="view"><div class="sheet">Головна</div><div class="panel">Стан ПК</div></div>';const p=$('.panel',box);
+  return()=>{const k={side:{transform:'translateX(110%)'},grow:{transform:'scale(.8)',opacity:0},fade:{opacity:0}}[st[id]];if(k)go(p,[k,{transform:'none',opacity:1}],260);else{p.style.visibility='hidden';setTimeout(()=>p.style.visibility='',200)}}},
+ bars(id,c,i,box){box.innerHTML='<div class="bar"><i></i></div>';const b=$('.bar i',box);let v=30;return()=>{const a=v;v=v===30?78:30;b.style.width=v+'%';if(st[id]==='grow')go(b,[{width:a+'%'},{width:v+'%'}],300)}}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch{}
+ $('#out').textContent=[`Швидкість: ${SPEED[st.speed][0]}`,...P.map(p=>`${p[1]}: ${p[6][st[p[0]]][0]}`)].join('\n');$('#said').textContent=''};
+for(const p of P){const [id,name,about,kind,cls,items,ways,best]=p,s=document.createElement('section');
+ s.innerHTML=`<div><h2>${name}</h2><p>${about}</p><div class="row">${Object.entries(ways).map(([k,w])=>`<button id="${id}-${k}" data-k="${k}" title="${w[1]||''}">${w[0]}${k===best?' (раджу)':''}</button>`).join('')}</div></div><div class="stage"><div class="box" style="width:100%;display:grid;place-items:center"></div><button class="again">Ще раз</button></div>`;
+ $('#main').append(s);const play=demo[kind](id,cls,items,$('.box',s));$('.again',s).onclick=play;
+ const bs=[...s.querySelectorAll('[data-k]')],show=()=>bs.forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===st[id]));
+ bs.forEach(b=>b.onclick=()=>{st[id]=b.dataset.k;show();save();play()});show()}
+for(const [k,[n]] of Object.entries(SPEED)){const b=document.createElement('button');b.textContent=n;b.id='speed-'+k;b.setAttribute('aria-pressed',k===st.speed);b.onclick=()=>{st.speed=k;for(const x of $('#speed').querySelectorAll('button'))x.setAttribute('aria-pressed',x===b);save()};$('#speed').append(b)}
+$('#copy').onclick=async()=>{const t=$('#out').textContent;try{await navigator.clipboard.writeText(t);$('#said').textContent='Скопійовано. Вставте в чат.'}catch{const r=document.createRange();r.selectNodeContents($('#out'));getSelection().removeAllRanges();getSelection().addRange(r);$('#said').textContent='Виділено: натисніть Ctrl+C.'}};
+save()}
+</script></body></html>

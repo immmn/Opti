@@ -88,7 +88,7 @@ component Letter inherits Rectangle {
     height: 36px;
     border-radius: 18px;
     background: root.hovered ? Theme.hover : Theme.raised;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     Text {
         text: root.text;
         color: Theme.text-2;
@@ -136,7 +136,7 @@ component LinkButton inherits Rectangle {
         Text {
             text: root.text;
             color: root.enabled ? Theme.text-2 : Theme.text-3;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             vertical-alignment: center;
         }
@@ -197,14 +197,14 @@ component UpdateLine inherits Rectangle {
             NameText {
                 text: root.item.name;
                 color: root.skipped ? Theme.text-2 : Theme.text;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 13px;
                 font-weight: 600;
             }
             NameText {
                 text: root.item.state == 3 ? root.item.note : root.item.versions;
                 color: root.item.state == 3 ? Theme.warn-text : Theme.text-2;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 11px;
             }
         }
@@ -213,7 +213,7 @@ component UpdateLine inherits Rectangle {
             Text {
                 text: root.item.state == 2 ? Tr.t("apps.updating") : Tr.t("apps.queued");
                 color: root.item.state == 2 ? Theme.text : Theme.text-2;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 12px;
             }
         }
@@ -249,7 +249,7 @@ component UpdateLine inherits Rectangle {
         border-radius: root.border-radius;
         border-width: 2px;
         border-color: root.item.selected ? Theme.text : Theme.text.with-alpha(0);
-        animate border-color { duration: Theme.ms(150ms); }
+        animate border-color { duration: Theme.fade; }
     }
 }
 
@@ -397,7 +397,7 @@ component ListCard inherits Card {
                         height: 36px;
                         border-radius: 10px;
                         background: skip-touch.has-hover ? Theme.raised : transparent;
-                        animate background { duration: Theme.ms(150ms); }
+                        animate background { duration: Theme.fade; }
                         skip-touch := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Apps.skipped-open = !Apps.skipped-open; }
@@ -477,7 +477,7 @@ component UpdatesCard inherits Card {
         if Apps.status != "" : Text {
             text: Apps.status;
             color: Apps.status-ok ? Theme.ok-text : Theme.warn-text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -562,7 +562,7 @@ component BuiltinCard inherits Card {
         if Apps.builtin-status != "" : Text {
             text: Apps.builtin-status;
             color: Apps.builtin-ok ? Theme.ok-text : Theme.warn-text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             wrap: word-wrap;
         }

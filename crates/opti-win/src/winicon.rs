@@ -1,4 +1,4 @@
-//! Значок програми за темою Opti і його нанесення на вікна інтерфейсу.
+//! Значок програми на вікнах інтерфейсу.
 
 use crate::bg::icon_from_ico;
 use std::sync::Mutex;
@@ -11,11 +11,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// Значки, які ми самі поставили на вікна (`HICON` як число) — їх треба звільнити при заміні.
 static OWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
-/// Обирає значок за темою Opti: `icons[0]` — світла плитка (світла тема), `icons[1]` — темна.
-pub fn for_theme(light: bool, icons: [&'static [u8]; 2]) -> &'static [u8] {
-    icons[usize::from(!light)]
-}
 
 unsafe extern "system" fn set_on_window(hwnd: HWND, lparam: LPARAM) -> i32 {
     // SAFETY: lparam — вказівник на [isize; 2], який живе, поки триває EnumThreadWindows.
@@ -44,17 +39,5 @@ pub fn apply_to_ui_windows(ico: &[u8]) {
             DestroyIcon(old as _);
         }
         own.extend(pair);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn light_theme_takes_light_tile() {
-        let icons: [&'static [u8]; 2] = [b"light", b"dark"];
-        assert_eq!(for_theme(true, icons), b"light");
-        assert_eq!(for_theme(false, icons), b"dark");
     }
 }

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Вкладка «Звук», п’ять варіантів</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="mock">
+  <div class="seg" id="vars" role="group" aria-label="Варіант"></div>
+  <div class="seg" role="group" aria-label="День чи ніч"><button data-k="dark" data-v="">День</button><button data-k="dark" data-v="1">Ніч</button></div>
+  <div class="seg" role="group" aria-label="Розмір вікна"><button data-k="small" data-v="">1120 × 751</button><button data-k="small" data-v="1">980 × 600</button></div>
+  <div class="seg" id="sets" role="group" aria-label="Набір кольорів"></div>
+  <p id="about"></p>
+</header>
+<main id="fit"><div class="win" id="win"></div></main>
+<script src="data.js"></script>
+<script src="core.js"></script>
+<script src="variants.js"></script>
+</body>
+</html>

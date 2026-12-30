@@ -17,7 +17,7 @@ fn main() {
 /// файли спершу копіюються в `OUT_DIR` (ASCII).
 fn embed_exe_icon() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo задає OUT_DIR"));
-    for name in ["opti.rc", "eye-tile-dark.ico", "eye-tile-light.ico"] {
+    for name in ["opti.rc", "eye-tile.ico"] {
         println!("cargo:rerun-if-changed=assets/{name}");
         std::fs::copy(format!("assets/{name}"), out.join(name)).expect("файл ресурсу має копіюватися в OUT_DIR");
     }

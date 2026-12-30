@@ -110,7 +110,7 @@ component Row inherits Rectangle {
             Text {
                 text: root.item.note != "" ? root.item.note : root.item.desc;
                 color: root.item.note != "" ? (root.item.state == 3 ? Theme.ok-text : Theme.warn-text) : Theme.text-2;
-                animate color { duration: Theme.ms(150ms); }
+                animate color { duration: Theme.fade; }
                 font-size: 11px;
                 overflow: elide;
             }
@@ -125,7 +125,7 @@ component Row inherits Rectangle {
                     height: parent.height;
                     border-radius: 1.5px;
                     background: root.item.checked ? Theme.text : Theme.text-3;
-                    animate background { duration: Theme.ms(150ms); }
+                    animate background { duration: Theme.fade; }
                     animate width { duration: Theme.ms(250ms); easing: ease-out; }
                 }
             }
@@ -134,7 +134,7 @@ component Row inherits Rectangle {
             width: 76px;
             text: root.item.state == 0 ? "…" : root.item.state == 2 ? Tr.t("clean.cleaning") : root.item.size;
             color: root.item.checked ? Theme.text : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 13px;
             font-weight: 600;
             horizontal-alignment: right;
@@ -255,7 +255,7 @@ component SummaryCard inherits Card {
         if Clean.result != "" : Text {
             text: Clean.result;
             color: Clean.result-ok ? Theme.ok-text : Theme.warn-text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 12px;
             wrap: word-wrap;
         }

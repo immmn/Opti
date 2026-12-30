@@ -71,7 +71,7 @@ fn opti_uses_the_builtin_art() {
     for id in ["opti", "unknown"] {
         assert!(frame(id, true, 40, 24, State::default()).is_none());
         assert!(sign(id, 24, true).is_none());
-        assert_eq!(icon(id, true).as_ref(), crate::ICONS[1]);
+        assert_eq!(icon(id, true).as_ref(), crate::ICON);
     }
 }
 

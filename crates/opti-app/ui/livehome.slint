@@ -75,6 +75,9 @@ export global LiveHome {
     in property <image> before;
     in property <int> swaps;
     callback faded();
+    // The model alone while the window changes its size: it keeps its shape and follows the window (`w` is 0 —
+    // the size is settled).
+    in property <LivePatch> ghost;
 
     // The model's place in the window, the width it has beside open details and the height above the
     // panel of colours.
@@ -260,11 +263,9 @@ component TweakLine inherits HorizontalLayout {
     }
 }
 
-component DeviceDetails inherits VerticalLayout {
-    spacing: 0px;
-    if LiveHome.chips.length > 0 : VerticalLayout {
-        padding-bottom: 12px;
-        alignment: start;
+// The devices of a card that stands for several.
+component Chips inherits VerticalLayout {
+    alignment: start;
         // Beside the close button. The layout asks for one row's height even when it wraps, so the last
         // chip tells where the rows end.
         chips := FlexboxLayout {
@@ -320,16 +321,16 @@ component DeviceDetails inherits VerticalLayout {
                 }
             }
         }
-    }
-    HorizontalLayout {
-        // Without chips the title is the first row, beside the close button.
-        padding-right: LiveHome.chips.length > 0 ? 0px : 30px;
-        NameText {
-            text: LiveHome.title;
-            color: Theme.text;
-            font-size: 17px;
-            font-weight: 600;
-        }
+}
+
+component DeviceDetails inherits VerticalLayout {
+    spacing: 0px;
+    // Without chips the title stands beside the close button.
+    if LiveHome.chips.length > 0 : NameText {
+        text: LiveHome.title;
+        color: Theme.text;
+        font-size: 17px;
+        font-weight: 600;
     }
     Text {
         text: LiveHome.value;
@@ -412,15 +413,8 @@ component DeviceDetails inherits VerticalLayout {
 
 component StateDetails inherits VerticalLayout {
     spacing: 0px;
-    Text {
-        text: Tr.t("score.title");
-        color: Theme.text;
-        font-size: 17px;
-        font-weight: 600;
-    }
     HorizontalLayout {
         spacing: 7px;
-        padding-top: 4px;
         padding-bottom: 8px;
         VerticalLayout {
             alignment: center;
@@ -568,7 +562,7 @@ export component LiveHomePage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 source: LiveHome.scene;
-                image-fit: fill;
+                visible: LiveHome.ghost.w == 0;
             }
             for patch in LiveHome.patches : Image {
                 x: patch.x * 1phx;
@@ -576,6 +570,13 @@ export component LiveHomePage inherits Rectangle {
                 width: patch.w * 1phx;
                 height: patch.h * 1phx;
                 source: patch.source;
+            }
+            if LiveHome.ghost.w > 0 : Image {
+                x: LiveHome.ghost.x * 1phx;
+                y: LiveHome.ghost.y * 1phx;
+                width: LiveHome.ghost.w * 1phx;
+                height: LiveHome.ghost.h * 1phx;
+                source: LiveHome.ghost.source;
             }
             // The model of another size until a moment ago.
             if fade.t < 1 : Image {
@@ -682,26 +683,42 @@ export component LiveHomePage inherits Rectangle {
         radius: 28px;
         // Clicks do not reach the model under it.
         TouchArea { }
+        // Stands beside the close button while the rest scrolls under it.
+        head := VerticalLayout {
+            x: 20px;
+            y: 12px;
+            width: parent.width - 20px - 52px;
+            height: self.preferred-height;
+            if LiveHome.state || LiveHome.chips.length == 0 : NameText {
+                height: 32px;
+                text: LiveHome.state ? Tr.t("score.title") : LiveHome.title;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if !LiveHome.state && LiveHome.chips.length > 0 : Chips { }
+        }
         details := Flickable {
             x: 0px;
-            y: 6px;
+            y: head.y + head.height + 6px;
             width: parent.width;
-            height: parent.height - 12px;
+            height: parent.height - self.y - 6px;
             content-width: self.width;
             content-height: max(self.height, body.preferred-height);
             body := VerticalLayout {
                 width: details.width;
                 alignment: start;
                 padding: 20px;
-                padding-top: 16px;
+                padding-top: 2px;
                 if LiveHome.state : StateDetails { }
                 if !LiveHome.state : DeviceDetails { }
             }
         }
         if details.content-height > details.height : ScrollLine {
             x: parent.width - 14.5px;
-            y: details.y + 14px;
-            height: details.height - 28px;
+            y: details.y;
+            height: details.height - 14px;
             content: details.content-height;
             view: details.height;
             content-y <=> details.content-y;

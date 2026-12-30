@@ -2,7 +2,7 @@
 // drawn by Rust (`livepc::bench`); a part shines once something is applied in it.
 
 import { Theme, Tr } from "theme.slint";
-import { FocusRing, HoverPlate, Keycap, PillButton, ScrollLine, Slide, Toggle, Capsule } from "widgets.slint";
+import { FocusRing, HoverPlate, Keycap, PillButton, ScrollLine, Slide, Toggle, Capsule, Drop } from "widgets.slint";
 import { Glass, LiveHome, LivePatch } from "livehome.slint";
 import { TweakRow, Tweaks } from "tweaks.slint";
 
@@ -20,6 +20,8 @@ export global Bench {
     // The model has been drawn.
     in property <bool> ready;
     in property <[LivePatch]> patches;
+    // The same as `LiveHome.ghost`.
+    in property <LivePatch> ghost;
     in property <[TweakPart]> parts;
     in property <int> chosen;
     // The cursor is on a part of the model.
@@ -69,8 +71,8 @@ component PartCard inherits Glass {
 
     Rectangle {
         border-radius: root.radius;
-        border-width: root.on ? 2.5px : root.part.hot ? 2px : 0px;
-        border-color: root.on ? Theme.text : LiveHome.accent;
+        border-width: root.part.hot && !root.on ? 2px : 0px;
+        border-color: LiveHome.accent;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -119,7 +121,7 @@ component ItemRow inherits Rectangle {
     border-width: 1.5px;
     border-color: root.item.changed ? LiveHome.accent.with-alpha(0.6) : LiveHome.accent.with-alpha(0);
     background: root.item.changed ? LiveHome.accent.with-alpha(0.1) : LiveHome.accent.with-alpha(0);
-    animate border-color, background { duration: Theme.ms(160ms); }
+    animate border-color, background { duration: Theme.fade; }
     touch := TouchArea {
         enabled: !root.item.blocked && !Tweaks.busy;
         mouse-cursor: self.enabled ? pointer : default;
@@ -263,7 +265,7 @@ component TrackCard inherits Rectangle {
     background: LiveHome.accent.with-alpha(0.11);
     border-width: 1.5px;
     border-color: LiveHome.accent.with-alpha(Tweaks.track-changed ? 0.6 : 0);
-    animate border-color { duration: Theme.ms(160ms); }
+    animate border-color { duration: Theme.fade; }
     TouchArea {
         enabled: !Tweaks.busy;
         mouse-cursor: self.enabled ? pointer : default;
@@ -500,7 +502,7 @@ export component TweaksPage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 source: Bench.scene;
-                image-fit: fill;
+                visible: Bench.ghost.w == 0;
             }
             for patch in Bench.patches : Image {
                 x: patch.x * 1phx;
@@ -508,6 +510,13 @@ export component TweaksPage inherits Rectangle {
                 width: patch.w * 1phx;
                 height: patch.h * 1phx;
                 source: patch.source;
+            }
+            if Bench.ghost.w > 0 : Image {
+                x: Bench.ghost.x * 1phx;
+                y: Bench.ghost.y * 1phx;
+                width: Bench.ghost.w * 1phx;
+                height: Bench.ghost.h * 1phx;
+                source: Bench.ghost.source;
             }
         }
         TouchArea {
@@ -542,6 +551,19 @@ export component TweaksPage inherits Rectangle {
         top: root.top + self.y;
         part: part;
         index: i;
+    }
+    // The ring around the chosen one.
+    Drop {
+        property <length> step: (root.side-w + 8px) / Bench.parts.length;
+        id: Bench.chosen;
+        goal: Bench.chosen * self.step + (self.step - 8px) / 2;
+        x: self.middle - self.width / 2;
+        y: root.cards-y;
+        width: self.step - 8px + self.stretch;
+        height: root.cards-h;
+        border-radius: 20px;
+        border-width: 2.5px;
+        border-color: Theme.text;
     }
 
     panel := Glass {

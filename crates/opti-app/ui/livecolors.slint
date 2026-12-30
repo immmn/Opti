@@ -3,7 +3,7 @@
 
 import { Appearance, Tile } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
-import { FocusRing, IconButton, TabPill, Toggle } from "widgets.slint";
+import { FocusRing, IconButton, TabPill, Toggle, Drop } from "widgets.slint";
 
 export struct ColorPart {
     name: string,
@@ -208,6 +208,26 @@ export component ColorPanel inherits Rectangle {
         eye: id;
         selected: id == Appearance.eye;
         clicked => { Appearance.pick-eye(id); }
+        function tell() {
+            if (self.selected) { root.eye-at = self.x + self.width / 2; }
+        }
+        init => { self.tell(); }
+        changed selected => { self.tell(); }
+        changed x => { self.tell(); }
+        changed width => { self.tell(); }
+    }
+    property <length> eye-at;
+    Drop {
+        property <length> step: (root.width - 2 * root.pad + 10px) / Appearance.eyes.length;
+        id: Appearance.eye;
+        goal: root.eye-at;
+        x: self.middle - self.width / 2;
+        y: 52px;
+        width: self.step - 10px + self.stretch;
+        height: min(86px, (self.step - 20px) * 374 / 640) + 32px;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: Theme.text;
     }
     for part[i] in LiveColors.parts : cell := Rectangle {
         property <length> step: (root.width - 2 * root.pad - 116px) / LiveColors.parts.length;

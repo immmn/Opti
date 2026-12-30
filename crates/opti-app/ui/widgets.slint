@@ -74,14 +74,41 @@ export component Card inherits Rectangle {
     // Popups over the page: an opaque card, so the page does not show through a translucent one.
     in property <bool> solid;
     background: root.solid ? Theme.card-solid : Theme.card;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;
 }
 
+// One motion after another on the same clock: `t` goes from 0 to 1 after every `go` and stays at 1.
+// It moves only when asked, so a first layout, another language or a new window size start nothing.
+export component Run inherits Rectangle {
+    in property <duration> length;
+    out property <float> t: 1 - (root.goal - root.at);
+    property <float> goal: 0;
+    property <float> at: root.goal;
+    animate at { duration: Theme.ms(root.length); }
+    width: 0px;
+    height: 0px;
+    public function go() {
+        root.goal = root.at + 1;
+    }
+}
+
+// The light under the cursor: the capsule it is in (the last of `turns`), its place in the window and when it left.
+global Glow {
+    in-out property <int> turns;
+    in-out property <bool> on;
+    in-out property <duration> left;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+}
+
 // The face of everything that is pressed: a glass capsule with a thin rim, or a solid one for what is chosen
-// (the colour of the set) and for the main action. The light under the cursor lies inside it.
+// (the colour of the set) and for the main action. The light under the cursor lies inside it; from a
+// neighbour in the same row or column it comes over, as in the buttons of the window.
 export component Capsule inherits Rectangle {
     in property <bool> over;
     in property <bool> pressed;
@@ -90,18 +117,56 @@ export component Capsule inherits Rectangle {
     in property <color> fill: Theme.accent;
     border-radius: self.height / 2;
     background: root.solid ? root.fill : Theme.glass-face;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     border-width: root.solid ? 0px : 1px;
     border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
-    Rectangle {
-        x: 3px;
-        y: 3px;
-        width: parent.width - 6px;
-        height: parent.height - 6px;
-        border-radius: max(root.border-radius - 3px, 0px);
-        background: (root.solid ? Theme.invert-text : Theme.text)
-            .with-alpha(!root.enabled || !root.over ? 0 : root.pressed ? 0.2 : 0.12);
-        animate background { duration: Theme.ms(140ms); }
+    property <int> turn: -1;
+    property <length> from-x;
+    property <length> from-y;
+    property <length> from-width;
+    property <length> from-height;
+    property <float> way: Math.pow(1 - run.t, 1.7);
+    property <bool> lit: root.over && root.enabled;
+    changed lit => {
+        let x = root.absolute-position.x;
+        let y = root.absolute-position.y;
+        if (root.lit) {
+            let beside = abs((Glow.y + Glow.height / 2 - y - root.height / 2) / 1px) < 4
+                && max((x - Glow.x - Glow.width) / 1px, (Glow.x - x - root.width) / 1px) < 40;
+            let above = abs((Glow.x - x) / 1px) < 4 && abs((Glow.width - root.width) / 1px) < 4
+                && max((y - Glow.y - Glow.height) / 1px, (Glow.y - y - root.height) / 1px) < 40;
+            if ((Glow.on || animation-tick() - Glow.left < Theme.fade) && (beside || above)) {
+                root.from-x = Glow.x - x;
+                root.from-y = Glow.y - y;
+                root.from-width = Glow.width - root.width;
+                root.from-height = Glow.height - root.height;
+                run.go();
+            }
+            Glow.turns += 1;
+            root.turn = Glow.turns;
+            Glow.on = true;
+        } else if (Glow.turns == root.turn) {
+            Glow.on = false;
+            Glow.left = animation-tick();
+        }
+        // Where the light is now: the next one starts from there.
+        Glow.x = root.lit ? x : x + light.x - 3px;
+        Glow.y = root.lit ? y : y + light.y - 3px;
+        Glow.width = root.lit ? root.width : light.width + 6px;
+        Glow.height = root.lit ? root.height : light.height + 6px;
+    }
+    run := Run { length: 220ms; }
+    light := Rectangle {
+        x: 3px + root.from-x * root.way;
+        y: 3px + root.from-y * root.way;
+        width: parent.width - 6px + root.from-width * root.way;
+        height: parent.height - 6px + root.from-height * root.way;
+        border-radius: min(self.width, self.height, 2 * max(root.border-radius - 3px, 0px)) / 2;
+        // Another capsule has taken it.
+        visible: Glow.turns == root.turn;
+        background: (root.solid ? Theme.invert-text : Theme.text).with-alpha(!root.lit ? 0 : root.pressed ? 0.2 : 0.12);
+        // It comes over as bright as it was.
+        animate background { duration: root.lit && run.t < 0.05 ? 0ms : Theme.fade; }
     }
 }
 
@@ -151,7 +216,7 @@ export component IconButton inherits Rectangle {
         width: root.glyph;
         height: root.glyph;
         colorize: root.enabled ? root.tint : Theme.disabled-fill;
-        animate colorize { duration: Theme.ms(150ms); }
+        animate colorize { duration: Theme.fade; }
     }
     kb := FocusRing {
         x: -3px;
@@ -207,7 +272,7 @@ export component PillButton inherits Rectangle {
         Text {
             text: root.text;
             color: !root.enabled ? Theme.text-3 : root.primary ? Theme.invert-text : Theme.text;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
@@ -431,7 +496,7 @@ export component Chip inherits Rectangle {
         label := NameText {
             text: root.text;
             color: root.selected ? Theme.invert-text : root.on-glass ? Theme.text : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: root.on-glass ? 13px : root.compact ? 11px : 12px;
             font-weight: 500;
             vertical-alignment: center;
@@ -487,7 +552,7 @@ export component SearchField inherits Rectangle {
                 width: 15px;
                 height: 15px;
                 colorize: input.has-focus ? Theme.text : Theme.text-3;
-                animate colorize { duration: Theme.ms(150ms); }
+                animate colorize { duration: Theme.fade; }
             }
         }
         input := LineInput {
@@ -527,56 +592,54 @@ export component SearchField inherits Rectangle {
     }
 }
 
-// One motion after another on the same clock: `t` goes from 0 to 1 after every `go` and stays at 1.
-// It moves only when asked, so a first layout, another language or a new window size start nothing.
-export component Run inherits Rectangle {
-    in property <duration> length;
-    out property <float> t: 1 - (root.goal - root.at);
-    property <float> goal: 0;
-    property <float> at: root.goal;
-    animate at { duration: Theme.ms(root.length); }
-    width: 0px;
-    height: 0px;
-    public function go() {
-        root.goal = root.at + 1;
-    }
-}
-
-// The way of a mark from one item to another: the edge that leads goes first, the other one catches
-// up. It draws nothing itself; `a` and `b` are the edges now.
-export component Chase inherits Rectangle {
-    out property <length> a: root.from-a + (root.to-a - root.from-a) * (root.forward ? root.late : root.early);
-    out property <length> b: root.from-b + (root.to-b - root.from-b) * (root.forward ? root.early : root.late);
-    property <length> from-a;
-    property <length> from-b;
-    property <length> to-a;
-    property <length> to-b;
-    property <bool> forward: root.to-a >= root.from-a;
+// The mark of a choice, the same everywhere: a critically damped spring from place to place. It keeps its speed
+// when another place is chosen on its way, and stretches with it by `most` at the most, however far it goes.
+export component Drop inherits Rectangle {
+    in property <string> id;
+    // The middle of its place and its length.
+    in property <length> goal;
+    in property <length> size;
+    // The middle of the drop, its length on the way to `size`, and how much longer than that it is now.
+    out property <length> middle: root.to + (root.a + root.b * root.t) * root.fade;
+    out property <length> long: root.size + root.less * (1 + root.w * root.t) * root.fade;
+    out property <length> stretch: root.most * (1 - Math.pow(2.71828, -abs(root.speed / 600px)));
+    property <length> most: 12px;
+    property <float> w: 17.9;
+    property <float> t: run.t * 0.6;
+    property <float> fade: run.t >= 1 ? 0 : Math.pow(2.71828, -root.w * root.t);
+    // Pixels a second.
+    property <length> speed: (root.b - (root.a + root.b * root.t) * root.w) * root.fade;
+    property <length> to;
+    property <length> a;
+    property <length> b;
+    property <length> less;
+    property <length> size-to;
     property <string> seen;
-    property <float> early: 1 - Math.pow(1 - min(run.t / 0.6, 1), 3);
-    property <float> late-t: max((run.t - 0.15) / 0.85, 0);
-    property <float> late: root.late-t < 0.5 ? 4 * Math.pow(root.late-t, 3) : 1 - Math.pow(2 - 2 * root.late-t, 3) / 2;
-    width: 0px;
-    height: 0px;
-    run := Run { length: 240ms; }
-    // The mark belongs to the item `id` between `a` and `b`. A new item: the mark goes there from
-    // where it is now; the same item in another place (the layout changed): it is there at once.
-    public function place(id: string, a: length, b: length) {
-        let known = root.seen != "" && id != "";
-        if (id != root.seen && known) {
-            root.from-a = root.a;
-            root.from-b = root.b;
-            root.to-a = a;
-            root.to-b = b;
+    run := Run { length: 600ms; }
+    // Another section: from where the drop is. The same one in another place (the window's height): at once.
+    function place() {
+        if (root.id != root.seen && root.seen != "") {
+            let from = root.middle;
+            let speed = root.speed;
+            let long = root.size-to + root.less * (1 + root.w * root.t) * root.fade;
+            root.less = long - root.size;
+            root.a = from - root.goal;
+            root.b = speed + root.a * root.w;
+            root.to = root.goal;
             run.go();
-        } else if (id != root.seen || a != root.to-a || b != root.to-b) {
-            root.from-a = a;
-            root.from-b = b;
-            root.to-a = a;
-            root.to-b = b;
+        } else if (root.goal != root.to || root.size != root.size-to) {
+            root.a = 0px;
+            root.b = 0px;
+            root.less = 0px;
+            root.to = root.goal;
         }
-        root.seen = id;
+        root.size-to = root.size;
+        root.seen = root.id;
     }
+    init => { root.place(); }
+    changed id => { root.place(); }
+    changed goal => { root.place(); }
+    changed size => { root.place(); }
 }
 
 // Content that comes from the side of the chosen tab: put `dx` into its `x`.
@@ -637,7 +700,7 @@ export component ScrollLine inherits Rectangle {
         border-radius: self.width / 2;
         background: root.tint.with-alpha(touch.pressed || touch.has-hover ? 1 : 0.7);
         animate width { duration: touch.pressed ? Theme.ms(220ms) : Theme.ms(340ms); easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate background { duration: Theme.ms(150ms); }
+        animate background { duration: Theme.fade; }
     }
     touch := TouchArea {
         // Pulled, not on its way to the place of a press.
@@ -676,10 +739,10 @@ export component HoverPlate inherits Rectangle {
     x: 0px;
     y: root.to-y;
     height: root.to-height;
-    animate y, height { duration: root.near ? Theme.ms(130ms) : 0ms; easing: ease-out; }
+    animate y, height { duration: root.near ? Theme.glide : 0ms; easing: ease-out; }
     border-radius: 14px;
     background: root.on ? root.face : transparent;
-    animate background { duration: Theme.ms(120ms); }
+    animate background { duration: Theme.fade; }
     changed rows => { root.on = false; }
     public function follow(over: bool, y: length, height: length) {
         if (over) {
@@ -702,26 +765,6 @@ export component Count inherits Text {
     text: Math.round(root.shown);
 }
 
-// The mark of `PillBar` on its way (see `motion.rs`): the head runs ahead, the tail follows it,
-// the neck holds them together. Each is a pill: its left edge, right edge and half the height.
-export struct Blob {
-    head-a: length,
-    head-b: length,
-    head-h: length,
-    tail-a: length,
-    tail-b: length,
-    tail-h: length,
-    neck-a: length,
-    neck-b: length,
-    neck-h: length,
-    // Path commands of the outline.
-    line: string,
-}
-
-export global Motion {
-    pure callback blob(/* from */ Blob, /* a */ length, /* b */ length, /* r */ length, /* at */ float) -> Blob;
-}
-
 component PillLabel inherits Text {
     font-size: 11px;
     font-weight: 500;
@@ -730,9 +773,32 @@ component PillLabel inherits Text {
     overflow: elide;
 }
 
+// The name of a button of `PillBar` and the room for it.
+component PillSlot inherits Rectangle {
+    in property <string> text;
+    in property <bool> tabs;
+    in property <length> tab-width;
+    in property <length> pad;
+    in property <length> font-size;
+    in property <color> ink;
+    min-width: root.tabs ? root.tab-width : 0px;
+    preferred-width: root.tabs ? root.tab-width : label.preferred-width + 2 * root.pad;
+    max-width: root.tabs ? root.tab-width : 200px;
+    horizontal-stretch: 0;
+    @children
+    label := PillLabel {
+        x: root.pad;
+        width: parent.width - 2 * root.pad;
+        height: parent.height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.tabs ? 600 : 500;
+        color: root.ink;
+    }
+}
+
 // Buttons in a row, one of them chosen: filter chips (`tabs: false`) or tabs of an equal width that
-// depends neither on the language nor on the choice. The mark of the choice flows like a drop from
-// button to button. It lies between the buttons' faces and their labels, hence the two rows.
+// depends neither on the language nor on the choice. The drop goes to the chosen one.
 export component PillBar inherits Rectangle {
     in property <[{id: string, label: string}]> items;
     in property <string> selected;
@@ -749,116 +815,44 @@ export component PillBar inherits Rectangle {
     // The choice went to the right (1) or to the left (-1).
     callback moved(int);
 
+    // The button under the cursor, -1 — none.
     property <int> hot: -1;
     property <bool> press;
-    property <bool> on-chosen;
     property <string> seen;
     property <length> to-a;
     property <length> to-b;
-    property <length> r: root.pill-height / 2;
-    property <Blob> from;
-    property <Blob> rest: {
-        head-a: root.to-a, head-b: root.to-b, head-h: root.r,
-        tail-a: root.to-a, tail-b: root.to-b, tail-h: root.r,
-        neck-a: root.to-a, neck-b: root.to-a, neck-h: 0px,
-        line: "",
-    };
-    property <bool> still: run.t >= 1;
-    property <Blob> now: root.still ? root.rest : Motion.blob(root.from, root.to-a, root.to-b, root.r, run.t);
-    property <color> ink: root.none ? transparent : root.enabled ? Theme.accent : Theme.disabled-fill;
-    animate ink { duration: Theme.ms(150ms); }
 
     height: root.pill-height;
     horizontal-stretch: 0;
     changed none => { if (root.none) { root.seen = ""; } }
 
-    // The button `id` is the chosen one and lies between `a` and `b`: a new choice flows, a new
-    // layout does not.
+    // The button `id` is the chosen one and lies between `a` and `b`.
     function place(id: string, a: length, b: length) {
         if (root.seen != "" && root.seen != id) {
-            root.from = root.now;
             root.moved(a > root.to-a ? 1 : -1);
-            root.to-a = a;
-            root.to-b = b;
-            run.go();
-        } else if (root.seen != id || a != root.to-a || b != root.to-b) {
-            root.to-a = a;
-            root.to-b = b;
-            root.from = root.rest;
         }
+        root.to-a = a;
+        root.to-b = b;
         root.seen = id;
     }
 
-    run := Run {
-        // A long way takes a little more.
-        length: 300ms + min(abs((root.to-a - root.from.head-a) / 1px) * 0.15, 60) * 1ms;
-    }
     HorizontalLayout {
         alignment: start;
         spacing: root.spacing;
-        for item[i] in root.items : Capsule {
-            min-width: root.tabs ? root.tab-width : 0px;
-            preferred-width: root.tabs ? root.tab-width : probe.preferred-width + 2 * root.pad;
-            max-width: root.tabs ? root.tab-width : 200px;
-            horizontal-stretch: 0;
-            over: root.hot == i && root.selected != item.id;
-            pressed: root.press;
-            enabled: root.enabled;
-            probe := PillLabel {
-                visible: false;
-                text: item.label;
-                font-size: root.font-size;
-                font-weight: root.tabs ? 600 : 500;
-            }
-        }
-    }
-    if root.still && root.seen != "" : Rectangle {
-        x: root.to-a;
-        y: 0px;
-        width: root.to-b - root.to-a;
-        height: root.pill-height;
-        border-radius: root.r;
-        background: root.ink;
-        Rectangle {
-            x: 3px;
-            y: 3px;
-            width: parent.width - 6px;
-            height: parent.height - 6px;
-            border-radius: root.r - 3px;
-            background: Theme.invert-text.with-alpha(root.enabled && root.on-chosen ? 0.12 : 0);
-            animate background { duration: Theme.ms(140ms); }
-        }
-    }
-    if !root.still : Path {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: root.pill-height;
-        viewbox-width: self.width / 1px;
-        viewbox-height: self.height / 1px;
-        commands: root.now.line;
-        fill: root.ink;
-        stroke-width: 0px;
-    }
-    HorizontalLayout {
-        alignment: start;
-        spacing: root.spacing;
-        for item[i] in root.items : pill := Rectangle {
+        for item[i] in root.items : pill := PillSlot {
             property <bool> chosen: root.selected == item.id && !root.none;
-            // The head or the tail is under the middle of the label; the thin neck does not count.
-            property <length> middle: self.x + self.width / 2;
-            property <bool> covered: !root.none && ((self.middle > root.now.head-a && self.middle < root.now.head-b)
-                || (self.middle > root.now.tail-a && self.middle < root.now.tail-b));
             accessible-role: tab;
             accessible-label: item.label;
             accessible-item-selectable: true;
             accessible-item-selected: self.chosen;
             accessible-enabled: root.enabled;
             accessible-action-default => { if (root.enabled && !pill.chosen) { root.picked(item.id); } }
-            min-width: root.tabs ? root.tab-width : 0px;
-            preferred-width: root.tabs ? root.tab-width : label.preferred-width + 2 * root.pad;
-            max-width: root.tabs ? root.tab-width : 200px;
-            horizontal-stretch: 0;
+            text: item.label;
+            tabs: root.tabs;
+            tab-width: root.tab-width;
+            pad: root.pad;
+            font-size: root.font-size;
+            ink: root.enabled ? Theme.text-2 : Theme.text-3;
             function report() {
                 if (self.chosen) { root.place(item.id, self.x, self.x + self.width); }
             }
@@ -866,8 +860,11 @@ export component PillBar inherits Rectangle {
             changed chosen => { self.report(); }
             changed x => { self.report(); }
             changed width => { self.report(); }
-            property <bool> lit: self.chosen && touch.has-hover;
-            changed lit => { root.on-chosen = self.lit; }
+            Capsule {
+                over: touch.has-hover;
+                pressed: touch.pressed;
+                enabled: root.enabled;
+            }
             touch := TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: root.enabled && !pill.chosen ? pointer : default;
@@ -882,24 +879,58 @@ export component PillBar inherits Rectangle {
                     if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; }
                 }
             }
-            label := PillLabel {
-                x: root.pad;
-                width: parent.width - 2 * root.pad;
-                height: parent.height;
-                text: item.label;
-                font-size: root.font-size;
-                font-weight: root.tabs ? 600 : 500;
-                color: !root.enabled ? Theme.text-3 : pill.covered ? Theme.invert-text : Theme.text-2;
-                animate color { duration: Theme.ms(50ms); }
-            }
             kb := FocusRing {
                 x: -3px;
                 y: -3px;
                 width: parent.width + 6px;
                 height: parent.height + 6px;
                 enabled: root.enabled;
-                radius: root.r + 3px;
+                radius: root.pill-height / 2 + 3px;
                 activate => { if (!pill.chosen) { root.picked(item.id); } }
+            }
+        }
+    }
+    drop := Drop {
+        id: root.seen;
+        goal: (root.to-a + root.to-b) / 2;
+        size: root.to-b - root.to-a;
+        property <length> slim: self.stretch / 8;
+        visible: root.seen != "" && !root.none;
+        x: self.middle - self.width / 2;
+        y: self.slim;
+        width: self.long + self.stretch;
+        height: root.pill-height - 2 * self.slim;
+        border-radius: self.height / 2;
+        background: root.enabled ? Theme.accent : Theme.disabled-fill;
+        animate background { duration: Theme.fade; }
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: self.height / 2;
+            property <bool> lit: root.enabled && root.hot >= 0 && root.items[root.hot].id == root.selected;
+            background: Theme.invert-text.with-alpha(!self.lit ? 0 : root.press ? 0.2 : 0.12);
+            animate background { duration: Theme.fade; }
+        }
+        // Its own names: the colour changes exactly at its edge.
+        Rectangle {
+            clip: true;
+            HorizontalLayout {
+                x: -drop.x;
+                y: -drop.slim;
+                width: root.width;
+                height: root.pill-height;
+                alignment: start;
+                spacing: root.spacing;
+                for item in root.items : PillSlot {
+                    text: item.label;
+                    tabs: root.tabs;
+                    tab-width: root.tab-width;
+                    pad: root.pad;
+                    font-size: root.font-size;
+                    ink: root.enabled ? Theme.invert-text : Theme.text-3;
+                }
             }
         }
     }
@@ -927,7 +958,7 @@ export component Toggle inherits Rectangle {
     border-radius: 11px;
     background: !root.enabled ? (root.checked ? Theme.disabled-fill : Theme.raised)
         : root.checked ? root.fill : root.half ? root.fill.mix(Theme.track, 0.55) : Theme.glass-face;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
     border-width: root.checked || root.half ? 0px : 1px;
     border-color: root.enabled ? Theme.glass-rim : Theme.glass-face;
 
@@ -944,7 +975,7 @@ export component Toggle inherits Rectangle {
         border-radius: 9px;
         background: (root.checked ? Theme.invert-text : Theme.text)
             .with-alpha(!root.enabled || !touch.has-hover ? 0 : touch.pressed ? 0.2 : 0.12);
-        animate background { duration: Theme.ms(140ms); }
+        animate background { duration: Theme.fade; }
     }
     Rectangle {
         x: root.knob-a;
@@ -954,7 +985,7 @@ export component Toggle inherits Rectangle {
         border-radius: 8px;
         background: !root.enabled ? (root.checked ? Theme.disabled-knob : Theme.disabled-fill)
             : root.checked || root.half ? Theme.invert-text : Theme.text-3;
-        animate background { duration: Theme.ms(150ms); }
+        animate background { duration: Theme.fade; }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -992,7 +1023,7 @@ export component Keycap inherits Rectangle {
         label := Text {
             text: root.text;
             color: root.dimmed ? Theme.text-3 : Theme.text-2;
-            animate color { duration: Theme.ms(150ms); }
+            animate color { duration: Theme.fade; }
             font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
@@ -1067,7 +1098,7 @@ export component Grip inherits Image {
     width: 14px;
     height: 14px;
     colorize: root.active ? Theme.text-2 : Theme.text-3;
-    animate colorize { duration: Theme.ms(150ms); }
+    animate colorize { duration: Theme.fade; }
 }
 
 // Кругла позначка стану.
@@ -1075,7 +1106,7 @@ export component Dot inherits Rectangle {
     width: 8px;
     height: 8px;
     border-radius: 4px;
-    animate background { duration: Theme.ms(150ms); }
+    animate background { duration: Theme.fade; }
 }
 
 // The Equalizer APO install button: "Install" where Opti installs it, "Download" elsewhere.
@@ -1089,7 +1120,7 @@ export component ApoButton inherits PillButton {
 export component ApoStatus inherits Text {
     text: ApoSetup.status;
     color: ApoSetup.failed ? Theme.bad-text : Theme.text-2;
-    animate color { duration: Theme.ms(150ms); }
+    animate color { duration: Theme.fade; }
     font-size: 12px;
     wrap: word-wrap;
 }
@@ -1102,7 +1133,7 @@ export component CheckBox inherits Rectangle {
     border-radius: 6px;
     background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill)
         : root.enabled ? Theme.track : Theme.raised;
-    animate background { duration: Theme.ms(120ms); }
+    animate background { duration: Theme.fade; }
     // The mark is drawn from its left end: the short stroke, then the long one (`icons/check.svg`).
     property <float> drawn: root.checked ? 1 : 0;
     animate drawn { duration: root.checked ? Theme.ms(170ms) : 0ms; easing: ease-out; }
@@ -1158,7 +1189,7 @@ export component TabPill inherits Rectangle {
     Text {
         text: root.text;
         color: root.selected && root.enabled ? Theme.invert-text : root.enabled ? Theme.text-2 : Theme.text-3;
-        animate color { duration: Theme.ms(150ms); }
+        animate color { duration: Theme.fade; }
         font-size: 12px;
         font-weight: 600;
         horizontal-alignment: center;

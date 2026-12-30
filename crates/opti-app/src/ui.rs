@@ -11,16 +11,14 @@ use crate::{
     apoinstall, appearancepage, appspage, backdrop, cleanpage, denoiseplugin, discord, editor, fxdialog, healthpage,
     home, keyspage, playpage, startpage, tweakpage,
 };
-use crate::{
-    curve, motion, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks,
-};
+use crate::{curve, ApoSetup, Clean, Home, MainWindow, Palette, PresetRow, Shell, Sound, Startup, Theme, Tr, Tweaks};
 use opti_core::audio::control::MicMove;
 use opti_core::audio::denoise::Level;
 use opti_core::audio::fx::Flow;
 use opti_core::audio::{edit, switch, Engine, Filter, Preset, FLAT};
 use opti_core::settings::{effective_motion, is_light, Motion, NavMode, WindowPlace};
 use opti_core::{i18n, nav, splash, themes};
-use opti_win::{shortcut, system, winframe, winicon};
+use opti_win::{system, winframe, winicon};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
@@ -47,6 +45,8 @@ thread_local! {
     static DRESSED: Cell<isize> = const { Cell::new(0) };
     /// The window has the keyboard focus (is the active window), and when it last lost it.
     static FOCUSED: Cell<bool> = const { Cell::new(false) };
+    /// The window has already been put somewhere since Opti started.
+    static PLACED: Cell<bool> = const { Cell::new(false) };
     static FOCUS_LOST: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Пресет, який користувач розглядає (може відрізнятися від активного).
     static VIEWED: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -383,8 +383,8 @@ pub fn splash_on() -> bool {
 /// Size of the first window, logical pixels (`preferred-width` and `-height` in main.slint).
 const FIRST_SIZE: (f32, f32) = (1120.0, 720.0);
 
-/// Puts a new window where it was last time, if that place is still on a monitor; otherwise in the
-/// middle of the main one. A window too big for the monitor's work area is made smaller: on a laptop
+/// Puts a new window in the middle of the monitor it was on last time, or of the main one. Opened again from the
+/// tray it stands where the user has left it. A window too big for the monitor's work area is made smaller: on a laptop
 /// at 150 % the usual height goes under the taskbar.
 fn place(ui: &MainWindow) {
     // A new native window: no title strip yet.
@@ -396,7 +396,8 @@ fn place(ui: &MainWindow) {
     let saved = saved.filter(|p| winframe::on_screen(p.x, p.y));
     let wanted = saved.map_or(FIRST_SIZE, |p| (p.width, p.height));
     let (size, middle) = winframe::fit(wanted, saved.map(|p| (p.x, p.y)));
-    let (x, y) = saved.filter(|_| size == wanted).map_or(middle, |p| (p.x, p.y));
+    let again = PLACED.replace(true);
+    let (x, y) = saved.filter(|_| again && size == wanted).map_or(middle, |p| (p.x, p.y));
     ui.window().set_position(slint::PhysicalPosition::new(x, y));
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     PLACE.set(Some(WindowPlace { x, y, width: size.0, height: size.1, maximized: false }));
@@ -728,10 +729,8 @@ pub fn light_theme() -> bool {
 }
 
 /// `light_theme` at the start of the program, for `setting_changed` to compare with.
-pub fn start_mode() -> bool {
-    let light = light_theme();
-    LIGHT.set(light);
-    light
+pub fn start_mode() {
+    LIGHT.set(light_theme());
 }
 
 /// Ставить на вікно значок, що відповідає темі Opti (у потоці інтерфейсу).
@@ -816,12 +815,11 @@ pub(crate) fn set_theme(theme: &str) {
     apply_mode();
 }
 
-/// Everything that follows the light or dark mode: the window icon, the tray icon and the shortcuts
-/// on the desktop and in Start (the palette changes in `fill`).
+/// Everything that follows the light or dark mode: the window icon and the tray icon
+/// (the palette changes in `fill`).
 fn apply_mode() {
-    let light = start_mode();
+    start_mode();
     apply_icon();
-    shortcut::retheme_in_background(light);
     refresh();
     crate::livepc::follow();
     crate::dial::follow();
@@ -1076,7 +1074,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     sound.on_filter_changed(refresh);
     // Розмір вікна змінився: крива йде за ним сама, точки редактора перебудовуємо.
     let weak = ui.as_weak();
-    ui.global::<crate::Motion>().on_blob(|from, a, b, r, at| motion::blob(&from, a, b, r, at));
     sound.on_curve_at(|done, _, width, height| curve_at(done, width, height));
     sound.on_chart_resized(move || {
         let Some(ui) = weak.upgrade() else { return };
