@@ -1,7 +1,7 @@
 //! The water of the cooling: bubbles drift along the clear hoses and rise in the reservoir, whose surface
 //! sways. The water itself is in the layers; the harder the processor works, the faster it runs.
 
-use super::layers::{iso, Layers, K};
+use super::layers::{iso, Sprite, K};
 use super::view::{cover, cross, Area, View, FULL};
 
 /// The axis of the reservoir, the radius of the water in it, its bottom and its level, scene units
@@ -76,8 +76,9 @@ fn bubble(view: &mut View, within: Area, at: [f32; 2], r: f32, seen: impl Fn(i32
 }
 
 impl Water {
-    pub fn step(&mut self, dt: f32, load: f32) {
-        let pace = 130.0 + 230.0 * load.clamp(0.0, 1.0);
+    /// `power` — whether the pump works, 0–1.
+    pub fn step(&mut self, dt: f32, load: f32, power: f32) {
+        let pace = (130.0 + 230.0 * load.clamp(0.0, 1.0)) * power;
         self.pace += (pace - self.pace) * (dt * 1.6).min(1.0);
         self.run += self.pace * dt;
     }
@@ -131,11 +132,12 @@ impl Water {
     }
 
     /// The surface of the reservoir and the bubbles under it; the water below is in the layer `tank`.
+    /// `top`, `wet` — the layers of both, lit and dark, `power` — how far they are lit.
     pub fn draw_tank(
         &self,
         view: &mut View,
         within: Area,
-        layers: &Layers,
+        ([top, wet], power): ([[&Sprite; 2]; 2], f32),
         (origin, unit): ([i32; 2], f32),
         seen: impl Fn(i32, i32) -> f32,
     ) {
@@ -160,11 +162,11 @@ impl Water {
             .collect();
         let edge = |x: i32| edges[(x - within[0]) as usize];
         let below = |y: i32, line: f32| (y as f32 + 1.0 - line).clamp(0.0, 1.0);
-        view.paint(layers.get("tank_top"), origin, within, |x, y| {
+        view.glow(top, power, origin, within, |x, y| {
             let (far, near, side) = edge(x);
             cover(below(y, far) * below(y, lid(x)) * (near + 1.0 - y as f32).clamp(0.0, 1.0) * side * seen(x, y))
         });
-        view.paint(layers.get("tank_wet"), origin, within, |x, y| {
+        view.glow(wet, power, origin, within, |x, y| {
             let (far, near, side) = edge(x);
             // Further down the layer has it.
             let end = cy + (near - far) / 2.0 + (SWAY * 0.8165 + 0.08) * unit - y as f32;
@@ -204,13 +206,14 @@ pub fn share(seen: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::super::hose::middle;
+    use super::super::layers::Layers;
     use super::*;
 
     const UNIT: f32 = 30.0;
 
     fn after(seconds: f32, load: f32) -> Water {
         let mut water = Water::default();
-        (0..(seconds * 60.0) as usize).for_each(|_| water.step(1.0 / 60.0, load));
+        (0..(seconds * 60.0) as usize).for_each(|_| water.step(1.0 / 60.0, load, 1.0));
         water
     }
 

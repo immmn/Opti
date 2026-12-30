@@ -207,6 +207,9 @@ pub fn open_page(page: &str) {
     if left == "startup" && page != "startup" {
         startpage::leave();
     }
+    if left == "tweaks" && page != "tweaks" {
+        crate::livepc::bench::forget();
+    }
     if left == "health" && page != "health" {
         healthpage::leave();
     }
@@ -228,7 +231,7 @@ pub fn open_page(page: &str) {
 /// Вмикає виміри лише відкритого розділу, і лише поки вікно є й не згорнуте.
 fn rewatch() {
     let (current, shown) = (page(), window().is_some() && !MINIMIZED.get());
-    home::watch(current == "home" && shown);
+    home::watch(matches!(current.as_str(), "home" | "tweaks") && shown);
 }
 
 /// The user works in Opti's window now.
@@ -243,7 +246,12 @@ pub fn in_sight(ui: &MainWindow) -> bool {
 
 /// Home is open and the window is neither minimized nor in the tray.
 pub fn home_shown() -> bool {
-    page() == "home" && window().is_some_and(|ui| ui.window().is_visible()) && !MINIMIZED.get() && !HIDDEN.get()
+    shown("home")
+}
+
+/// The same of any page.
+pub fn shown(own: &str) -> bool {
+    page() == own && window().is_some_and(|ui| ui.window().is_visible()) && !MINIMIZED.get() && !HIDDEN.get()
 }
 
 /// Згортання вікна присипляє виміри, розгортання — відновлює. Вікно, лише закрите іншим, міряє далі:
@@ -271,19 +279,25 @@ fn enter(page: &str) {
         }
         "clean" => cleanpage::open(),
         "startup" => startpage::open(),
-        "tweaks" => tweakpage::open(),
+        "tweaks" => {
+            tweakpage::open();
+            if let Some(ui) = window() {
+                home::fill_bench(&ui);
+            }
+        }
         "health" => healthpage::open(),
         "apps" => appspage::open(),
         _ => {}
     }
 }
 
-/// Оновити Головну, якщо її видно (викликається потоком вимірів раз на секунду).
+/// Оновити Головну чи модель на «Оптимізації», якщо їх видно (викликається потоком вимірів раз на секунду).
 pub fn refresh_home() {
-    if page() == "home" {
-        if let Some(ui) = window() {
-            home::fill(&ui);
-        }
+    let Some(ui) = window() else { return };
+    match page().as_str() {
+        "home" => home::fill(&ui),
+        "tweaks" => home::fill_bench(&ui),
+        _ => {}
     }
 }
 
@@ -1168,7 +1182,6 @@ fn build() -> Result<MainWindow, slint::PlatformError> {
     tweaks.on_apply(tweakpage::apply);
     tweaks.on_reset(tweakpage::reset);
     tweaks.on_set_restore_point(tweakpage::set_restore_point);
-    tweaks.on_set_only_recommended(tweakpage::set_only_recommended);
     playpage::connect(&ui);
     healthpage::connect(&ui);
     appspage::connect(&ui);
@@ -1738,11 +1751,12 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     // OPTI_SCREENSHOT_CLICK=<x>,<y>[,<мс>][;…] — клік лівою кнопкою в цю точку вікна (логічні
     // пікселі) через <мс> після показу (типово 300); кілька кліків — через `;`. Події Slint лише
-    // цьому вікну, не курсор робочого столу.
+    // цьому вікну, не курсор робочого столу. Ще два числа — потягти до цієї точки й не відпускати.
     for click in std::env::var("OPTI_SCREENSHOT_CLICK").unwrap_or_default().split(';') {
         let parts: Vec<f32> = click.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         if let &[x, y, ref rest @ ..] = parts.as_slice() {
             let after = rest.first().map_or(300, |ms| *ms as u64);
+            let to = rest.get(1).zip(rest.get(2)).map(|(x, y)| slint::LogicalPosition::new(*x, *y));
             slint::Timer::single_shot(Duration::from_millis(after), move || {
                 if let Some(ui) = window() {
                     use slint::platform::{PointerEventButton, WindowEvent as Event};
@@ -1750,7 +1764,10 @@ pub fn screenshot(path: &str) -> Result<(), Box<dyn std::error::Error>> {
                     let button = PointerEventButton::Left;
                     ui.window().dispatch_event(Event::PointerMoved { position });
                     ui.window().dispatch_event(Event::PointerPressed { position, button });
-                    ui.window().dispatch_event(Event::PointerReleased { position, button });
+                    match to {
+                        Some(position) => ui.window().dispatch_event(Event::PointerMoved { position }),
+                        None => ui.window().dispatch_event(Event::PointerReleased { position, button }),
+                    }
                 }
             });
         }

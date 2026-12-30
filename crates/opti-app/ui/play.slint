@@ -1,7 +1,7 @@
 // Сторінка «Ігри та сцени»: сцени в один клік, ігровий режим, журнал ігор.
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, PillButton, Toggle, Chip, IconButton, Dot, DragSlot, Grip, Keycap, Keyboard, Scrim, SearchField, FocusRing, PillBar, HoverPlate, ScrollLine } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 export struct SceneTile {
@@ -506,13 +506,12 @@ component GamesCard inherits Card {
                     }
                 }
             }
-            if list.content-height > list.height : Rectangle {
-                x: parent.width - 3px;
-                y: -list.content-y / list.content-height * parent.height;
-                width: 3px;
-                height: max(24px, list.height / list.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if list.content-height > list.height : ScrollLine {
+                x: parent.width - 9.5px;
+                y: 0px;
+                height: parent.height;
+                content: list.content-height;
+                content-y <=> list.content-y;
             }
         }
     }
@@ -847,13 +846,12 @@ component Picker inherits Card {
                 }
             }
           }
-          if picks.content-height > picks.height : Rectangle {
-              x: parent.width - 3px;
-              y: -picks.content-y / picks.content-height * parent.height;
-              width: 3px;
-              height: max(24px, picks.height / picks.content-height * parent.height);
-              border-radius: 1.5px;
-              background: Theme.text-3.with-alpha(0.55);
+          if picks.content-height > picks.height : ScrollLine {
+              x: parent.width - 9.5px;
+              y: 0px;
+              height: parent.height;
+              content: picks.content-height;
+              content-y <=> picks.content-y;
           }
         }
     }
@@ -996,7 +994,7 @@ component SceneEditor inherits Card {
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.border;
-            Flickable {
+            scroll := Flickable {
                 content-width: self.width;
                 content-height: max(self.height, apps.preferred-height);
                 apps := VerticalLayout {
@@ -1043,6 +1041,12 @@ component SceneEditor inherits Card {
                         vertical-alignment: center;
                     }
                 }
+            }
+            if scroll.content-height > scroll.height : ScrollLine {
+                x: parent.width - 11px;
+                height: parent.height;
+                content: scroll.content-height;
+                content-y <=> scroll.content-y;
             }
         }
         HorizontalLayout {
@@ -1333,13 +1337,12 @@ component RulesEditor inherits Card {
                     }
                 }
             }
-            if rules.content-height > rules.height : Rectangle {
-                x: parent.width - 4px;
-                y: -rules.content-y / rules.content-height * parent.height;
-                width: 3px;
-                height: max(24px, rules.height / rules.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if rules.content-height > rules.height : ScrollLine {
+                x: parent.width - 10.5px;
+                y: 0px;
+                height: parent.height;
+                content: rules.content-height;
+                content-y <=> rules.content-y;
             }
         }
         HorizontalLayout {
@@ -1391,62 +1394,70 @@ component RunningChooser inherits Card {
                 clicked => { Play.close-running(); }
             }
         }
-        Flickable {
+        Rectangle {
             vertical-stretch: 1;
-            content-width: self.width;
-            content-height: max(self.height, apps.preferred-height);
-            apps := VerticalLayout {
-                alignment: start;
-                for a in Play.running-apps : Rectangle {
-                    accessible-role: button;
-                    accessible-label: a.name;
-                    accessible-description: a.path;
-                    accessible-action-default => { Play.add-rule(a.path); }
-                    height: 48px;
-                    border-radius: 10px;
-                    background: at.has-hover ? Theme.raised : transparent;
-                    animate background { duration: Theme.ms(150ms); }
-                    at := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            kb.take();
-                            Play.add-rule(a.path);
-                        }
-                    }
-                    kb := FocusRing {
-                        radius: 10px;
-                        activate => { Play.add-rule(a.path); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            Text {
-                                text: a.name;
-                                color: Theme.text;
-                                font-size: 13px;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: a.path;
-                                color: Theme.text-2;
-                                font-size: 10px;
-                                overflow: elide;
+            scroll := Flickable {
+                content-width: self.width;
+                content-height: max(self.height, apps.preferred-height);
+                apps := VerticalLayout {
+                    alignment: start;
+                    for a in Play.running-apps : Rectangle {
+                        accessible-role: button;
+                        accessible-label: a.name;
+                        accessible-description: a.path;
+                        accessible-action-default => { Play.add-rule(a.path); }
+                        height: 48px;
+                        border-radius: 10px;
+                        background: at.has-hover ? Theme.raised : transparent;
+                        animate background { duration: Theme.ms(150ms); }
+                        at := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                kb.take();
+                                Play.add-rule(a.path);
                             }
                         }
+                        kb := FocusRing {
+                            radius: 10px;
+                            activate => { Play.add-rule(a.path); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: a.name;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: a.path;
+                                    color: Theme.text-2;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                    if Play.running-apps.length == 0 : Text {
+                        height: 100px;
+                        text: Tr.t("auto.running_empty");
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
-                if Play.running-apps.length == 0 : Text {
-                    height: 100px;
-                    text: Tr.t("auto.running_empty");
-                    color: Theme.text-3;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            }
+            if scroll.content-height > scroll.height : ScrollLine {
+                x: parent.width - 9.5px;
+                height: parent.height;
+                content: scroll.content-height;
+                content-y <=> scroll.content-y;
             }
         }
     }
@@ -1506,13 +1517,12 @@ export component PlayPage inherits Rectangle {
                     if !Play.sound-available : EngineHintCard { vertical-stretch: 1; }
                 }
             }
-            if side.content-height > side.height : Rectangle {
-                x: parent.width - 5px;
-                y: -side.content-y / side.content-height * parent.height;
-                width: 3px;
-                height: max(24px, side.height / side.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if side.content-height > side.height : ScrollLine {
+                x: parent.width - 11.5px;
+                y: 0px;
+                height: parent.height;
+                content: side.content-height;
+                content-y <=> side.content-y;
             }
         }
     }

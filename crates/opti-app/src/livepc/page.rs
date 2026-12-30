@@ -18,13 +18,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 60 frames per second: fans and pulses need no more. Parts on their way go at the monitor's rate (`drawn`).
-const FRAME: Duration = Duration::from_micros(16_666);
+pub const FRAME: Duration = Duration::from_micros(16_666);
 /// 30 while the user works in another window: games slow down the same way.
-const AWAY: Duration = Duration::from_micros(33_333);
+pub const AWAY: Duration = Duration::from_micros(33_333);
 /// The area keeps its size this long before the model is made anew for it; until then it stretches.
-const SETTLE_TIME: Duration = Duration::from_millis(120);
+pub const SETTLE_TIME: Duration = Duration::from_millis(120);
 /// The largest scene unit, logical pixels: a bigger model would cost more than it shows.
-const MOST_UNIT: f32 = 36.0;
+pub const MOST_UNIT: f32 = 36.0;
 /// The chart in the details, logical pixels.
 const CHART: (f64, f64) = (242.0, 58.0);
 /// Room of a part's picture on its card, logical pixels.
@@ -66,6 +66,8 @@ pub struct Page {
     /// A model is being made; `again` — another one is wanted after it.
     busy: bool,
     again: bool,
+    /// The layers with their light out are being made.
+    darkening: bool,
     /// The model was made for other devices: nothing is drawn or found on it until the new one comes.
     stale: bool,
     choice: Choice,
@@ -191,6 +193,7 @@ pub fn connect(window: &MainWindow) {
         }
     });
     colors::connect(window);
+    super::bench::connect(window);
     live.on_hover(|device| light(id_of(device)));
     live.on_pick(|device| toggle(id_of(device).map_or(Choice::State, Choice::Part)));
     live.on_close(|| toggle(Choice::Nothing));
@@ -207,6 +210,12 @@ pub fn connect(window: &MainWindow) {
     });
 }
 
+/// The colours of the PC, whether Home is open or not.
+pub fn look() -> PcLook {
+    let saved = colors::saved().0;
+    with(|p| if p.rig.is_some() { p.look } else { saved })
+}
+
 /// Another eye or mode: a new backdrop lies under the model. The PC takes the colours of the eye, unless it has
 /// some of the user's own.
 pub fn follow() {
@@ -220,6 +229,7 @@ pub fn follow() {
     if there {
         make();
     }
+    super::bench::follow();
 }
 
 /// The launch screen gives way to Home: the model goes on from the one there.
@@ -244,6 +254,7 @@ pub fn rest() {
 /// The window is gone: so is everything made for it. The choice stays.
 pub fn forget() {
     colors::save();
+    super::bench::forget();
     FRAMES.with(Timer::stop);
     SETTLE.with(Timer::stop);
     with(|p| {
@@ -283,8 +294,41 @@ fn toggle(choice: Choice) {
     });
     if part {
         tweakpage::open();
+        darken();
     }
     aim();
+}
+
+/// A part taken out goes dark: its layers without light are made when one is chosen for the first time.
+fn darken() {
+    let Some((names, unit, look, no)) = with(|p| {
+        let rig = p.rig.as_ref().filter(|r| r.off.sprites.is_empty() && !p.darkening && !p.stale)?;
+        let devices: Vec<Device> = p.parts.iter().map(|part| part.device.clone()).collect();
+        p.darkening = true;
+        Some((layer_names(&place(&devices, p.laptop), p.laptop), rig.fit.unit, p.dyed, p.making))
+    }) else {
+        return;
+    };
+    let load = move || {
+        let off = Arc::new(dye::dark(names, unit, &look));
+        let _ = slint::invoke_from_event_loop(move || {
+            let again = with(|p| {
+                p.darkening = false;
+                let (same, chosen) = (p.making == no && p.dyed == look, p.chosen().is_some());
+                match p.rig.as_mut().filter(|r| same && r.fit.unit == unit) {
+                    Some(rig) => rig.set_off(off),
+                    None => return chosen,
+                }
+                false
+            });
+            if again {
+                darken();
+            }
+        });
+    };
+    if std::thread::Builder::new().name("opti-dark".into()).spawn(load).is_err() {
+        with(|p| p.darkening = false);
+    }
 }
 
 /// Shows the choice and the light at once, not with the next reading.
@@ -405,6 +449,9 @@ pub fn make() {
                 true
             });
             if made {
+                if with(|p| p.chosen().is_some()) {
+                    darken();
+                }
                 show_texts(&window);
                 frame();
                 run();
@@ -417,7 +464,7 @@ pub fn make() {
 }
 
 /// The window backdrop under the model.
-fn sky(window: &MainWindow, area: [i32; 4]) -> Vec<[u8; 3]> {
+pub fn sky(window: &MainWindow, area: [i32; 4]) -> Vec<[u8; 3]> {
     let size = window.window().size();
     crate::backdrop::sky(size.width, size.height, !ui::light_theme(), area, crate::backdrop::CRISP)
 }
@@ -480,6 +527,7 @@ pub fn drawn() {
     if FRAMES.with(Timer::running) && with(|p| p.moving()) {
         let _ = slint::invoke_from_event_loop(frame);
     }
+    super::bench::drawn();
 }
 
 /// One frame of the model.
@@ -582,7 +630,7 @@ fn percent(v: f64) -> String {
 }
 
 /// The layer that stands for a device on its card.
-fn thumb(d: &Device, laptop: bool) -> &'static str {
+pub fn thumb(d: &Device, laptop: bool) -> &'static str {
     match &d.kind {
         // The integrated graphics of a notebook is in the same chip.
         Kind::Cpu { .. } | Kind::Gpu { integrated: true, .. } if laptop => "lcpu",
@@ -617,7 +665,7 @@ fn name(d: &Device, many: bool) -> String {
 }
 
 /// The name of the device `i` among all of them; the same names are numbered.
-fn title(parts: &[Part], i: usize) -> String {
+pub fn title(parts: &[Part], i: usize) -> String {
     let kind = |part: &Part| std::mem::discriminant(&part.device.kind);
     let many = parts.iter().filter(|part| kind(part) == kind(&parts[i])).count() > 1;
     let own = name(&parts[i].device, many);

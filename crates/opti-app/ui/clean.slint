@@ -1,7 +1,7 @@
 // Сторінка «Очищення»: категорії сміття з розмірами, зведення й кнопка очищення.
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, IconButton, Keycap, CheckBox, HoverPlate, FocusRing } from "widgets.slint";
+import { Card, PillButton, IconButton, Keycap, CheckBox, HoverPlate, FocusRing, ScrollLine } from "widgets.slint";
 
 export struct CleanRow {
     key: string,
@@ -204,13 +204,12 @@ component ListCard inherits Card {
                     }
                 }
             }
-            if list.content-height > list.height : Rectangle {
-                x: parent.width - 3px;
-                y: -list.content-y / list.content-height * parent.height;
-                width: 3px;
-                height: max(24px, list.height / list.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if list.content-height > list.height : ScrollLine {
+                x: parent.width - 9.5px;
+                y: 0px;
+                height: parent.height;
+                content: list.content-height;
+                content-y <=> list.content-y;
             }
         }
     }

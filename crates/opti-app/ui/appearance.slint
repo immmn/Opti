@@ -3,7 +3,7 @@
 
 import { Eye } from "eye.slint";
 import { Theme, Tr } from "theme.slint";
-import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle } from "widgets.slint";
+import { Card, Chip, FocusRing, IconButton, Keycap, PillBar, PillButton, Scrim, TabPill, Toggle, ScrollLine } from "widgets.slint";
 
 export global Appearance {
     in property <[string]> eyes;
@@ -370,26 +370,34 @@ component KeysEditor inherits Card {
             font-size: 11px;
             wrap: word-wrap;
         }
-        Flickable {
+        Rectangle {
             vertical-stretch: 1;
             preferred-height: list.preferred-height;
-            content-width: self.width;
-            content-height: list.preferred-height;
-            list := VerticalLayout {
-                width: parent.width;
-                alignment: start;
-                spacing: 2px;
-                if Keys.sound-available : KeyGroup {
-                    text: Tr.t("keys.group.sound");
-                    switchable: true;
-                    checked: Keys.sound-enabled;
-                    toggled(on) => { Keys.set-sound-enabled(on); }
+            scroll := Flickable {
+                content-width: self.width;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 2px;
+                    if Keys.sound-available : KeyGroup {
+                        text: Tr.t("keys.group.sound");
+                        switchable: true;
+                        checked: Keys.sound-enabled;
+                        toggled(on) => { Keys.set-sound-enabled(on); }
+                    }
+                    for row in Keys.sound-available ? Keys.sound : [] : KeyLine { line: row; }
+                    if Keys.scenes.length > 0 : KeyGroup { text: Tr.t("keys.group.scenes"); }
+                    for row in Keys.scenes : KeyLine { line: row; }
+                    KeyGroup { text: Tr.t("keys.group.windows"); }
+                    for row in Keys.windows : KeyLine { line: row; }
                 }
-                for row in Keys.sound-available ? Keys.sound : [] : KeyLine { line: row; }
-                if Keys.scenes.length > 0 : KeyGroup { text: Tr.t("keys.group.scenes"); }
-                for row in Keys.scenes : KeyLine { line: row; }
-                KeyGroup { text: Tr.t("keys.group.windows"); }
-                for row in Keys.windows : KeyLine { line: row; }
+            }
+            if scroll.content-height > scroll.height : ScrollLine {
+                x: parent.width - 9.5px;
+                height: parent.height;
+                content: scroll.content-height;
+                content-y <=> scroll.content-y;
             }
         }
     }
@@ -575,12 +583,21 @@ component PageContent inherits Rectangle {
 }
 
 export component AppearancePage inherits Rectangle {
-    Flickable {
-        content-width: self.width;
-        content-height: content.height;
-        content := PageContent {
-            width: parent.width;
-            height: max(root.height, self.preferred-height);
+    Rectangle {
+        page := Flickable {
+            content-width: self.width;
+            content-height: content.height;
+            content := PageContent {
+                width: parent.width;
+                height: max(root.height, self.preferred-height);
+            }
+        }
+        if page.content-height > page.height : ScrollLine {
+            x: parent.width - 9.5px;
+            height: parent.height;
+            content: page.content-height;
+            content-y <=> page.content-y;
+            tint: Theme.bg-text-3;
         }
     }
     if Keys.open : Scrim {

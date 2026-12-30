@@ -402,6 +402,76 @@ export component Slide inherits Rectangle {
     }
 }
 
+// The line beside a list that scrolls: how far it is and how much of it is seen. It can be pulled; a press
+// beside it brings the list there. Under the finger it grows a little thicker.
+export component ScrollLine inherits Rectangle {
+    // The height of all the content and of what is seen of it.
+    in property <length> content;
+    in property <length> view: root.height;
+    in-out property <length> content-y;
+    in property <color> tint: Theme.text-3;
+    property <length> room: root.height - thumb.height;
+    property <length> far: max(root.content - root.view, 1px);
+    // Where the thumb was taken, from its top.
+    property <length> hold;
+    property <length> from;
+    property <length> to;
+    width: 16px;
+    // Where the content is with the thumb taken at `at`.
+    pure function place(at: length) -> length {
+        return -max(0px, min(root.far, (at - root.hold) / max(root.room, 1px) * root.far));
+    }
+    function by(part: float) {
+        root.content-y = -max(0px, min(root.far, -root.content-y + root.view * part));
+    }
+    accessible-role: slider;
+    accessible-label: Tr.t("a11y.scroll");
+    accessible-value: Math.round(100 * -root.content-y / root.far);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-action-increment => { root.by(0.5); }
+    accessible-action-decrement => { root.by(-0.5); }
+    glide := Run {
+        length: 200ms;
+        changed t => {
+            if (!touch.moving) {
+                root.content-y = root.from + (root.to - root.from) * (1 - Math.pow(1 - self.t, 3));
+            }
+        }
+    }
+    thumb := Rectangle {
+        y: -root.content-y / root.far * root.room;
+        width: touch.pressed ? 6.5px : 4px;
+        height: max(28px, root.height * root.view / max(root.content, 1px));
+        border-radius: self.width / 2;
+        background: root.tint.with-alpha(touch.pressed || touch.has-hover ? 1 : 0.7);
+        animate width { duration: touch.pressed ? Theme.ms(220ms) : Theme.ms(340ms); easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: Theme.ms(150ms); }
+    }
+    touch := TouchArea {
+        // Pulled, not on its way to the place of a press.
+        property <bool> moving;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                if (self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height) {
+                    root.hold = self.mouse-y - thumb.y;
+                    self.moving = true;
+                } else {
+                    root.hold = thumb.height / 2;
+                    self.moving = false;
+                    root.from = root.content-y;
+                    root.to = root.place(self.mouse-y);
+                    glide.go();
+                }
+            }
+        }
+        moved => {
+            self.moving = true;
+            root.content-y = root.place(self.mouse-y);
+        }
+    }
+}
+
 // The plate under the row the cursor is on: one for the whole list, it glides from row to row.
 // Lies under the rows, in the same content; a row reports with `follow`.
 export component HoverPlate inherits Rectangle {

@@ -3,6 +3,7 @@
 
 use super::layers::{iso, Lane};
 use super::view::{cross, is_empty, Area, View};
+use std::sync::OnceLock;
 
 /// Length of one step along a lane, scene units.
 const STEP: f32 = 0.1;
@@ -10,6 +11,22 @@ const STEP: f32 = 0.1;
 const FADE: f32 = 4.0;
 /// Data and power.
 const COLORS: [[f32; 3]; 2] = [[64.0, 190.0, 255.0], [255.0, 146.0, 62.0]];
+
+/// The traces to the places of the disks, which are only drawn: on the bare board nothing lies there.
+pub fn under_disks() -> &'static [Lane] {
+    static LANES: OnceLock<Vec<Lane>> = OnceLock::new();
+    const ENDS: [f32; 8] = [15.35, 14.5, 15.0, 13.9, 14.2, 15.1, 14.6, 15.4];
+    let lane = |(place, (i, end)): (f32, (usize, f32))| {
+        let n = i as f32;
+        let (from, to, turn) = (place + 0.3 + 0.15 * n, place + 0.14 + 0.208 * n, 11.5 + 0.09 * (n - 3.5).abs());
+        let p = vec![[from, 10.62], [from, turn], [to, turn + (to - from).abs()], [to, end]];
+        let long: f32 = p.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+        Lane { g: "nvme".into(), c: 0, v: "1".repeat((long / STEP).round() as usize + 1), p, z: 0.0 }
+    };
+    LANES.get_or_init(|| {
+        [15.98, 17.95].into_iter().flat_map(|x| ENDS.into_iter().enumerate().map(move |e| (x, e))).map(lane).collect()
+    })
+}
 
 /// Pulses per second from one lane of each group.
 #[derive(Clone, Copy, Default)]
@@ -60,10 +77,12 @@ pub struct Signals {
     pulses: Vec<Pulse>,
     seed: u32,
     width: f32,
+    /// The bare board shows all its traces, and thick pulses, in this colour.
+    bare: Option<[f32; 3]>,
 }
 
 impl Signals {
-    pub fn new(lanes: &'static [Lane], origin: [i32; 2], unit: f32) -> Signals {
+    pub fn new(lanes: impl Iterator<Item = &'static Lane>, origin: [i32; 2], unit: f32) -> Signals {
         let track = |lane: &'static Lane| {
             let p = &lane.p;
             let length = |k: usize| (p[k + 1][0] - p[k][0]).hypot(p[k + 1][1] - p[k][1]);
@@ -84,8 +103,25 @@ impl Signals {
             let blank = vec![0.0; points.len()];
             Track { lane, points, now: blank.clone(), goal: blank, open: false }
         };
-        let tracks = lanes.iter().map(track).collect();
-        Signals { tracks, pulses: Vec::new(), seed: 0x9E37_79B9, width: (unit * 0.045).max(0.9) }
+        let tracks = lanes.map(track).collect();
+        Signals { tracks, pulses: Vec::new(), seed: 0x9E37_79B9, width: (unit * 0.045).max(0.9), bare: None }
+    }
+
+    /// The traces of a bare board, `color` — of their light. `wide` — how wide a pulse is, scene units.
+    pub fn on_bare_board(&mut self, color: [f32; 3], unit: f32, wide: f32) {
+        (self.bare, self.width) = (Some(color), (unit * wide).max(1.2));
+    }
+
+    /// The traces themselves as thin lines.
+    pub fn draw_lanes(&self, view: &mut View, alpha: f32) {
+        let Some(color) = self.bare else { return };
+        for t in &self.tracks {
+            for (p, seen) in t.points.windows(2).zip(t.goal.windows(2)) {
+                if seen[0].min(seen[1]) > 0.5 {
+                    view.stroke([p[0], p[1]], self.width * 0.6, color, alpha);
+                }
+            }
+        }
     }
 
     /// The model has moved sideways; the pulses go with it.
@@ -167,7 +203,10 @@ impl Signals {
                 let seen = t.now[index(i)].min(t.now[index(i + 1)]).min(t.now[index(j)]);
                 let alpha = (1.0 - (p.at - i as f32) / p.tail).max(0.0).powf(1.5) * seen;
                 if alpha >= 0.03 {
-                    let (line, color) = ([t.points[index(i)], t.points[index(j)]], COLORS[t.lane.c.min(1)]);
+                    let (line, color) = (
+                        [t.points[index(i)], t.points[index(j)]],
+                        self.bare.map_or(COLORS[t.lane.c.min(1)], |c| c.map(|v| v + (255.0 - v) * 0.45)),
+                    );
                     // A faint glow near the head.
                     if p.at - (i as f32) < 7.0 {
                         view.stroke(line, self.width * 3.2, color, alpha * 0.2);
@@ -186,7 +225,7 @@ mod tests {
     use crate::livepc::layers::lanes;
 
     fn run(covered: impl Fn(i32, i32) -> bool) -> (Signals, Vec<[u8; 3]>) {
-        let mut s = Signals::new(&lanes().desk, [400, 60], 24.0);
+        let mut s = Signals::new(lanes().desk.iter(), [400, 60], 24.0);
         s.aim([0, 0, 800, 600], covered);
         let busy = Rates { ram: 3.0, gpu: 3.0, nvme: 3.0, side: 3.0, power: 3.0, sys: 3.0 };
         (0..60).for_each(|_| s.step(0.033, &busy));

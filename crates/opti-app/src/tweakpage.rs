@@ -1,10 +1,11 @@
 //! Сторінка «Оптимізація»: позначки змін, профілі, застосування однією кнопкою.
 
+use crate::livepc::bench::{self, Lamp};
 use crate::models::bind;
 use crate::tweakstate::{self, Outcome, TweakState};
 use crate::{LiveTweak, MainWindow, TweakRow, Tweaks};
 use opti_core::i18n;
-use opti_core::tweaks::catalog::{profile, Category, Kind};
+use opti_core::tweaks::catalog::{profile, Kind};
 use opti_core::tweaks::Env;
 use slint::{ComponentHandle, VecModel};
 use std::cell::RefCell;
@@ -30,7 +31,6 @@ struct Page {
     /// What the last apply did; its text is made when shown, in the language of that moment.
     result: Option<Outcome>,
     restore_point: bool,
-    only_recommended: bool,
 }
 
 impl Page {
@@ -164,11 +164,6 @@ pub fn set_restore_point(on: bool) {
     crate::ui::refresh();
 }
 
-pub fn set_only_recommended(on: bool) {
-    with(|p| p.only_recommended = on);
-    crate::ui::refresh();
-}
-
 pub fn apply() {
     apply_those(|_| true);
 }
@@ -284,54 +279,91 @@ pub fn pending_of(ids: &[&str]) -> (usize, bool) {
     })
 }
 
+/// Whether any of these changes is applied, and the share of the recommended ones that are.
+pub fn share(ids: &[&str]) -> (bool, f32) {
+    with(|p| {
+        let own: Vec<TweakState> = p.states.iter().filter(|s| ids.contains(&s.tweak.id)).cloned().collect();
+        let (applied, total) = tweakstate::recommended_progress(&own);
+        (own.iter().any(|s| s.applied), if total > 0 { applied as f32 / total as f32 } else { 1.0 })
+    })
+}
+
+/// These changes in the order of the list: what this PC cannot have is last, recommended ones go first.
+fn listed<'a>(states: &'a [TweakState], ids: &[&str]) -> Vec<&'a TweakState> {
+    let mut own: Vec<_> = ids.iter().filter_map(|id| states.iter().find(|s| s.tweak.id == *id)).collect();
+    own.sort_by_key(|s| (s.available.is_err() && !s.applied, !s.recommended));
+    own
+}
+
+/// The same as lamps: those that are applied shine, the marked ones wait.
+pub fn lamps(ids: &[&str]) -> Vec<Lamp> {
+    with(|p| {
+        let lamp =
+            |s: &TweakState| Lamp { on: f32::from(u8::from(s.applied)), marked: p.pending.contains_key(s.tweak.id) };
+        listed(&p.states, ids).into_iter().map(lamp).collect()
+    })
+}
+
+/// What the bar below says: the headline, the details, and how good it is (`Tweaks.mood`).
+fn status(p: &Page) -> (String, String, i32) {
+    if let Some(outcome) = &p.result {
+        let (text, ok) = summary_in(i18n::language(), outcome);
+        // The first sentence stands above the rest.
+        let (head, rest) = text.split_once(". ").unwrap_or((&text, ""));
+        return (head.into(), rest.into(), if ok { 1 } else { 2 });
+    }
+    if p.pending.is_empty() {
+        return (i18n::t("tweaks.nothing"), i18n::t("tweaks.no_changes"), 0);
+    }
+    let rights = p.needs_rights(&p.pending.keys().copied().collect::<Vec<_>>());
+    let how = i18n::t(if rights { "tweaks.uac" } else { "tweaks.ready" });
+    (format!("{}: {}", i18n::t("tweaks.pending"), p.pending.len()), how, 0)
+}
+
 pub fn fill(ui: &MainWindow) {
+    let ids = bench::tweaks();
     let g = ui.global::<Tweaks>();
     PAGE.with(|p| {
         let p = p.borrow();
         let admin = p.env.is_some_and(|e| e.admin);
-        let mut rows = Vec::new();
-        for cat in Category::ORDER {
-            let items: Vec<&TweakState> =
-                p.states.iter().filter(|s| s.tweak.category == cat && (!p.only_recommended || s.recommended)).collect();
-            if items.is_empty() {
-                continue;
+        let row = |s: &TweakState| {
+            let t = s.tweak;
+            TweakRow {
+                id: t.id.into(),
+                title: i18n::t(&t.name_key()).into(),
+                desc: i18n::t(&t.desc_key()).into(),
+                note: note_key(s).map(i18n::t).unwrap_or_default().into(),
+                blocked: s.available.is_err() && !s.applied,
+                on: p.pending.get(t.id).copied().unwrap_or(s.applied),
+                changed: p.pending.contains_key(t.id),
+                recommended: s.recommended,
+                elevate: t.admin && !admin,
             }
-            rows.push(TweakRow { header: true, title: i18n::t(cat.key()).into(), ..Default::default() });
-            for s in items {
-                let t = s.tweak;
-                let want = p.pending.get(t.id).copied().unwrap_or(s.applied);
-                rows.push(TweakRow {
-                    header: false,
-                    id: t.id.into(),
-                    title: i18n::t(&t.name_key()).into(),
-                    desc: i18n::t(&t.desc_key()).into(),
-                    note: note_key(s).map(i18n::t).unwrap_or_default().into(),
-                    blocked: s.available.is_err() && !s.applied,
-                    on: want,
-                    changed: p.pending.contains_key(t.id),
-                    recommended: s.recommended,
-                    elevate: t.admin && !admin,
-                });
-            }
-        }
+        };
+        let rows: Vec<TweakRow> = listed(&p.states, ids).into_iter().map(row).collect();
         ROWS.with(|m| bind(m, rows, || g.get_rows(), |v| g.set_rows(v)));
 
         let (applied, total) = tweakstate::recommended_progress(&p.states);
-        g.set_applied(applied as i32);
-        g.set_recommended(total as i32);
-        let (on, off) = p.pending.values().fold((0, 0), |(a, b), v| if *v { (a + 1, b) } else { (a, b + 1) });
-        g.set_pending_on(on);
-        g.set_pending_off(off);
-        g.set_pending_admin(p.needs_rights(&p.pending.keys().copied().collect::<Vec<_>>()));
+        let count = [("n", applied.to_string()), ("total", total.to_string())];
+        let progress = match applied == total {
+            true => i18n::t("tweaks.progress.all"),
+            false => i18n::tv("tweaks.progress", &count.each_ref().map(|(k, v)| (*k, v.as_str()))),
+        };
+        g.set_progress(progress.into());
+        g.set_pending(p.pending.len() as i32);
+        let (headline, detail, mood) = status(&p);
+        g.set_headline(headline.into());
+        g.set_detail(detail.into());
+        g.set_mood(mood);
         g.set_loading(p.loading && p.states.is_empty());
         g.set_busy(p.busy);
         g.set_restore_point(p.restore_point);
-        g.set_only_recommended(p.only_recommended);
         g.set_sandbox(opti_win::tweaksys::sandbox());
         let (text, ok) = p.result.as_ref().map(|o| summary_in(i18n::language(), o)).unwrap_or_default();
         g.set_result(text.into());
         g.set_result_ok(ok);
     });
+    bench::show(ui);
 }
 
 #[cfg(test)]

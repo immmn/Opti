@@ -2,7 +2,7 @@
 // точки відновлення, завантаження, система. Тексти й рівні готує Rust (healthpage.rs).
 
 import { Theme, Tr } from "theme.slint";
-import { Card, PillButton, Dot, FocusRing } from "widgets.slint";
+import { Card, PillButton, Dot, FocusRing, ScrollLine } from "widgets.slint";
 
 // Пункт зведення.
 export struct Issue {
@@ -437,13 +437,13 @@ export component HealthPage inherits Rectangle {
                 }
             }
             // Смуга прокрутки — у полі вікна праворуч від карток, щоб не лягати на їхній край.
-            if list.content-height > list.height : Rectangle {
-                x: parent.width + 4px;
-                y: -list.content-y / list.content-height * parent.height;
-                width: 3px;
-                height: max(24px, list.height / list.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.bg-text-3;
+            if list.content-height > list.height : ScrollLine {
+                x: parent.width - 6.5px;
+                y: 0px;
+                height: parent.height;
+                content: list.content-height;
+                content-y <=> list.content-y;
+                tint: Theme.bg-text-3;
             }
         }
     }

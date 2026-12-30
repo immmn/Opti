@@ -68,6 +68,46 @@ impl View<'_> {
         }
     }
 
+    /// Lays a sprite whose light is partly out: `power` of the way from `off` to `lit`, two pictures of the
+    /// same shape.
+    pub fn glow(
+        &mut self,
+        [lit, off]: [&Sprite; 2],
+        power: f32,
+        at: [i32; 2],
+        within: Area,
+        cover: impl Fn(i32, i32) -> u32,
+    ) {
+        let k = self::cover(power);
+        if k == FULL || off.px.len() != lit.px.len() {
+            return self.paint(lit, at, within, cover);
+        }
+        if k == 0 {
+            return self.paint(off, at, within, cover);
+        }
+        let (left, top) = (at[0] + lit.x, at[1] + lit.y);
+        let a = cross(cross(self.area, within), [left, top, left + lit.w, top + lit.h]);
+        for y in a[1]..a[3] {
+            if is_empty(a) {
+                return;
+            }
+            let from = (y - top) * lit.w - left;
+            let line = (from + a[0]) as usize..(from + a[2]) as usize;
+            let source = lit.px[line.clone()].iter().zip(&off.px[line]);
+            for ((x, d), (p, q)) in (a[0]..).zip(self.row(y, a[0], a[2])).zip(source) {
+                if p[3] == 0 {
+                    continue;
+                }
+                let part = cover(x, y);
+                let keep = 255 - ((u32::from(p[3]) * part) >> 8);
+                for i in 0..3 {
+                    let v = (u32::from(p[i]) * k + u32::from(q[i]) * (FULL - k)) >> 8;
+                    d[i] = (((v * part) >> 8) + (u32::from(d[i]) * keep + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     pub fn over(&mut self, s: &Sprite, at: [i32; 2], alpha: f32) {
         let k = cover(alpha);
         if k > 0 {

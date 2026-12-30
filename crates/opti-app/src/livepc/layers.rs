@@ -67,7 +67,7 @@ pub fn frame(name: &str) -> [f32; 4] {
 }
 
 /// A picture with its colour already multiplied by alpha, placed from the scene's origin.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Sprite {
     pub x: i32,
     pub y: i32,

@@ -305,6 +305,24 @@ fn advice_short(a: &Advice) -> String {
     i18n::tv(&key, &[(name, &value)])
 }
 
+/// The readings for the model on the page of optimizations.
+pub fn fill_bench(ui: &MainWindow) {
+    let (engine, slow_data) = (state::app().engine_seen(), slow().clone());
+    let l = live();
+    let (value, parts) = (score::value(&score::parts(&snapshot(&l, slow_data.as_ref(), engine))), l.parts.clone());
+    drop(l);
+    livepc::bench::fill(ui, &parts, (u32::from(value), rank(score::verdict(value))));
+}
+
+/// 0 — fine, 1 — so-so, 2 — bad.
+fn rank(v: Verdict) -> usize {
+    match v {
+        Verdict::Great | Verdict::Good => 0,
+        Verdict::Fair => 1,
+        Verdict::Bad => 2,
+    }
+}
+
 pub fn fill(ui: &MainWindow) {
     let home = ui.global::<Home>();
     let app = state::app();
@@ -319,22 +337,18 @@ pub fn fill(ui: &MainWindow) {
     let parts = score::parts(&s);
     let value = score::value(&parts);
     let verdict = score::verdict(value);
-    let level = match verdict {
-        Verdict::Great | Verdict::Good => 0,
-        Verdict::Fair => 1,
-        Verdict::Bad => 2,
-    };
+    let level = rank(verdict);
     let (parts_now, sampled_at, every) = (l.parts.clone(), l.sampled_at, l.tier.interval());
     drop(l);
     if parts_now.is_empty() {
         livepc::rest();
     } else {
-        livepc::fill(ui, &parts_now, (u32::from(value), level as usize), sampled_at, every);
+        livepc::fill(ui, &parts_now, (u32::from(value), level), sampled_at, every);
     }
 
     home.set_score(i32::from(value));
     home.set_verdict(i18n::t(verdict.key()).into());
-    home.set_score_level(level);
+    home.set_score_level(level as i32);
     let junk_text = |b: u64| {
         let partial = slow_data.as_ref().is_some_and(|s| s.junk_partial);
         if partial {

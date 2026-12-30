@@ -3,7 +3,7 @@
 
 import { Appearance } from "appearance.slint";
 import { Theme, Tr } from "theme.slint";
-import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle } from "widgets.slint";
+import { ApoSetup, ApoStatus, Dot, FocusRing, IconButton, PillButton, Run, Toggle, ScrollLine } from "widgets.slint";
 import { AdviceRow, Home } from "home.slint";
 import { Tweaks } from "tweaks.slint";
 import { ColorPanel, LiveColors, PartColors } from "livecolors.slint";
@@ -94,7 +94,7 @@ export global LiveHome {
     pure callback plate(length, length, length, length, length, length, length, length, string, bool) -> image;
 }
 
-component Glass inherits Rectangle {
+export component Glass inherits Rectangle {
     in property <length> radius: 26px;
     // Its corner in the window.
     in property <length> left;
@@ -695,13 +695,13 @@ export component LiveHomePage inherits Rectangle {
                 if !LiveHome.state : DeviceDetails { }
             }
         }
-        if details.content-height > details.height : Rectangle {
-            x: parent.width - 8px;
-            y: details.y + 14px - details.content-y / details.content-height * (details.height - 28px);
-            width: 3px;
-            height: max(24px, details.height / details.content-height * (details.height - 28px));
-            border-radius: 1.5px;
-            background: Theme.text-3.with-alpha(0.55);
+        if details.content-height > details.height : ScrollLine {
+            x: parent.width - 14.5px;
+            y: details.y + 14px;
+            height: details.height - 28px;
+            content: details.content-height;
+            view: details.height;
+            content-y <=> details.content-y;
         }
         IconButton {
             x: parent.width - self.width - 12px;

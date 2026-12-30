@@ -143,12 +143,12 @@ impl Sensors {
         let device = |id: String, kind| Device { id, kind };
         let mut found =
             vec![device("cpu".into(), Kind::Cpu { name: short_cpu(&info::cpu_name()), threads: info::threads() })];
-        if let Some(memory) = m.memory {
-            found.push(device("ram".into(), Kind::Ram { total: memory.total, modules: hardware::memory_modules() }));
-        }
         for card in m.cards {
             let kind = Kind::Gpu { name: card.name.clone(), integrated: card.integrated };
             found.push(device(gpu_id(card), kind));
+        }
+        if let Some(memory) = m.memory {
+            found.push(device("ram".into(), Kind::Ram { total: memory.total, modules: hardware::memory_modules() }));
         }
         let mut meters = HashMap::new();
         for disk in hardware::disks(&self.letters) {
@@ -185,7 +185,7 @@ fn made_up(devices: Vec<Device>, points: usize) -> Vec<Part> {
         let middle = match &p.device.kind {
             Kind::Cpu { .. } => 32.0,
             Kind::Ram { .. } => 38.0,
-            Kind::Gpu { .. } => 64.0 / (n as f64 - 1.0),
+            Kind::Gpu { .. } => 64.0 / n as f64,
             Kind::Disk { .. } => 24e6 / n as f64,
             Kind::Battery => 74.0,
         };

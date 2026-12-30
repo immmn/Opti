@@ -6,7 +6,8 @@ import { Sound, SoundPage, Curve, PresetRow, HandleRow, FxDeviceRow } from "soun
 import { Home, ScorePart, AdviceRow, InfoRow } from "home.slint";
 import { Clean, CleanPage, CleanRow } from "clean.slint";
 import { Startup, StartupPage, StartupRow, ExtRow } from "startup.slint";
-import { Tweaks, TweaksPage, TweakRow } from "tweaks.slint";
+import { Tweaks, TweakRow } from "tweaks.slint";
+import { Bench, TweakPart, TweaksPage } from "tweakspage.slint";
 import { Play, PlayPage, SceneTile, GameRow, Choice, AppRow } from "play.slint";
 import { Health, HealthPage, Issue, Line } from "health.slint";
 import { Apps, AppsPage, UpdateRow, BuiltinRow } from "apps.slint";
@@ -18,7 +19,7 @@ import { Splash } from "splash.slint";
 
 export { ApoSetup, Motion, Blob, Palette, Theme, Tr, Sound, PresetRow, HandleRow, FxDeviceRow, Home, ScorePart, AdviceRow, InfoRow }
 export { Clean, CleanRow, Startup, StartupRow, ExtRow, Tweaks, TweakRow, Play, SceneTile, GameRow, Choice, AppRow }
-export { Health, Issue, Line }
+export { Bench, TweakPart, Health, Issue, Line }
 export { LiveColors, ColorPart, ColorDot, ColorKnob }
 export { LiveHome, LiveCard, LiveChip, LiveTweak, LivePatch, FactRow }
 export { Apps, UpdateRow, BuiltinRow, Appearance, Keys, KeyRow }
@@ -717,7 +718,7 @@ export component MainWindow inherits Window {
                     if Shell.page == "sound" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; SoundPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "play" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; PlayPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "clean" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; CleanPage { width: parent.width; height: parent.height; } }
-                    if Shell.page == "tweaks" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; TweaksPage { width: parent.width; height: parent.height; } }
+                    if Shell.page == "tweaks" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; TweaksPage { width: parent.width; height: parent.height; left: Theme.window-pad + (root.slot-w > 0 ? root.slot-w + Theme.gap : 0px); top: Theme.title-h + (Shell.settings-unsaved ? 24px : 0px); } }
                     if Shell.page == "startup" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; StartupPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "health" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; HealthPage { width: parent.width; height: parent.height; } }
                     if Shell.page == "apps" : Rise { by: Shell.page-side * 16px; width: parent.width; height: parent.height; AppsPage { width: parent.width; height: parent.height; } }

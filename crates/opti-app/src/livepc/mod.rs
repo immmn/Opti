@@ -1,10 +1,12 @@
 //! The live Home: a 3D model of this very PC, its fans, levels and pulses driven by the readings.
 //!
 //! `sensors` finds the devices and measures them (the thread of `home`), `rig` draws the model,
-//! `page` joins both with the window.
+//! `page` joins both with the window, `bench` — with the page of optimizations.
 
+pub mod bench;
 mod colors;
 mod dye;
+mod holo;
 mod hose;
 mod layers;
 mod lid;
@@ -81,22 +83,22 @@ pub fn sample(kit: &str) -> Option<(Vec<Device>, bool)> {
     let devices = match kit {
         "my" => vec![
             cpu("Intel Core i5-12400F", 12),
-            ram(2, 16, "DDR4", 3600),
             gpu("g1", "NVIDIA GeForce RTX 4060", false),
+            ram(2, 16, "DDR4", 3600),
             disk(0, Bus::Nvme, "XPG GAMMIX S70 BLADE", "C"),
             disk(1, Bus::Nvme, "XPG GAMMIX S70 BLADE", "D"),
         ],
         "gpus" => vec![
             cpu("AMD Ryzen 9 7950X", 32),
-            ram(4, 16, "DDR5", 6000),
             gpu("g1", "NVIDIA GeForce RTX 4090", false),
             gpu("g2", "NVIDIA GeForce RTX 3060", false),
+            ram(4, 16, "DDR5", 6000),
             disk(0, Bus::Nvme, "Samsung SSD 990 PRO", "C"),
         ],
         "disks" => vec![
             cpu("Intel Core i7-13700K", 24),
-            ram(4, 8, "DDR4", 3200),
             gpu("g1", "AMD Radeon RX 7800 XT", false),
+            ram(4, 8, "DDR4", 3200),
             disk(0, Bus::Nvme, "WD_BLACK SN850X", "C"),
             disk(1, Bus::Nvme, "Kingston KC3000", "D"),
             disk(2, Bus::Ssd, "Crucial MX500", "E"),
@@ -105,22 +107,22 @@ pub fn sample(kit: &str) -> Option<(Vec<Device>, bool)> {
         ],
         "igpu" => vec![
             cpu("AMD Ryzen 5 8600G", 12),
-            ram(1, 16, "DDR5", 5200),
             gpu("g1", "AMD Radeon 760M", true),
+            ram(1, 16, "DDR5", 5200),
             disk(0, Bus::Ssd, "Kingston A400", "C"),
         ],
         "note" => vec![
             cpu("Intel Core Ultra 7 155H", 22),
-            ram(2, 16, "DDR5", 5600),
             gpu("g1", "NVIDIA GeForce RTX 4060 Laptop GPU", false),
             gpu("g2", "Intel Arc Graphics", true),
+            ram(2, 16, "DDR5", 5600),
             disk(0, Bus::Nvme, "SK hynix PC801", "C"),
             device("battery", Kind::Battery),
         ],
         "note2" => vec![
             cpu("AMD Ryzen 7 8845HS", 16),
-            ram(1, 16, "DDR5", 5600),
             gpu("g1", "AMD Radeon 780M", true),
+            ram(1, 16, "DDR5", 5600),
             disk(0, Bus::Nvme, "Samsung SSD 990 PRO", "C"),
             disk(1, Bus::Nvme, "WD_BLACK SN850X", "D"),
             device("battery", Kind::Battery),

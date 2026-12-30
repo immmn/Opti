@@ -148,6 +148,26 @@ pub fn load(names: Vec<String>, unit: f32, look: &PcLook) -> Layers {
     }
 }
 
+/// The layers that shine, with their light out. Of the board only the light of the cooling's fans on it is.
+pub fn dark(names: Vec<String>, unit: f32, look: &PcLook) -> Layers {
+    // The case of a notebook works on without any part, a strip is cut to its level.
+    let shines =
+        |n: &String| part_of(n).is_some() && !n.starts_with("lap") && !n.ends_with("_over") && !n.ends_with("_on");
+    let shining = names.into_iter().filter(shines).collect();
+    let dyes = Dyes::load(shining, unit);
+    let without = |parts: &[usize]| {
+        let mut look = *look;
+        parts.iter().for_each(|p| look.0[*p].on = false);
+        look
+    };
+    let mut out = dyes.layers(&without(&[COOLER, GPU, RAM, BOARD]), None);
+    if out.sprites.contains_key("board") {
+        let board = dyes.layers(&without(&[COOLER]), None).sprites.remove("board");
+        out.sprites.extend(board.map(|b| ("board".into(), b)));
+    }
+    out
+}
+
 pub type Lin = [f32; 3];
 
 pub fn linear(v: u8) -> f32 {

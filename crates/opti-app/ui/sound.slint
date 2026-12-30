@@ -2,7 +2,7 @@
 // гарячі клавіші та стан рушія. Розкладка — за каркасним макетом (bento).
 
 import { Theme, Tr } from "theme.slint";
-import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate } from "widgets.slint";
+import { ApoButton, ApoSetup, ApoStatus, Card, IconButton, PillButton, Chip, Toggle, Keycap, Dot, DragSlot, Grip, PillBar, Keyboard, SearchField, Scrim, FocusRing, Chase, Slide, HoverPlate, ScrollLine } from "widgets.slint";
 import { Keys } from "appearance.slint";
 
 // The frequency response as two paths: the line and the fill under it.
@@ -908,13 +908,12 @@ component PresetList inherits Card {
             }
             }
             // Тонкий індикатор прокрутки.
-            if list.content-height > list.height : Rectangle {
-                x: parent.width - 3px;
-                y: -list.content-y / list.content-height * parent.height;
-                width: 3px;
-                height: max(24px, list.height / list.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if list.content-height > list.height : ScrollLine {
+                x: parent.width - 9.5px;
+                y: 0px;
+                height: parent.height;
+                content: list.content-height;
+                content-y <=> list.content-y;
             }
         }
 
@@ -1275,13 +1274,12 @@ component FavoritesOrder inherits Card {
                     }
                 }
             }
-            if favs.content-height > favs.height : Rectangle {
-                x: parent.width - 4px;
-                y: -favs.content-y / favs.content-height * parent.height;
-                width: 3px;
-                height: max(24px, favs.height / favs.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if favs.content-height > favs.height : ScrollLine {
+                x: parent.width - 10.5px;
+                y: 0px;
+                height: parent.height;
+                content: favs.content-height;
+                content-y <=> favs.content-y;
             }
         }
         HorizontalLayout {
@@ -1506,13 +1504,12 @@ component DevicesDialog inherits Card {
                     }
                 }
             }
-            if list.content-height > list.height : Rectangle {
-                x: parent.width - 4px;
-                y: -list.content-y / list.content-height * parent.height;
-                width: 3px;
-                height: max(24px, list.height / list.content-height * parent.height);
-                border-radius: 1.5px;
-                background: Theme.text-3.with-alpha(0.55);
+            if list.content-height > list.height : ScrollLine {
+                x: parent.width - 10.5px;
+                y: 0px;
+                height: parent.height;
+                content: list.content-height;
+                content-y <=> list.content-y;
             }
         }
         if Sound.fx-pins.length > 0 : Text {
@@ -1522,34 +1519,42 @@ component DevicesDialog inherits Card {
             font-weight: 600;
         }
         // До трьох закріплених видно одразу, решту — коліщатком.
-        if Sound.fx-pins.length > 0 : Flickable {
+        if Sound.fx-pins.length > 0 : Rectangle {
             height: min(Sound.fx-pins.length, 3) * 28px;
-            content-width: self.width;
-            content-height: Sound.fx-pins.length * 28px;
-            VerticalLayout {
-                for pin in Sound.fx-pins : HorizontalLayout {
-                    height: 28px;
-                    padding-left: 15px;
-                    padding-right: 13px;
-                    spacing: 10px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: pin.name + " · " + pin.preset;
-                        color: Theme.text-2;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    if !Sound.fx-busy && !Sound.editing : VerticalLayout {
-                        alignment: center;
-                        Chip {
-                            height: 24px;
-                            compact: true;
-                            text: Tr.t("dev.unpin");
-                            clicked => { Sound.unpin-device(pin.id); }
+            pins := Flickable {
+                content-width: self.width;
+                content-height: Sound.fx-pins.length * 28px;
+                VerticalLayout {
+                    for pin in Sound.fx-pins : HorizontalLayout {
+                        height: 28px;
+                        padding-left: 15px;
+                        padding-right: 13px;
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: pin.name + " · " + pin.preset;
+                            color: Theme.text-2;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if !Sound.fx-busy && !Sound.editing : VerticalLayout {
+                            alignment: center;
+                            Chip {
+                                height: 24px;
+                                compact: true;
+                                text: Tr.t("dev.unpin");
+                                clicked => { Sound.unpin-device(pin.id); }
+                            }
                         }
                     }
                 }
+            }
+            if pins.content-height > pins.height : ScrollLine {
+                x: parent.width - 9.5px;
+                height: parent.height;
+                content: pins.content-height;
+                content-y <=> pins.content-y;
             }
         }
         if Sound.fx-mic-effects : Text {

@@ -1,0 +1,519 @@
+// "Optimization": the PC with its parts, the optimizations of the chosen one on the right. The model is
+// drawn by Rust (`livepc::bench`); a part shines once something is applied in it.
+
+import { Theme, Tr } from "theme.slint";
+import { FocusRing, HoverPlate, Keycap, PillButton, ScrollLine, Slide, Toggle } from "widgets.slint";
+import { Glass, LiveHome, LivePatch } from "livehome.slint";
+import { TweakRow, Tweaks } from "tweaks.slint";
+
+export struct TweakPart {
+    name: string,
+    // What its optimizations are about.
+    about: string,
+    // Its picture with all its light and without any, and how much of the light is on.
+    lit: image,
+    dark: image,
+    level: float,
+    // Under the cursor, here or on the model.
+    hot: bool,
+}
+
+export global Bench {
+    in property <image> scene;
+    // The model has been drawn.
+    in property <bool> ready;
+    in property <[LivePatch]> patches;
+    in property <[TweakPart]> parts;
+    in property <int> chosen;
+    // The cursor is on a part of the model.
+    in property <bool> hot;
+    // The model's place in the window.
+    callback resized(length, length, length, length);
+    callback point(length, length);
+    callback leave();
+    callback press(length, length);
+    callback hover(int);
+    callback pick(int);
+}
+
+// Wrapped text whose height comes from its own width. Inside a row layout Slint 1.18 measures
+// a wrapped Text against the whole row width, so rows came out short and the list could not
+// scroll to its last items.
+component WrapText inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    in property <bool> title;
+    height: label.preferred-height;
+    label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.tint;
+        font-size: root.title ? 15px : 13px;
+        font-weight: root.title ? 600 : 400;
+        wrap: word-wrap;
+    }
+}
+
+component PartCard inherits Glass {
+    in property <TweakPart> part;
+    in property <int> index;
+    property <bool> on: Bench.chosen == root.index;
+    radius: 20px;
+
+    accessible-role: button;
+    accessible-label: root.part.name;
+    accessible-description: root.part.about;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    accessible-action-default => { Bench.pick(root.index); }
+
+    Rectangle {
+        border-radius: root.radius;
+        border-width: root.on ? 2.5px : root.part.hot ? 2px : 0px;
+        border-color: root.on ? Theme.text : LiveHome.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            kb.take();
+            Bench.pick(root.index);
+        }
+        changed has-hover => { Bench.hover(self.has-hover ? root.index : -1); }
+    }
+    for source[n] in [root.part.dark, root.part.lit] : Image {
+        y: 10px;
+        width: parent.width - 12px;
+        height: 46px;
+        source: source;
+        image-fit: contain;
+        opacity: n == 0 ? 1 : root.part.level;
+        animate opacity { duration: Theme.ms(700ms); easing: ease-out; }
+    }
+    Text {
+        y: 60px;
+        width: parent.width - 6px;
+        text: root.part.name;
+        color: Theme.text;
+        font-size: root.width < 80px ? 12px : 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    kb := FocusRing {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        radius: root.radius + 4px;
+        activate => { Bench.pick(root.index); }
+    }
+}
+
+component ItemRow inherits Rectangle {
+    in property <TweakRow> item;
+    // The list draws the plate under the cursor (`HoverPlate`).
+    out property <bool> hovered: touch.has-hover;
+    border-radius: 14px;
+    border-width: 1.5px;
+    border-color: root.item.changed ? LiveHome.accent.with-alpha(0.6) : LiveHome.accent.with-alpha(0);
+    background: root.item.changed ? LiveHome.accent.with-alpha(0.1) : LiveHome.accent.with-alpha(0);
+    animate border-color, background { duration: Theme.ms(160ms); }
+    touch := TouchArea {
+        enabled: !root.item.blocked && !Tweaks.busy;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { Tweaks.toggle(root.item.id, !root.item.on); }
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            WrapText {
+                text: root.item.title;
+                tint: root.item.blocked ? Theme.text-2 : Theme.text;
+                title: true;
+            }
+            if root.item.changed || root.item.recommended : HorizontalLayout {
+                alignment: start;
+                if root.item.changed : Rectangle {
+                    height: 20px;
+                    border-radius: 10px;
+                    background: LiveHome.accent;
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        Text {
+                            text: root.item.on ? Tr.t("tweaks.will_on") : Tr.t("tweaks.will_off");
+                            color: Theme.invert-text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if !root.item.changed : Text {
+                    text: Tr.t("tweaks.rec");
+                    color: LiveHome.accent.mix(Theme.text, 0.7);
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+            }
+            WrapText {
+                text: root.item.desc;
+                tint: Theme.text-2;
+            }
+            if root.item.note != "" : HorizontalLayout {
+                spacing: 6px;
+                if root.item.elevate : VerticalLayout {
+                    alignment: start;
+                    padding-top: 2px;
+                    Image {
+                        source: @image-url("icons/lock.svg");
+                        width: 13px;
+                        height: 13px;
+                        colorize: Theme.text-2;
+                    }
+                }
+                WrapText {
+                    horizontal-stretch: 1;
+                    text: root.item.note;
+                    tint: root.item.blocked ? Theme.warn-text : Theme.text-2;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: root.item.on;
+                label: root.item.title;
+                fill: LiveHome.accent;
+                enabled: !root.item.blocked && !Tweaks.busy;
+                toggled(on) => { Tweaks.toggle(root.item.id, on); }
+            }
+        }
+    }
+}
+
+component ProfilePill inherits Rectangle {
+    in property <string> id;
+    out property <bool> hovered: touch.has-hover;
+    property <bool> free: !Tweaks.busy && !Tweaks.loading;
+    accessible-role: button;
+    accessible-label: Tr.t("profile." + root.id + ".name");
+    accessible-description: Tr.t("profile." + root.id + ".desc");
+    accessible-enabled: root.free;
+    accessible-action-default => { if (root.free) { Tweaks.profile(root.id); } }
+    height: 36px;
+    border-radius: 18px;
+    background: touch.has-hover && root.free ? Theme.hover : Theme.raised;
+    animate background { duration: Theme.ms(120ms); }
+    touch := TouchArea {
+        enabled: root.free;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            kb.take();
+            Tweaks.profile(root.id);
+        }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: Tr.t("profile." + root.id + ".name");
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    kb := FocusRing {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        enabled: root.free;
+        radius: root.border-radius + 3px;
+        color: Theme.bg-text;
+        activate => { Tweaks.profile(root.id); }
+    }
+}
+
+// What is marked, and the buttons that apply it.
+component ApplyBar inherits Glass {
+    property <bool> waiting: Tweaks.pending > 0 && !Tweaks.busy;
+    radius: 36px;
+    HorizontalLayout {
+        padding-left: 28px;
+        padding-right: 15px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                accessible-role: text;
+                accessible-label: self.text + ". " + Tweaks.detail;
+                text: Tweaks.headline;
+                color: Tweaks.mood == 1 ? Theme.ok-text : Tweaks.mood == 2 ? Theme.warn-text : Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: Tweaks.detail;
+                color: Theme.text-2;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        Text {
+            horizontal-stretch: 0;
+            text: Tr.t("tweaks.restore");
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked: Tweaks.restore-point;
+                label: Tr.t("tweaks.restore");
+                fill: LiveHome.accent;
+                enabled: !Tweaks.busy;
+                toggled(on) => { Tweaks.set-restore-point(on); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                height: 42px;
+                text: Tr.t("tweaks.reset");
+                enabled: root.waiting;
+                clicked => { Tweaks.reset(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                height: 42px;
+                primary: true;
+                text: Tweaks.busy ? Tr.t("tweaks.applying") : Tr.t("tweaks.apply");
+                enabled: root.waiting;
+                clicked => { Tweaks.apply(); }
+            }
+        }
+    }
+}
+
+export component TweaksPage inherits Rectangle {
+    // The page's corner in the window.
+    in property <length> left;
+    in property <length> top;
+
+    // Whole physical pixels: pictures from Rust are neither stretched nor blurred.
+    pure function snap(v: length) -> length {
+        return round(v / 1phx) * 1phx;
+    }
+    property <length> gap: Theme.gap;
+    property <length> bar-h: root.snap(72px);
+    property <length> bar-y: root.snap(root.height - root.bar-h);
+    property <length> panel-w: root.snap(max(384px, min(480px, root.width * 0.437)));
+    property <length> panel-x: root.snap(root.width - root.panel-w);
+    property <length> side-w: root.panel-x - root.gap;
+    property <length> cards-h: root.snap(88px);
+    property <length> cards-y: root.snap(root.bar-y - root.gap - root.cards-h);
+
+    Text {
+        x: 16px;
+        y: 0px;
+        text: Tr.t("nav.tweaks");
+        color: Theme.bg-text;
+        font-size: 26px;
+        font-weight: 600;
+    }
+    Text {
+        x: 16px;
+        y: 33px;
+        width: root.side-w - 32px;
+        text: gaming.hovered ? Tr.t("profile.gaming.desc") : work.hovered ? Tr.t("profile.work.desc")
+            : laptop.hovered ? Tr.t("profile.laptop.desc") : most.hovered ? Tr.t("profile.max.desc")
+            : Tweaks.loading ? Tr.t("tweaks.loading") : Tweaks.progress;
+        color: Theme.bg-text;
+        font-size: 14px;
+        overflow: elide;
+    }
+    if Tweaks.sandbox : Keycap {
+        x: 190px;
+        y: 6px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: Tr.t("tweaks.sandbox");
+    }
+
+    model := Rectangle {
+        x: 0px;
+        y: root.snap(100px);
+        width: root.side-w;
+        height: root.cards-y - self.y - 2px;
+        property <length> left: root.left;
+        property <length> top: root.top;
+        property <length> pixel: 1phx;
+        function tell() {
+            Bench.resized(root.left + self.x, root.top + self.y, self.width, self.height);
+        }
+        init => { self.tell(); }
+        // Several of them at once are one change: Rust skips a place it knows.
+        changed left => { self.tell(); }
+        changed top => { self.tell(); }
+        changed width => { self.tell(); }
+        changed height => { self.tell(); }
+        changed pixel => { self.tell(); }
+        accessible-role: image;
+        accessible-label: Tr.t("live.scene");
+
+        Rectangle {
+            // From whole physical pixels in the window.
+            x: root.snap(root.left + model.x) - root.left - model.x;
+            y: root.snap(root.top + model.y) - root.top - model.y;
+            width: root.snap(model.width);
+            height: root.snap(model.height);
+            opacity: Bench.ready ? 1 : 0;
+            animate opacity { duration: Bench.ready ? Theme.ms(280ms) : 0ms; easing: ease-out; }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: Bench.scene;
+                image-fit: fill;
+            }
+            for patch in Bench.patches : Image {
+                x: patch.x * 1phx;
+                y: patch.y * 1phx;
+                width: patch.w * 1phx;
+                height: patch.h * 1phx;
+                source: patch.source;
+            }
+        }
+        TouchArea {
+            mouse-cursor: Bench.hot ? pointer : default;
+            moved => { Bench.point(self.mouse-x, self.mouse-y); }
+            clicked => { Bench.press(self.mouse-x, self.mouse-y); }
+            changed mouse-x => { if (self.has-hover) { Bench.point(self.mouse-x, self.mouse-y); } }
+            changed mouse-y => { if (self.has-hover) { Bench.point(self.mouse-x, self.mouse-y); } }
+            changed has-hover => { if (!self.has-hover) { Bench.leave(); } }
+        }
+    }
+
+    HorizontalLayout {
+        x: 16px;
+        y: 60px;
+        height: 36px;
+        width: self.preferred-width;
+        spacing: 6px;
+        gaming := ProfilePill { id: "gaming"; }
+        work := ProfilePill { id: "work"; }
+        laptop := ProfilePill { id: "laptop"; }
+        most := ProfilePill { id: "max"; }
+    }
+
+    for part[i] in Bench.parts : PartCard {
+        property <length> step: (root.side-w + 8px) / Bench.parts.length;
+        x: root.snap(i * self.step);
+        y: root.cards-y;
+        width: root.snap((i + 1) * self.step - 8px) - self.x;
+        height: root.cards-h;
+        left: root.left + self.x;
+        top: root.top + self.y;
+        part: part;
+        index: i;
+    }
+
+    Glass {
+        x: root.panel-x;
+        y: 0px;
+        width: root.panel-w;
+        height: root.snap(root.bar-y - root.gap);
+        left: root.left + self.x;
+        top: root.top;
+        radius: 28px;
+        property <TweakPart> part: Bench.parts[Bench.chosen];
+        property <int> shown: Bench.chosen;
+        property <int> before;
+        changed shown => {
+            slide.go(self.shown > self.before ? 1 : -1);
+            self.before = self.shown;
+            list.content-y = 0px;
+        }
+        slide := Slide { }
+        Text {
+            x: 26px;
+            y: 18px;
+            width: parent.width - 52px;
+            text: parent.part.name;
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: 26px;
+            y: 47px;
+            width: parent.width - 52px;
+            text: parent.part.about;
+            color: Theme.text-2;
+            font-size: 14px;
+            overflow: elide;
+        }
+        list := Flickable {
+            x: 12px;
+            y: 76px;
+            width: parent.width - 24px;
+            height: parent.height - 76px - 12px;
+            content-width: self.width;
+            content-height: max(self.height, items.preferred-height);
+            plate := HoverPlate { rows: Bench.chosen * 100 + Tweaks.rows.length; }
+            items := VerticalLayout {
+                x: slide.dx;
+                width: list.width;
+                alignment: start;
+                spacing: 2px;
+                for row in Tweaks.rows : slot := VerticalLayout {
+                    ItemRow {
+                        item: row;
+                        changed hovered => { plate.follow(self.hovered, slot.y, slot.height); }
+                    }
+                }
+                if Tweaks.loading : Text {
+                    height: 80px;
+                    text: Tr.t("tweaks.loading");
+                    color: Theme.text-2;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if list.content-height > list.height : ScrollLine {
+            x: parent.width - 14px;
+            y: list.y;
+            height: list.height;
+            content: list.content-height;
+            content-y <=> list.content-y;
+        }
+    }
+
+    ApplyBar {
+        x: 0px;
+        y: root.bar-y;
+        width: root.width;
+        height: root.bar-h;
+        left: root.left;
+        top: root.top + self.y;
+    }
+}
