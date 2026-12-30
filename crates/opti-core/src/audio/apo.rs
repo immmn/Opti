@@ -519,8 +519,9 @@ mod tests {
 
     #[test]
     fn cut_filters_are_written_without_gain() {
-        let lib = Library::builtin();
-        let text = render(lib.get("calls").expect("є"));
+        let mut preset = mic_preset("cut");
+        preset.filters = vec![Filter::new(FilterKind::HighPass, 80.0, 0.0, 0.71)];
+        let text = render(&preset);
         assert!(text.contains("Filter: ON HPQ Fc 80 Hz Q 0.71\n"), "{text}");
     }
 
